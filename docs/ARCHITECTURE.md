@@ -132,7 +132,7 @@ sequenceDiagram
 
   Body->>I: run token or employee key
   I->>W: Claimant(token_hash)
-  W->>DB: BEGIN IMMEDIATE; one stage claimed; a run opened
+  W->>DB: BEGIN IMMEDIATE, one stage claimed, a run opened
   W-->>Body: the stage, its brief_dir, policy.json
   Body->>Body: does the work (its harness)
   Body->>I: the result envelope
