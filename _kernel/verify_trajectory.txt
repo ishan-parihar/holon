@@ -1,0 +1,124 @@
+========================================================================
+LIVE ROW COUNTS
+========================================================================
+  Areas           13 rows  13 properties
+  Profile         22 rows  13 properties
+  Trajectory    1076 rows  39 properties
+  Logbook       7984 rows  23 properties
+  Synthesis      365 rows  15 properties
+  Atlas           77 rows  22 properties
+  Cadence         79 rows  10 properties
+  Skills          23 rows  18 properties
+  Trajectory status: {'Backlog': 254, 'Inbox': 61, 'Dropped': 539, 'Active': 79, 'Done': 141, 'Paused': 2}
+  Trajectory Type:   {'Goal': 49, 'Task': 772, 'Content': 72, 'Campaign': 37, None: 99, 'Project': 47}
+
+========================================================================
+THE SCHEMA: the five coordinates exist
+========================================================================
+  [PASS] Trajectory.Type exists
+  [PASS] Trajectory.Status exists
+  [PASS] Trajectory.Cycle exists
+  [PASS] Trajectory.Anchor exists
+  [PASS] Trajectory.Area exists
+  [PASS] Trajectory.Parent exists
+  [PASS] Trajectory.Children exists
+  [PASS] Trajectory.Closed On exists
+  [PASS] Trajectory.Measured On exists
+  [PASS] Trajectory.Cycle Key exists
+  [PASS] Trajectory.This Week exists
+  [PASS] Trajectory.Metric exists
+  [PASS] Trajectory.Target exists
+  [PASS] Trajectory.Unit exists
+  [PASS] Trajectory.Current exists
+  [PASS] Trajectory.Writer exists
+  [PASS] Trajectory.Owner exists
+  [PASS] Trajectory.Serves exists
+  [PASS] Trajectory.Logs exists
+  [PASS] Trajectory.Channel exists
+  [PASS] Trajectory.Link exists
+  [PASS] Trajectory.Audience is gone
+  [PASS] Areas.Charter exists
+  [PASS] Trajectory.Anchored (the twin) exists
+  [PASS] Trajectory.Chartered (the twin) exists
+  [PASS] Channel is a select - select
+  [PASS] Cycle is never cleared on Done: the contract says so - and a Cycle is never cleared on Done - the history stays with the row.
+
+========================================================================
+THE DUAL SPINE: every relation is traversable both ways
+========================================================================
+  [PASS] every relation in the workspace is dual
+
+========================================================================
+THE TYPE CONTRACT: each option carries its own rules
+========================================================================
+  [PASS] Goal states its own rules
+  [PASS] Project carries the matrix - A committed body of work. Parent: a Goal or none. Cycle: Quarter. Anch
+  [PASS] Campaign carries the matrix - A time-boxed push. Parent: a Goal or none. Cycle: Quarter. Anchor requ
+  [PASS] Task carries the matrix - One unit of work. Parent: a Project or a Campaign, or none when Area i
+  [PASS] Content carries the matrix - A piece to publish. Parent: a Campaign or a Project, or none. Cycle: W
+  [PASS] the legal-parent matrix lives in the Trajectory description
+
+========================================================================
+ANCHOR: every live row resolves to one, and never to a finished goal
+========================================================================
+  [PASS] every live row carries the Anchor it should - 401 rows resolve
+  [PASS] no live row is anchored to a finished goal - []
+  [PASS] the five axis Goals exist, each self-anchored with a reading state - 5 axes; each anchored and carrying a Reading State
+  [PASS] each outcome root is parented under an axis, except the recorded open one - 4 of 4 parented under ['Psychological', 'Resourcefulness', 'Social']; open: ['traj-create-an-actual-relationship-with-the-audience-based-on']
+  rows still waiting for an Anchor: 136 (the Wire queue)
+    'Social'                                             168 rows
+    'Psychological'                                      135 rows
+    'Resourcefulness'                                    54 rows
+    'Create an actual relationship with the audience '   25 rows
+    'Systemic'                                           1 rows
+    'Spiritual'                                          1 rows
+
+========================================================================
+AREA IS NOT COPIED WHERE IT CAN BE INHERITED
+========================================================================
+  [PASS] live rows with a Parent but no Area are only those whose Parent has none - 253 with a Parent, 28 with no Area, 0 of them could still inherit
+  rows that do not carry an Area: 168 of 537
+
+========================================================================
+CYCLE AND THE COMMITMENT CLOCK
+========================================================================
+  [PASS] the current week holds committed rows - 26
+  [PASS] every Active row carries a Cycle - 79 Active rows
+  [PASS] the This Week formula marks the current week's rows - formula 26 vs stored 26
+  [PASS] Cycle Key mirrors the Cycle's key
+
+========================================================================
+CLOSED ON AND MEASURED ON: history exists where it is honest
+========================================================================
+  [PASS] Closed On is set on the rows retired today and nothing else - 9 of 680 terminal rows
+  [PASS] Measured On is empty because no Current was ever written - 0 rows
+
+========================================================================
+THE EVIDENCE LOOP: the money spine
+========================================================================
+  [PASS] every Money row carries a Subtype - {'': 1, 'expense': 744, 'transfer': 181, 'income': 71}
+  [PASS] every Money row carries a Value, except the one with no amount to read - 1 rows without a Value
+  [PASS] the Amount formula tests for the current Type, not the retired one - if(prop("Type") == "Money", toNumber(last(split(prop("Name"), "|"))), 
+  income 254,305 · expense 437,130 · moved between accounts 639,588
+  [PASS] the cashflow goal names a metric that the spine can now answer
+
+========================================================================
+THE LADDERS, THE STATUS SCALE AND THE MATRIX
+========================================================================
+  [PASS] Status scale is the commitment scale
+  [PASS] the Status default option is still the API's limit, and the contract says so
+  [PASS] no live row has a parent of the wrong kind
+  rows with no parent yet: 109 - the parent proposal is published, not guessed
+  [PASS] the Tree is bounded (no live row is more than 3 deep) - subtasks are checklists
+  [PASS] Writer is not the writer's name but a role - {None: 7, 'forge': 398, 'campaigns': 114, 'compass': 94, 'human': 463}
+  [PASS] Owner means executor - {None: 5, 'Me': 957, 'Agent': 114}
+  [PASS] the goals with a Metric carry a Unit
+
+========================================================================
+THE VIEWS AND THE SKILL PACKAGE
+========================================================================
+  [PASS] the Skills architecture reference page has a body
+  [PASS] the Skills protocols reference page has a body
+
+========================================================================
+PASSED: every check green
