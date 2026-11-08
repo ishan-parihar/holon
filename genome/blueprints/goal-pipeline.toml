@@ -1,0 +1,228 @@
+# goal-pipeline: the operator's strategic intent as a knowledge base — one telos the
+# operator owns, the eros that propose it, the vectors that make it operable, the
+# initiatives that serve it, the barriers in the way, and the findings that keep it honest.
+#
+# Applied by `genome init --blueprint goal-pipeline`; this file is copied verbatim to
+# genome/kinds/. The check is `genome blueprint check genome/blueprints/goal-pipeline.toml`.
+[blueprint]
+name = "goal-pipeline"
+version = "1"
+summary = "one telos the operator owns, the eros that propose it, the vectors that make it operable, the initiatives that serve it, the barriers in the way, and the findings that keep it honest"
+modules = ["core", "records"]
+privacy = "internal"
+routes = [
+  ["what the operator is actually trying to achieve, in their own words", "`genome show TL-0001`"],
+  ["what is driving it, and which drives have no outlet yet", "`genome find eros` / `genome view eros-unspent`"],
+  ["which work serves the telos, and what is ready to be committed", "`genome view initiatives-to-commit`"],
+  ["which means are moving and which are behind", "`genome view vectors-off-target`"],
+  ["what is in the way", "`genome view barriers-open`"],
+  ["what we know, and how sure we are", "`genome find finding`"],
+  ["what the operator has ruled on, and what is still open", "`genome q list`"],
+  ["how the pipeline is run, step by step", "docs/playbooks/goal-pipeline.md"],
+]
+playbook = '''
+**What this is.** The operator's strategic intent, held as data rather than as prose, so that
+it can be read, questioned and revised without a second document drifting from the first. The
+pipeline has one end (the `telos`), the drives that propose it (the `eros`), the means that make
+it operable (the `vector`s), the work that serves it (the `initiative`s), the obstacles (the
+`barrier`s) and what we know (the `finding`s).
+
+**Who decides.** The operator is the only authority on their own telos, their own drives, their
+targets, and what counts as established. Agents propose; people dispose. Every state marked
+human-only in the schema (`current` and `superseded` on a telos, `acknowledged`/`channeled`/
+`spent` on an eros, `targeted` on a vector, `committed` on an initiative, `established` on a
+finding, `accepted` on a barrier) is entered with `--human <name>`, and lint warns when the
+history lacks the sign-off. **Never run a `--human` command yourself: it is a record, not
+authentication, and the sign-off is the operator's to give.**
+
+**The end is not the means.** A `vector` is a means — capital, reach, leverage, time. A `telos`
+is the end. An `eros` is a drive, not an end: it may be *proposed as* a telos, and only the
+operator can ratify that. If the pipeline ever runs a vector as though it were the telos, the
+tell is that a `finding` about impact is hard to produce while a `finding` about revenue is
+easy — write the numbers, not the story.
+
+**The loop.**
+1. `genome wake`. The QUEUE lists the eros with no outlet, the initiatives chartered but not
+   committed, the vectors behind, the barriers assessed, and any finding retracted.
+2. `genome ask "<the question>"` to find the owner of an answer, rather than reading files.
+3. Record in one call: `genome new initiative --title "…" --set lifeos_key=traj-… --link
+   serves=TL-0001 --link moves=VC-001`. An initiative must serve the telos and move a vector;
+   the schema refuses it otherwise (E511).
+4. `genome move <ID> <state> --evidence <path | entity id | URL>` carries it through the
+   lifecycle. `chartered` needs the Life-OS row; `committed` needs the operator's sign-off;
+   `delivered` needs the artefact that shows it happened.
+5. `genome close` emits the zones, lints, and prints the judgement items.
+
+**The lifecycle, and where the Life-OS meets it.**
+
+| pipeline state | what it means | the Life-OS row |
+|---|---|---|
+| `proposed` | captured, not yet shaped | Trajectory `Status = Inbox` |
+| `chartered` | shaped: it has an Anchor and an Area, and it serves the telos | Trajectory `Status = Backlog`, `Anchor` set |
+| `committed` | in a period: it has a Cycle | Trajectory `Status = Active`, `Cycle` set |
+| `active` | being worked now | the same row, being worked |
+| `delivered` | done, with the evidence | Trajectory `Status = Done`, `Closed On` set |
+| `retired` | dropped, not deleted | Trajectory `Status = Dropped` |
+
+The Life-OS Trajectory owns the work; this genome owns the *why*. `lifeos_key` is the join
+key — the Trajectory `Key`, never a database id, so nothing environment-specific lands here.
+
+**What a review is.** A dated design record under `docs/design` (the genome's `audits` role),
+not an entity: it is frozen the day it is written, and the *state* of the pipeline lives in the
+kinds. A review moves a vector's `standing`, opens or closes a barrier, promotes an eros, and
+proposes a new initiative — each as a `move` on an entity, so the change is attributable.
+
+**Retractions cascade.** A `finding` that turns out to be wrong goes to `retracted` (the
+operator's call). Lint then flags every initiative that rests on it (E510); those initiatives
+must be quarantined (`--evidence` the retracted finding) or the link removed before the
+initiative can be committed or delivered. One hop per review, each hop a reviewed step.
+
+**The numbers.** A vector's `current` is a number, and its `standing` is derived at review time
+from `current` against `target` — never written on the spot. A number without an artefact
+behind it is a guess; the artefact is the `--evidence` of the `yielding` move, and it is a path,
+an entity id, a commit or a URL. Never retype a figure that lives somewhere else: cite it.
+
+**What is out of scope.** This genome does not decide how the work gets done (the Skills
+database and the Life-OS protocols own that), and it does not decide what the organization is
+for (the Chair's directives and the AD records own that). It holds the operator's own strategic
+intent, and the evidence that keeps it honest.
+'''
+seed = [
+  { kind = "telos", title = "Systemic impact", set = { statement = "Become ultra-rich and powerful enough to create real social and systemic impact, including the political revamping of societal systems; wealth and power are the foundation that frees the time to research systemic intricacies and create that impact.", horizon = "as long as it takes", test = "the systemic change is named, the work that produced it is evidenced, and the hours spent on it grew", review = "monthly" } },
+  { kind = "vector", title = "Capital", set = { metric = "net worth (INR)", unit = "INR", standing = "unknown" }, link = { operates = "TL-0001" } },
+  { kind = "vector", title = "Reach", set = { metric = "people reached by a piece you made", unit = "count", standing = "unknown" }, link = { operates = "TL-0001" } },
+  { kind = "vector", title = "Time", set = { metric = "hours per week spent on systemic work", unit = "hours", standing = "unknown" }, link = { operates = "TL-0001" } },
+  { kind = "vector", title = "Leverage", set = { metric = "institutions where a decision is yours", unit = "count", standing = "unknown" }, link = { operates = "TL-0001" } },
+  { kind = "eros", title = "Wealth", set = { intensity = 8, domain = "wealth" } },
+  { kind = "eros", title = "Power", set = { intensity = 8, domain = "power" } },
+  { kind = "eros", title = "Impact", set = { intensity = 10, domain = "impact" } },
+  { kind = "eros", title = "Understanding", set = { intensity = 7, domain = "understanding" } },
+  { kind = "initiative", title = "Get 10k Cashflow per month", set = { lifeos_key = "traj-get-10k-cashflow-per-month", horizon = "monthly", area = "Finance", note = "The capital leg of the pipeline." }, link = { serves = "TL-0001", moves = "VC-001" } },
+  { kind = "initiative", title = "Launch my personal brand, services and platform", set = { lifeos_key = "traj-launch-my-personal-brand-services-and-platform", horizon = "2026-Q4", area = "Content", note = "The reach leg." }, link = { serves = "TL-0001", moves = "VC-002" } },
+  { kind = "initiative", title = "Reactivate my LifeOS", set = { lifeos_key = "traj-reactivate-my-lifeos", horizon = "2026", area = "LifeOS", note = "The time leg: the operating system that makes time available." }, link = { serves = "TL-0001", moves = "VC-003" } },
+  { kind = "initiative", title = "Create an actual relationship with the audience", set = { lifeos_key = "traj-create-an-actual-relationship-with-the-audience-based-on", horizon = "2026", area = "Relationships", note = "The relationship leg; the audience is how impact travels." }, link = { serves = "TL-0001", moves = "VC-002" } },
+]
+
+[kinds.telos]
+path = "goal-pipeline/telos"
+id = "TL-{n:04}"
+fields = { statement = "text!", horizon = "text", test = "text", review = "enum:weekly|monthly|quarterly" }
+states = ["draft", "stated", "current", "superseded"]
+transitions = { draft = ["stated"], stated = ["current", "draft"], current = ["superseded"] }
+human_only = ["current", "superseded"]
+[kinds.telos.relations]
+operated-through = { to = "vector", inverse = "operates" }
+served-by = { to = "initiative", inverse = "serves" }
+proposed-by = { to = "eros", inverse = "proposes" }
+
+[kinds.eros]
+path = "goal-pipeline/eros"
+id = "ER-{n:03}"
+fields = { intensity = "int:0..10", domain = "enum:wealth|power|impact|understanding|status|creation|security", note = "text" }
+states = ["raw", "acknowledged", "channeled", "spent"]
+transitions = { raw = ["acknowledged"], acknowledged = ["channeled", "raw"], channeled = ["spent", "acknowledged"], spent = ["raw"] }
+human_only = ["acknowledged", "channeled", "spent"]
+[kinds.eros.relations]
+channels-into = { to = "vector", inverse = "channels" }
+proposes = { to = "telos", inverse = "proposed-by" }
+
+[kinds.vector]
+path = "goal-pipeline/vectors"
+id = "VC-{n:03}"
+fields = { metric = "text!", current = "int", target = "int", unit = "text", standing = "enum:on-target|behind|over|unknown" }
+states = ["named", "targeted", "funded", "yielding", "exhausted"]
+transitions = { named = ["targeted"], targeted = ["funded", "named"], funded = ["yielding", "targeted"], yielding = ["exhausted", "funded"], exhausted = ["targeted"] }
+human_only = ["targeted"]
+evidence_on = ["yielding"]
+[kinds.vector.relations]
+operates = { to = "telos", inverse = "operated-through" }
+channels = { to = "eros", inverse = "channels-into" }
+moved-by = { to = "initiative", inverse = "moves" }
+
+[kinds.initiative]
+path = "goal-pipeline/initiatives"
+id = "IN-{n:03}"
+fields = { lifeos_key = "text", horizon = "text", area = "text", axis = "text", next_rung = "int", note = "text" }
+states = ["proposed", "chartered", "committed", "active", "delivered", "retired", "stale"]
+transitions = { proposed = ["chartered", "retired", "stale"], chartered = ["committed", "proposed", "stale"], committed = ["active", "chartered", "stale"], active = ["delivered", "committed", "stale"], delivered = ["active", "retired", "stale"], stale = ["chartered", "proposed"] }
+human_only = ["committed"]
+evidence_on = ["delivered", "stale"]
+quarantine = "stale"
+[kinds.initiative.relations]
+serves = { to = "telos", min = 1, inverse = "served-by" }
+moves = { to = "vector", min = 1, inverse = "moved-by" }
+blocked-by = { to = "barrier", inverse = "blocks" }
+evidenced-by = { to = "finding", taint = ["retracted"], inverse = "evidences" }
+
+[kinds.barrier]
+path = "goal-pipeline/barriers"
+id = "BR-{n:03}"
+fields = { category = "enum:capability|law|dependency|decision|resource|attention", note = "text" }
+states = ["named", "assessed", "addressed", "cleared", "accepted"]
+transitions = { named = ["assessed"], assessed = ["addressed", "accepted", "named"], addressed = ["cleared", "assessed"], cleared = ["assessed"], accepted = ["named"] }
+human_only = ["accepted"]
+[kinds.barrier.relations]
+blocks = { to = "initiative", inverse = "blocked-by" }
+
+[kinds.finding]
+path = "goal-pipeline/findings"
+id = "FI-{n:03}"
+fields = { claim = "text!", evidence_class = "enum:measured|inferred|asserted", subject = "text", note = "text" }
+states = ["draft", "measured", "established", "retracted"]
+transitions = { draft = ["measured", "retracted"], measured = ["established", "retracted", "draft"], established = ["retracted", "draft"], retracted = ["draft"] }
+human_only = ["established", "retracted"]
+evidence_on = ["measured"]
+[kinds.finding.relations]
+about = { to = "vector", min = 1, inverse = "finding-about" }
+
+[views.telos-current]
+kind = "telos"
+state = "current"
+wake = true
+
+[views.initiatives-to-commit]
+kind = "initiative"
+state = "chartered"
+wake = true
+
+[views.initiatives-active]
+kind = "initiative"
+state = "active"
+wake = true
+
+[views.eros-unspent]
+kind = "eros"
+where = ["state!=spent"]
+wake = true
+
+[views.vectors-off-target]
+kind = "vector"
+where = ["standing=behind"]
+wake = true
+
+[views.barriers-open]
+kind = "barrier"
+state = "assessed"
+wake = true
+
+[views.findings-retracted]
+kind = "finding"
+state = "retracted"
+wake = true
+
+[views.pipeline-counts]
+kind = "initiative"
+group_count = true
+into = "docs/STATUS.md#goal-pipeline-counts"
+
+[views.vector-counts]
+kind = "vector"
+group_count = true
+into = "docs/STATUS.md#goal-pipeline-vector-counts"
+
+[views.stage-goals]
+kind = "initiative"
+where = ["axis!=", "next_rung>0"]
+columns = ["title", "axis", "next_rung", "lifeos_key"]
+sort = "next_rung"
+wake = true

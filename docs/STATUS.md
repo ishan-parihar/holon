@@ -565,3 +565,18 @@ halves land and the four security gaps close on both sides.
    `2026-10-13-system-red-team.md`; older records explain why things are the way they are.
 6. The README of the adapter you touch (`adapters/<name>/README.md`), which records what the real
    harness does.
+
+<!-- genome:zone goal-pipeline-counts sha=68477d56d10c -->
+| state | count |
+|---|---|
+| chartered | 4 |
+| proposed | 1 |
+| **total** | 5 |
+<!-- genome:end goal-pipeline-counts -->
+
+<!-- genome:zone goal-pipeline-vector-counts sha=46144734f440 -->
+| state | count |
+|---|---|
+| named | 4 |
+| **total** | 4 |
+<!-- genome:end goal-pipeline-vector-counts -->

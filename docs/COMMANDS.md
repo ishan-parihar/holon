@@ -60,6 +60,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon plan show` <ref> | any | a plan awaiting (or past) approval: by approval, plan or work id |
 | `holon claim` `--as` `--stage` `--driver` `--task` | employee | claim the next ready stage you may do (exit 3 if none) |
 | `holon submit` `--file` <run_id> | employee | hand in a run's result (result.json, or --file) |
+| `holon run classify` | chair | classify the failed runs' logs and write the cause on their rows (the Command Center's run ledger reads it) |
 | `holon run finish` `--exit` <run_id> | kernel | a supervisor hands a finished body in: salvage result.json, submit it, run the checks and the judge (CONTRACT §12) |
 | `holon run heartbeat` <run_id> | employee | extend a run's lease on long work |
 | `holon run show` <run_id> | any | a run and its stage |
