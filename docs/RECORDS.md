@@ -16,3 +16,11 @@ intent. A regression row names the guard that would catch the same defect again,
 later reader can see whether the fix held rather than take the word of the row. The
 ruling of what is a record and what is a dated design note lives in `docs/decisions/`;
 this file is the index of the records themselves, and the two are not the same question.
+
+<!-- genome:zone records sha=6d994216bc7f -->
+(no records)
+<!-- genome:end records -->
+
+<!-- genome:zone idmap sha=a7a72b4c9dd0 -->
+(no retired records)
+<!-- genome:end idmap -->
