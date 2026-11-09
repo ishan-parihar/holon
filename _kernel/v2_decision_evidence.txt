@@ -1,0 +1,104 @@
+==============================================================================
+V2 DECISION EVIDENCE (live, post-migration)
+==============================================================================
+
+## Decision 5 - Profile 'Pattern' rows, and the State/Pattern lens group
+  Profile rows=41  Type dist={'Vision': 1, 'Identity': 1, 'Purpose': 1, 'Value': 19, 'Area': 19}
+  Profile.Status dist={'Active': 22, 'Draft': 19}
+  lens 'Archetype Role': populated on 0/41 Profile rows
+  lens 'Complex': populated on 0/41 Profile rows
+  lens 'Drive Activation': populated on 0/41 Profile rows
+  lens 'Shadow Pattern': populated on 0/41 Profile rows
+  Trajectory rows whose TITLE contains 'pattern': 4
+
+## Decision 6 - Atlas lens fields (rule: move to page body if <10% of Person rows use it)
+  Person rows=63  Community rows=14
+  LENS   Aspirational Drive           used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Core Shadow                  used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Developmental Altitude       used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Influence Toolkit            used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Value Exchange Balance       used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Engagement Blueprint         used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Covenant                     used by   0/63 Person rows (  0.0%)  -> page body
+  LENS   Key Personal Intel           used by   0/63 Person rows (  0.0%)  -> page body
+  REMOVE Account Type                 used by   0/63 Person rows (  0.0%)  safe to drop
+  REMOVE Balance                      used by   0/63 Person rows (  0.0%)  safe to drop
+  REMOVE Institution                  used by   0/63 Person rows (  0.0%)  safe to drop
+  REMOVE Last Interaction Sentiment   used by   0/63 Person rows (  0.0%)  safe to drop
+  REMOVE Next Touch                   used by   0/63 Person rows (  0.0%)  safe to drop
+
+## Decision 3 - Annual-Goal / Quarterly-Goal -> Goal, horizon from Cycle
+  Trajectory.Type dist={'Task': 772, 'Content': 72, 'Campaign': 37, 'Value': 19, 'Purpose': 1, 'Identity-Statement': 1, 'Vision-Statement': 1, 'Project': 47, '<empty>': 77, 'Annual-Goal': 30, 'Quarterly-Goal': 14}
+  goal-like rows=44
+  goal-like rows with a Cycle relation: 13/44
+  goal-like rows with End Date: 0
+  goal-like rows with Start Date: 0
+  sample goal titles (for Cycle coverage):
+    Annual-Goal    cycle=0 end=None | 'Manual Trading Expertise'
+    Annual-Goal    cycle=0 end=None | 'Develop Audience/Distribution for my personal brand busine'
+    Annual-Goal    cycle=0 end=None | 'Develop Profitable EAs'
+    Annual-Goal    cycle=0 end=None | 'Finalize the LifeOS Development in a functional beta'
+    Annual-Goal    cycle=0 end=None | 'Bi-Dir GRU RNN for Intraday Trading Assistance'
+    Annual-Goal    cycle=0 end=None | 'Create a platform as a hub for my social media strategy fo'
+    Quarterly-Goal cycle=1 end=None | '[[HERMES]] Q2 2026: Foundation & First Revenue'
+    Quarterly-Goal cycle=1 end=None | 'Q1 2026: The Fortress — Entity Established'
+    Quarterly-Goal cycle=1 end=None | 'Q1 2026: The Signal — First Client Landed'
+    Quarterly-Goal cycle=1 end=None | 'Q2 2026: Platform MVP + Survival Income'
+  goal-like rows WITHOUT Cycle (horizon would be lost): 31
+    Annual-Goal    | 'Manual Trading Expertise'
+    Annual-Goal    | 'Develop Audience/Distribution for my personal brand business and'
+    Annual-Goal    | 'Develop Profitable EAs'
+    Annual-Goal    | 'Finalize the LifeOS Development in a functional beta'
+    Annual-Goal    | 'Bi-Dir GRU RNN for Intraday Trading Assistance'
+    Annual-Goal    | 'Create a platform as a hub for my social media strategy for my P'
+    Quarterly-Goal | 'Q3 2028: IPO Preparation + Strategic Partnerships'
+    Annual-Goal    | 'Get 10k Cashflow per month'
+
+## Synthesis - Status lifecycle, Priority, Raw Content, Source
+  Status dist={'💡 Identified': 323, '<empty>': 444, '🧊 Archived': 10, '✅ Activated': 20}
+  Capture Method dist={'<empty>': 797}
+  rows with Priority populated: 45
+  rows with Raw Content: 3
+  rows with Date populated: 0
+  rows with Source URL populated: 0
+  rows with Area populated: 0
+
+## Decision 10 - Notes Management vs Synthesis duplication
+  Notes Management rows=275   Synthesis rows=797
+  exact title overlap: 266 distinct titles
+     1x 'holoos research framework'
+     1x 'social media accounts — fb/instagram/x/linkedin/youtube'
+     1x 'content scheduling system — local'
+     1x 'hermes agent — ai force multiplier'
+     1x 'igs rust binary — intelligence gathering'
+     1x 'tdg knowledge graph — auto-updating'
+     1x 'lifeos system — personal operating system'
+     1x 'mcp server collection — 15+ servers'
+     1x 'ishanparihar.com — website + cms + mcp'
+     1x 'github portfolio — 50 repos (29 public, 21 private)'
+     1x 'business call with kushagra 2026-07-02'
+     1x 'trump assassination attempt — geopolitical impact report'
+  Notes Management rows with a body (Content non-empty): 0
+
+## Logbook - what removal would cost
+  rows with Content populated: 875
+  rows with Source Project populated: 0
+  rows with Subtype populated: 0
+  rows with Area populated: 0
+  rows with Type=Activity: 5796
+
+## Trajectory - Description freeze (Phase D)
+  rows with Description populated: 55
+  rows with Output URL populated: 0
+  rows with End Date populated: 395
+  rows with Start Date populated: 262
+  rows with Target/Current/Unit populated: 30
+  rows with Progress populated: 29
+  rows with System populated: 1069
+
+## Area - how many rows currently point at a Profile Area
+  Trajectory  Area: 0/1071 rows populated
+  Logbook     Area: 0/7984 rows populated
+  Synthesis   Area: 0/797 rows populated
+  Atlas       Area: 0/77 rows populated
+  Profile rows that are Areas: 19

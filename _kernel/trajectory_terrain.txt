@@ -1,0 +1,237 @@
+Trajectory rows cached: 1071
+
+=== Type x Status ===
+types: {'Task': 772, 'Content': 72, 'Campaign': 37, '(none)': 99, 'Project': 47, 'Goal': 44}
+status: {'Active': 235, 'Inbox': 42, 'Dropped': 530, 'Backlog': 121, 'Done': 141, 'Paused': 2}
+  (none): {'Dropped': 99}
+  Campaign: {'Backlog': 20, 'Active': 9, 'Dropped': 7, 'Inbox': 1}
+  Content: {'Inbox': 9, 'Active': 7, 'Dropped': 3, 'Done': 53}
+  Goal: {'Done': 7, 'Active': 24, 'Backlog': 1, 'Inbox': 12}
+  Project: {'Active': 20, 'Dropped': 11, 'Done': 12, 'Paused': 2, 'Inbox': 2}
+  Task: {'Active': 175, 'Inbox': 18, 'Dropped': 410, 'Done': 69, 'Backlog': 100}
+
+live(non-terminal)=400 done=141 dropped=530 terminal=671
+
+=== Live rows: field coverage (plan's table) ===
+type        rows    Parent      Area     Cycle       Due    Serves  Involves
+Campaign      30         0        28         0         0         2         0
+Content       16         8        10         0         0         0         0
+Goal          37        35        11        32         0         5         0
+Project       24        11        16         0         9         3         0
+Task         293       178       196         0        12         0         0
+
+=== Finding 1 — identity chain ===
+live goals: 37
+goals with Serves: 5
+live goals parented to a Dropped row: 23
+    parent (None, 'val-sovereignty', 'Sovereignty') x20
+    parent (None, 'val-survival', 'Survival') x1
+    parent (None, 'val-service', 'Service') x1
+    parent (None, 'val-systemic', 'Systemic') x1
+rows whose Key mentions identity: 2
+  of those Dropped: 1
+profile keys: ['identity-ishan-parihar', 'purpose-purpose', 'val-ai-consulting', 'val-collaboration', 'val-courage', 'val-evolution', 'val-excellence', 'val-financial', 'val-integration', 'val-integrity', 'val-intelligence', 'val-lifeos', 'val-meta-theory', 'val-service', 'val-social', 'val-sovereignty', 'val-survival', 'val-systemic', 'val-therapeutic-impact', 'val-trading', 'val-wisdom', 'vision-policy']
+dropped-parent goals whose parent key matches a Profile Key: 23/23
+rows with Serves (any type): 17
+
+=== Finding 2 — Active has no time anchor ===
+Active rows total: 235
+  by type: {'Task': 175, 'Content': 7, 'Project': 20, 'Campaign': 9, 'Goal': 24}
+  with Cycle: 20
+  with Due: 11
+Active tasks: 175  with Cycle: 0  with Due: 4
+  priority mix: {None: 60, 'P1': 40, 'P2': 42, 'P4': 16, 'P3': 17}
+  owner mix: {'Me': 111, 'Agent': 64}
+  system mix: {None: 2, 'forge': 4, 'human': 86, 'compass': 46, 'job-engine': 10, 'quant-finance': 9, 'campaigns': 14, 'design-aesthetics': 2, 'freelance-engine': 2}
+Inbox rows: 42  by type: {'Task': 18, 'Content': 9, 'Project': 2, 'Campaign': 1, 'Goal': 12}
+cold start Inbox+Active = 277
+
+=== Finding 3 — measurement ===
+Goals (all rows) with Target: 15
+  goals with Unit: 0
+  goals with Current: 0
+  goals with Progress: 0
+Goals (all) with Target but no Unit: 15
+rows with manual Progress: 29  by type: {'Content': 8, 'Campaign': 20, 'Task': 1}
+  values: [(0, 28), (100, 1)]
+Logbook rows with Project: 0 / 7984
+Synthesis rows with Drives: 0 / 365
+Trajectory rows with Distilled From: 0
+Logbook Type:Subtype metric vocabulary: {}
+
+=== Finding 4 — parent matrix ===
+Goal: 37 rows; parent types {'Goal': 12, '(none)': 2, None: 23}
+Project: 24 rows; parent types {'Goal': 11, '(none)': 13}
+Campaign: 30 rows; parent types {'(none)': 30}
+Task: 293 rows; parent types {'(none)': 115, 'Project': 173, 'Task': 5}
+Content: 16 rows; parent types {'Campaign': 8, '(none)': 8}
+live Task->Task parent rows: 5
+    'Start working on CivilizationOS Research' under 'Content Creation Reinitialization'
+    'Research on Indian Govt. System' under 'Start working on CivilizationOS Research'
+    'Create Psychoanalytical Reports based on developmental stage theories on Major World Leaders (like Trump, Modi, etc). Two axis of reporting breadth, i.e. International, and Indian.' under 'Start working on CivilizationOS Research'
+    'Buy UPS APC' under 'Fix existing UPS U1201'
+    'Use CMS to add blogs' under 'Ensure that CMS and latest website development are integrated'
+
+=== Finding 5 — Owner / System ===
+Owner mix (all): {'Me': 465, 'Agent': 606}
+Owner mix (live): {'Me': 275, 'Agent': 125}
+System mix (all): {None: 2, 'forge': 398, 'campaigns': 114, 'compass': 94, 'human': 416, 'job-engine': 18, 'design-aesthetics': 4, 'quant-finance': 21, 'freelance-engine': 4}
+System mix (live): {None: 2, 'forge': 22, 'campaigns': 44, 'human': 246, 'compass': 59, 'job-engine': 13, 'quant-finance': 10, 'design-aesthetics': 2, 'freelance-engine': 2}
+System mix (dropped): {'forge': 376, 'human': 119, 'compass': 9, 'job-engine': 2, 'design-aesthetics': 2, 'campaigns': 14, 'quant-finance': 6, 'freelance-engine': 2}
+rows with a venture-tag System: 47 (live 27)
+  of those with an Area: 47
+  Agent-owned among them: 0
+Owner=Agent total: 606
+Owner=Agent live: 125
+Owner=Agent by type (live): {'Task': 82, 'Content': 10, 'Campaign': 24, 'Project': 9}
+Owner=Agent by type (all): {'Task': 492, 'Content': 63, 'Campaign': 31, 'Project': 17, None: 2, 'Goal': 1}
+Agent-owned dropped tasks: 385
+forge rows total: 398
+forge dropped tasks: 376
+forge live: 22
+rows with >1 Area: 0
+
+Areas catalog:
+    'LifeOS' key='area-lifeos' type=Venture status=Draft
+    'Content' key='area-content' type=Venture status=Draft
+    'AI Consulting' key='area-ai-consulting' type=Venture status=Draft
+    'Research Engine' key='area-research-engine' type=Venture status=Draft
+    'Design & Aesthetics' key='area-design-aesthetics' type=Venture status=Draft
+    'Quant Finance' key='area-quant-finance' type=Venture status=Draft
+    'Freelance Engine' key='area-freelance-engine' type=Venture status=Draft
+    'Job Engine' key='area-job-engine' type=Venture status=Draft
+    'Relationships' key='area-relationships' type=Domain status=Draft
+    'Spirit' key='area-spirit' type=Domain status=Draft
+    'Mind' key='area-mind' type=Domain status=Draft
+    'Finance' key='area-finance' type=Domain status=Draft
+    'Health' key='area-health' type=Domain status=Draft
+
+=== Finding 6 — key formats and other drift ===
+rows with a Key: 1071 / 1071
+Key prefix families: {'traj-': 623, 'forge': 398, 'campaigns': 28, '(none)': 22}
+rows whose Key starts with traj-: 623
+Start Date populated: 262
+Due populated: 395
+Access mix: {None: 1071}
+Priority mix (live): {None: 150, 'P2': 112, 'P1': 84, 'P3': 36, 'P4': 18}
+Summary filled (live): 400
+Active tasks last edited in last 30d: 175
+Active tasks edited before 2026-10-08: 0
+
+=== Cadence ===
+types: {'Year': 12, 'Week': 31, 'Month': 24, 'Quarter': 12}
+weeks: 31
+    2026-W36 dates=2026-08-31 name='2026-W36'
+    2026-W37 dates=2026-09-07 name='2026-W37'
+    2026-W38 dates=2026-09-14 name='2026-W38'
+    2026-W39 dates=2026-09-21 name='2026-W39'
+    2026-W40 dates=2026-09-28 name='2026-W40'
+    2026-W41 dates=2026-10-05 name='2026-W41'
+    2026-W42 dates=2026-10-12 name='2026-W42'
+    2026-W43 dates=2026-10-19 name='2026-W43'
+    2026-W44 dates=2026-10-26 name='2026-W44'
+    2026-W45 dates=2026-11-02 name='2026-W45'
+    2026-W46 dates=2026-11-09 name='2026-W46'
+    2026-W47 dates=2026-11-16 name='2026-W47'
+    2026-W48 dates=2026-11-23 name='2026-W48'
+    2026-W49 dates=2026-11-30 name='2026-W49'
+    2026-W50 dates=2026-12-07 name='2026-W50'
+    2026-W51 dates=2026-12-14 name='2026-W51'
+    2026-W52 dates=2026-12-21 name='2026-W52'
+    2026-W53 dates=2026-12-28 name='2026-W53'
+    2027-W01 dates=2027-01-04 name='2027-W01'
+    2027-W02 dates=2027-01-11 name='2027-W02'
+    2027-W03 dates=2027-01-18 name='2027-W03'
+    2027-W04 dates=2027-01-25 name='2027-W04'
+    2027-W05 dates=2027-02-01 name='2027-W05'
+    2027-W06 dates=2027-02-08 name='2027-W06'
+    2027-W07 dates=2027-02-15 name='2027-W07'
+    2027-W08 dates=2027-02-22 name='2027-W08'
+    2027-W09 dates=2027-03-01 name='2027-W09'
+    2027-W10 dates=2027-03-08 name='2027-W10'
+    2027-W11 dates=2027-03-15 name='2027-W11'
+    2027-W12 dates=2027-03-22 name='2027-W12'
+    2027-W13 dates=2027-03-29 name='2027-W13'
+quarters: 12
+    2026-Q1 dates=2026-01-01 name='Q1 2026'
+    2026-Q2 dates=2026-04-01 name='Q2 2026'
+    2026-Q3 dates=2026-07-01 name='Q3 2026'
+    2026-Q4 dates=2026-10-01 name='Q4 2026'
+    2027-Q1 dates=2027-01-01 name='Q1 2027'
+    2027-Q2 dates=2027-04-01 name='Q2 2027'
+    2027-Q3 dates=2027-07-01 name='Q3 2027'
+    2027-Q4 dates=2027-10-01 name='Q4 2027'
+    2028-Q1 dates=2028-01-01 name='Q1 2028'
+    2028-Q2 dates=2028-04-01 name='Q2 2028'
+    2028-Q3 dates=2028-07-01 name='Q3 2028'
+    2028-Q4 dates=2028-10-01 name='Q4 2028'
+years: [('2037', None, '2037'), ('2036', None, '2036'), ('2035', None, '2035'), ('2034', None, '2034'), ('2033', None, '2033'), ('2032', None, '2032'), ('2031', None, '2031'), ('2030', None, '2030'), ('2029', None, '2029'), ('2026', '2026-01-01', '2026'), ('2027', '2027-01-01', '2027'), ('2028', '2028-01-01', '2028')]
+months: 24
+
+=== Cycle usage on Trajectory ===
+    ('?', '?') x33
+
+=== Logbook.Project coverage ===
+distinct trajectory rows referenced by Logbook.Project: 0
+trajectory rows referenced: 0 of 1071
+referenced trajectory rows by type: {}
+referenced ids not in trajectory: 0
+
+Synthesis.Drives -> trajectory rows: 0
+  by trajectory type: {}
+
+=== Profile rows ===
+    'Strategic-Ideal' key='vision-policy' type=['Vision'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Identity (Ishan Parihar)' key='identity-ishan-parihar' type=['Identity'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Purpose' key='purpose-purpose' type=['Purpose'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Financial' key='val-financial' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Social' key='val-social' type=['Value'] status=Active access=Shared servedBy=4 synth=0 parent=0
+    'Intelligence' key='val-intelligence' type=['Value'] status=Active access=Shared servedBy=2 synth=0 parent=0
+    'Systemic' key='val-systemic' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Meta-Theory' key='val-meta-theory' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'AI-Consulting' key='val-ai-consulting' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'LifeOS' key='val-lifeos' type=['Value'] status=Active access=Shared servedBy=7 synth=0 parent=0
+    'Trading' key='val-trading' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Therapeutic-Impact' key='val-therapeutic-impact' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Integrity' key='val-integrity' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Evolution' key='val-evolution' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Integration' key='val-integration' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Sovereignty' key='val-sovereignty' type=['Value'] status=Active access=Shared servedBy=2 synth=0 parent=0
+    'Excellence' key='val-excellence' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Service' key='val-service' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Courage' key='val-courage' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Wisdom' key='val-wisdom' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+    'Survival' key='val-survival' type=['Value'] status=Active access=Shared servedBy=2 synth=0 parent=0
+    'Collaboration' key='val-collaboration' type=['Value'] status=Active access=Shared servedBy=0 synth=0 parent=0
+
+=== Dropped-row inventory (what is being retired) ===
+dropped by type: {'Task': 410, None: 99, 'Project': 11, 'Content': 3, 'Campaign': 7}
+dropped by system: {'forge': 376, 'human': 119, 'compass': 9, 'job-engine': 2, 'design-aesthetics': 2, 'campaigns': 14, 'quant-finance': 6, 'freelance-engine': 2}
+dropped by key-prefix: {'forge': 376, '(none)': 154}
+
+sample dropped rows (non-Task, first 25):
+    None 'Collaboration' key='val-collaboration' system='human'
+    None 'Survival' key='val-survival' system='human'
+    None 'Wisdom' key='val-wisdom' system='human'
+    None 'Courage' key='val-courage' system='human'
+    None 'Service' key='val-service' system='human'
+    None 'Excellence' key='val-excellence' system='human'
+    None 'Sovereignty' key='val-sovereignty' system='human'
+    None 'Integration' key='val-integration' system='human'
+    None 'Evolution' key='val-evolution' system='human'
+    None 'Integrity' key='val-integrity' system='human'
+    None 'Therapeutic-Impact' key='val-therapeutic-impact' system='human'
+    None 'Trading' key='val-trading' system='human'
+    None 'LifeOS' key='val-lifeos' system='human'
+    None 'AI-Consulting' key='val-ai-consulting' system='human'
+    None 'Meta-Theory' key='val-meta-theory' system='human'
+    None 'Systemic' key='val-systemic' system='human'
+    None 'Intelligence' key='val-intelligence' system='human'
+    None 'Social' key='val-social' system='human'
+    None 'Financial' key='val-financial' system='human'
+    None 'Purpose' key='purpose-purpose' system='human'
+    None 'Identity (Ishan Parihar)' key='identity-ishan-parihar' system='human'
+    None 'Strategic-Ideal' key='vision-policy' system='human'
+    Project 'LifeOS Cold-Start Execution (10-step plan)' key='traj-lifeos-cold-start-execution-10-step-plan' system='human'
+    None 'Law of One India' key='traj-law-of-one-india' system='compass'
+    None 'Jobs' key='traj-jobs' system='job-engine'

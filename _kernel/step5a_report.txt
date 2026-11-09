@@ -1,0 +1,18 @@
+=== STEP 5a — the gaps verification found ===
+
+-- 1. parent the one goal with no Value behind it --
+  anchor: 'Launch my personal brand, services and platform'
+  the Q-series siblings under it: 12
+  Parent set on 'Q3 2028: IPO Preparation + Strategic Partnerships'
+
+-- 2. Logbook.Involves becomes dual with Atlas.Subject Of --
+  Logbook.Involves holds 0; Atlas.Subject Of holds 0
+  dropped the empty Atlas.Subject Of
+  Logbook.Involves now: dual_property -> Subject Of
+  Atlas has 'Subject Of': True
+    {'database_id': '0baacff9-75c7-43b0-9449-efd5011c0afc', 'data_source_id': 'a1769af1-3ab6-4f77-bbd0-57f920c62311', 'limit': None, 'type': 'dual_property', 'dual_property': {'synced_property_name': 'Involves', 'synced_property_id': '%5CqjH'}}
+
+-- 3. Atlas.'Referenced In' becomes dual with a Synthesis side --
+  Atlas.'Referenced In' holds 0; Synthesis has a twin: False
+  Atlas.'Referenced In' now: dual_property -> Referenced In
+  Synthesis properties now: ['Access', 'Area', 'Captured', 'Condenses Into', 'Drives', 'ID', 'Key', 'Name', 'Referenced In', 'Source', 'Source URL', 'Status', 'Summary', 'Type']

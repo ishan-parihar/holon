@@ -1,0 +1,43 @@
+{
+ "notes_rows": 275,
+ "notes_rows_with_body": 248,
+ "notes_rows_empty_body": 27,
+ "notes_rows_without_title_match": 8,
+ "notes_rows_with_multiple_matches": 265,
+ "matched_with_body_same": 0,
+ "matched_with_body_different": 2,
+ "matched_with_empty_synth_body": 243,
+ "synthesis_rows": 797
+}
+
+sample of matched rows with content:
+  ''                                                 notes=  216 synth=    0
+      notes: 'The integration would also involve working on the architecture of the cli level tooling system, so t'
+      synth: ''
+  'Involuntary Musical Imagery After Substance‑Induced Psychosis: A Research‑Synthesis and Diagnostic Report' notes=19575 synth=    0
+      notes: 'Involuntary Musical Imagery After Substance‑Induced Psychosis: A Research‑Synthesis and Diagnostic R'
+      synth: ''
+  'Abliterated Notes'                                notes=    9 synth=    0
+      notes: 'Slingshot'
+      synth: ''
+  'Business Call with Kushagra 2026-07-02'           notes=  762 synth=  167
+      notes: 'Meeting 2026-07-02\nSkill: Business Actualisation\nFirst Principles Research on the Industrial Giants\n'
+      synth: 'First Principles Research on the Industrial Giants\nIGS: Tavily like SaaS for News\nTDG: Hindight like'
+  'Breaking the Cult of Parental Worship — Integral Report Source' notes=24786 synth=    0
+      notes: 'Breaking the Cult of Parental Worship\nAn Integral Commentary on Navigating Parent-Child Relationship'
+      synth: ''
+  'Current Situation 2026-04-17'                     notes= 7543 synth=    0
+      notes: "Piyush's place is stable enough for now. I am in Meerut, 80 kms away from my legacy residence.\nI alr"
+      synth: ''
+
+unique titles (no Synthesis counterpart):
+  ''                                                 notes_body=216
+  'I also accept the proposals for the swarm upgrades, which integrates and consolidates the\nidentifiable fragmentations.' notes_body=0
+  'I accept your proposal to moving up the CEO office, and Cortex becoming the law, and foundations\nbecoming the capability substrates. I am open to renaming each directory based on their functions,\nso that it becomes most intuitive for the agents to operationalize everything.' notes_body=0
+  'I want it to become agnostic for all use cases, so that other agentic-harnesses (like hermes-agent,\nzeroclaw, operant, etc) can effectively use it, without external deps or a harness-specific\nintegration. We can create plugins for each systems later, but we need to fix it as the agnostic\nagentic-os architecture first.' notes_body=0
+  'Optimizing it for "my life-trajectory, with revenue routes" sounds great as the extension of the\nagentic-os architecture within venture-systems, but our current work must only span the core\nmeta-architecture of the agentic-os, [cortex, swarm, foundation], which operationalize everything\nelse.' notes_body=0
+  'I want the skeleton of this agentic-OS to be agnostic for all kinds of operations exclusive of the\nventure systems.' notes_body=0
+  'Involuntary Musical Imagery After Substance‑Induced Psychosis: A Research‑Synthesis and Diagnostic Report' notes_body=19575
+  'Abliterated Notes'                                notes_body=9
+
+-> /home/ishanp/Documents/github/my-projects/holon/_kernel/notes_migration_gap.json

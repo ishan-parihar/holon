@@ -1,0 +1,7 @@
+=== PHASE E ===
+  [ok] Cycle description
+  [ok] Status description
+
+-- the second Anchor pass --
+  rows whose Anchor changed: 0
+  written: 0  failed: 0

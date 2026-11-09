@@ -1,0 +1,29 @@
+assignment: {'create': 3, 'nothing': 27, 'merge': 130, 'keep': 55, 'fill': 60}
+rows to trash: 435
+rows held for review (content not covered by any source): 10
+rows to create: 3
+  created '' -> 410c18ce-5aab-813e-bec8-f8b4eacf5516
+  created 'Abliterated Notes' -> 410c18ce-5aab-8134-90b6-dfede95886cd
+  created 'Involuntary Musical Imagery After Substance‑Induced Psychosi' -> 410c18ce-5aab-818c-8811-f73b318c5e20
+    ... 25 bodies written
+    ... 50 bodies written
+    ... 75 bodies written
+    ... 100 bodies written
+    ... 125 bodies written
+bodies written=145 created=3 failed=45
+   FAILED: ('28ac18ce-5aab-80be-8aed-f4be75f4fe97', 'PATCH /v1/pages/391c18ce-5aab-81cd-9d39-cd61e297be63/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('26ec18ce-5aab-8091-91ff-e2967c2ae323', 'PATCH /v1/pages/391c18ce-5aab-8168-b4e6-d140585116d5/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('26bc18ce-5aab-80c7-9ee7-cc57403879e6', 'PATCH /v1/pages/391c18ce-5aab-814b-a64e-d0dd42ae2d73/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('263c18ce-5aab-806d-8815-c5eaf11b1a34', 'PATCH /v1/pages/391c18ce-5aab-819e-962d-ffd7a18724f5/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('256c18ce-5aab-80bf-a52a-e8497110d393', 'PATCH /v1/pages/391c18ce-5aab-818e-a0c1-e3aee80d4fe0/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('241c18ce-5aab-809e-ad9d-e11472818a92', 'PATCH /v1/pages/391c18ce-5aab-8119-9505-e04b6256096e/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('22dc18ce-5aab-80ed-ae39-f97a6d55a37f', 'PATCH /v1/pages/391c18ce-5aab-8131-a343-f01c7564f503/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('204c18ce-5aab-800b-b54d-f208305d1a19', 'PATCH /v1/pages/391c18ce-5aab-814a-b3a3-e1a5270c34eb/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('1edc18ce-5aab-80f9-9af3-d35883b865e5', 'PATCH /v1/pages/391c18ce-5aab-815e-8e7f-cf8ddb5b1158/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+   FAILED: ('1ebc18ce-5aab-8089-980f-e756fd6f9f1e', 'PATCH /v1/pages/391c18ce-5aab-8143-998e-f1316efad4bb/markdown -> HTTP 400: {"object":"error","status":400,"code":"valida')
+    ... 100 duplicates trashed
+    ... 200 duplicates trashed
+    ... 300 duplicates trashed
+    ... 400 duplicates trashed
+duplicates trashed=435 total failed=45
+earlier revisions marked=10 total failed=45

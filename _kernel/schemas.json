@@ -1,0 +1,2376 @@
+{
+ "Profile": {
+  "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+  "title": "Profile",
+  "description": "LifeOS Profile: slow-changing identity and the life domains everything else hangs from (~60-80 live rows; agents load all non-Sealed rows at cold start). Entry Type (canonical name: Type): Purpose > Vision > Value > Principle is a ladder through Parent. Area = a life domain or venture (Health, Finance, Job Engine, ...): standalone, no parent, and the target of every Area relation in Trajectory, Logbook and Synthesis. Trait absorbs legacy Capacity and Asset. Pattern = rows ported from the retired State database, carrying the lens fields Archetype Role, Complex, Drive Activation, Shadow Pattern (Pattern rows only). Metric is legacy and unused.\n\nRULES: 1) Key is stable and unique (val-sovereignty, area-health); agents upsert on it and never rename it. 2) Summary (under 200 chars) is the canonical one-line statement of the row. 3) Purpose, Vision, Identity and Value rows are owned by the identity source; agents propose changes through Synthesis (Condenses Into), not direct edits. 4) Status: Draft = unconfirmed (newly seeded Areas), Active, Evolving, Archived. 5) Review Cadence says how often to re-read; Last Updated is the last-reviewed date. 6) Access=Sealed rows must never be loaded or quoted. 7) Trajectory.Serves points at Value rows; Trajectory.Area, Logbook.Area and Synthesis.Area point at Area rows (Notion cannot restrict a relation by Type, so this is a rule). Legacy and unused: Category, Target Value, Current Value (holds slug text like [val-sovereignty]; use Key), Informs Goal, Closes Gap For, Work, Logs, Knowledge.",
+  "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+  "properties": {
+   "Shadow Pattern": {
+    "type": "select",
+    "options": [
+     "None",
+     "Dark-Addiction",
+     "Dark-Allergy",
+     "Golden-Addiction",
+     "Golden-Allergy",
+     "Sinkhole of Indifference"
+    ]
+   },
+   "Complex": {
+    "type": "select",
+    "options": [
+     "Mind",
+     "Body",
+     "Spirit",
+     "None"
+    ]
+   },
+   "Status": {
+    "type": "status",
+    "options": [
+     "Draft",
+     "Active",
+     "Evolving",
+     "Archived"
+    ]
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "Knowledge": {
+    "type": "relation",
+    "relation": {
+     "database_id": "2acc18ce-5aab-80f8-b13b-f5e18b1b5272",
+     "data_source_id": "2acc18ce-5aab-80e8-984d-000b92fd6b9c",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Area",
+      "synced_property_id": "X%40aH"
+     }
+    }
+   },
+   "Current Value": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Closes Gap For": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Parent": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Children",
+      "synced_property_id": "Y%3F%7Bo"
+     }
+    }
+   },
+   "Type": {
+    "type": "multi_select",
+    "options": [
+     "Trait",
+     "Metric",
+     "Capacity",
+     "Asset",
+     "Value",
+     "Principle",
+     "Purpose",
+     "Identity",
+     "Vision",
+     "Area",
+     "Pattern"
+    ]
+   },
+   "Served By": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Serves",
+      "synced_property_id": "Q%5BDR"
+     }
+    }
+   },
+   "Target Value": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Children": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Parent",
+      "synced_property_id": "Meaf"
+     }
+    }
+   },
+   "Related to Synthesis (Condenses Into)": {
+    "type": "relation",
+    "relation": {
+     "database_id": "2acc18ce-5aab-80f8-b13b-f5e18b1b5272",
+     "data_source_id": "2acc18ce-5aab-80e8-984d-000b92fd6b9c",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Condenses Into",
+      "synced_property_id": "fZHu"
+     }
+    }
+   },
+   "Last Updated": {
+    "type": "date"
+   },
+   "Informs Goal": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Context YAML": {
+    "type": "formula"
+   },
+   "Logs": {
+    "type": "relation",
+    "relation": {
+     "database_id": "0baacff9-75c7-43b0-9449-efd5011c0afc",
+     "data_source_id": "a1769af1-3ab6-4f77-bbd0-57f920c62311",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Area",
+      "synced_property_id": "F%3EBV"
+     }
+    }
+   },
+   "Review Cadence": {
+    "type": "select",
+    "options": [
+     "Monthly",
+     "Quarterly",
+     "Annual",
+     "Event-driven"
+    ]
+   },
+   "Drive Activation": {
+    "type": "multi_select",
+    "options": [
+     "Agency",
+     "Communion",
+     "Eros",
+     "Agape"
+    ]
+   },
+   "Category": {
+    "type": "select",
+    "options": [
+     "Health",
+     "Financial",
+     "Relational",
+     "Cognitive",
+     "Spiritual",
+     "Execution",
+     "Content",
+     "Strategic"
+    ]
+   },
+   "Archetype Role": {
+    "type": "select",
+    "options": [
+     "Matrix",
+     "Potentiator",
+     "Catalyst",
+     "Experience",
+     "Significator",
+     "Transformation",
+     "Great Way",
+     "Choice"
+    ]
+   },
+   "Work": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Area",
+      "synced_property_id": "Ak%3E%3A"
+     }
+    }
+   },
+   "Access": {
+    "type": "select",
+    "options": [
+     "Shared",
+     "Private",
+     "Sealed"
+    ]
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Profile",
+  "db_description": "LifeOS Profile: slow-changing identity and the life domains everything else hangs from (~60-80 live rows; agents load all non-Sealed rows at cold start). Entry Type (canonical name: Type): Purpose > Vision > Value > Principle is a ladder through Parent. Area = a life domain or venture (Health, Finance, Job Engine, ...): standalone, no parent, and the target of every Area relation in Trajectory, Logbook and Synthesis. Trait absorbs legacy Capacity and Asset. Pattern = rows ported from the retired State database, carrying the lens fields Archetype Role, Complex, Drive Activation, Shadow Pattern (Pattern rows only). Metric is legacy and unused.\n\nRULES: 1) Key is stable and unique (val-sovereignty, area-health); agents upsert on it and never rename it. 2) Summary (under 200 chars) is the canonical one-line statement of the row. 3) Purpose, Vision, Identity and Value rows are owned by the identity source; agents propose changes through Synthesis (Condenses Into), not direct edits. 4) Status: Draft = unconfirmed (newly seeded Areas), Active, Evolving, Archived. 5) Review Cadence says how often to re-read; Last Updated is the last-reviewed date. 6) Access=Sealed rows must never be loaded or quoted. 7) Trajectory.Serves points at Value rows; Trajectory.Area, Logbook.Area and Synthesis.Area point at Area rows (Notion cannot restrict a relation by Type, so this is a rule). Legacy and unused: Category, Target Value, Current Value (holds slug text like [val-sovereignty]; use Key), Informs Goal, Closes Gap For, Work, Logs, Knowledge.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/38dc18ce5aab80ed9946ff7f7680a897",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Profile",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Profile",
+    "href": null
+   }
+  ]
+ },
+ "Trajectory": {
+  "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+  "title": "Trajectory",
+  "description": "LifeOS Trajectory: every row is intent with an end.\n\nLADDER: Goal (Item Type Annual-Goal or Quarterly-Goal) > Project or Campaign > Task or Content. Parent item is required except while Status is Inbox/Ideation. Purpose, Value, Vision-Statement and Identity-Statement rows are synced from systems/identity (Source Ref identity:val-*): read them, never write them; new work links to a Value through Serves.\n\nALIASES (canonical term = current property or option): Type = Item Type; Parent = Parent item; Children = Sub-item; Key = Source Ref (forge rows use forge:forge-YYYYMMDD-NNN).\nSTATUS: Inbox = Ideation, Backlog = Future, Dropped = Cancelled. Both spellings now exist as options and mean the same thing. Writers keep writing Ideation/Future/Cancelled until they are updated; every view treats each pair as equal; the Phase 3 remap converts rows.\nPRIORITY: P1 = Critical, P2 = High, P3 = Medium, P4 = Low. All exist as options; write P1-P3 on new rows.\nOwner Me or Agent says who does the work; System says which engine or agent wrote it.\n\nRULES: 1) Agent-created rows start at Status=Ideation (Inbox) and stay out of daily views until the human triages them. 2) Goal, Project and Campaign set Area (a Profile row with Entry Type=Area); Task and Content inherit through Parent item. 3) Goals set Serves (Profile Value) and Cycle (Cadence quarter) instead of putting the quarter in the title. 4) Summary under 200 chars; never store structured data in Description. 5) Upsert on Source Ref, never insert twice. 6) Access=Sealed rows must never be loaded or quoted. 7) Logbook events point here through Logbook.Source Project. 8) Default views hide Done, Cancelled and Dropped.",
+  "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+  "properties": {
+   "Unit": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Status": {
+    "type": "status",
+    "options": [
+     "Future",
+     "Ideation",
+     "Inbox",
+     "Backlog",
+     "Paused",
+     "Active",
+     "Done",
+     "Cancelled",
+     "Dropped"
+    ]
+   },
+   "Area": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Work",
+      "synced_property_id": "%7DJ~P"
+     }
+    }
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "System": {
+    "type": "select",
+    "options": [
+     "compass",
+     "forge",
+     "logbook",
+     "job-engine",
+     "freelance-engine",
+     "quant-finance",
+     "design-aesthetics",
+     "relationship-intel",
+     "research-engine",
+     "human",
+     "campaigns"
+    ]
+   },
+   "Cycle": {
+    "type": "relation",
+    "relation": {
+     "database_id": "4f66d24d-000b-4e36-9f31-f2afc3cbd6d4",
+     "data_source_id": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Focus",
+      "synced_property_id": "ue%3AA"
+     }
+    }
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Access": {
+    "type": "select",
+    "options": [
+     "Shared",
+     "Private",
+     "Sealed"
+    ]
+   },
+   "Generates Logs": {
+    "type": "relation",
+    "relation": {
+     "database_id": "0baacff9-75c7-43b0-9449-efd5011c0afc",
+     "data_source_id": "a1769af1-3ab6-4f77-bbd0-57f920c62311",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Serves": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Served By",
+      "synced_property_id": "QVTL"
+     }
+    }
+   },
+   "Parent": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": 1,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Children",
+      "synced_property_id": "tJ%3CM"
+     }
+    }
+   },
+   "Involves": {
+    "type": "relation",
+    "relation": {
+     "database_id": "a624f4d9-7071-4366-9021-6f3f0cd50e04",
+     "data_source_id": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Involved In",
+      "synced_property_id": "HXaH"
+     }
+    }
+   },
+   "Description": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Type": {
+    "type": "select",
+    "options": [
+     "Purpose",
+     "Value",
+     "Vision-Statement",
+     "Identity-Statement",
+     "Annual-Goal",
+     "Quarterly-Goal",
+     "Milestone",
+     "Project",
+     "Campaign",
+     "Task",
+     "Content"
+    ]
+   },
+   "Channel": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Owner": {
+    "type": "select",
+    "options": [
+     "Me",
+     "Agent"
+    ]
+   },
+   "Current": {
+    "type": "number"
+   },
+   "End Date": {
+    "type": "date"
+   },
+   "Start Date": {
+    "type": "date"
+   },
+   "Output URL": {
+    "type": "url"
+   },
+   "Audience": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Target": {
+    "type": "number"
+   },
+   "Priority": {
+    "type": "select",
+    "options": [
+     "P1",
+     "Critical",
+     "P2",
+     "High",
+     "P3",
+     "Medium",
+     "P4",
+     "Low",
+     "None"
+    ]
+   },
+   "Children": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Parent",
+      "synced_property_id": "RIwo"
+     }
+    }
+   },
+   "Progress": {
+    "type": "number"
+   },
+   "Context YAML": {
+    "type": "formula"
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Trajectory",
+  "db_description": "LifeOS Trajectory: every row is intent with an end.\n\nLADDER: Goal (Item Type Annual-Goal or Quarterly-Goal) > Project or Campaign > Task or Content. Parent item is required except while Status is Inbox/Ideation. Purpose, Value, Vision-Statement and Identity-Statement rows are synced from systems/identity (Source Ref identity:val-*): read them, never write them; new work links to a Value through Serves.\n\nALIASES (canonical term = current property or option): Type = Item Type; Parent = Parent item; Children = Sub-item; Key = Source Ref (forge rows use forge:forge-YYYYMMDD-NNN).\nSTATUS: Inbox = Ideation, Backlog = Future, Dropped = Cancelled. Both spellings now exist as options and mean the same thing. Writers keep writing Ideation/Future/Cancelled until they are updated; every view treats each pair as equal; the Phase 3 remap converts rows.\nPRIORITY: P1 = Critical, P2 = High, P3 = Medium, P4 = Low. All exist as options; write P1-P3 on new rows.\nOwner Me or Agent says who does the work; System says which engine or agent wrote it.\n\nRULES: 1) Agent-created rows start at Status=Ideation (Inbox) and stay out of daily views until the human triages them. 2) Goal, Project and Campaign set Area (a Profile row with Entry Type=Area); Task and Content inherit through Parent item. 3) Goals set Serves (Profile Value) and Cycle (Cadence quarter) instead of putting the quarter in the title. 4) Summary under 200 chars; never store structured data in Description. 5) Upsert on Source Ref, never insert twice. 6) Access=Sealed rows must never be loaded or quoted. 7) Logbook events point here through Logbook.Source Project. 8) Default views hide Done, Cancelled and Dropped.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/38dc18ce5aab8079b805ec3c476260b6",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Trajectory",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Trajectory",
+    "href": null
+   }
+  ]
+ },
+ "Logbook": {
+  "data_source_id": "a1769af1-3ab6-4f77-bbd0-57f920c62311",
+  "title": "Logbook",
+  "description": "LifeOS Logbook: what happened. One row = one event; never batch events into one page.\n\nTYPE LADDER (canonical name Type = property Entry Type): Body | Diet | Mind | Activity | Work | Money | Interaction | System.\nLEGACY OPTIONS still valid until the Phase 3 remap (canonical = legacy): Mind = Subjective, Money = Financial, Interaction = Relational, System = Systemic, Work = work (same option; Notion option names are case-insensitive, so it was not duplicated). Strategic has no target equivalent: reclassify row by row during migration. Writers: keep writing the legacy value until the writer is updated, then switch.\n\nALIASES: Type = Entry Type; Key = Key (upsert target, e.g. sleep:2026-11-05 or a calendar event ID); Involves = Context (Atlas rows); Project = Source Project (Trajectory row); Period = ISO week key, matches Cadence.Key for Type=Week.\n\nRULES: 1) One event per row. 2) Put the measurement in Value + Unit, not in the title. 3) Summary under 200 chars. 4) Set Area (Profile row with Entry Type=Area). 5) Upsert on Key, never insert twice. 6) Access=Sealed for health, recovery and anything sensitive: agents must never load or quote Sealed rows. 7) Default working view is Last 7 days; Quick capture form is the human entry point.",
+  "database_id": "0baacff9-75c7-43b0-9449-efd5011c0afc",
+  "properties": {
+   "Date": {
+    "type": "date"
+   },
+   "Period": {
+    "type": "formula"
+   },
+   "Week Label": {
+    "type": "formula"
+   },
+   "Area": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Logs",
+      "synced_property_id": "m%40o%5C"
+     }
+    }
+   },
+   "Content": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Amount": {
+    "type": "formula"
+   },
+   "Unit": {
+    "type": "select",
+    "options": [
+     "INR",
+     "USD",
+     "kcal",
+     "min",
+     "hours",
+     "score 1-5",
+     "kg",
+     "mg",
+     "count"
+    ]
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "Type": {
+    "type": "select",
+    "options": [
+     "Activity",
+     "Diet",
+     "Financial",
+     "Subjective",
+     "Relational",
+     "Systemic",
+     "work",
+     "Strategic",
+     "Body",
+     "Mind",
+     "Money",
+     "Interaction",
+     "System"
+    ]
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Quarter Label": {
+    "type": "formula"
+   },
+   "Involves": {
+    "type": "relation",
+    "relation": {
+     "database_id": "a624f4d9-7071-4366-9021-6f3f0cd50e04",
+     "data_source_id": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Subtype": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Source": {
+    "type": "select",
+    "options": [
+     "Me",
+     "Agent",
+     "Calendar",
+     "Import"
+    ]
+   },
+   "Source Project": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Month Label": {
+    "type": "formula"
+   },
+   "Value": {
+    "type": "number"
+   },
+   "Duration": {
+    "type": "formula"
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Access": {
+    "type": "select",
+    "options": [
+     "Shared",
+     "Private",
+     "Sealed"
+    ]
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Logbook",
+  "db_description": "LifeOS Logbook: what happened. One row = one event; never batch events into one page.\n\nTYPE LADDER (canonical name Type = property Entry Type): Body | Diet | Mind | Activity | Work | Money | Interaction | System.\nLEGACY OPTIONS still valid until the Phase 3 remap (canonical = legacy): Mind = Subjective, Money = Financial, Interaction = Relational, System = Systemic, Work = work (same option; Notion option names are case-insensitive, so it was not duplicated). Strategic has no target equivalent: reclassify row by row during migration. Writers: keep writing the legacy value until the writer is updated, then switch.\n\nALIASES: Type = Entry Type; Key = Key (upsert target, e.g. sleep:2026-11-05 or a calendar event ID); Involves = Context (Atlas rows); Project = Source Project (Trajectory row); Period = ISO week key, matches Cadence.Key for Type=Week.\n\nRULES: 1) One event per row. 2) Put the measurement in Value + Unit, not in the title. 3) Summary under 200 chars. 4) Set Area (Profile row with Entry Type=Area). 5) Upsert on Key, never insert twice. 6) Access=Sealed for health, recovery and anything sensitive: agents must never load or quote Sealed rows. 7) Default working view is Last 7 days; Quick capture form is the human entry point.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/0baacff975c743b09449efd5011c0afc",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Logbook",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Logbook",
+    "href": null
+   }
+  ]
+ },
+ "Synthesis": {
+  "data_source_id": "2acc18ce-5aab-80e8-984d-000b92fd6b9c",
+  "title": "Synthesis",
+  "description": "LifeOS Synthesis: what I know (~800 rows). Raw capture, distilled takeaways and kept sources.\n\nTYPE LADDER (canonical name Type = property Category): Note | Insight | Reference. Note = raw capture. Insight = a distilled takeaway worth acting on. Reference = an external source kept for lookup. Opportunity, Strength, Directive and Risk are legacy options: keep reading them, do not write them on new rows, and classify them during the Phase 3 migration.\nALIASES: Type = Category; Key = Key; Condenses Into = the Profile row this knowledge feeds; Spawns = Trajectory rows this knowledge created; Revises = Trajectory rows it changes. Status is the legacy lifecycle (Identified, Activated, Capitalized, Archived) and stays as is.\n\nRULES: 1) Upsert on Key (source slug or URL hash), never insert twice. 2) Summary under 200 chars is required on every Insight and Reference so agents can triage without opening pages. 3) Set Area (Profile row with Entry Type=Area). 4) Agents never edit Purpose, Vision, Identity or Value rows in Profile: propose the change here and link it through Condenses Into. 5) Access=Sealed rows must never be loaded or quoted. 6) A stray empty database titled Context is nested inside the row LifeOS System: ignore it; the real Atlas is the Context database in the LifeOS group.",
+  "database_id": "2acc18ce-5aab-80f8-b13b-f5e18b1b5272",
+  "properties": {
+   "Source URL": {
+    "type": "url"
+   },
+   "Access": {
+    "type": "select",
+    "options": [
+     "Shared",
+     "Private",
+     "Sealed"
+    ]
+   },
+   "Capture Method": {
+    "type": "select",
+    "options": [
+     "manual",
+     "web_clipper",
+     "api_ingest",
+     "voice_memo",
+     "import"
+    ]
+   },
+   "Type": {
+    "type": "select",
+    "options": [
+     "Note",
+     "Opportunity",
+     "Strength",
+     "Directive",
+     "Risk",
+     "Insight",
+     "Reference"
+    ]
+   },
+   "Spawns": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Date": {
+    "type": "date"
+   },
+   "Area": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Knowledge",
+      "synced_property_id": "A%7C%60%5E"
+     }
+    }
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "Revises": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Condenses Into": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-80ed-9946-ff7f7680a897",
+     "data_source_id": "38dc18ce-5aab-8017-a266-000bb4e8dc30",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Related to Synthesis (Condenses Into)",
+      "synced_property_id": "_A%7B%5D"
+     }
+    }
+   },
+   "Priority": {
+    "type": "select",
+    "options": [
+     "Critical",
+     "High",
+     "Medium",
+     "Low"
+    ]
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Context YAML": {
+    "type": "formula"
+   },
+   "Raw Content": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Status": {
+    "type": "status",
+    "options": [
+     "💡 Identified",
+     "✅ Activated",
+     "🏆 Capitalized",
+     "🧊 Archived"
+    ]
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Synthesis",
+  "db_description": "LifeOS Synthesis: what I know (~800 rows). Raw capture, distilled takeaways and kept sources.\n\nTYPE LADDER (canonical name Type = property Category): Note | Insight | Reference. Note = raw capture. Insight = a distilled takeaway worth acting on. Reference = an external source kept for lookup. Opportunity, Strength, Directive and Risk are legacy options: keep reading them, do not write them on new rows, and classify them during the Phase 3 migration.\nALIASES: Type = Category; Key = Key; Condenses Into = the Profile row this knowledge feeds; Spawns = Trajectory rows this knowledge created; Revises = Trajectory rows it changes. Status is the legacy lifecycle (Identified, Activated, Capitalized, Archived) and stays as is.\n\nRULES: 1) Upsert on Key (source slug or URL hash), never insert twice. 2) Summary under 200 chars is required on every Insight and Reference so agents can triage without opening pages. 3) Set Area (Profile row with Entry Type=Area). 4) Agents never edit Purpose, Vision, Identity or Value rows in Profile: propose the change here and link it through Condenses Into. 5) Access=Sealed rows must never be loaded or quoted. 6) A stray empty database titled Context is nested inside the row LifeOS System: ignore it; the real Atlas is the Context database in the LifeOS group.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/2acc18ce5aab80f8b13bf5e18b1b5272",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Synthesis",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Synthesis",
+    "href": null
+   }
+  ]
+ },
+ "Context_A": {
+  "data_source_id": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
+  "title": "Context",
+  "description": "LifeOS Atlas (data source titled Context): who and what exists. Entities only, never events: events go to Logbook and point here through Logbook.Context.\n\nTYPE LADDER: Person | Organization | Community | Account | Place. Containment through Parent (one parent only): Person belongs to Organization or Community; Organization or Place sits inside a larger one. Account is a financial account and should usually be Access=Sealed.\nALIASES: Atlas = Context (database title is kept so external writers keep working); Account = Financial-Account (legacy option, both valid until the Phase 3 remap); Children = reverse of Parent; Involved In = Trajectory rows this entity is part of; Subject Of = Logbook events about this entity; Last Contact = rollup of the latest Logbook event (never write it).\nRULES: 1) Upsert on Key (person:first-last, org:slug, acct:hdfc-savings), never insert twice. 2) Summary under 200 chars: who or what this is and why it matters, so agents can triage without opening the page. 3) Set Next Touch after every interaction; it drives the Reconnect Today view. 4) Access=Sealed rows (balances, sensitive personal intel) must never be loaded or quoted by agents.",
+  "database_id": "a624f4d9-7071-4366-9021-6f3f0cd50e04",
+  "properties": {
+   "Referenced In": {
+    "type": "relation",
+    "relation": {
+     "database_id": "2acc18ce-5aab-80f8-b13b-f5e18b1b5272",
+     "data_source_id": "2acc18ce-5aab-80e8-984d-000b92fd6b9c",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Relationship Status": {
+    "type": "select",
+    "options": [
+     "Family Member",
+     "Mentor",
+     "Close Friend",
+     "Close Acquaintance",
+     "Coworker",
+     "Acquaintance"
+    ]
+   },
+   "Subject Of": {
+    "type": "relation",
+    "relation": {
+     "database_id": "0baacff9-75c7-43b0-9449-efd5011c0afc",
+     "data_source_id": "a1769af1-3ab6-4f77-bbd0-57f920c62311",
+     "limit": null,
+     "type": "single_property",
+     "single_property": {}
+    }
+   },
+   "Balance": {
+    "type": "number"
+   },
+   "Aspirational Drive": {
+    "type": "select",
+    "options": [
+     "Security & Stability",
+     "Connection & Belonging",
+     "Status & Recognition",
+     "Mastery & Impact",
+     "Growth & Understanding"
+    ]
+   },
+   "Involved In": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Involves",
+      "synced_property_id": "SbGj"
+     }
+    }
+   },
+   "Desired Trajectory": {
+    "type": "select",
+    "options": [
+     "Deepen",
+     "Maintain",
+     "Activate",
+     "Graceful Exit",
+     "Inactive"
+    ]
+   },
+   "Children": {
+    "type": "relation",
+    "relation": {
+     "database_id": "a624f4d9-7071-4366-9021-6f3f0cd50e04",
+     "data_source_id": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Parent",
+      "synced_property_id": "_mkU"
+     }
+    }
+   },
+   "Access": {
+    "type": "select",
+    "options": [
+     "Shared",
+     "Private",
+     "Sealed"
+    ]
+   },
+   "Status": {
+    "type": "select",
+    "options": [
+     "Active",
+     "Inactive",
+     "Archived"
+    ]
+   },
+   "Value Exchange Balance": {
+    "type": "select",
+    "options": [
+     "I am in Credit",
+     "Balanced",
+     "I am in Debt"
+    ]
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Developmental Altitude": {
+    "type": "select",
+    "options": [
+     "LVL 3 Red",
+     "LVL 4 Amber",
+     "LVL 5 Orange",
+     "LVL 6 Green",
+     "LVL 7 Turquoise"
+    ]
+   },
+   "Last Contact": {
+    "type": "rollup"
+   },
+   "Networking Profile": {
+    "type": "select",
+    "options": [
+     "Key Ally",
+     "Active Collaborator",
+     "Mentor/Advisor",
+     "Protégé/Mentee",
+     "Peer/Sounding Board",
+     "Inactive",
+     "Archive"
+    ]
+   },
+   "Influence Toolkit": {
+    "type": "multi_select",
+    "options": [
+     "Strategic Persuasion",
+     "Inspirational & Charismatic",
+     "Collaborative",
+     "Coercive Influence",
+     "Elicits Pity/Guilt",
+     "Creates Desire",
+     "Shared Experience Bonding",
+     "Venting/Catharsis",
+     "Loyalty in Crisis",
+     "Generosity"
+    ]
+   },
+   "Next Touch": {
+    "type": "date"
+   },
+   "Core Shadow": {
+    "type": "select",
+    "options": [
+     "Fear of Insignificance",
+     "Fear of Rejection",
+     "Fear of Chaos/Uncertainty",
+     "Fear of Powerlessness/Domination"
+    ]
+   },
+   "Key Personal Intel": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Covenant": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Parent": {
+    "type": "relation",
+    "relation": {
+     "database_id": "a624f4d9-7071-4366-9021-6f3f0cd50e04",
+     "data_source_id": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Children",
+      "synced_property_id": "Kr_x"
+     }
+    }
+   },
+   "Engagement Blueprint": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Agent Card": {
+    "type": "formula"
+   },
+   "Last Interaction Sentiment": {
+    "type": "select",
+    "options": [
+     "Positive",
+     "Neutral",
+     "Tense",
+     "Negative"
+    ]
+   },
+   "Institution": {
+    "type": "select",
+    "options": [
+     "HDFC",
+     "ICICI",
+     "SBI",
+     "Axis",
+     "Kotak",
+     "Other"
+    ]
+   },
+   "Account Type": {
+    "type": "select",
+    "options": [
+     "Checking",
+     "Savings",
+     "Investment",
+     "Credit",
+     "Crypto"
+    ]
+   },
+   "Community Type": {
+    "type": "select",
+    "options": [
+     "Professional",
+     "Personal",
+     "Spiritual",
+     "Creative",
+     "Investment",
+     "Mastermind"
+    ]
+   },
+   "City": {
+    "type": "select",
+    "options": [
+     "Noida",
+     "Janakpuri",
+     "Delhi",
+     "Greater Noida",
+     "Gurgaon",
+     "Ghaziabad",
+     "Faridabad",
+     "Meerut",
+     "Aligarh",
+     "Varanasi"
+    ]
+   },
+   "Timezone": {
+    "type": "select",
+    "options": [
+     "IST",
+     "EST",
+     "PST",
+     "GMT",
+     "GST"
+    ]
+   },
+   "Strategic Value": {
+    "type": "select",
+    "options": [
+     "Core",
+     "Supporting",
+     "Peripheral"
+    ]
+   },
+   "Type": {
+    "type": "select",
+    "options": [
+     "Person",
+     "Community",
+     "Organization",
+     "Financial-Account",
+     "Place",
+     "Account"
+    ]
+   },
+   "Professional Domain": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Context YAML": {
+    "type": "formula"
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Context",
+  "db_description": "LifeOS Atlas (data source titled Context): who and what exists. Entities only, never events: events go to Logbook and point here through Logbook.Context.\n\nTYPE LADDER: Person | Organization | Community | Account | Place. Containment through Parent (one parent only): Person belongs to Organization or Community; Organization or Place sits inside a larger one. Account is a financial account and should usually be Access=Sealed.\nALIASES: Atlas = Context (database title is kept so external writers keep working); Account = Financial-Account (legacy option, both valid until the Phase 3 remap); Children = reverse of Parent; Involved In = Trajectory rows this entity is part of; Subject Of = Logbook events about this entity; Last Contact = rollup of the latest Logbook event (never write it).\nRULES: 1) Upsert on Key (person:first-last, org:slug, acct:hdfc-savings), never insert twice. 2) Summary under 200 chars: who or what this is and why it matters, so agents can triage without opening the page. 3) Set Next Touch after every interaction; it drives the Reconnect Today view. 4) Access=Sealed rows (balances, sensitive personal intel) must never be loaded or quoted by agents.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/a624f4d97071436690216f3f0cd50e04",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Context",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Context",
+    "href": null
+   }
+  ]
+ },
+ "Context_B": {
+  "data_source_id": "91c5eada-3bc4-4b92-8de0-4203e960def3",
+  "title": "Context",
+  "description": "",
+  "database_id": "2c993e8c-3ca0-4cdc-960b-9b38eee56697",
+  "properties": {
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Context",
+  "db_description": "",
+  "db_parent": {
+   "type": "page_id",
+   "page_id": "392c18ce-5aab-81c9-b89b-fc17b3ecf73f"
+  },
+  "db_url": "https://app.notion.com/p/2c993e8c3ca04cdc960b9b38eee56697",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Context",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Context",
+    "href": null
+   }
+  ]
+ },
+ "Cadence": {
+  "data_source_id": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
+  "title": "Cadence",
+  "description": "LifeOS time spine and review log. One row per Week, Month, Quarter, Year. Replaces the legacy Years/Quarters/Months/Weeks/Days databases (kept as archive, not deleted). Rules: (1) Key is ISO-style and unique per Type. (2) Parent chain is Week > Month > Quarter > Year. (3) Review notes live in the page body; Summary stays under 200 chars. (4) Trajectory.Cycle points here (Focus is the back-relation); Logbook.Period computes the matching week key. (5) Never write per-day rows here: events go to Logbook.",
+  "database_id": "4f66d24d-000b-4e36-9f31-f2afc3cbd6d4",
+  "properties": {
+   "Dates": {
+    "type": "date"
+   },
+   "Review Done": {
+    "type": "checkbox"
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "Key": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Type": {
+    "type": "select",
+    "options": [
+     "Week",
+     "Month",
+     "Quarter",
+     "Year"
+    ]
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Children": {
+    "type": "relation",
+    "relation": {
+     "database_id": "4f66d24d-000b-4e36-9f31-f2afc3cbd6d4",
+     "data_source_id": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Parent",
+      "synced_property_id": "qE%5Es"
+     }
+    }
+   },
+   "Parent": {
+    "type": "relation",
+    "relation": {
+     "database_id": "4f66d24d-000b-4e36-9f31-f2afc3cbd6d4",
+     "data_source_id": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Children",
+      "synced_property_id": "fpas"
+     }
+    }
+   },
+   "Focus": {
+    "type": "relation",
+    "relation": {
+     "database_id": "38dc18ce-5aab-8079-b805-ec3c476260b6",
+     "data_source_id": "38dc18ce-5aab-80a9-8913-000b1ef8286a",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Cycle",
+      "synced_property_id": "GAnX"
+     }
+    }
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Cadence",
+  "db_description": "LifeOS time spine and review log. One row per Week, Month, Quarter, Year. Replaces the legacy Years/Quarters/Months/Weeks/Days databases (kept as archive, not deleted). Rules: (1) Key is ISO-style and unique per Type. (2) Parent chain is Week > Month > Quarter > Year. (3) Review notes live in the page body; Summary stays under 200 chars. (4) Trajectory.Cycle points here (Focus is the back-relation); Logbook.Period computes the matching week key. (5) Never write per-day rows here: events go to Logbook.",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/4f66d24d000b4e369f31f2afc3cbd6d4",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Cadence",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Cadence",
+    "href": null
+   }
+  ]
+ },
+ "State": {
+  "data_source_id": "37ec18ce-5aab-81d6-ac85-000b89ed6052",
+  "title": "State",
+  "description": "",
+  "database_id": "37ec18ce-5aab-81b4-a206-fc058e2504fa",
+  "properties": {
+   "Drive Activation": {
+    "type": "multi_select",
+    "options": [
+     "Agency",
+     "Communion",
+     "Eros",
+     "Agape"
+    ]
+   },
+   "Last Reviewed": {
+    "type": "date"
+   },
+   "Review Cadence": {
+    "type": "select",
+    "options": [
+     "Annual",
+     "Bi-Annual",
+     "Quarterly",
+     "Event-Driven"
+    ]
+   },
+   "Status": {
+    "type": "status",
+    "options": [
+     "Active",
+     "Evolving",
+     "Archived"
+    ]
+   },
+   "Complex": {
+    "type": "select",
+    "options": [
+     "Mind",
+     "Body",
+     "Spirit",
+     "None"
+    ]
+   },
+   "Archetype Role": {
+    "type": "select",
+    "options": [
+     "Matrix",
+     "Potentiator",
+     "Catalyst",
+     "Experience",
+     "Significator",
+     "Transformation",
+     "Great Way",
+     "Choice"
+    ]
+   },
+   "Entry Type": {
+    "type": "multi_select",
+    "options": [
+     "Pattern",
+     "Threshold",
+     "Foundation"
+    ]
+   },
+   "Next Review": {
+    "type": "date"
+   },
+   "Crystallization Date": {
+    "type": "date"
+   },
+   "ID": {
+    "type": "unique_id"
+   },
+   "Integration Weight": {
+    "type": "number"
+   },
+   "Shadow Pattern": {
+    "type": "select",
+    "options": [
+     "None",
+     "Dark-Addiction",
+     "Dark-Allergy",
+     "Golden-Addiction",
+     "Golden-Allergy",
+     "Sinkhole of Indifference"
+    ]
+   },
+   "YAML Metadata": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Name": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "State",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80ff-89ef-f879085450e1"
+  },
+  "db_url": "https://app.notion.com/p/37ec18ce5aab81b4a206fc058e2504fa",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "State",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "State",
+    "href": null
+   }
+  ]
+ },
+ "Days": {
+  "data_source_id": "211c18ce-5aab-80c1-9734-000b16e33ee4",
+  "title": "Days",
+  "description": "",
+  "database_id": "211c18ce-5aab-803b-b457-c84c338af597",
+  "properties": {
+   "Day Name": {
+    "type": "formula"
+   },
+   "Months": {
+    "type": "relation",
+    "relation": {
+     "database_id": "265c18ce-5aab-8056-addc-e628611c30ba",
+     "data_source_id": "265c18ce-5aab-801b-b693-000b4d8c0e1e",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Days",
+      "synced_property_id": "%3EC%60U"
+     }
+    }
+   },
+   "Day_JSON": {
+    "type": "formula"
+   },
+   "Day Number": {
+    "type": "number"
+   },
+   "Activity Log": {
+    "type": "button"
+   },
+   "Date": {
+    "type": "formula"
+   },
+   "Custom Log": {
+    "type": "button"
+   },
+   "Weeks": {
+    "type": "relation",
+    "relation": {
+     "database_id": "26cc18ce-5aab-80d9-b2c9-cb31aab19901",
+     "data_source_id": "26cc18ce-5aab-8186-b005-000b06496fc4",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Days",
+      "synced_property_id": "K~NS"
+     }
+    }
+   },
+   "Year": {
+    "type": "number"
+   },
+   "Status": {
+    "type": "formula"
+   },
+   "Yesterday Log": {
+    "type": "button"
+   },
+   "health_score": {
+    "type": "number"
+   },
+   "Days": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Days",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80bb-b4f3-fb43cf919339"
+  },
+  "db_url": "https://app.notion.com/p/211c18ce5aab803bb457c84c338af597",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Days",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Days",
+    "href": null
+   }
+  ]
+ },
+ "Weeks": {
+  "data_source_id": "26cc18ce-5aab-8186-b005-000b06496fc4",
+  "title": "Weeks",
+  "description": "",
+  "database_id": "26cc18ce-5aab-80d9-b2c9-cb31aab19901",
+  "properties": {
+   "Year": {
+    "type": "number"
+   },
+   "Week End": {
+    "type": "formula"
+   },
+   "Tasks Progress": {
+    "type": "formula"
+   },
+   "Status": {
+    "type": "formula"
+   },
+   "Total Income": {
+    "type": "formula"
+   },
+   "Net Cashflow": {
+    "type": "formula"
+   },
+   "Days": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-803b-b457-c84c338af597",
+     "data_source_id": "211c18ce-5aab-80c1-9734-000b16e33ee4",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Weeks",
+      "synced_property_id": "NEXS"
+     }
+    }
+   },
+   "Week Range": {
+    "type": "formula"
+   },
+   "Week Start": {
+    "type": "formula"
+   },
+   "Key Learnings": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Week Name": {
+    "type": "formula"
+   },
+   "activityBreakdown": {
+    "type": "formula"
+   },
+   "Total Expenses": {
+    "type": "formula"
+   },
+   "Week_JSON": {
+    "type": "formula"
+   },
+   "Week Number": {
+    "type": "number"
+   },
+   "Category Summary": {
+    "type": "formula"
+   },
+   "Week": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Weeks",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80bb-b4f3-fb43cf919339"
+  },
+  "db_url": "https://app.notion.com/p/26cc18ce5aab80d9b2c9cb31aab19901",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Weeks",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Weeks",
+    "href": null
+   }
+  ]
+ },
+ "Months": {
+  "data_source_id": "265c18ce-5aab-801b-b693-000b4d8c0e1e",
+  "title": "Months",
+  "description": "",
+  "database_id": "265c18ce-5aab-8056-addc-e628611c30ba",
+  "properties": {
+   "Days": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-803b-b457-c84c338af597",
+     "data_source_id": "211c18ce-5aab-80c1-9734-000b16e33ee4",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Months",
+      "synced_property_id": "%3E%3Fyx"
+     }
+    }
+   },
+   "Cashflow Narrative": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Quarters": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-807f-9787-ede392ba27a6",
+     "data_source_id": "211c18ce-5aab-8066-b0dc-000b3d26d28c",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Months",
+      "synced_property_id": "DpXM"
+     }
+    }
+   },
+   "Month End": {
+    "type": "formula"
+   },
+   "Year": {
+    "type": "number"
+   },
+   "Ending Net Worth": {
+    "type": "number"
+   },
+   "Capital Allocation Insight": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Accounts Snapshot": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Accounts Involved": {
+    "type": "formula"
+   },
+   "Month_JSON": {
+    "type": "formula"
+   },
+   "Net Worth Change": {
+    "type": "number"
+   },
+   "Status": {
+    "type": "formula"
+   },
+   "Key Learnings": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Total Income": {
+    "type": "formula"
+   },
+   "Category Summary": {
+    "type": "formula"
+   },
+   "Month Start": {
+    "type": "formula"
+   },
+   "Projects": {
+    "type": "formula"
+   },
+   "Total Expenses": {
+    "type": "formula"
+   },
+   "Significant Events": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Month Range": {
+    "type": "formula"
+   },
+   "Net Cashflow": {
+    "type": "formula"
+   },
+   "Month Name": {
+    "type": "formula"
+   },
+   "Month Number": {
+    "type": "number"
+   },
+   "Quarterly Goals": {
+    "type": "rollup"
+   },
+   "Month": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Months",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80bb-b4f3-fb43cf919339"
+  },
+  "db_url": "https://app.notion.com/p/265c18ce5aab8056addce628611c30ba",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Months",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Months",
+    "href": null
+   }
+  ]
+ },
+ "Quarters": {
+  "data_source_id": "211c18ce-5aab-8066-b0dc-000b3d26d28c",
+  "title": "Quarters",
+  "description": "",
+  "database_id": "211c18ce-5aab-807f-9787-ede392ba27a6",
+  "properties": {
+   "Months": {
+    "type": "relation",
+    "relation": {
+     "database_id": "265c18ce-5aab-8056-addc-e628611c30ba",
+     "data_source_id": "265c18ce-5aab-801b-b693-000b4d8c0e1e",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Quarters",
+      "synced_property_id": "Dw~V"
+     }
+    }
+   },
+   "Quarter_Report": {
+    "type": "formula"
+   },
+   "Quarter Start": {
+    "type": "formula"
+   },
+   "Quarter Number": {
+    "type": "number"
+   },
+   "Quarter End": {
+    "type": "formula"
+   },
+   "Key Learnings": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Total Income": {
+    "type": "formula"
+   },
+   "Years": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-8025-85e2-d9a15ed7c137",
+     "data_source_id": "211c18ce-5aab-8056-bd18-000b43134660",
+     "limit": 1,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Quarters",
+      "synced_property_id": "~DZD"
+     }
+    }
+   },
+   "Net Cashflow": {
+    "type": "formula"
+   },
+   "Category Summary": {
+    "type": "formula"
+   },
+   "Status": {
+    "type": "formula"
+   },
+   "Quarter Name": {
+    "type": "formula"
+   },
+   "Total Expenses": {
+    "type": "formula"
+   },
+   "Quarter Range": {
+    "type": "formula"
+   },
+   "Quarters": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Quarters",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80bb-b4f3-fb43cf919339"
+  },
+  "db_url": "https://app.notion.com/p/211c18ce5aab807f9787ede392ba27a6",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Quarters",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Quarters",
+    "href": null
+   }
+  ]
+ },
+ "Years": {
+  "data_source_id": "211c18ce-5aab-8056-bd18-000b43134660",
+  "title": "Years",
+  "description": "",
+  "database_id": "211c18ce-5aab-8025-85e2-d9a15ed7c137",
+  "properties": {
+   "Status": {
+    "type": "formula"
+   },
+   "Year Range": {
+    "type": "formula"
+   },
+   "Year_Report": {
+    "type": "formula"
+   },
+   "Quarters": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-807f-9787-ede392ba27a6",
+     "data_source_id": "211c18ce-5aab-8066-b0dc-000b3d26d28c",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Years",
+      "synced_property_id": "YL%3AL"
+     }
+    }
+   },
+   "Years": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "Years",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "26dc18ce-5aab-80bb-b4f3-fb43cf919339"
+  },
+  "db_url": "https://app.notion.com/p/211c18ce5aab802585e2d9a15ed7c137",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Years",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Years",
+    "href": null
+   }
+  ]
+ },
+ "People": {
+  "data_source_id": "211c18ce-5aab-8083-9814-000bfd1913ad",
+  "title": "People",
+  "description": "",
+  "database_id": "211c18ce-5aab-8076-ba7b-e74892cf1801",
+  "properties": {
+   "Networking Profile": {
+    "type": "select",
+    "options": [
+     "Key Ally",
+     "Active Collaborator",
+     "Mentor / Advisor",
+     "Protégé / Mentee",
+     "Peer / Sounding Board",
+     "Inactive",
+     "Archive"
+    ]
+   },
+   "Value Exchange Balance": {
+    "type": "select",
+    "options": [
+     "I am in Credit",
+     "Balanced",
+     "I am in Debt"
+    ]
+   },
+   "First Name": {
+    "type": "formula"
+   },
+   "Engagement Blueprint": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Relationship Status": {
+    "type": "select",
+    "options": [
+     "Family Member",
+     "Mentor",
+     "Close Friend",
+     "Close Acquiantance",
+     "Coworker",
+     "Acquiantance"
+    ]
+   },
+   "Professional Domain & Influence": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Core Shadow": {
+    "type": "select",
+    "options": [
+     "Fear of Insignificance",
+     "Fear of Rejection",
+     "Fear of Chaos/Uncertainty",
+     "Fear of Powerlessness/Domination"
+    ]
+   },
+   "Origin Context": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Last Connected Date": {
+    "type": "formula"
+   },
+   "Key Personal Intel": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Developmental Altitude": {
+    "type": "select",
+    "options": [
+     "LVL 3: Red (Egocentric Power)",
+     "LVL 4: Amber (Mythic Order / Conformist)",
+     "LVL 5: Orange (Rational Achievement)",
+     "LVL 6: Green (Pluralistic / Relativistic)",
+     "LVL 7: Turquoise (Integral / Systemic)",
+     "LVL 3",
+     "LVL 4",
+     "LVL 5"
+    ]
+   },
+   "Aspirational Drive": {
+    "type": "select",
+    "options": [
+     "Security & Stability",
+     "Connection & Belonging",
+     "Status & Recognition",
+     "Mastery & Impact",
+     "Growth & Understanding"
+    ]
+   },
+   "Community": {
+    "type": "relation",
+    "relation": {
+     "database_id": "211c18ce-5aab-80d0-97f6-cb948228d95e",
+     "data_source_id": "211c18ce-5aab-80fd-bfaa-000bdaa37239",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "People",
+      "synced_property_id": "rlvY"
+     }
+    }
+   },
+   "Influence Toolkit": {
+    "type": "multi_select",
+    "options": [
+     "Strategic Persuasion",
+     "Inspirational & Charismatic",
+     "Collaborative",
+     "Coercive Influence",
+     "Elicits Pity/Guilt",
+     "Creates Desire (The Covetous Object)",
+     "Shared Experience Bonding",
+     "Venting/Catharsis",
+     "Loyalty in Crisis",
+     "Generosity",
+     "Drama-Driven Engagement",
+     "Social Diplomacy",
+     "Backchannel Signaling",
+     "Status Positioning",
+     "Social Charm",
+     "Status Signaling",
+     "Boasting",
+     "Channeling/Spiritual Leadership",
+     "Emotional Support",
+     "Community Building",
+     "Spiritual Wisdom",
+     "Intellectual Rigor",
+     "Generational Mentorship",
+     "Anti-Institutional Organizing",
+     "Grassroots Community Building",
+     "Ideological Challenge",
+     "Community Hosting",
+     "Spiritual Leadership",
+     "Loyalty",
+     "Content Scaling",
+     "Brand Partnerships",
+     "Peer Learning",
+     "Shared Growth Drive",
+     "Tech Network Access",
+     "Celebratory Energy",
+     "Conversational Dominance",
+     "Diplomatic Facade",
+     "Jealousy-Driven Competition",
+     "Shared Addiction History",
+     "Crisis Support",
+     "Legal Professional Network",
+     "Shared Rehab History",
+     "Decompression Companionship",
+     "Community Connection",
+     "Marital Stability",
+     "Spiritual Partnership",
+     "Entrepreneurial Experience",
+     "Content Creation",
+     "Independent Thinking",
+     "Social Practice Partner",
+     "Sobriety Respect",
+     "Real-World Social Intelligence",
+     "Freelance Tech Skills",
+     "IT Management Experience",
+     "Professional Stability",
+     "Genuine Friendship",
+     "Proximity",
+     "AI Field Knowledge",
+     "Academic Learning",
+     "Somatic Activities",
+     "Community Orientation",
+     "Rehab Bond",
+     "Gatekeeping",
+     "Inspiring",
+     "Collaborating"
+    ]
+   },
+   "Reconnect By": {
+    "type": "formula"
+   },
+   "email": {
+    "type": "email"
+   },
+   "Temporal Focus": {
+    "type": "select",
+    "options": [
+     "Operational (Now/Days)",
+     "Tactical (Weeks/Months)",
+     "Strategic (Quarters/Years)",
+     "Legacy (Decades+)",
+     "Operational",
+     "Tactical",
+     "Legacy",
+     "Strategic"
+    ]
+   },
+   "Primary Center of Intelligence": {
+    "type": "select",
+    "options": [
+     "Cognitive (Logic Data Frameworks)",
+     "Affective (Feelings Relational Dynamics Empathy)",
+     "Somatic (Instinct Embodied Sensation Kinaesthetics)",
+     "Affective",
+     "Cognitive",
+     "Somatic"
+    ]
+   },
+   "In days Connection Frequency": {
+    "type": "number"
+   },
+   "Dominant Power Strategy": {
+    "type": "select",
+    "options": [
+     "Directing (Power Over)",
+     "Collaborating (Power With)",
+     "Inspiring (Power Through)",
+     "Mastering (Power From Within)",
+     "Gatekeeping (Power by Controlling Access)",
+     "Collaborating",
+     "Gatekeeping",
+     "Directing",
+     "Inspiring",
+     "Mastering"
+    ]
+   },
+   "City": {
+    "type": "select",
+    "options": [
+     "Noida",
+     "Janakpuri",
+     "Delhi",
+     "Greater Noida",
+     "Gurgaon",
+     "Ghaziabad",
+     "Faridabad",
+     "Meerut",
+     "Aligarh",
+     "Varanasi",
+     "Mumbai",
+     "Bihar",
+     "Dubai",
+     "Edison NJ",
+     "Chicago IL",
+     "Netherlands",
+     "US",
+     "Canada",
+     "Britain",
+     "Pune"
+    ]
+   },
+   "Primary Conflict Style": {
+    "type": "select",
+    "options": [
+     "Competing",
+     "Accommodating",
+     "Avoiding",
+     "Collaborating",
+     "Compromising"
+    ]
+   },
+   "Custom Name": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "timezone": {
+    "type": "select",
+    "options": [
+     "IST",
+     "EST",
+     "PST",
+     "GMT",
+     "GST"
+    ]
+   },
+   "Desired Trajectory": {
+    "type": "select",
+    "options": [
+     "Deepen",
+     "Maintain",
+     "Activate",
+     "Graceful Exit",
+     "Inactive"
+    ]
+   },
+   "Summary": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Strategic Context": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Stability Profile": {
+    "type": "select",
+    "options": [
+     "The Anchor (Principled -> Rigid)",
+     "The Weaver (Adaptable -> Evasive)",
+     "The Rock (Dependable -> Withdrawn)",
+     "The Warrior (Assertive -> Aggressive)"
+    ]
+   },
+   "last_interaction_sentiment": {
+    "type": "select",
+    "options": [
+     "Positive",
+     "Neutral",
+     "Tense",
+     "Negative"
+    ]
+   },
+   "Explanatory Style": {
+    "type": "select",
+    "options": [
+     "The Pragmatist (External Temporary Specific)",
+     "The Hero (Internal Temporary Specific)",
+     "The Martyr (External Permanent Pervasive)",
+     "The Victim (Internal Permanent Pervasive)"
+    ]
+   },
+   "People": {
+    "type": "title",
+    "rich_text": {}
+   }
+  },
+  "db_title": "People",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "b4c77146-e135-4c1c-b1ac-813062085293"
+  },
+  "db_url": "https://app.notion.com/p/211c18ce5aab8076ba7be74892cf1801",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "People",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "People",
+    "href": null
+   }
+  ]
+ },
+ "NotesManagement": {
+  "data_source_id": "c8410fc7-e84d-4056-bd00-36cec1f99fb4",
+  "title": "Notes Management",
+  "description": "",
+  "database_id": "36aec638-0cc9-4db8-b494-15b35b9dc45b",
+  "properties": {
+   "Created time": {
+    "type": "created_time"
+   },
+   "Knowledge Categories": {
+    "type": "relation",
+    "relation": {
+     "database_id": "593f29b7-d9e8-4f84-ba20-4f0e0e05a81a",
+     "data_source_id": "08583efe-3619-4821-9201-3d6c625d1823",
+     "limit": null,
+     "type": "dual_property",
+     "dual_property": {
+      "synced_property_name": "Notes and Meetings",
+      "synced_property_id": "dr_%5D"
+     }
+    }
+   },
+   "Last edited time": {
+    "type": "last_edited_time"
+   },
+   "Title": {
+    "type": "title",
+    "rich_text": {}
+   },
+   "Agent": {
+    "type": "select",
+    "options": [
+     "Psychologist",
+     "Productivity",
+     "Relational",
+     "Strategic",
+     "Nutritionist",
+     "Financial",
+     "Technical",
+     "Content Creator"
+    ]
+   },
+   "Report": {
+    "type": "rich_text",
+    "rich_text": {}
+   },
+   "Status": {
+    "type": "status",
+    "options": [
+     "New Note",
+     "Live",
+     "Priority/Highlight",
+     "Archived Note"
+    ]
+   }
+  },
+  "db_title": "Notes Management",
+  "db_description": "",
+  "db_parent": {
+   "type": "block_id",
+   "block_id": "b4c77146-e135-4c1c-b1ac-813062085293"
+  },
+  "db_url": "https://app.notion.com/p/36aec6380cc94db8b49415b35b9dc45b",
+  "db_archived": false,
+  "db_is_inline": false,
+  "db_title_plain": [
+   {
+    "type": "text",
+    "text": {
+     "content": "Notes Management",
+     "link": null
+    },
+    "annotations": {
+     "bold": false,
+     "italic": false,
+     "strikethrough": false,
+     "underline": false,
+     "code": false,
+     "color": "default"
+    },
+    "plain_text": "Notes Management",
+    "href": null
+   }
+  ]
+ }
+}

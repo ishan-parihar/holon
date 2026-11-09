@@ -1,0 +1,66 @@
+Trajectory rows: 1071  Profile: 22  Atlas: 77
+
+-- A. severed goals: Serves -> Profile, Parent cleared --
+  'Get 10k Cashflow per month'                         Serves<-Survival (from val-survival), Parent cleared
+  'Create an actual relationship with the audience '   Serves<-Service (from val-service), Parent cleared
+  'Launch my personal brand, services and platform'    Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Reactivate my LifeOS'                               Serves kept (['LifeOS']), Parent cleared (parent key was val-systemic)
+  'Year 2 (Route A): Platform Traction — The Superc'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 2 (Route B): Vertical Wedge Scale — The Mod'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 2 (Route C): Strategic Capital — The NASA P'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 3 (Route A): Platform Dominance — The AWS P'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 3 (Route B): Vertical Platform — The Salesf'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 3 (Route C): Enterprise Expansion — The Pal'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 4: Convergence — Infrastructure Sovereignty'   Serves kept (['Sovereignty']), Parent cleared (parent key was val-sovereignty)
+  'Year 5: Compounding — The Trillion-Dollar Trajec'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 3: Scale — Network Effects + Team Growth'      Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 4: Market Position — Enterprise + Internati'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 5: Compounding — Trillionaire Trajectory Po'   Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 6: Market Dominance'                           Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 7: Civilization-Scale Infrastructure'          Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 8: Exponential Growth'                         Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 9: Global Dominance'                           Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 10: Trillion-Dollar Trajectory'                Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 11: Compounding Acceleration'                  Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  'Year 12: Infrastructure Sovereignty'                Serves kept (['Sovereignty']), Parent cleared (parent key was val-sovereignty)
+  'Years 13-15: The Trillionaire Outcome'              Serves<-Sovereignty (from val-sovereignty), Parent cleared
+  severed goals rewired: 23
+
+-- B. Inbox roadmap goals -> Backlog --
+  moved: 12 -> ['Year 2: Traction — Survival + Platform A', 'Year 3: Scale — Network Effects + Team G', 'Year 4: Market Position — Enterprise + I', 'Year 5: Compounding — Trillionaire Traje', 'Year 6: Market Dominance', 'Year 7: Civilization-Scale Infrastructur', 'Year 8: Exponential Growth', 'Year 9: Global Dominance', 'Year 10: Trillion-Dollar Trajectory', 'Year 11: Compounding Acceleration', 'Year 12: Infrastructure Sovereignty', 'Years 13-15: The Trillionaire Outcome']
+
+-- C. 175 Active tasks settled --
+  backlog:shaped: 124
+  inbox:unshaped: 31
+  week:p1-live-parent+area: 13
+  week:recurring: 7
+  total: 175
+
+-- D. every Active row gets a Cycle --
+  campaign:quarter: 9
+  content:test-probe-dropped: 1
+  content:week: 6
+  goal:already-has-a-cycle: 20
+  goal:year: 4
+  project:quarter: 20
+
+-- F. rows that name an Atlas person -> Involves --
+  'Get Law of One Credentials from Aman Gupta and add e' -> ['Aman Gupta']
+  'Reach out to Aman Gupta' -> ['Aman Gupta']
+  'Reconnect with Aman Gupta — Close Friend, Deepen tra' -> ['Aman Gupta']
+  'Activate Joshua Silverman — Close Friend, Active Col' -> ['Joshua Silverman']
+  'Activate Peggy Lester & Greg Holden — Chicago Peer N' -> ['Peggy Lester', 'Greg Holden']
+  'Reconnect with Aman Gupta — Close Friend, 198 days o' -> ['Aman Gupta']
+  rows wired: 6
+
+-- plan --
+  rows to write: 236
+
+  written: 236  failed: 0
+
+-- E. Task->Task children flattened into the parent's body --
+  'Research on Indian Govt. System' -> checklist in 'Start working on CivilizationOS Re' (append=True)
+  'Create Psychoanalytical Reports based on devel' -> checklist in 'Start working on CivilizationOS Re' (append=True)
+  'Buy UPS APC' -> checklist in 'Fix existing UPS U1201' (append=True)
+  'Start working on CivilizationOS Research' -> checklist in 'Content Creation Reinitialization' (append=True)
+  'Use CMS to add blogs' -> checklist in 'Ensure that CMS and latest website' (append=True)

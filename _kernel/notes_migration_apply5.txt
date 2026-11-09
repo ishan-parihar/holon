@@ -1,0 +1,12 @@
+assignment: {'create': 3, 'nothing': 27, 'merge': 130, 'keep': 55, 'fill': 60}
+rows to trash: 435
+rows held for review (content not covered by any source): 10
+rows to create: 3
+  created '' -> 410c18ce-5aab-819c-a12f-d7be5413cfec
+  created 'Abliterated Notes' -> 410c18ce-5aab-8140-aec4-d879c5e8088e
+  created 'Involuntary Musical Imagery After Substance‑Induced Psychosi' -> 410c18ce-5aab-8127-8dcb-ccb1b8d82185
+[429] PATCH /v1/blocks/410c18ce-5aab-81c2-bc9b-f9261eb3ffde attempt 1; sleeping 10.0s
+[429] GET /v1/blocks/263c18ce-5aab-8079-b02e-d415228bdd60/children?page_size=100 attempt 1; sleeping 9.0s
+[429] PATCH /v1/blocks/410c18ce-5aab-8174-bd3b-c235e57aad83/children attempt 1; sleeping 9.0s
+[429] PATCH /v1/blocks/410c18ce-5aab-81c6-aa42-f7266a880686/children attempt 1; sleeping 8.0s
+[429] PATCH /v1/blocks/410c18ce-5aab-8125-a1cf-e9b39f381672 attempt 1; sleeping 8.0s

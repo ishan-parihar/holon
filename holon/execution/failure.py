@@ -1,0 +1,145 @@
+"""Why a run failed, read from the harness's own log.
+
+The kernel knew a run failed and nothing else. Every reader — the Chair in the Command Center, an
+agent with the native tools, the incident the kernel opens for a stage that keeps failing — had to
+open the log and read it. The 2026-11-06 terrain audit did exactly that for 362 failed and timed
+out runs and found four causes behind 341 failures: 263 permission faults, 40 route timeouts, 23
+missing libraries and a handful of configuration and deadline cases. Four causes, one reading, no
+one else able to see them.
+
+So the kernel reads its own run's log once, when the run ends, and writes what it says on the run
+row. The rule is deterministic and local: a signature in the log, a class from
+`holon.core.vocab.FAILURE_CLASSES`. No model call, no second rule in the browser, and the same
+answer for every reader.
+
+The classes name the MECHANISM, never the product that produced it: the kernel may not name a
+harness (law 2), and a class that named one would be a class the next harness could not use.
+"""
+
+from pathlib import Path
+import os
+import re
+
+from holon.core import vocab
+
+# A signature in the log, and the class it means. First match wins, so the order is the order of
+# specificity: a route that timed out is a route that timed out even if the log also mentions a
+# path it could not read on the way out.
+_PATTERNS = (
+    # The route answered late or not at all. Measured: 35 runs carrying the gateway's own
+    # "HTTP 504 ... upstream_timeout" and 5 carrying the harness's loop ceiling ("request timed out
+    # after Ns (loop request_timeout ceiling)"). The gateway's deadline is the gateway's.
+    ("route_timeout", re.compile(
+        r"upstream_timeout|HTTP\s*50[234]|produced no response within|request timed out", re.I)),
+    # The process was refused a path it needed. Measured: 230 runs whose log ends
+    # "Operation not permitted (os error 1)" (the harness could not open its own state under the
+    # agent user's reach), 30 whose shell says "Permission denied" (the binary was not executable
+    # for that user) and 3 carrying EACCES. One class, because one fix covers all three: the
+    # trust boundary's grants, not the harness.
+    ("permission", re.compile(
+        r"permission denied|operation not permitted|EACCES|EPERM", re.I)),
+    # A library the harness needs is not installed. Measured: 23 runs dying at the loader with
+    # "error while loading shared libraries". The harness's own packaging, not the kernel's.
+    ("missing_dependency", re.compile(
+        r"error while loading shared libraries|cannot open shared object file", re.I)),
+    # The harness's own configuration did not parse. Measured: 2 runs refusing to start on an
+    # invalid TOML file.
+    ("invalid_configuration", re.compile(
+        r"invalid TOML|configuration error|failed to parse", re.I)),
+    # The seat refused the harness's calls: the policy names a command vocabulary and the harness
+    # asked for something else, so every native call was refused. Measured on the 2026-11-06
+    # corpus as the refusals file beside the log (33 runs carry one) and in 5 logs directly.
+    ("tools_refused", re.compile(
+        r"neither an allow entry nor a standing grant|lockdown", re.I)),
+)
+
+# The driver's own sections. A harness that was stopped at its deadline says so in stderr; whether
+# it spoke before that is the difference between "it never started working" and "it worked and did
+# not finish", which are different repairs.
+_DEADLINE = re.compile(r"timed out after|driver timed out", re.I)
+_STDOUT = re.compile(r"--- stdout ---\n(.*?)(?:\n--- stderr ---|\Z)", re.S)
+
+
+def _evidence(lines: list[str], pattern: re.Pattern) -> str:
+    """The one line that decided the class: the last line carrying the deciding signature.
+
+    The deciding signature, and not "the last line that looks like a problem": a run whose log
+    holds both a permission fault and a refused tool call must quote the fault that decided its
+    class, or the operator reads the evidence and fixes the wrong thing.
+    """
+    for line in reversed(lines):
+        if pattern.search(line):
+            return line.strip()[:240]
+    return ""
+
+
+# How much of the log to read. Measured on the 2026-11-06 corpus: the largest log is 453 KB, so a
+# 1 MB tail covers every one of them whole — the signature is not always at the end (a run whose
+# stdout ends in a long stream of output can hold its error 20 KB above its last byte), and a
+# window that misses it decides "unknown" when the log says exactly what happened.
+TAIL_BYTES = 1_000_000
+
+
+def _read_tail(path: Path, limit: int = TAIL_BYTES) -> str:
+    """The last `limit` bytes, without reading a whole multi-gigabyte log into memory."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - limit))
+        return fh.read(limit).decode("utf-8", errors="replace")
+
+
+def classify_log(log_path: str | Path | None) -> tuple[str, str]:
+    """The class and the evidence for one run's log.
+
+    Returns `("unknown", "")` when the log cannot be read or does not say. A log the kernel cannot
+    open is no answer, not a failure of the classifier: the run still failed, and the operator
+    still has the log to read.
+    """
+    if not log_path:
+        return ("unknown", "")
+    path = Path(log_path)
+    try:
+        text = _read_tail(path)
+    except OSError:
+        # The log is not there: the run directory was collected, or the harness never wrote one.
+        # That is not the same as a log that says nothing, and the operator has to be able to tell
+        # the two apart — one is diagnosable, the other is gone.
+        return ("unknown", "the log is not there")
+    # The tail is enough: the driver's own summary is at the end, and a 300 MB transcript is not
+    # worth reading to find out that it ended the same way.
+    tail = text[-TAIL_BYTES:]
+    lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+
+    # The refusals file sits beside the log: a harness whose every call was refused writes it
+    # there and says nothing about it in stdout.
+    refusals = path.parent / "refusals.jsonl"
+    try:
+        if refusals.exists():
+            tail += "\n" + refusals.read_text(errors="replace")[-4000:]
+            lines += [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    except OSError:
+        pass
+
+    for cls, pattern in _PATTERNS:
+        if pattern.search(tail):
+            return (_known(cls), _evidence(lines, pattern))
+    if _DEADLINE.search(tail):
+        if "--- stdout ---" in tail:
+            m = _STDOUT.search(tail)
+            spoke = bool(m and m.group(1).strip())
+        elif "--- stderr ---" in tail:
+            # The stdout section starts before the window this read covers, so it was longer than
+            # the window: the harness spoke, and was stopped at its deadline anyway. Measured on
+            # the 2026-11-06 corpus: a 453 KB log whose stdout section ends 8 KB from the end.
+            spoke = True
+        else:
+            return ("unknown", "")
+        return (_known("deadline" if spoke else "no_output"),
+                _evidence(lines, _DEADLINE) or "stopped at its deadline")
+    return ("unknown", "")
+
+
+def _known(cls: str) -> str:
+    """A class outside the vocabulary is not a class: the kernel writes what `vocab` carries."""
+    return cls if cls in vocab.FAILURE_CLASSES else "unknown"

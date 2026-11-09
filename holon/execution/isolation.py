@@ -123,6 +123,14 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
                                             "files": dict(req.get("files") or {})})
                 except SystemExit as e:  # argparse usage errors and --help
                     code = e.code if isinstance(e.code, int) else 2
+                except Exception as e:
+                    # One request must not take the organization down. The broker is the only door
+                    # an isolated body has, and a request that raised used to end the service for
+                    # every agent on the instance. Measured live 2026-11-06: one body's `recall`
+                    # raised a database error, the traceback left the request handler, and the
+                    # broker — the door every other body was using — was gone.
+                    code = 2
+                    err.write(f"holon broker: {type(e).__name__}: {e}\n")
         finally:
             sys.stdin = stdin
         _send(conn, {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
@@ -155,6 +163,11 @@ def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threadin
                 handle_broker(conn, home, allowed_uids)
             except OSError:
                 pass
+            except Exception:
+                # A request that broke the handler is that request's failure, not the service's
+                # end: the broker is the only door an isolated body has, and it must outlive the
+                # requests it answers.
+                continue
 
 
 def _client_files(argv: list[str]) -> dict[str, str]:
@@ -550,6 +563,14 @@ def reach(k) -> dict:
 
     for d in drivers.available(k.home).values():
         writes |= {Path(v) for v in d.env.values() if v.startswith("/") and Path(v).is_dir()}
+        # A driver's own read trees: the harness's bundle, its posture configs — files the harness
+        # loads and no driver [env] names. Measured live 2026-11-06: the adapter installer granted
+        # the agent user read on its copied bundle, and the next `holon isolation apply --force`
+        # undid it — the plan's deny sweep fences every tree the kernel's reach does not name, and
+        # the kernel could not name the bundle (law 2: no harness named under holon/). So the
+        # driver declares it, as data, and the plan grants it: the grant and the deny sweep now
+        # read the same list, and the order stops mattering.
+        reads |= {Path(p).expanduser() for p in (d.reads or [])}
         exe = d.command.split()[0] if d.command.split() else ""
         found = shutil.which(exe) if exe else None
         if found:
@@ -662,6 +683,17 @@ def setup_plan(k) -> dict:
     for p, _ in targets:
         if p.is_relative_to(top):
             chains |= set(_chain(p, top))
+        else:
+            # A target OUTSIDE the kernel user's home: the directory it lives in is a chain dir
+            # too, because the agent needs `x` where the target IS -- not only on the way from
+            # the home to it. Under the home this was already implied (the chain's last element
+            # IS the target's parent); outside it, the parent joined no chain at all, so it got
+            # no traversal grant, no default deny, and the deny sweep never fenced its
+            # siblings. The chain stops AT the parent: a chain dir is swept, and a chain that
+            # reached further would fence the machine.
+            parent = p.parent
+            if parent != parent.parent and parent.is_dir():
+                chains.add(parent)
     # A target reached through a symlink chain is WALKED through every REAL directory on
     # the pre-resolved way, and the kernel path-walk needs `x` on each one. `reach()` returns
     # resolved paths, so the dir holding a symlinked hop is in no chain and no target set —
@@ -669,8 +701,23 @@ def setup_plan(k) -> dict:
     # `setfacl -m u:<agent>:--- …/lib` beside a fully granted `real/v1`). reach() collects
     # the hop dirs un-resolved; they join the chains (an `x` grant, no sweep denial).
     for h in r["hops"]:
+        # A hop is a directory the chain WALKS THROUGH, and the agent needs `x` on it wherever
+        # it lives. This was gated on `is_relative_to(top)` -- the kernel user's home -- so a
+        # harness installed anywhere else was neither granted nor *reported*: measured live
+        # 2026-11-06, a harness tree under a dot-directory in the home produced two
+        # `isolation.reach` errors, and the two guards for this class
+        # (`test_a_symlinked_harness_target_is_traversable`,
+        # `test_a_write_target_sharing_a_units_binary_directory_does_not_deny_it`) have been red
+        # at HEAD since 2026-10-26 because their fixture installs the harness under /tmp.
+        #
+        # Traversal is not access: the deny sweep below still denies every sibling the reach
+        # does not name, so widening the `x` grant to a path outside the home grants the agent
+        # the ability to WALK to the harness, and nothing else. And a path the kernel's user
+        # cannot set an ACL on (`apply()` returns it by name) now fails loudly instead of
+        # silently fencing the department.
         if h.is_relative_to(top):
-            chains |= set(_chain(h, top)) | {h}
+            chains |= set(_chain(h, top))
+        chains.add(h)   # the hop itself is walked through, wherever it lives
     keep = chains | {p for p, _ in targets}
     acl: list[list[str]] = []
     for d in sorted(chains):
@@ -686,6 +733,18 @@ def setup_plan(k) -> dict:
         elif p.is_dir():
             acl.append(["setfacl", "-R", "-m", f"u:{agent}:{mode}", str(p)])
             acl.append(["setfacl", "-R", "-d", "-m", f"u:{agent}:{mode}", str(p)])
+            if mode == "rwX":
+                # The instance's owner must still be able to READ what the agent writes here.
+                # `holon backup` is the kernel's own process and it copies this tree (the adapter
+                # homes carry each body's working state), but a file the agent creates belongs to
+                # the agent, and POSIX gives the owner of the directory no permission on it:
+                # measured live 2026-11-06, every harness-owned file under the adapters tree
+                # answered Permission denied to the kernel, so the backup raised shutil.Error and
+                # the instance was left with NO valid backup — on the one machine where the
+                # organization exists nowhere else. A DEFAULT acl is the only grant that reaches
+                # the files the agent creates later (an access acl on the directory does not), so
+                # the plan carries one for the kernel's own user, on every tree the agent writes.
+                acl.append(["setfacl", "-R", "-d", "-m", f"u:{me.pw_name}:rX", str(p)])
         else:
             acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
     runner_addr = (iso or {}).get("runner") or f"@holon-runner-{k.auth.instance_id}"
@@ -762,8 +821,10 @@ systemctl enable --now {unit}.service
 """
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
-            "setup_script": str(setup_script), **{k_: [str(x) for x in v]
-            for k_, v in (("writes", r["writes"]), ("reads", r["reads"]))}, "runs": str(r["runs"])}
+            "setup_script": str(setup_script),
+            **{k_: [str(x) for x in v] for k_, v in (("writes", r["writes"]), ("reads", r["reads"]),
+                                                     ("chains", sorted(chains)))},
+            "runs": str(r["runs"])}
 
 
 def secrets(k) -> list[str]:
@@ -798,14 +859,135 @@ def probe(k) -> dict:
             "unreadable": ask("-r", r["reads"], "||")}
 
 
+def _acl_entry(path: Path, uid: int) -> tuple[int, int] | None:
+    """The agent's named entry on a path: (granted, effective), or None when it has no entry.
+
+    The RAW xattr, not `getfacl`'s rendering. A POSIX ACL stores a 4-byte id per entry, and an
+    entry whose id the writing process could not map is stored as ACL_UNDEFINED_ID
+    (4294967295): a setfacl that exits 0 can therefore write a grant that names nobody at all.
+    The mask is the second half of the same trap — a named entry of `x` under a mask of 0 is
+    present, correct-looking, and worth nothing.
+    """
+    try:
+        raw = os.getxattr(path, "system.posix_acl_access")
+    except OSError:
+        return None
+    if len(raw) < 8 or struct.unpack("<I", raw[:4])[0] != 2:
+        return None
+    mask, entries = 0, []
+    i = 4
+    while i + 8 <= len(raw):
+        tag, perm, eid = struct.unpack("<HHI", raw[i:i + 8])
+        i += 8
+        if tag == 0x10:      # ACL_MASK
+            mask = perm
+        elif tag == 0x02:    # ACL_USER
+            entries.append((eid, perm))
+    for eid, perm in entries:
+        if eid == uid:
+            return perm, perm & mask
+    return None
+
+
+def _acl_is_malformed(path: Path) -> bool:
+    """Does this path's ACL carry an entry whose id could not be mapped?
+
+    A named entry with an UNDEFINED id (4294967295) invalidates the whole extended ACL: the
+    kernel falls back to the mode bits, and the agent is refused before the mask even applies.
+    Measured live 2026-11-07 on a harness tree under a dot-directory in the home: two such
+    entries, mode 0700, and the agent could not read what the plan had granted. Such an ACL is
+    also why the plan's own `setfacl` fails there ("Malformed access ACL ... Duplicate entries"),
+    so re-applying never repairs it on its own.
+    """
+    try:
+        raw = os.getxattr(path, "system.posix_acl_access")
+    except OSError:
+        return False
+    if len(raw) < 8 or struct.unpack("<I", raw[:4])[0] != 2:
+        return False
+    i = 4
+    while i + 8 <= len(raw):
+        tag, _perm, eid = struct.unpack("<HHI", raw[i:i + 8])
+        i += 8
+        # ACL_USER (0x02) and ACL_GROUP (0x08). NOT ACL_GROUP_OBJ (0x04): the object entries
+        # carry ACL_UNDEFINED_ID in their id field BY DESIGN, and reading them as a malformed
+        # named entry would call every healthy ACL malformed.
+        if tag in (0x02, 0x08) and eid == 0xFFFFFFFF:
+            return True
+    return False
+
+
+def _unguarded(plan: dict) -> list[str]:
+    """The paths the plan granted the agent and the ACL does not actually grant it.
+
+    A setfacl that exits 0 is not proof that the grant landed, and the two ways it can fail are
+    both silent: an entry whose id could not be mapped (a process in a user namespace that does
+    not carry the agent's uid), and a named entry the ACL's mask reduces to nothing (measured
+    live on 2026-11-06: a harness tree under a dot-directory in the home carried
+    `user:<agent>:x` with a mask of 0, so the
+    agent could not traverse into the harness it was supposed to run, and the plan that had
+    granted it reported success). A boundary that silently grants nothing is worse than one
+    that refuses to be applied, so each granted path is read back.
+    """
+    import pwd
+    agent = plan.get("agent_user")
+    if not agent:
+        return []
+    try:
+        uid = pwd.getpwnam(agent).pw_uid
+    except KeyError:
+        return [f"{agent}: the agent user does not exist, so no grant could land"]
+    # What each path NEEDS, not merely whether it is granted something: a chain dir whose
+    # effective bits are `r-` has been granted, and cannot be walked through. Traversal is `x`,
+    # a read is `r`, a write is `w`.
+    need: dict[str, str] = {}
+    for path in plan.get("chains") or []:
+        need[str(path)] = "x"
+    for path in plan.get("reads") or []:
+        need[str(path)] = "r"
+    for path in plan.get("writes") or []:
+        need[str(path)] = "w"
+    if plan.get("runs"):
+        need[str(plan["runs"])] = "x"
+    out = []
+    for path, bits in need.items():
+        p = Path(path)
+        if _acl_is_malformed(p):
+            out.append(f"{path}: the ACL carries an entry whose id could not be mapped — it was "
+                       "written by a process that could not represent the agent's uid, and a named "
+                       "entry with an undefined id invalidates the whole ACL, so the kernel falls "
+                       f"back to the mode bits. Clear it first (`setfacl -b {path}`) and re-apply.")
+            continue
+        entry = _acl_entry(p, uid)
+        if entry is None:
+            out.append(f"{path}: the ACL does not name {agent} (uid {uid}) — the grant did not land")
+        elif entry[1] & _bits(bits) != _bits(bits):
+            out.append(f"{path}: the ACL names {agent} (uid {uid}) but its effective permission is "
+                       f"'{_text_bits(entry[1])}' where '{bits}' is needed — the ACL's mask reduces the "
+                       "grant, so it is inert")
+    return out
+
+
+def _bits(perm: str) -> int:
+    return (4 if "r" in perm else 0) | (2 if "w" in perm else 0) | (1 if "x" in perm else 0)
+
+
+def _text_bits(perm: int) -> str:
+    return ("r" if perm & 4 else "-") + ("w" if perm & 2 else "-") + ("x" if perm & 1 else "-")
+
+
 def apply(plan: dict) -> list[str]:
     """Apply the ACL plan as the kernel's user; returns the commands that failed (e.g. an entry owned by
-    another user), so the caller can say so. Re-running it is harmless."""
+    another user), so the caller can say so. Re-running it is harmless.
+
+    And it VERIFIES that the grant landed, because the command's exit code is not proof of it
+    (see `_unguarded`)."""
     failed = []
     for cmd in plan["acl"]:
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             failed.append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+    failed.extend(_unguarded(plan))
     return failed
 
 

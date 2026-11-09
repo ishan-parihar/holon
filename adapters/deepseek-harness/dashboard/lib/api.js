@@ -70,6 +70,7 @@ export function createApi(rawConfig, env = process.env, logger = null) {
       case 'events': return resources.events(params);
       case 'doctor': return resources.doctorPage();
       case 'knowledge': return resources.knowledge(params);
+      case 'kb': return resources.kb(params);
       case 'messages': return resources.messages(params);
       case 'thread': return resources.thread(pickId(params, 'id'));
       case 'ops': return resources.ops();

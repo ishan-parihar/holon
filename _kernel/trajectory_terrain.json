@@ -1,0 +1,781 @@
+{
+ "live_coverage": {
+  "Task": {
+   "Parent": 178,
+   "Area": 196,
+   "Cycle": 0,
+   "Due": 12,
+   "Serves": 0,
+   "Involves": 0
+  },
+  "Content": {
+   "Parent": 8,
+   "Area": 10,
+   "Cycle": 0,
+   "Due": 0,
+   "Serves": 0,
+   "Involves": 0
+  },
+  "Campaign": {
+   "Parent": 0,
+   "Area": 28,
+   "Cycle": 0,
+   "Due": 0,
+   "Serves": 2,
+   "Involves": 0
+  },
+  "(none)": {
+   "Parent": 0,
+   "Area": 0,
+   "Cycle": 0,
+   "Due": 0,
+   "Serves": 0,
+   "Involves": 0
+  },
+  "Project": {
+   "Parent": 11,
+   "Area": 16,
+   "Cycle": 0,
+   "Due": 9,
+   "Serves": 3,
+   "Involves": 0
+  },
+  "Goal": {
+   "Parent": 35,
+   "Area": 11,
+   "Cycle": 32,
+   "Due": 0,
+   "Serves": 5,
+   "Involves": 0
+  }
+ },
+ "severed_goals": [
+  {
+   "id": "38dc18ce-5aab-814c-820d-cf3821814a0c",
+   "title": "Get 10k Cashflow per month",
+   "parent": "396c18ce-5aab-81ba-9cad-c5123cb27c64",
+   "parent_title": "Survival",
+   "parent_key": "val-survival"
+  },
+  {
+   "id": "38dc18ce-5aab-8126-a97e-dbdf7ae84899",
+   "title": "Create an actual relationship with the audience based on my actual personal identity",
+   "parent": "396c18ce-5aab-8130-b32d-c96e5b8098c5",
+   "parent_title": "Service",
+   "parent_key": "val-service"
+  },
+  {
+   "id": "38dc18ce-5aab-8178-aba9-e8c099f0abbf",
+   "title": "Launch my personal brand, services and platform",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81a6-9855-d73b56d63e65",
+   "title": "Reactivate my LifeOS",
+   "parent": "396c18ce-5aab-81b8-abd5-c5bbcf640b10",
+   "parent_title": "Systemic",
+   "parent_key": "val-systemic"
+  },
+  {
+   "id": "38dc18ce-5aab-8119-8f4a-c082ddcea91c",
+   "title": "Year 2 (Route A): Platform Traction \u2014 The Supercharger Network",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8148-9eda-e2bf4dbe4321",
+   "title": "Year 2 (Route B): Vertical Wedge Scale \u2014 The Model S",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81d0-be02-ec6dded73eb6",
+   "title": "Year 2 (Route C): Strategic Capital \u2014 The NASA Play",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8119-8ec7-fc237d55e78c",
+   "title": "Year 3 (Route A): Platform Dominance \u2014 The AWS Play",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81ed-9a07-dbd8116e34ff",
+   "title": "Year 3 (Route B): Vertical Platform \u2014 The Salesforce Play",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81ca-a15a-dc9bfdb3c05c",
+   "title": "Year 3 (Route C): Enterprise Expansion \u2014 The Palantir Play",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8118-891d-e6465b4f89c1",
+   "title": "Year 4: Convergence \u2014 Infrastructure Sovereignty",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8126-b48a-e8c7b787d720",
+   "title": "Year 5: Compounding \u2014 The Trillion-Dollar Trajectory",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-816d-8cfc-f73e2158ab36",
+   "title": "Year 3: Scale \u2014 Network Effects + Team Growth",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81cd-83b7-c580c0962fb1",
+   "title": "Year 4: Market Position \u2014 Enterprise + International",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-813d-b359-d741e4ca2e11",
+   "title": "Year 5: Compounding \u2014 Trillionaire Trajectory Possible",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8194-8aa8-d5a1b0c1e36d",
+   "title": "Year 6: Market Dominance",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8197-a3aa-f3fb10d59d0f",
+   "title": "Year 7: Civilization-Scale Infrastructure",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8103-a0fd-c0dd92ba2401",
+   "title": "Year 8: Exponential Growth",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81b7-a000-daac6e627b66",
+   "title": "Year 9: Global Dominance",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8144-9f16-db8f296dc8ab",
+   "title": "Year 10: Trillion-Dollar Trajectory",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8131-9456-dcb082935090",
+   "title": "Year 11: Compounding Acceleration",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-8126-ba21-cda2b1e33b1b",
+   "title": "Year 12: Infrastructure Sovereignty",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  },
+  {
+   "id": "38dc18ce-5aab-81eb-8edd-fb006a38ea72",
+   "title": "Years 13-15: The Trillionaire Outcome",
+   "parent": "396c18ce-5aab-819e-bfa9-c63831b2753c",
+   "parent_title": "Sovereignty",
+   "parent_key": "val-sovereignty"
+  }
+ ],
+ "active_tasks_no_cycle": [
+  "3fdc18ce-5aab-8032-8f92-ff090f364e12",
+  "3e8c18ce-5aab-8055-a03f-f45fb4f54e69",
+  "3d7c18ce-5aab-81b8-8ec0-c90c99d856ea",
+  "3d7c18ce-5aab-81d9-8d83-de2ae5ee4a5b",
+  "3d7c18ce-5aab-81ba-8e2d-e86e09b759d7",
+  "3d7c18ce-5aab-8116-b6d6-f1576615e592",
+  "399c18ce-5aab-8186-a1b3-d0085678e448",
+  "399c18ce-5aab-8106-a088-d1ab3a5443f2",
+  "399c18ce-5aab-816f-88d6-d268449a5995",
+  "396c18ce-5aab-8149-84af-cc11d03b5809",
+  "396c18ce-5aab-8183-b955-c67102345d68",
+  "396c18ce-5aab-81b5-bb14-ce66cda97873",
+  "395c18ce-5aab-8194-92b4-e5a8381c82f7",
+  "395c18ce-5aab-812d-9c2f-dc4220334087",
+  "395c18ce-5aab-8176-8ab9-fd9b1867588e",
+  "393c18ce-5aab-818f-99f7-cc83789f900a",
+  "393c18ce-5aab-810e-8c07-ca42019fc4f7",
+  "393c18ce-5aab-819e-aab1-f52ccd8a6689",
+  "392c18ce-5aab-8104-8f71-d0e76525a11d",
+  "392c18ce-5aab-8111-ae74-fa5ff94accfb",
+  "392c18ce-5aab-81a0-b4f6-f65f54f5c76b",
+  "392c18ce-5aab-8113-b1b7-cc3e518b5a7f",
+  "392c18ce-5aab-81f7-9f90-fa1072f84dde",
+  "392c18ce-5aab-8163-b326-c1ffcd6c1820",
+  "392c18ce-5aab-8198-bfee-fa79d88e148e",
+  "392c18ce-5aab-819b-8f39-dedb674e6f26",
+  "392c18ce-5aab-813b-8c7b-cffb49391d29",
+  "392c18ce-5aab-81e9-b213-e60f30e72cde",
+  "392c18ce-5aab-8116-b27f-ff248a060ada",
+  "38dc18ce-5aab-81b0-83d7-faec10cc414f",
+  "38dc18ce-5aab-8190-9c85-f01a0c3153fd",
+  "38dc18ce-5aab-81cb-984a-f7bbbbf4d58c",
+  "38dc18ce-5aab-8136-a2b1-c4d7a31e56ac",
+  "38dc18ce-5aab-81d1-a980-dddb6dac6188",
+  "38dc18ce-5aab-815d-b5cb-d3b82dadd936",
+  "38dc18ce-5aab-819c-949f-f127af06a1a9",
+  "38dc18ce-5aab-8137-bdb3-fb7b190bb51c",
+  "38dc18ce-5aab-81a2-a86f-c78247843e5f",
+  "38dc18ce-5aab-812d-9598-eea47b40b9ea",
+  "38dc18ce-5aab-8115-ac3b-d7e0455da449",
+  "38dc18ce-5aab-810d-a872-f6d68a337be7",
+  "38dc18ce-5aab-8177-94e1-d5edd7233b12",
+  "38dc18ce-5aab-8189-b063-d7605ec0fb55",
+  "38dc18ce-5aab-81fe-b8aa-ea8ffd69baf2",
+  "38dc18ce-5aab-81d1-9cbe-dd71c18b2606",
+  "38dc18ce-5aab-81ca-89ff-cf0140dc9d5d",
+  "38dc18ce-5aab-81af-882d-cef30746ddb0",
+  "38dc18ce-5aab-81a0-8bbb-de5455dc6101",
+  "38dc18ce-5aab-813a-89cf-ea473a6f6278",
+  "38dc18ce-5aab-816b-940b-c10c0fce146d",
+  "38dc18ce-5aab-81c8-8466-ca40959954ba",
+  "38dc18ce-5aab-8174-b963-ca82c4d5e802",
+  "38dc18ce-5aab-8126-8208-ecc264a575e0",
+  "38dc18ce-5aab-81db-a3a8-e36f706730a8",
+  "38dc18ce-5aab-81c5-bf00-c100aeaa1fa7",
+  "38dc18ce-5aab-8150-9457-d5e4c71e7043",
+  "38dc18ce-5aab-8171-a503-c43dc81a9245",
+  "38dc18ce-5aab-815e-9d79-f00fe5921c3f",
+  "38dc18ce-5aab-81ac-9f8c-e1c77361a7af",
+  "38dc18ce-5aab-8193-9ed8-d575d3611d1f",
+  "38dc18ce-5aab-8153-ac6d-c08fcd88d411",
+  "38dc18ce-5aab-81ff-8832-d53a53eea676",
+  "38dc18ce-5aab-8145-b353-cd3147dae7c6",
+  "38dc18ce-5aab-8156-a30a-ed5e8a18552d",
+  "38dc18ce-5aab-8112-98bc-d7ef76c960d7",
+  "38dc18ce-5aab-816a-85ae-ff6a1b72a40f",
+  "38dc18ce-5aab-81a2-bb1c-c583a3a9ca86",
+  "38dc18ce-5aab-8129-a608-ebe6e2baf19a",
+  "38dc18ce-5aab-81e5-8d75-dcd0f9ad392b",
+  "38dc18ce-5aab-8132-ae5e-da13901e4e7b",
+  "38dc18ce-5aab-81ff-b783-e6364b9d85b7",
+  "38dc18ce-5aab-810e-b786-ee6129e2bddf",
+  "38dc18ce-5aab-81a0-80cb-da4e084ac80a",
+  "38dc18ce-5aab-8143-833e-ee18936139f3",
+  "38dc18ce-5aab-8199-8571-fd14b2a08392",
+  "38dc18ce-5aab-81c1-b884-f0c17b7771b3",
+  "38dc18ce-5aab-8124-bc03-f6446b34b502",
+  "38dc18ce-5aab-81b6-a806-d83f60e97b70",
+  "38dc18ce-5aab-8121-a767-d561167e13da",
+  "38dc18ce-5aab-81b7-bd31-e2c78984179e",
+  "38dc18ce-5aab-8162-9e69-e79184e55267",
+  "38dc18ce-5aab-8139-b7ff-ddccf9d35c46",
+  "38dc18ce-5aab-817e-933b-fb19ca68942b",
+  "38dc18ce-5aab-8148-9937-c1936306b197",
+  "38dc18ce-5aab-81b4-8c49-c64bb4a7104e",
+  "38dc18ce-5aab-818c-90bf-cc685c618035",
+  "38dc18ce-5aab-81c4-9001-d7f1b5596a53",
+  "38dc18ce-5aab-811c-913a-e222af125c45",
+  "38dc18ce-5aab-81da-a804-efa7a2d1e515",
+  "38dc18ce-5aab-8133-b3ac-ceafc0cee70b",
+  "38dc18ce-5aab-81df-b9b6-e3b654d679e3",
+  "38dc18ce-5aab-81be-9ff7-f590697e1c1e",
+  "38dc18ce-5aab-8173-b483-c9e51f5df7c7",
+  "38dc18ce-5aab-81e5-9026-d68c5d0f6cdc",
+  "38dc18ce-5aab-815d-87b7-d9ec047ba742",
+  "38dc18ce-5aab-8172-9628-e6893a3afed1",
+  "38dc18ce-5aab-810b-aac3-e0e34ed19e96",
+  "38dc18ce-5aab-8138-b308-fd36487ce892",
+  "38dc18ce-5aab-8160-9a91-f85a1d76ae1c",
+  "38dc18ce-5aab-81b0-996a-c6425e0e41d7",
+  "38dc18ce-5aab-81c4-bca8-c8cc15621671",
+  "38dc18ce-5aab-8198-bc37-f56ea995c92a",
+  "38dc18ce-5aab-81ab-8df3-cfd6720637ef",
+  "38dc18ce-5aab-8120-b631-cc64e1c7734a",
+  "38dc18ce-5aab-814f-b644-e19f54ce734e",
+  "38dc18ce-5aab-81f3-9c4a-f2e0f82421c9",
+  "38dc18ce-5aab-81cd-8cfe-d8714f569eee",
+  "38dc18ce-5aab-81c8-9fac-c813396ab378",
+  "38dc18ce-5aab-8187-8ab4-ea16259e186d",
+  "38dc18ce-5aab-810f-a9f4-f1c9e43d0394",
+  "38dc18ce-5aab-815a-b898-e20d1c12cfac",
+  "38dc18ce-5aab-81aa-a30b-d8c0e36e846c",
+  "38dc18ce-5aab-81d5-ac6b-ccc10c4bc7e3",
+  "38dc18ce-5aab-8124-9149-e25e09793329",
+  "38dc18ce-5aab-81dc-83d2-c3150be4388f",
+  "38dc18ce-5aab-81f7-8277-c36357613d22",
+  "38dc18ce-5aab-818c-9624-c4b400fb5695",
+  "38dc18ce-5aab-8164-a1b1-d55eac4e15d8",
+  "38dc18ce-5aab-810f-904d-fbb564e0143b",
+  "38dc18ce-5aab-81ae-8b45-c78ed8e744db",
+  "38dc18ce-5aab-810d-b15d-ff8cee589c14",
+  "38dc18ce-5aab-8175-ab2d-e770c0d98e11",
+  "38dc18ce-5aab-8199-9497-d246177f3710",
+  "38dc18ce-5aab-81a1-882f-eae4c5c614e4",
+  "38dc18ce-5aab-8155-a6fa-f80360ed2c43",
+  "38dc18ce-5aab-81cc-99cc-ef0d918fa09d",
+  "38dc18ce-5aab-81f7-b521-d82df0099b82",
+  "38dc18ce-5aab-8123-8fbe-d8024688c3fc",
+  "38dc18ce-5aab-818d-839c-c73145e65a84",
+  "38dc18ce-5aab-81be-a8c2-fa64322e589e",
+  "38dc18ce-5aab-8173-88f3-f97c88a3f513",
+  "38dc18ce-5aab-81ff-b9d6-e51cddb08f3d",
+  "38dc18ce-5aab-8144-b671-f107e1fd9485",
+  "38dc18ce-5aab-812b-8d76-f100465f8b9c",
+  "38dc18ce-5aab-81c9-aa05-e07c75d1ef1e",
+  "38dc18ce-5aab-8120-bbf7-d83076a8ff2e",
+  "38dc18ce-5aab-81b2-9d13-e2e4362f9109",
+  "38dc18ce-5aab-8125-89c0-db34dbd78e80",
+  "38dc18ce-5aab-810b-8d46-c0b303ba0d96",
+  "38dc18ce-5aab-81b6-aae5-d0f55bf1e488",
+  "38dc18ce-5aab-8118-b1c1-eedbfa359079",
+  "38dc18ce-5aab-8176-8e30-dbfd20d8a518",
+  "38dc18ce-5aab-8140-a771-f8c345fa17e6",
+  "38dc18ce-5aab-8193-afd7-d7bf4c9e4f2c",
+  "38dc18ce-5aab-81f0-bb46-e6ae0f9381e9",
+  "38dc18ce-5aab-81fd-9a89-dba1236f5ec2",
+  "38dc18ce-5aab-81dc-a271-d848ac39a3a7",
+  "38dc18ce-5aab-81ca-8793-ea60f2c08649",
+  "38dc18ce-5aab-8160-8394-cdd171587c79",
+  "38dc18ce-5aab-8154-9580-fa59be8d5aea",
+  "38dc18ce-5aab-8146-83a1-f9a205af1cb7",
+  "38dc18ce-5aab-8124-9d3c-c846bcbf8936",
+  "38dc18ce-5aab-8109-bfac-ec0b527a6bfc",
+  "38dc18ce-5aab-81ff-8b81-ed8af349d5a8",
+  "38dc18ce-5aab-819e-bb66-dab82caf92ef",
+  "38dc18ce-5aab-8158-a73e-ed041b4e0a83",
+  "38dc18ce-5aab-81ee-ac90-f39e3a4937d9",
+  "38dc18ce-5aab-8116-9d60-c2ebbf94cdbe",
+  "38dc18ce-5aab-8196-9110-d843caff629c",
+  "38dc18ce-5aab-81a6-8e93-d1847edb3c26",
+  "38dc18ce-5aab-815e-9679-f3ec6c6f7417",
+  "38dc18ce-5aab-818e-8388-f39310e25ba1",
+  "38dc18ce-5aab-81e4-992b-ddbbb3ffe092",
+  "38dc18ce-5aab-8159-ab03-d3f42ce7325a",
+  "38dc18ce-5aab-81f9-9d52-e87d4d6ef34e",
+  "38dc18ce-5aab-81b9-ab10-d41aafea41c6",
+  "38dc18ce-5aab-8133-825d-dfbeb77e23ba",
+  "38dc18ce-5aab-8195-b598-cfd30d008ce9",
+  "38dc18ce-5aab-811b-a4de-d7af8a315575",
+  "38dc18ce-5aab-8167-bc0a-c60795f7aa12",
+  "38dc18ce-5aab-81f8-a6be-e7eadc297663",
+  "38dc18ce-5aab-8161-97e3-f849ce17f32a",
+  "38dc18ce-5aab-81ad-804f-eb575e09418e",
+  "38dc18ce-5aab-819b-b93b-e3ba11bda1df",
+  "38dc18ce-5aab-816c-9a2a-de24ebaa455a"
+ ],
+ "metric_vocab": {},
+ "subtasks": [
+  {
+   "id": "38dc18ce-5aab-81cc-99cc-ef0d918fa09d",
+   "title": "Start working on CivilizationOS Research",
+   "parent": "38dc18ce-5aab-8155-a6fa-f80360ed2c43",
+   "parent_title": "Content Creation Reinitialization"
+  },
+  {
+   "id": "38dc18ce-5aab-81f7-b521-d82df0099b82",
+   "title": "Research on Indian Govt. System",
+   "parent": "38dc18ce-5aab-81cc-99cc-ef0d918fa09d",
+   "parent_title": "Start working on CivilizationOS Research"
+  },
+  {
+   "id": "38dc18ce-5aab-8123-8fbe-d8024688c3fc",
+   "title": "Create Psychoanalytical Reports based on developmental stage theories on Major World Leaders (like Trump, Modi, etc). Two axis of reporting breadth, i.e. International, and Indian.",
+   "parent": "38dc18ce-5aab-81cc-99cc-ef0d918fa09d",
+   "parent_title": "Start working on CivilizationOS Research"
+  },
+  {
+   "id": "38dc18ce-5aab-8109-bfac-ec0b527a6bfc",
+   "title": "Buy UPS APC",
+   "parent": "38dc18ce-5aab-81ff-8b81-ed8af349d5a8",
+   "parent_title": "Fix existing UPS U1201"
+  },
+  {
+   "id": "38dc18ce-5aab-8116-9d60-c2ebbf94cdbe",
+   "title": "Use CMS to add blogs",
+   "parent": "38dc18ce-5aab-8158-a73e-ed041b4e0a83",
+   "parent_title": "Ensure that CMS and latest website development are integrated"
+  }
+ ],
+ "cadence": {
+  "weeks": [
+   [
+    "2026-W36",
+    "2026-08-31",
+    "2026-W36",
+    "40fc18ce-5aab-81fe-9622-f0078731ad9c"
+   ],
+   [
+    "2026-W37",
+    "2026-09-07",
+    "2026-W37",
+    "40fc18ce-5aab-8111-a8fd-ed37e758978b"
+   ],
+   [
+    "2026-W38",
+    "2026-09-14",
+    "2026-W38",
+    "40fc18ce-5aab-8132-aed2-e83d958e8d90"
+   ],
+   [
+    "2026-W39",
+    "2026-09-21",
+    "2026-W39",
+    "40fc18ce-5aab-815c-a1ee-d8b753de436e"
+   ],
+   [
+    "2026-W40",
+    "2026-09-28",
+    "2026-W40",
+    "40fc18ce-5aab-81cc-85f3-d169b671933e"
+   ],
+   [
+    "2026-W41",
+    "2026-10-05",
+    "2026-W41",
+    "40fc18ce-5aab-815f-a5f4-f917105b1ed8"
+   ],
+   [
+    "2026-W42",
+    "2026-10-12",
+    "2026-W42",
+    "40fc18ce-5aab-81d7-9220-f8e0dede3d2e"
+   ],
+   [
+    "2026-W43",
+    "2026-10-19",
+    "2026-W43",
+    "40fc18ce-5aab-811f-9e41-dacc002964fd"
+   ],
+   [
+    "2026-W44",
+    "2026-10-26",
+    "2026-W44",
+    "40fc18ce-5aab-8119-aaaf-c790f81528dc"
+   ],
+   [
+    "2026-W45",
+    "2026-11-02",
+    "2026-W45",
+    "40fc18ce-5aab-818d-867c-c70c37bc81ad"
+   ],
+   [
+    "2026-W46",
+    "2026-11-09",
+    "2026-W46",
+    "40fc18ce-5aab-81bf-99f9-d69e3eb13c68"
+   ],
+   [
+    "2026-W47",
+    "2026-11-16",
+    "2026-W47",
+    "40fc18ce-5aab-8199-abe7-ed15f3bf1696"
+   ],
+   [
+    "2026-W48",
+    "2026-11-23",
+    "2026-W48",
+    "40fc18ce-5aab-817f-88b2-f4c6a50be90a"
+   ],
+   [
+    "2026-W49",
+    "2026-11-30",
+    "2026-W49",
+    "40fc18ce-5aab-81b3-8774-f802fad7d7f7"
+   ],
+   [
+    "2026-W50",
+    "2026-12-07",
+    "2026-W50",
+    "40fc18ce-5aab-816b-aa1c-cc74f9dff96f"
+   ],
+   [
+    "2026-W51",
+    "2026-12-14",
+    "2026-W51",
+    "40fc18ce-5aab-811f-b15b-ec518e582b6e"
+   ],
+   [
+    "2026-W52",
+    "2026-12-21",
+    "2026-W52",
+    "40fc18ce-5aab-8137-803c-cb77603b0a88"
+   ],
+   [
+    "2026-W53",
+    "2026-12-28",
+    "2026-W53",
+    "40fc18ce-5aab-815b-a083-d584755280d6"
+   ],
+   [
+    "2027-W01",
+    "2027-01-04",
+    "2027-W01",
+    "40fc18ce-5aab-8144-8631-dd778e247563"
+   ],
+   [
+    "2027-W02",
+    "2027-01-11",
+    "2027-W02",
+    "40fc18ce-5aab-81b8-9f15-eb5cb278067f"
+   ],
+   [
+    "2027-W03",
+    "2027-01-18",
+    "2027-W03",
+    "40fc18ce-5aab-81da-b60d-ef6dc427198f"
+   ],
+   [
+    "2027-W04",
+    "2027-01-25",
+    "2027-W04",
+    "40fc18ce-5aab-81ee-a328-fc23b22c7607"
+   ],
+   [
+    "2027-W05",
+    "2027-02-01",
+    "2027-W05",
+    "40fc18ce-5aab-81e1-8d7d-cab1bd32ed66"
+   ],
+   [
+    "2027-W06",
+    "2027-02-08",
+    "2027-W06",
+    "40fc18ce-5aab-815c-b89e-c2b837f50f1d"
+   ],
+   [
+    "2027-W07",
+    "2027-02-15",
+    "2027-W07",
+    "40fc18ce-5aab-8145-94d8-ddf9558f8c07"
+   ],
+   [
+    "2027-W08",
+    "2027-02-22",
+    "2027-W08",
+    "40fc18ce-5aab-8124-92e2-d3e8a58d47af"
+   ],
+   [
+    "2027-W09",
+    "2027-03-01",
+    "2027-W09",
+    "40fc18ce-5aab-8193-aaba-c0f0c8e2bc03"
+   ],
+   [
+    "2027-W10",
+    "2027-03-08",
+    "2027-W10",
+    "40fc18ce-5aab-8179-b13e-e80d53574efe"
+   ],
+   [
+    "2027-W11",
+    "2027-03-15",
+    "2027-W11",
+    "40fc18ce-5aab-815c-ab84-eceaab3421d5"
+   ],
+   [
+    "2027-W12",
+    "2027-03-22",
+    "2027-W12",
+    "40fc18ce-5aab-815c-a367-ea64de564222"
+   ],
+   [
+    "2027-W13",
+    "2027-03-29",
+    "2027-W13",
+    "40fc18ce-5aab-81ff-b0d4-f185865b5f7b"
+   ]
+  ],
+  "quarters": [
+   [
+    "2026-Q1",
+    "2026-01-01",
+    "Q1 2026",
+    "40fc18ce-5aab-81c3-8071-fab2bc3ab444"
+   ],
+   [
+    "2026-Q2",
+    "2026-04-01",
+    "Q2 2026",
+    "40fc18ce-5aab-8131-b65f-df39eb6944ca"
+   ],
+   [
+    "2026-Q3",
+    "2026-07-01",
+    "Q3 2026",
+    "40fc18ce-5aab-81a7-a88c-d5ed50e68754"
+   ],
+   [
+    "2026-Q4",
+    "2026-10-01",
+    "Q4 2026",
+    "40fc18ce-5aab-813c-8187-ebd3cb0d2da4"
+   ],
+   [
+    "2027-Q1",
+    "2027-01-01",
+    "Q1 2027",
+    "40fc18ce-5aab-81b9-9b41-f23505fc455f"
+   ],
+   [
+    "2027-Q2",
+    "2027-04-01",
+    "Q2 2027",
+    "40fc18ce-5aab-81d9-9607-f6820d6b3e84"
+   ],
+   [
+    "2027-Q3",
+    "2027-07-01",
+    "Q3 2027",
+    "40fc18ce-5aab-81e3-b41f-f697c666b136"
+   ],
+   [
+    "2027-Q4",
+    "2027-10-01",
+    "Q4 2027",
+    "40fc18ce-5aab-81b0-8b41-ff86e807f3d5"
+   ],
+   [
+    "2028-Q1",
+    "2028-01-01",
+    "Q1 2028",
+    "40fc18ce-5aab-81d9-a1ae-edcfb424f5b7"
+   ],
+   [
+    "2028-Q2",
+    "2028-04-01",
+    "Q2 2028",
+    "40fc18ce-5aab-8129-9abd-ef0a3171208c"
+   ],
+   [
+    "2028-Q3",
+    "2028-07-01",
+    "Q3 2028",
+    "40fc18ce-5aab-813d-86c8-fce8403dcca3"
+   ],
+   [
+    "2028-Q4",
+    "2028-10-01",
+    "Q4 2028",
+    "40fc18ce-5aab-8104-91e4-dcb361780126"
+   ]
+  ],
+  "years": [
+   [
+    "2037",
+    null,
+    "2037"
+   ],
+   [
+    "2036",
+    null,
+    "2036"
+   ],
+   [
+    "2035",
+    null,
+    "2035"
+   ],
+   [
+    "2034",
+    null,
+    "2034"
+   ],
+   [
+    "2033",
+    null,
+    "2033"
+   ],
+   [
+    "2032",
+    null,
+    "2032"
+   ],
+   [
+    "2031",
+    null,
+    "2031"
+   ],
+   [
+    "2030",
+    null,
+    "2030"
+   ],
+   [
+    "2029",
+    null,
+    "2029"
+   ],
+   [
+    "2026",
+    "2026-01-01",
+    "2026"
+   ],
+   [
+    "2027",
+    "2027-01-01",
+    "2027"
+   ],
+   [
+    "2028",
+    "2028-01-01",
+    "2028"
+   ]
+  ],
+  "months": [
+   "2026-09",
+   "2027-10",
+   "2027-02",
+   "2027-07",
+   "2027-01",
+   "2026-03",
+   "2027-03",
+   "2026-07",
+   "2026-12",
+   "2026-02",
+   "2026-08",
+   "2026-04",
+   "2026-11",
+   "2027-11",
+   "2027-05",
+   "2026-06",
+   "2026-05",
+   "2027-06",
+   "2026-10",
+   "2027-04",
+   "2027-08",
+   "2026-01",
+   "2027-09",
+   "2027-12"
+  ]
+ },
+ "logbook_project_coverage": {
+  "distinct": 0,
+  "by_type": {}
+ }
+}

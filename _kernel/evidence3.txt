@@ -1,0 +1,169 @@
+### A. Counterpart mapping: untyped Trajectory -> Atlas by exact title
+  untyped Trajectory rows: 90
+  with exact-title Atlas counterpart: 77
+  WITHOUT Atlas counterpart: 13
+    NO-COUNTERPART 38dc18ce-5aab-8154-b8f6-f3bfc6d95001 sys=quant-finance     status=Done      | 'Manual Trading Expertise'
+    NO-COUNTERPART 38dc18ce-5aab-81c2-b0af-e156d0e0aa55 sys=quant-finance     status=Done      | 'Bi-Dir GRU RNN for Intraday Trading Assistance'
+    NO-COUNTERPART 38dc18ce-5aab-8195-b5db-fa4223424570 sys=human             status=Future    | 'Q3 2028: IPO Preparation + Strategic Partnerships'
+    NO-COUNTERPART 38dc18ce-5aab-81b2-8488-cdd2d44c239e sys=compass           status=Active    | 'Platform Infrastructure: Build the AI Agent OS'
+    NO-COUNTERPART 38dc18ce-5aab-81a1-abe3-e66250d39df0 sys=human             status=Active    | 'Enterprise Therapeutics: Applied Organizational Diagnostics'
+    NO-COUNTERPART 38dc18ce-5aab-81c4-a741-d54fe8cd5b6a sys=compass           status=Active    | 'Research Visibility: Establish Holonic Sciences as a Discipline'
+    NO-COUNTERPART 38dc18ce-5aab-81b6-a0fb-f604ea06d42b sys=human             status=Active    | 'Sovereignty Architecture: Equity and Entity'
+    NO-COUNTERPART 38dc18ce-5aab-81f4-8c1f-c21f582e3025 sys=human             status=Ideation  | 'The Platform Exists'
+    NO-COUNTERPART 38dc18ce-5aab-81a6-af0c-dc2c64917dec sys=human             status=Active    | 'The Wedge Validates'
+    NO-COUNTERPART 38dc18ce-5aab-81ea-a87d-fefde9232ebd sys=human             status=Active    | 'The Capital Flows'
+    NO-COUNTERPART 38dc18ce-5aab-81a7-baaa-e62ac0a61588 sys=human             status=Ideation  | 'The Network Compounds'
+    NO-COUNTERPART 38dc18ce-5aab-8168-aa57-cf38d5985131 sys=human             status=Active    | 'The Sovereignty Architecture'
+    NO-COUNTERPART 38dc18ce-5aab-8131-954d-d1a90e648f21 sys=compass           status=Ideation  | 'HoloOS: Establish Holonic Sciences as a Field'
+
+  Atlas rows with NO untyped Trajectory counterpart (should be 0 duplicates):
+    count=6
+      396c18ce-5aab-8135-883e-f62835d0b680 type=None         status=Archived  | 'Strategic Intelligence'
+      396c18ce-5aab-81d1-a92b-f52d8dcd6447 type=None         status=Archived  | 'Capital & Leverage'
+      396c18ce-5aab-81ac-bf95-fc85fd9aedbe type=None         status=Archived  | 'Infrastructure Sovereignty'
+      396c18ce-5aab-8131-a3ed-e1a37f2e7d8f type=None         status=Archived  | 'Collective Development'
+      396c18ce-5aab-81d1-8985-f410860ad432 type=None         status=Archived  | 'Relational Ecosystem'
+      396c18ce-5aab-8191-8c13-ca81dbd46a49 type=None         status=Archived  | 'Self-Mastery'
+
+### B. Property comparison for 3 matched pairs (is the Atlas row a copy or richer?)
+  PAIR title='Law of One India'
+    Trajectory populated: ['Context YAML', 'Name', 'Status', 'System']
+    Atlas     populated: ['Agent Card', 'Context YAML', 'Name', 'Status', 'Type']
+    Atlas type=Community status=Active key= summary=''
+  PAIR title='Jobs'
+    Trajectory populated: ['Context YAML', 'Name', 'Status', 'System']
+    Atlas     populated: ['Agent Card', 'Context YAML', 'Name', 'Status', 'Type']
+    Atlas type=Community status=Active key= summary=''
+  PAIR title='Rhonda White'
+    Trajectory populated: ['Context YAML', 'Name', 'Status', 'System']
+    Atlas     populated: ['Agent Card', 'Context YAML', 'Name', 'Status', 'Type']
+    Atlas type=Person status=Active key= summary=''
+  PAIR title='Josh (jcs613)'
+    Trajectory populated: ['Context YAML', 'Name', 'Status', 'System']
+    Atlas     populated: ['Agent Card', 'Context YAML', 'Name', 'Status', 'Type']
+    Atlas type=Person status=Active key= summary=''
+
+### C. Comprehensive relation cross-reference to the 90 untyped Trajectory ids
+    Trajectory.Children -> 392c18ce ('Family') refs 22 untyped
+    Trajectory.Parent -> 392c18ce ('Archana Saini') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Namrata') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Nikhil') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Abhishek') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Piyush Chaudhary') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Kushagra Golash') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Mrinal Kapoor') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Mehul Kapoor') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Blake Anderson') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Madhu Parihar') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Rakesh Parihar') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Konark Parihar') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Ishan Prasad') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Kushal Pandey') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Jatin Arora') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Shivam Karn') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Disha Aggarwal') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Abhay Singh') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Chandni Baghel') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Vaishnavi Singh') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Gopal Kishan') refs 1 untyped
+    Trajectory.Parent -> 392c18ce ('Savitri Devi') refs 1 untyped
+    Trajectory.Parent -> 38dc18ce ('Forex Course Study') refs 1 untyped
+    Trajectory.Parent -> 38dc18ce ('AlphaForge Moonshot R&D') refs 1 untyped
+    Trajectory.Children -> 38dc18ce ('Get 10k Cashflow per month') refs 2 untyped
+
+### D. Relation target databases (from schema)
+    Trajectory.Area                       -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Trajectory.Cycle                      -> db=4f66d24d-000b-4e36-9f31-f2afc3cbd6d4 ds=3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9 type=dual_property
+    Trajectory.Generates Logs             -> db=0baacff9-75c7-43b0-9449-efd5011c0afc ds=a1769af1-3ab6-4f77-bbd0-57f920c62311 type=single_property
+    Trajectory.Serves                     -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Trajectory.Parent                     -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=dual_property
+    Trajectory.Involves                   -> db=a624f4d9-7071-4366-9021-6f3f0cd50e04 ds=581a7a3f-9068-4c8d-bd80-fce24ca83e21 type=dual_property
+    Trajectory.Children                   -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=dual_property
+    Logbook.Area                       -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Logbook.Involves                   -> db=a624f4d9-7071-4366-9021-6f3f0cd50e04 ds=581a7a3f-9068-4c8d-bd80-fce24ca83e21 type=single_property
+    Logbook.Source Project             -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=single_property
+    Synthesis.Spawns                     -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=single_property
+    Synthesis.Area                       -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Synthesis.Revises                    -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=single_property
+    Synthesis.Condenses Into             -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Profile.Knowledge                  -> db=2acc18ce-5aab-80f8-b13b-f5e18b1b5272 ds=2acc18ce-5aab-80e8-984d-000b92fd6b9c type=dual_property
+    Profile.Closes Gap For             -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=single_property
+    Profile.Parent                     -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Profile.Served By                  -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=dual_property
+    Profile.Children                   -> db=38dc18ce-5aab-80ed-9946-ff7f7680a897 ds=38dc18ce-5aab-8017-a266-000bb4e8dc30 type=dual_property
+    Profile.Related to Synthesis (Condenses Into) -> db=2acc18ce-5aab-80f8-b13b-f5e18b1b5272 ds=2acc18ce-5aab-80e8-984d-000b92fd6b9c type=dual_property
+    Profile.Informs Goal               -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=single_property
+    Profile.Logs                       -> db=0baacff9-75c7-43b0-9449-efd5011c0afc ds=a1769af1-3ab6-4f77-bbd0-57f920c62311 type=dual_property
+    Profile.Work                       -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=dual_property
+    Context_A.Referenced In              -> db=2acc18ce-5aab-80f8-b13b-f5e18b1b5272 ds=2acc18ce-5aab-80e8-984d-000b92fd6b9c type=single_property
+    Context_A.Subject Of                 -> db=0baacff9-75c7-43b0-9449-efd5011c0afc ds=a1769af1-3ab6-4f77-bbd0-57f920c62311 type=single_property
+    Context_A.Involved In                -> db=38dc18ce-5aab-8079-b805-ec3c476260b6 ds=38dc18ce-5aab-80a9-8913-000b1ef8286a type=dual_property
+    Context_A.Children                   -> db=a624f4d9-7071-4366-9021-6f3f0cd50e04 ds=581a7a3f-9068-4c8d-bd80-fce24ca83e21 type=dual_property
+    Context_A.Parent                     -> db=a624f4d9-7071-4366-9021-6f3f0cd50e04 ds=581a7a3f-9068-4c8d-bd80-fce24ca83e21 type=dual_property
+
+### E. The 13 no-counterpart rows: full context
+  38dc18ce-5aab-8154-b8f6-f3bfc6d95001 | 'Manual Trading Expertise'
+     sys=quant-finance status=Done key=''
+     desc=''
+     parent=['38dc18ce-5aab-814c-820d-cf3821814a0c'] children=1 cycle=[]
+     siblings(4) types={'<none>': 2, 'Annual-Goal': 1, 'Quarterly-Goal': 1}
+  38dc18ce-5aab-81c2-b0af-e156d0e0aa55 | 'Bi-Dir GRU RNN for Intraday Trading Assistance'
+     sys=quant-finance status=Done key=''
+     desc=''
+     parent=['38dc18ce-5aab-814c-820d-cf3821814a0c'] children=1 cycle=[]
+     siblings(4) types={'<none>': 2, 'Annual-Goal': 1, 'Quarterly-Goal': 1}
+  38dc18ce-5aab-8195-b5db-fa4223424570 | 'Q3 2028: IPO Preparation + Strategic Partnerships'
+     sys=human status=Future key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81b2-8488-cdd2d44c239e | 'Platform Infrastructure: Build the AI Agent OS'
+     sys=compass status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81a1-abe3-e66250d39df0 | 'Enterprise Therapeutics: Applied Organizational Diagnostics'
+     sys=human status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81c4-a741-d54fe8cd5b6a | 'Research Visibility: Establish Holonic Sciences as a Discipline'
+     sys=compass status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81b6-a0fb-f604ea06d42b | 'Sovereignty Architecture: Equity and Entity'
+     sys=human status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81f4-8c1f-c21f582e3025 | 'The Platform Exists'
+     sys=human status=Ideation key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81a6-af0c-dc2c64917dec | 'The Wedge Validates'
+     sys=human status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81ea-a87d-fefde9232ebd | 'The Capital Flows'
+     sys=human status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-81a7-baaa-e62ac0a61588 | 'The Network Compounds'
+     sys=human status=Ideation key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-8168-aa57-cf38d5985131 | 'The Sovereignty Architecture'
+     sys=human status=Active key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+  38dc18ce-5aab-8131-954d-d1a90e648f21 | 'HoloOS: Establish Holonic Sciences as a Field'
+     sys=compass status=Ideation key=''
+     desc=''
+     parent=[] children=0 cycle=[]
+
+### F. Children of the 24 rows that have children
+  'Family' -> children(22): ['Archana Saini', 'Namrata', 'Nikhil', 'Abhishek', 'Kushagra Golash', 'Mrinal Kapoor']
+
+### G. Logbook rows with Content that is a notion comment / ingest marker
+  Logbook rows whose Content contains '<!-- notion:': 203
+
+### H. Logbook Date range + Volume per month
+  months: 53
+  2022-08:1, 2022-09:1, 2022-10:1, 2022-11:1, 2022-12:1, 2023-01:6, 2023-02:13, 2023-03:12
+  2026-05:184, 2026-06:224, 2026-07:88, 2026-08:986, 2026-09:54, 2026-10:1, 2026-11:1, none:64

@@ -1,0 +1,3438 @@
+{
+ "canonical": {
+  "3f6c18ce-5aab-804c-b289-da6ad2ac4103": null,
+  "3f6c18ce-5aab-80e2-b753-d72ca0ef0be4": null,
+  "3f6c18ce-5aab-808d-817b-ceb2c5558f73": null,
+  "3f6c18ce-5aab-8056-b5ed-f07e5c3be3bb": null,
+  "3f6c18ce-5aab-80a5-be3e-f2061b3244b6": null,
+  "3f6c18ce-5aab-8070-bb52-f8b4345f7d65": null,
+  "3f2c18ce-5aab-807a-85bc-df71f15be011": null,
+  "3f1c18ce-5aab-808f-b904-dfdfe516cc82": null,
+  "382c18ce-5aab-8133-bc94-cc8393dd06aa": "391c18ce-5aab-8195-bfe4-c5258177e802",
+  "382c18ce-5aab-814e-9469-d1a6fd8a4df1": "391c18ce-5aab-8135-bb41-fc2cdb4d055c",
+  "382c18ce-5aab-8101-a688-eedfd52ff882": "391c18ce-5aab-8131-9ae6-e606e4f9e25c",
+  "382c18ce-5aab-8189-9b6a-fa48ad09ddc9": "391c18ce-5aab-8144-9f34-c2417b43902d",
+  "382c18ce-5aab-8191-99a9-ca2f03eefef4": "391c18ce-5aab-81b5-8b7c-ef15d39b4dfc",
+  "382c18ce-5aab-8170-b699-e86ab9c4567f": "391c18ce-5aab-8144-a2e3-c70bb646f2a8",
+  "382c18ce-5aab-816c-8c3f-ebe74a81ddb1": "391c18ce-5aab-81c7-beb0-c6add242aa43",
+  "382c18ce-5aab-81f9-ad3f-f2ea63f1fe6a": "391c18ce-5aab-8141-b703-fc319b90cf5e",
+  "382c18ce-5aab-81d0-a3d3-c4982e956a7d": "391c18ce-5aab-816c-8cdd-fe8fc8051024",
+  "382c18ce-5aab-8153-941f-cabaab9e68f3": "391c18ce-5aab-8125-a7d8-ee45eabf91de",
+  "360c18ce-5aab-8035-badd-f37e530dcfea": "391c18ce-5aab-8126-b150-e1a331897a04",
+  "34fc18ce-5aab-81b7-a523-c3f782f1d7b6": "391c18ce-5aab-81ba-a110-cc3226006a7b",
+  "34ec18ce-5aab-818d-b05f-ecf28e521280": "391c18ce-5aab-81b4-b433-c9deaff02f0a",
+  "344c18ce-5aab-80f0-abbb-f51eefcccde3": "391c18ce-5aab-81bd-b9ed-ea67478bb1e0",
+  "341c18ce-5aab-81fe-99f2-fd2b76e18121": "391c18ce-5aab-8155-b4f6-cb647ca79782",
+  "33dc18ce-5aab-81d9-8bee-e7e30c3dac3c": "391c18ce-5aab-8138-8747-f72311dc9298",
+  "33dc18ce-5aab-818d-9832-ca2779c048bd": "391c18ce-5aab-812b-b052-da011fc72445",
+  "320c18ce-5aab-8039-b4da-eaaa494b9e97": "391c18ce-5aab-81af-b97a-e158b0ece8ed",
+  "30cc18ce-5aab-801b-85a7-e796d8624907": "391c18ce-5aab-81d6-b595-e6c1258fc0b3",
+  "309c18ce-5aab-80ed-b02d-e43900177d1e": "391c18ce-5aab-819f-832c-e6607197f397",
+  "2bdc18ce-5aab-80a8-9ca6-fe327ea73e48": "391c18ce-5aab-81be-bc56-d6bd92788f64",
+  "2b4c18ce-5aab-802e-bff0-eef633984515": "391c18ce-5aab-8186-a5a7-e9b45e323ac3",
+  "2adc18ce-5aab-80e3-90f3-fedfce94b970": "391c18ce-5aab-8139-85d9-d347a4a8162b",
+  "29cc18ce-5aab-8083-9f1a-eca0f9d1e568": "391c18ce-5aab-8144-a1a0-eefa56e86c44",
+  "29bc18ce-5aab-8057-8041-dcc2953072c9": "391c18ce-5aab-81d5-9eac-ec177d048791",
+  "299c18ce-5aab-809c-bedc-f66fb3897c3b": "391c18ce-5aab-819a-86f0-f2189229b052",
+  "291c18ce-5aab-8098-a59d-d320834b1ab4": "391c18ce-5aab-8139-9836-fbc3ca6d5e53",
+  "28fc18ce-5aab-801e-b6f3-cdbd300fbdf1": "391c18ce-5aab-810a-863e-ec1e22c65004",
+  "28ac18ce-5aab-80be-8aed-f4be75f4fe97": "391c18ce-5aab-81cd-9d39-cd61e297be63",
+  "289c18ce-5aab-80cc-bd2a-f698ee00b895": "391c18ce-5aab-812e-a012-e2121d467a19",
+  "289c18ce-5aab-8086-bbcf-f98145b96052": "391c18ce-5aab-81b7-a543-f8c0b954921f",
+  "288c18ce-5aab-8050-a753-d76ec681dc40": "391c18ce-5aab-81f4-a0c4-e96c5c4a8d46",
+  "287c18ce-5aab-805d-9f81-f3a1eed4ed4a": "391c18ce-5aab-8129-829f-de9c64cfd12d",
+  "27ac18ce-5aab-800c-8a05-e02da5199639": "391c18ce-5aab-81a8-9e66-e8176d9f014e",
+  "277c18ce-5aab-8086-8e15-e98715c2a373": "391c18ce-5aab-8127-8f2f-e68e3da8c18f",
+  "277c18ce-5aab-80b7-814a-cc3885f7af5e": "391c18ce-5aab-8106-8529-cf33c269dbd8",
+  "277c18ce-5aab-80f3-be60-f67c18103140": "391c18ce-5aab-8110-991a-fcbeed8f7d45",
+  "276c18ce-5aab-8007-9fc4-d44406f2b5a3": "391c18ce-5aab-81e8-a9a6-c3bbac4ea755",
+  "275c18ce-5aab-8072-9409-dc398375a9b4": "391c18ce-5aab-8194-b81a-f2fb004150fe",
+  "273c18ce-5aab-8013-8c93-df5633271fa5": "391c18ce-5aab-81d5-8176-d35a762cd47c",
+  "26ec18ce-5aab-8091-91ff-e2967c2ae323": "391c18ce-5aab-8168-b4e6-d140585116d5",
+  "26dc18ce-5aab-80d2-a671-f97bcf1d2dad": "391c18ce-5aab-81fc-8e75-e9b3c93dc025",
+  "26bc18ce-5aab-80c7-9ee7-cc57403879e6": "391c18ce-5aab-814b-a64e-d0dd42ae2d73",
+  "269c18ce-5aab-80dd-b0b6-e0c0a3f4f0d5": "391c18ce-5aab-81be-9854-f22bb6384891",
+  "266c18ce-5aab-808a-b019-faf15a3fdae0": "391c18ce-5aab-8144-9b33-c939e7bf3987",
+  "265c18ce-5aab-800a-b242-e33b5fbc881f": "391c18ce-5aab-815f-b764-fe152cd0bbc3",
+  "265c18ce-5aab-80da-81aa-ee4c9a25bba1": "391c18ce-5aab-81ee-8067-c50bf78fad1e",
+  "263c18ce-5aab-806d-8815-c5eaf11b1a34": "391c18ce-5aab-819e-962d-ffd7a18724f5",
+  "263c18ce-5aab-8088-a9c5-d57617c83573": "391c18ce-5aab-8177-bebe-fdfdd576cea0",
+  "260c18ce-5aab-8092-93eb-e13660493307": "391c18ce-5aab-81e7-a766-eeb51f78b170",
+  "25fc18ce-5aab-80de-8c5c-fa961f83bb90": "391c18ce-5aab-8125-8741-fae6e594ecab",
+  "25cc18ce-5aab-8027-b9f5-c84b67e0d5b8": "391c18ce-5aab-812d-877e-c072b643cfd1",
+  "256c18ce-5aab-80bf-a52a-e8497110d393": "391c18ce-5aab-818e-a0c1-e3aee80d4fe0",
+  "24ec18ce-5aab-8029-b483-d56209178b24": "391c18ce-5aab-813a-a78f-d3a1b557dac1",
+  "24bc18ce-5aab-8095-b8f0-fdfad5502e8d": "391c18ce-5aab-8112-96de-f3743ab2e590",
+  "24bc18ce-5aab-8020-aeef-d75d01e6d492": "391c18ce-5aab-816f-bf98-d5dc87be42fd",
+  "244c18ce-5aab-80f3-b556-ff2786a1b127": "391c18ce-5aab-8152-a854-e324417ef080",
+  "241c18ce-5aab-809e-ad9d-e11472818a92": "391c18ce-5aab-8119-9505-e04b6256096e",
+  "23ac18ce-5aab-802f-8962-f764fe6752aa": "391c18ce-5aab-81fa-b709-c4d9f823a353",
+  "239c18ce-5aab-80a9-b77c-fcd85c8670b2": "391c18ce-5aab-81b6-b78d-e99c81fafb1b",
+  "238c18ce-5aab-803f-ade5-cb9fc8767c62": "391c18ce-5aab-81be-a23f-dbf416f7b781",
+  "236c18ce-5aab-80ee-9015-c284c65f3392": "391c18ce-5aab-812f-95d9-f19ccd87774b",
+  "234c18ce-5aab-8009-b072-cfef9643d196": "391c18ce-5aab-81bf-a615-cf1d12f85c53",
+  "22fc18ce-5aab-801b-80ea-ede1d0ee8683": "391c18ce-5aab-81b5-a44b-f47029a022ff",
+  "22dc18ce-5aab-80ed-ae39-f97a6d55a37f": "391c18ce-5aab-8131-a343-f01c7564f503",
+  "21dc18ce-5aab-80af-b8aa-d6ed195b0770": "391c18ce-5aab-8139-9745-c1d3c10341d2",
+  "217c18ce-5aab-80cc-a23c-f8cbd23c1aca": "391c18ce-5aab-81cd-b633-f788dcfe87ef",
+  "204c18ce-5aab-800b-b54d-f208305d1a19": "391c18ce-5aab-814a-b3a3-e1a5270c34eb",
+  "1ffc18ce-5aab-80d2-a6fa-e6f4dc5eb312": "391c18ce-5aab-81eb-9c5d-d0d34ca4034e",
+  "1f1c18ce-5aab-8061-9a90-f4cb6d9c2726": "391c18ce-5aab-81f9-ad39-dadcb187139f",
+  "1eec18ce-5aab-80bf-bbf3-e4ff680e0948": "391c18ce-5aab-813f-8904-f244ebdb3f67",
+  "1edc18ce-5aab-80f9-9af3-d35883b865e5": "391c18ce-5aab-815e-8e7f-cf8ddb5b1158",
+  "1ebc18ce-5aab-8089-980f-e756fd6f9f1e": "391c18ce-5aab-8143-998e-f1316efad4bb",
+  "1eac18ce-5aab-801a-9730-e1569e662495": "391c18ce-5aab-812b-8184-dc0bc5661d27",
+  "1e9c18ce-5aab-803c-ba42-ee18bc1a62d6": "391c18ce-5aab-8167-932b-dae5a5eaaf2b",
+  "1e9c18ce-5aab-8077-b514-c0eaff40ac84": "391c18ce-5aab-812b-8184-dc0bc5661d27",
+  "1e8c18ce-5aab-80ea-bb8e-d0014d7e888c": "391c18ce-5aab-81d5-9ec5-f27208aa2f1d",
+  "1e7c18ce-5aab-807b-9d7b-edf7d80a574e": "391c18ce-5aab-815c-bb3f-e056c8e45791",
+  "1e2c18ce-5aab-803a-9844-f5b95af9a429": "391c18ce-5aab-81c9-975b-d761e0ac9f44",
+  "1e1c18ce-5aab-80b7-a707-c939c4c498ec": "391c18ce-5aab-81c4-9747-c7d59a8706d3",
+  "1d6c18ce-5aab-80b5-a7f3-cf372a047982": "391c18ce-5aab-81d1-9bd0-f7fbd9297752",
+  "1d6c18ce-5aab-8056-b9e3-d12e9db2603f": "391c18ce-5aab-81c3-959f-dc7eb62c42bc",
+  "1cec18ce-5aab-80f9-9d54-fcba93fdd9a2": "391c18ce-5aab-8124-852e-dc430bf1a719",
+  "1cac18ce-5aab-80f8-9d67-dc5f02105c4a": "391c18ce-5aab-81e7-821b-d28e276d5869",
+  "1c8c18ce-5aab-803d-bec1-dc70c3790384": "391c18ce-5aab-817d-9ac1-f6d038d66afd",
+  "1c8c18ce-5aab-80fd-bb3d-e8decc355f2c": "391c18ce-5aab-81f2-a725-cd421c718d89",
+  "1bfc18ce-5aab-8067-bda6-e2d59f478e2e": "391c18ce-5aab-81df-a475-eb3479b67a03",
+  "1bbc18ce-5aab-800b-9d68-f7e4732256f3": "391c18ce-5aab-8113-bba6-dba4b3d96d77",
+  "1bac18ce-5aab-80dd-99d2-fa84973c322e": "391c18ce-5aab-81f0-98d4-c48b780a25a3",
+  "1b8c18ce-5aab-8046-aac8-e849443037f5": "391c18ce-5aab-8149-99b9-d18c2b97d17d",
+  "1b5c18ce-5aab-80b0-af0c-db25e7836213": "391c18ce-5aab-81b5-8ef5-ea6a8253fc6b",
+  "1b5c18ce-5aab-8059-be13-e8a45e01e9ef": "391c18ce-5aab-81db-b6c0-fe691794f1f6",
+  "1b4c18ce-5aab-80ac-8b16-fd7c214808bf": "391c18ce-5aab-8122-affd-facaf7db9364",
+  "1b4c18ce-5aab-8041-b5e2-f0b74f3160c9": "391c18ce-5aab-81ad-8b0e-e08542e31c2f",
+  "1b4c18ce-5aab-8056-aa11-cbf8a672fe9c": "391c18ce-5aab-81dd-9423-e2b025755c18",
+  "1b4c18ce-5aab-8011-b35e-df0a0843d2fd": "391c18ce-5aab-81f7-867a-f3b83de0600e",
+  "1b3c18ce-5aab-802a-a873-e99fcb672fe3": "391c18ce-5aab-81d8-be5e-d9f33634db71",
+  "1b3c18ce-5aab-809a-90a8-fc102f8b636d": "391c18ce-5aab-81c7-81e2-c6cce89cfc54",
+  "1b2c18ce-5aab-801a-80db-e4555f0a6ecf": "391c18ce-5aab-812f-bcef-ea8f4b6e4695",
+  "1b1c18ce-5aab-80d6-8bfd-caf645551429": "391c18ce-5aab-8199-8dc6-c54d2352f70a",
+  "1b1c18ce-5aab-8096-b767-eac46f1231d2": "391c18ce-5aab-81b1-8628-dc4de03ce212",
+  "1b0c18ce-5aab-80c7-bcee-d90a0bb7a859": "391c18ce-5aab-812c-ac50-c3cf93621c1e",
+  "1b0c18ce-5aab-80c8-a68e-f8c4dd946da4": "391c18ce-5aab-8121-8889-e83943953377",
+  "1b0c18ce-5aab-806a-8723-df989347122c": "391c18ce-5aab-811d-8ca0-cb9c87afea8b",
+  "1b0c18ce-5aab-8003-bbea-d35f6a3b0de6": "391c18ce-5aab-815b-bf3a-e10aa9ba6c5c",
+  "1afc18ce-5aab-80c9-8b63-e1d839281c68": "391c18ce-5aab-815a-b32d-d9ebecd1a57b",
+  "1abc18ce-5aab-80e1-99a9-d56036db4f39": "391c18ce-5aab-817f-8bc8-fa0abe5b2212",
+  "1abc18ce-5aab-8044-adf4-c9ba3afba852": "391c18ce-5aab-8154-884f-ff82b420d4c6",
+  "1a5c18ce-5aab-80fa-981f-d49ab43d5ef7": "391c18ce-5aab-813c-b078-e720fe3690e3",
+  "1a1c18ce-5aab-804a-8e65-ff192187debf": "391c18ce-5aab-8109-b81c-fd5b294a9521",
+  "19ec18ce-5aab-80b6-8a2b-dc5f3703e93e": "391c18ce-5aab-81c9-8a95-c4e28c2a6f69",
+  "19dc18ce-5aab-8093-9cc8-ded1e64ae3aa": "391c18ce-5aab-8120-8754-eb4c7b8856c7",
+  "19cc18ce-5aab-80c5-8410-dcf26ab5e189": "391c18ce-5aab-81eb-b2dd-dea630248554",
+  "19ac18ce-5aab-803e-83e1-fa3f4d190d3f": "391c18ce-5aab-81bf-9ea7-dc2c678a755f",
+  "199c18ce-5aab-805a-b501-e0fde36e3de6": "391c18ce-5aab-8122-97d7-ef5987e9f0eb",
+  "198c18ce-5aab-802b-ba3f-d64bbb254da8": "391c18ce-5aab-81de-9388-d40493cf18b8",
+  "196c18ce-5aab-809f-9177-cc711e583774": "391c18ce-5aab-81d6-ae7b-d2f20c064ecc",
+  "17cc18ce-5aab-80da-95d7-ead0ab11a6d5": "391c18ce-5aab-8120-9fdb-dbac0e65018d",
+  "17bc18ce-5aab-804d-ac12-c66b690cf5b1": "391c18ce-5aab-81f4-84bb-ec941ceba4b1",
+  "170c18ce-5aab-808a-a160-e8621f479279": "391c18ce-5aab-81c2-9364-e633c0c43ed7",
+  "16ac18ce-5aab-80e8-94b5-cdc6f2993c27": "391c18ce-5aab-81f6-873c-e89c93c4e077",
+  "166c18ce-5aab-8011-9312-dfc7e598d714": "391c18ce-5aab-8155-a6ba-e36891361a32",
+  "165c18ce-5aab-80fd-aaf5-c0471175c25b": "391c18ce-5aab-81d5-8e46-fab3267c2e1f",
+  "163c18ce-5aab-8062-b991-d0d4ac3f91fa": "391c18ce-5aab-8120-9707-deefecac2213",
+  "15bc18ce-5aab-80a8-b5a1-f5cc815915a0": "391c18ce-5aab-81e8-a4aa-f06c9327e632",
+  "15bc18ce-5aab-80e7-b924-e8a389043565": "391c18ce-5aab-814a-b603-c64149233af7",
+  "15bc18ce-5aab-8000-b92a-fe1e293bc31d": "391c18ce-5aab-81ac-970a-ff6f9d8d7c55",
+  "13bc18ce-5aab-80b6-8580-f1d611c7649b": "391c18ce-5aab-815c-8524-e1a684f46f31",
+  "133c18ce-5aab-809a-8822-c018fafdb375": "391c18ce-5aab-81b5-89b9-f13ab4a312fb",
+  "133c18ce-5aab-80c9-a87d-c1740e1a11c9": "391c18ce-5aab-8114-95e8-eb9f4392a5fc",
+  "12dc18ce-5aab-808d-8640-ec27e36cc281": "391c18ce-5aab-81d2-bb81-d4ac949d18bc",
+  "12cc18ce-5aab-8052-823d-c228d141acb4": "391c18ce-5aab-81c5-9edc-d64baac314fc",
+  "12cc18ce-5aab-8037-9f9d-c3b8ea95b830": "391c18ce-5aab-81f9-a0e4-ea07ffb2830f",
+  "129c18ce-5aab-806e-b4ef-e73737e65ed8": "391c18ce-5aab-81be-ab72-e9edab1766a2",
+  "129c18ce-5aab-8001-af3a-ed8d19c9f38a": "391c18ce-5aab-81d9-8aac-e4852be6dc3e",
+  "128c18ce-5aab-80b0-8f45-d2f1253428ed": "391c18ce-5aab-814e-aa4a-edea05928ae1",
+  "128c18ce-5aab-8028-8a6f-fc75bb29590a": "391c18ce-5aab-81ea-be23-d0b9c8216ef2",
+  "128c18ce-5aab-80a7-9bca-d1919fad4086": "391c18ce-5aab-8198-981d-cc93e5170156",
+  "125c18ce-5aab-80b8-88e5-d34ef9eb02b8": "391c18ce-5aab-8140-9fca-db79786b0a48",
+  "121c18ce-5aab-802e-aa36-c528469c80e8": "391c18ce-5aab-81e0-8079-edcabdcf9049",
+  "121c18ce-5aab-806a-89c7-d938820dbe8e": "391c18ce-5aab-81ca-9538-c840062763eb",
+  "11fc18ce-5aab-804f-b685-edfb4dcb5958": "391c18ce-5aab-81e0-8fec-e91ca929d2da",
+  "11fc18ce-5aab-80ac-94a9-fb4705ff674f": "391c18ce-5aab-81ff-8d0f-ee14f270274f",
+  "11ec18ce-5aab-80b8-bef0-f182f33084e5": "391c18ce-5aab-8177-a734-cfcb939bfed0",
+  "11bc18ce-5aab-8092-b326-c7af9c4ddca1": "391c18ce-5aab-813c-a8b0-c21a19510802",
+  "117c18ce-5aab-805c-94fc-d6b1dadaf94d": "391c18ce-5aab-8114-8b01-d7ebb523a49e",
+  "115c18ce-5aab-80ac-a8e3-c522758517f6": "391c18ce-5aab-81b7-ae54-e4dc235e9987",
+  "115c18ce-5aab-81d5-980c-d6fe6c16e8de": "391c18ce-5aab-81e3-98c7-d7a40c08f886",
+  "115c18ce-5aab-8020-b9a4-c3c26c657fb2": "391c18ce-5aab-8139-8ecf-cfca82e2dc98",
+  "114c18ce-5aab-80ed-afdb-d7e11d208ee4": "391c18ce-5aab-8143-a197-feb5af8f6a4b",
+  "114c18ce-5aab-80eb-9a64-dc5fd306884d": "391c18ce-5aab-811d-8722-f4ab098b76ee",
+  "114c18ce-5aab-805b-9834-cebbb8a2752b": "391c18ce-5aab-81bd-a31e-d4687c789799",
+  "114c18ce-5aab-8086-8c15-fb194ffc5144": "391c18ce-5aab-81bf-85e6-d9bb90a84c31",
+  "112c18ce-5aab-80dd-bce6-ebdce9d1a048": "391c18ce-5aab-8120-a851-e655a34e9231",
+  "112c18ce-5aab-8078-8146-fefd1b9da638": "391c18ce-5aab-8144-ba55-dd674c78d11d",
+  "110c18ce-5aab-8051-b2da-dcda7510ad15": "391c18ce-5aab-81e3-babd-ec1e1eb965fe",
+  "10ec18ce-5aab-8062-a3a1-c2e24729211e": "391c18ce-5aab-8110-a4a0-d18f94dbe7be",
+  "10dc18ce-5aab-803d-b29d-e0f44b8c41a9": "391c18ce-5aab-81b9-af78-cc0f87b17612",
+  "10cc18ce-5aab-8024-84f1-d74b130cf03b": "391c18ce-5aab-81a5-baff-d671880ad675",
+  "10cc18ce-5aab-80a0-98d5-daeb17aa2256": "391c18ce-5aab-81b2-8765-eede994d7103",
+  "10bc18ce-5aab-80af-a1aa-e9b6c55f153a": "391c18ce-5aab-81e3-bc2a-c05cdaa9778f",
+  "10ac18ce-5aab-80fd-ab21-e29a028eb9c5": "391c18ce-5aab-81f7-87c1-d4a99f53f9c8",
+  "10ac18ce-5aab-8094-8df9-fb970b010677": "391c18ce-5aab-819b-8c16-ed979d209a7f",
+  "746baac5-4544-4ebe-8b3c-7f921b176d9f": "391c18ce-5aab-81f0-ad8f-cfa009d2b561",
+  "108c18ce-5aab-801d-94b0-cc3d3105cc9d": "391c18ce-5aab-8115-a220-dbdc8743b928",
+  "3f3a7b00-1f94-4cfe-a26e-28ddf79d4dab": "391c18ce-5aab-8150-9bb3-dbc56b14d738",
+  "106c18ce-5aab-80e8-9908-f67ffc3a73a2": "391c18ce-5aab-8183-a0ab-eaf15d1c2bcd",
+  "254b66e9-0229-4f11-b335-a0b165521726": "391c18ce-5aab-81b8-851b-fdeb805f0dbe",
+  "23c2ff13-4320-49e1-8df3-6619a14050d2": "391c18ce-5aab-81ed-a9a3-ef14ec92afd8",
+  "105c18ce-5aab-808e-a8f2-f4ce8a539e0f": "391c18ce-5aab-8123-a376-f38e461b143e",
+  "105c18ce-5aab-80b7-8050-df5a0a60019c": "391c18ce-5aab-81e5-ab62-e16319f971aa",
+  "104c18ce-5aab-80bc-89ba-f24ab535b8db": "391c18ce-5aab-8197-bdcd-f6ae00504298",
+  "104c18ce-5aab-80d4-a0b8-f9ce3d5cdfd3": "391c18ce-5aab-817c-bb5f-ddfdd5a0061d",
+  "103c18ce-5aab-80e5-9ffe-c3d748c7f2fb": "391c18ce-5aab-8193-a81e-e4c644e0844e",
+  "103c18ce-5aab-805e-9d51-d3a92585faea": "391c18ce-5aab-81d6-b2c5-e59b490a1bfc",
+  "103c18ce-5aab-80d0-81be-e0919f0f3aac": "391c18ce-5aab-8192-89c2-c8b4cc0b328c",
+  "103c18ce-5aab-80cb-93a4-c476884e089e": "391c18ce-5aab-81c6-87c3-db654f7abb37",
+  "102c18ce-5aab-80bd-b878-f372dfcb200d": "391c18ce-5aab-81dd-8013-fa60b97f532a",
+  "102c18ce-5aab-80ca-8d63-e32993ff27c1": "391c18ce-5aab-8141-8698-e5bc0abac02b",
+  "102c18ce-5aab-81d8-9265-d36068ec099a": "391c18ce-5aab-8127-af3b-fe436c215487",
+  "101c18ce-5aab-8015-80ff-d2e43f25880c": "391c18ce-5aab-81d1-99dd-c04339838e88",
+  "101c18ce-5aab-80ba-b2e6-ee4ec1ee4295": "391c18ce-5aab-81c1-bbd7-dff4c8c9f356",
+  "3d85c24d-6685-4581-884e-9a155d65ea85": "391c18ce-5aab-818b-9bb9-d1dbaf64fb4d",
+  "49beb402-7aed-4871-b775-c225efed5933": "391c18ce-5aab-81f8-b793-d0699a3eda10",
+  "3848fcd9-734e-49eb-8e4d-0b3921140b2c": "391c18ce-5aab-814e-b38a-e874cc85018b",
+  "4e137fdb-a15d-438a-b18e-6ffed0d3c413": "391c18ce-5aab-8155-bae5-ffb2408181c7",
+  "00810d90-f976-4ab0-954f-40118d6e3bcf": "391c18ce-5aab-814f-8f16-c9c9f44c6319",
+  "d0bb6c84-87e0-4a4d-b085-8c9409674e89": "391c18ce-5aab-8170-ad01-ddadb685fe84",
+  "8094b6c2-5cb8-4446-abb2-1c71fbf7677d": "391c18ce-5aab-8117-ab5e-c43f6a21aa23",
+  "074615dc-6bbd-4282-b1fd-53ac7b1dc957": "391c18ce-5aab-81fe-b244-d7c60f5883a4",
+  "38c6f8ff-d700-454c-8b48-e717ecd89c66": "391c18ce-5aab-81f9-be58-e577735a112e",
+  "c86c0d5e-408e-4aec-9e59-a96bcc07748f": "391c18ce-5aab-81dd-871b-ee12c028c6f9",
+  "6a2b3b8a-13ac-4e49-8e7a-0d6ea0004718": "391c18ce-5aab-81ab-84cc-c5facb7e9167",
+  "0843a4f4-f4d8-4e22-a7c5-e79580814a6f": "391c18ce-5aab-81e3-9033-c6560f817ada",
+  "04e7f51e-859d-44fe-8424-2ef62b08d2a9": "391c18ce-5aab-8162-b977-e9805df6da43",
+  "295997df-d443-4647-81b3-084bec6d0c6c": "391c18ce-5aab-8165-b5db-dc032c782d94",
+  "c59b5a93-5408-468d-a69d-d6ecab018e11": "391c18ce-5aab-8193-9339-defea3612b72",
+  "ea92bb0f-6f97-4714-80a7-076defd08bd4": "391c18ce-5aab-815e-b8bd-c1b4cd84ddd4",
+  "5f7b4f34-735b-49a6-a861-f8a6704e8271": "391c18ce-5aab-81cf-a42c-c9bcbf312a12",
+  "692802c9-45a5-4d50-ac7c-e217c843a8d8": "391c18ce-5aab-8107-a62e-f1d6e03bcd2c",
+  "a314ff10-47de-40d3-b4ba-8a9227e27778": "391c18ce-5aab-81da-a5ba-e205d95ba168",
+  "c1d7f329-e901-4709-b11d-f468d8c63dea": "391c18ce-5aab-8187-932d-f4752d9d08e3",
+  "2e1bc163-f42b-4588-a5f9-30819ae25e1c": "391c18ce-5aab-8182-bb12-eefec39b5414",
+  "9f342c1f-faa3-4d3e-93e6-ec312ffe4f5f": "391c18ce-5aab-8195-bf8b-c3d0ad1cd4de",
+  "ec7223d5-9952-4907-8173-46c6f6d3162d": "391c18ce-5aab-81bb-a773-f060ec6c42c7",
+  "f633f19c-479d-4cd0-a67a-3830c0a0f1e2": "391c18ce-5aab-81c9-929f-ffbc93aa8b8f",
+  "dd26a877-d347-46a7-9700-38f8d72a91d8": "391c18ce-5aab-81c1-82ae-cd5c08b8ab8f",
+  "dbc261ae-2ef3-4d8f-b1eb-834816d12270": "391c18ce-5aab-819f-a1da-e3d455e4bca9",
+  "ca1900d0-450e-40b3-9c22-3372bd4818d6": "391c18ce-5aab-8153-aced-e0615fa074c4",
+  "b6c42595-b86d-4030-84c5-ddf6944fceda": "391c18ce-5aab-81d7-bb44-c2d61b04b0b1",
+  "f559bf78-558d-418f-9245-8b40a2d3c6ee": "391c18ce-5aab-81e5-847e-ffa03cf15a0a",
+  "af36efa6-42c7-4a63-9c96-f18a5420bf85": "391c18ce-5aab-81da-a283-c24d95309e8e",
+  "62a8b0de-fa54-4ad8-9d21-8347cd1008c0": "391c18ce-5aab-81ba-b504-fd6061873077",
+  "dad780ca-cdae-48eb-8b83-1146ec982dc2": "391c18ce-5aab-8184-a3e8-f1ef86daad7c",
+  "b19ca35d-6012-4ca5-9d4d-629cf5f2ab5d": "391c18ce-5aab-81c6-a2e6-d63916c52446",
+  "895edba0-e4ae-487e-9c4c-80ac36bd111a": "391c18ce-5aab-8105-bfad-e3d1e64db8e8",
+  "fe98a8f0-dfbf-4c39-848c-cb2a655e5995": "391c18ce-5aab-8126-a0a6-ccef1331691d",
+  "ad2c8aec-d67a-4a2e-8c0f-6bad4229ac61": "391c18ce-5aab-819c-9a09-c3911fecbecd",
+  "9fc7181f-84e5-4c94-856c-84ad8ebdde65": "391c18ce-5aab-8124-a3ac-f800e7b1d57b",
+  "d70cf195-6c49-4ff2-b4b3-c838d81ba798": "391c18ce-5aab-812d-9b5b-c4615def189a",
+  "bf359c83-511c-4432-ab80-c522178de3ff": "391c18ce-5aab-8101-8f7d-c32c7291c242",
+  "9c739d54-ed61-45ec-9173-8d28d878429a": "391c18ce-5aab-8194-b70e-c8653ff040cb",
+  "5d8fb690-a079-4fb5-8ece-4df01c2b8a24": "391c18ce-5aab-813c-9d4c-d46b0161b332",
+  "72e666b4-ddc3-464c-9c7c-788acffde2a3": "391c18ce-5aab-81f5-86db-e72d793f1627",
+  "62714f50-3a49-41de-9b6b-af63cb60ac0e": "391c18ce-5aab-8173-bfb3-d3687d36193a",
+  "4fa04272-5dbc-49f6-98bb-201b7955b026": "391c18ce-5aab-8129-b19c-fb8f1177cdec",
+  "15c51369-2010-4dee-ae8a-ebaa9ba5f53c": "391c18ce-5aab-8176-9c56-fad9e9ce636d",
+  "bc62a8f4-9d6e-4da2-bb0e-caf8ec9faeff": "391c18ce-5aab-8162-879b-f4385a634031",
+  "fb087785-0f53-4184-b176-0ca2cca6eb73": "391c18ce-5aab-81e0-b56c-ca6d56d49208",
+  "3433caea-0765-4513-a909-98a29b016301": "391c18ce-5aab-8151-9715-c228aa646f2e",
+  "3e7cffa0-8792-4720-817f-37546e2a76cf": "391c18ce-5aab-819f-ac3f-dd0cfff1aeeb",
+  "16c01707-9d07-4894-902a-cfae66bd7839": "391c18ce-5aab-817e-bf9f-f5e62a001037",
+  "5482bee8-f04e-40e5-8eb2-fd7e2a111f47": "391c18ce-5aab-8185-ba9d-efa4c904aa9c",
+  "8c400787-11dc-4299-bd66-ccf4e8625e64": "391c18ce-5aab-81f8-8444-f942e6f31dc1",
+  "fc4bcabb-7cee-47fb-a724-8bbc85775e24": "391c18ce-5aab-818a-bf0b-e98d86bc406c",
+  "331bfcc3-fc2f-4747-931d-94a5191eff4d": "391c18ce-5aab-813d-99fb-f79881b9e740",
+  "731074fe-1556-41db-b911-e4216c672c64": "391c18ce-5aab-816e-a2ba-ef2147031390",
+  "e56857cd-e7ad-45e3-a882-e5566c22bd82": "391c18ce-5aab-8160-a833-d66847bb7a3e",
+  "0bceeeda-df4f-467c-8835-7f4e8d25282f": "391c18ce-5aab-8188-9b93-ca652a2ae3bf",
+  "2841972b-d31d-4f22-88d6-800db3595b8c": "391c18ce-5aab-81bd-868d-d8524163ca1c",
+  "61769bc9-f32b-407b-8247-5468b9089d42": "391c18ce-5aab-81c4-b6d9-db8fb9ce6d91",
+  "7cb40978-e92d-4b26-bcff-ab56aeed68a4": "391c18ce-5aab-81ae-b788-d44a6f308e12",
+  "493de58e-b975-41ac-9a0c-077b50139a66": "391c18ce-5aab-81cb-8f8c-d35933f0c45d",
+  "3213279a-6acd-4982-a4ef-f41847bf23b8": "391c18ce-5aab-813d-bf4b-e4817e5b5925",
+  "e55c28fa-159d-4aa1-848d-f93f48ff64c6": "391c18ce-5aab-8107-931a-c6f7f9259b0b",
+  "24762cfe-ce18-45fb-8289-07417e194010": "391c18ce-5aab-81af-b9f0-f9ee2de042b8",
+  "90568de7-88b8-4513-9f8b-5ddc27177cac": "391c18ce-5aab-81f1-b267-e04f37de9574",
+  "d765c342-d0ee-4909-88d8-a21eebfdd6f8": "391c18ce-5aab-819b-8bdc-feda828ff946",
+  "96b4158e-058c-4a85-9b8b-d80dff9dfc80": "391c18ce-5aab-8192-9453-ffdc28560bd3",
+  "47b0d0ff-958f-4c7b-ae54-48acf59ef6d7": "391c18ce-5aab-813f-b01a-cf2984c3a596",
+  "99ddb133-d81d-4d6d-85c0-11ef6282306b": "391c18ce-5aab-81e3-bc20-ee49e8ee9f22",
+  "d14f5086-1fec-4eab-84d7-43db42eb59d7": "391c18ce-5aab-812f-976e-c34001655051",
+  "eeae6b3a-7b26-47ea-a08a-a8924b8add64": "391c18ce-5aab-81bb-8096-d21f0ea58d8b",
+  "be5f93a3-2007-4f79-987d-0f0df148097a": "391c18ce-5aab-817a-b02f-f61841cf57b9",
+  "ff5340f3-fbde-473c-9773-e8342945bbad": "391c18ce-5aab-8192-9364-f4c8f4e81b95",
+  "c452ea42-7d82-4e34-bafe-f9f61a90bb67": "391c18ce-5aab-8115-8024-e61365d65487",
+  "60abfd95-022e-45a6-b6da-2b52f0238a85": "391c18ce-5aab-8101-a5a2-e2c597dc3afa",
+  "8decc7c8-f808-4861-abaf-b899f031322e": "391c18ce-5aab-8140-a954-e0f753a52e62",
+  "9962bb40-4e52-4ea2-8ee4-4011e6df04e2": "391c18ce-5aab-8134-9234-f6300221e33c",
+  "778a1b97-4837-4f2c-82e0-b620df07bab0": "391c18ce-5aab-812a-9fda-c43b9870fdce",
+  "da1d4612-1798-4519-a79a-820ebd7594c8": "391c18ce-5aab-81ac-93b5-c30a0ab98a4a",
+  "9b226cbb-ecdc-46d7-a440-b820ee0bd0ea": "391c18ce-5aab-81f1-9fa3-d1b8f1b191ff",
+  "5ff8c973-06df-4753-b774-6b0243d44fb9": "391c18ce-5aab-81b7-9d5d-f4fd91c74b0a",
+  "f26f8588-8354-472f-bb1c-2e2d5a0e1ebb": "391c18ce-5aab-81e4-a0fb-e6a624b2dc68",
+  "b36bbcb8-9837-4865-aa9a-096c9ae3901d": "391c18ce-5aab-81dd-b8bc-ffd099b2bf46",
+  "e2f29f86-0e74-4dec-bdc6-59aafbfb4d68": "391c18ce-5aab-81d9-9a3e-f1dc3704bf15",
+  "d9a77025-820c-4706-abcc-9db0269e1655": "391c18ce-5aab-81e8-9823-e01dfb92e1f5"
+ },
+ "duplicates": [
+  {
+   "id": "392c18ce-5aab-810b-bdee-db1b4af854d3",
+   "title": "HoloOS Research Framework",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-holoos-research-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b3-94e4-cb31ab1fa158",
+   "title": "HoloOS Research Framework",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-holoos-research-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8131-bef3-fcb88e207af6",
+   "title": "HoloOS Research Framework",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-holoos-research-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fd-93ac-d5748a04a670",
+   "title": "HoloOS Research Framework",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-holoos-research-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c1-8ef6-ef164d720220",
+   "title": "Social Media Accounts \u2014 FB/Instagram/X/LinkedIn/YouTube",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-social-media-accounts-fb-instagram-x-linkedin-youtube-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fd-baa2-d55e5a38190c",
+   "title": "Social Media Accounts \u2014 FB/Instagram/X/LinkedIn/YouTube",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-social-media-accounts-fb-instagram-x-linkedin-youtube-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818d-a90f-d324973edff3",
+   "title": "Social Media Accounts \u2014 FB/Instagram/X/LinkedIn/YouTube",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-social-media-accounts-fb-instagram-x-linkedin-youtube-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8163-9697-dd84d7d361f5",
+   "title": "Social Media Accounts \u2014 FB/Instagram/X/LinkedIn/YouTube",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-social-media-accounts-fb-instagram-x-linkedin-youtube-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8146-bf21-c96f74151cf2",
+   "title": "Content Scheduling System \u2014 Local",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-content-scheduling-system-local-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8198-97a9-d6243a6bed1e",
+   "title": "Content Scheduling System \u2014 Local",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-content-scheduling-system-local-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8150-a57d-d8ba59bd3518",
+   "title": "Content Scheduling System \u2014 Local",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-content-scheduling-system-local-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8121-b89e-ca0651e255dd",
+   "title": "Content Scheduling System \u2014 Local",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-content-scheduling-system-local-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816d-bcfa-eadf33b10624",
+   "title": "Hermes Agent \u2014 AI Force Multiplier",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-hermes-agent-ai-force-multiplier-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816f-a801-f7413c814e5d",
+   "title": "Hermes Agent \u2014 AI Force Multiplier",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-hermes-agent-ai-force-multiplier-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8179-a09e-e59f5e567de9",
+   "title": "Hermes Agent \u2014 AI Force Multiplier",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-hermes-agent-ai-force-multiplier-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8138-b4fe-fb3b79337e0d",
+   "title": "Hermes Agent \u2014 AI Force Multiplier",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-hermes-agent-ai-force-multiplier-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8106-ac4a-dc27039edc86",
+   "title": "IGS Rust Binary \u2014 Intelligence Gathering",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-igs-rust-binary-intelligence-gathering-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c7-8798-f6985943b37d",
+   "title": "IGS Rust Binary \u2014 Intelligence Gathering",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-igs-rust-binary-intelligence-gathering-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c3-b78d-c2764e7a5243",
+   "title": "IGS Rust Binary \u2014 Intelligence Gathering",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-igs-rust-binary-intelligence-gathering-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8143-a823-f86be33bf532",
+   "title": "IGS Rust Binary \u2014 Intelligence Gathering",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-igs-rust-binary-intelligence-gathering-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ae-9579-e3e57971632a",
+   "title": "TDG Knowledge Graph \u2014 Auto-updating",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-tdg-knowledge-graph-auto-updating-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f0-8eaf-cfe7226e1f56",
+   "title": "TDG Knowledge Graph \u2014 Auto-updating",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-tdg-knowledge-graph-auto-updating-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8127-80a7-d9e1e0481f26",
+   "title": "TDG Knowledge Graph \u2014 Auto-updating",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-tdg-knowledge-graph-auto-updating-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c8-aab2-d946737d9e32",
+   "title": "TDG Knowledge Graph \u2014 Auto-updating",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-tdg-knowledge-graph-auto-updating-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8137-b401-c58d4a1cfdd2",
+   "title": "LifeOS System \u2014 Personal Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-lifeos-system-personal-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e1-b505-dda7327c522e",
+   "title": "LifeOS System \u2014 Personal Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-lifeos-system-personal-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8167-b932-de4723519178",
+   "title": "LifeOS System \u2014 Personal Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-lifeos-system-personal-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c9-b89b-fc17b3ecf73f",
+   "title": "LifeOS System \u2014 Personal Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-lifeos-system-personal-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a7-a8e6-e095048d8d60",
+   "title": "MCP Server Collection \u2014 15+ Servers",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-mcp-server-collection-15-servers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c8-b204-ee8c69bc92ad",
+   "title": "MCP Server Collection \u2014 15+ Servers",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-mcp-server-collection-15-servers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8123-b0ff-f429aa1be402",
+   "title": "MCP Server Collection \u2014 15+ Servers",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-mcp-server-collection-15-servers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c3-b303-fb2cf6d73a3d",
+   "title": "MCP Server Collection \u2014 15+ Servers",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-mcp-server-collection-15-servers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814a-8802-cf44e73f6916",
+   "title": "ishanparihar.com \u2014 Website + CMS + MCP",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-ishanparihar-com-website-cms-mcp-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e0-91f3-d32fdbad998f",
+   "title": "ishanparihar.com \u2014 Website + CMS + MCP",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-ishanparihar-com-website-cms-mcp-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b3-a4c1-d9de670e76cd",
+   "title": "ishanparihar.com \u2014 Website + CMS + MCP",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-ishanparihar-com-website-cms-mcp-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8133-9876-f751ee26b3e5",
+   "title": "ishanparihar.com \u2014 Website + CMS + MCP",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-ishanparihar-com-website-cms-mcp-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8189-8b86-c3d9f888d57b",
+   "title": "GitHub Portfolio \u2014 50 Repos (29 Public, 21 Private)",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-github-portfolio-50-repos-29-public-21-private-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cc-99fc-f14596994b4b",
+   "title": "GitHub Portfolio \u2014 50 Repos (29 Public, 21 Private)",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-github-portfolio-50-repos-29-public-21-private-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812f-8427-d216a72cac31",
+   "title": "GitHub Portfolio \u2014 50 Repos (29 Public, 21 Private)",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-github-portfolio-50-repos-29-public-21-private-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d7-9bfe-c165921658f3",
+   "title": "GitHub Portfolio \u2014 50 Repos (29 Public, 21 Private)",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-github-portfolio-50-repos-29-public-21-private-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b0-8fcb-f359b12ede62",
+   "title": "Trump Assassination Attempt \u2014 Geopolitical Impact Report",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-trump-assassination-attempt-geopolitical-impact-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c8-9454-d23c61255813",
+   "title": "Trump Assassination Attempt \u2014 Geopolitical Impact Report",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-trump-assassination-attempt-geopolitical-impact-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819b-ad13-ee4f445b5af9",
+   "title": "Trump Assassination Attempt \u2014 Geopolitical Impact Report",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-trump-assassination-attempt-geopolitical-impact-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8176-b940-d4b1b0dafc51",
+   "title": "Trump Assassination Attempt \u2014 Geopolitical Impact Report",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-trump-assassination-attempt-geopolitical-impact-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a9-ac9e-dbf2b9c2c102",
+   "title": "Breaking the Cult of Parental Worship \u2014 Integral Report Source",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-breaking-the-cult-of-parental-worship-integral-report-so-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c3-b98c-eeeb200fa4e0",
+   "title": "Breaking the Cult of Parental Worship \u2014 Integral Report Source",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-breaking-the-cult-of-parental-worship-integral-report-so-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8142-8824-e77854e5e053",
+   "title": "Breaking the Cult of Parental Worship \u2014 Integral Report Source",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-breaking-the-cult-of-parental-worship-integral-report-so-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b5-9f2f-eac70227335e",
+   "title": "Breaking the Cult of Parental Worship \u2014 Integral Report Source",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-breaking-the-cult-of-parental-worship-integral-report-so-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bb-97db-dc686c16737f",
+   "title": "Current Situation 2026-04-17",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-current-situation-2026-04-17-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ee-9d8e-ff99c6f7d237",
+   "title": "Current Situation 2026-04-17",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-current-situation-2026-04-17-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8181-8b34-c0db2eff6257",
+   "title": "Current Situation 2026-04-17",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-current-situation-2026-04-17-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812a-8e60-c662025dc46d",
+   "title": "Current Situation 2026-04-17",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-current-situation-2026-04-17-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8194-88d6-c7102d0e4fb4",
+   "title": "Wealth Building Strategy \u2014 First Principles Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-wealth-building-strategy-first-principles-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f1-adc9-d1eb796c849d",
+   "title": "Wealth Building Strategy \u2014 First Principles Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-wealth-building-strategy-first-principles-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8127-b4f2-d8f9a59fefbc",
+   "title": "Wealth Building Strategy \u2014 First Principles Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-wealth-building-strategy-first-principles-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813f-9206-eaba11d9f481",
+   "title": "Wealth Building Strategy \u2014 First Principles Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-wealth-building-strategy-first-principles-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8109-93b4-cdffecd19733",
+   "title": "Remote-AI-Coding-Jobs-RD",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-remote-ai-coding-jobs-rd-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a1-966b-cb2bdab04219",
+   "title": "Remote-AI-Coding-Jobs-RD",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-remote-ai-coding-jobs-rd-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8173-ae27-d8e97303eedb",
+   "title": "Remote-AI-Coding-Jobs-RD",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-remote-ai-coding-jobs-rd-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815f-afdd-caf6b18071c0",
+   "title": "Remote-AI-Coding-Jobs-RD",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-remote-ai-coding-jobs-rd-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814d-a77a-ecc22d7601cb",
+   "title": "Comprehensive Report on AI-Detection Mechanisms in Academic Fields",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-comprehensive-report-on-ai-detection-mechanisms-in-acade-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cc-af21-efd419075fcc",
+   "title": "Comprehensive Report on AI-Detection Mechanisms in Academic Fields",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-comprehensive-report-on-ai-detection-mechanisms-in-acade-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8193-88a9-e15267a0dda3",
+   "title": "Comprehensive Report on AI-Detection Mechanisms in Academic Fields",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-comprehensive-report-on-ai-detection-mechanisms-in-acade-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ea-9820-e210a5199b4e",
+   "title": "Comprehensive Report on AI-Detection Mechanisms in Academic Fields",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-comprehensive-report-on-ai-detection-mechanisms-in-acade-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812d-8494-c9144e1a1e12",
+   "title": "Opensource Blockchain Social-Media",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-opensource-blockchain-social-media-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a8-91aa-d64c2e0404ec",
+   "title": "Opensource Blockchain Social-Media",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-opensource-blockchain-social-media-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-a390-e4e6613ef0c5",
+   "title": "Opensource Blockchain Social-Media",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-opensource-blockchain-social-media-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8166-9398-e99f564d3129",
+   "title": "Opensource Blockchain Social-Media",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-opensource-blockchain-social-media-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8126-8b1a-e5354c25a12b",
+   "title": "HoloSim_Infinite R&D",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-holosim-infinite-r-d-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816d-9b35-cf3aa44e06ab",
+   "title": "HoloSim_Infinite R&D",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-holosim-infinite-r-d-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8143-ae42-d5a0704ce827",
+   "title": "HoloSim_Infinite R&D",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-holosim-infinite-r-d-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ed-b3a7-d9aa3860625c",
+   "title": "HoloSim_Infinite R&D",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-holosim-infinite-r-d-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-9dd9-fe79bb162fd6",
+   "title": "Content Format Ideas",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-content-format-ideas-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81da-bd49-f20333117bbb",
+   "title": "Content Format Ideas",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-content-format-ideas-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8132-bfee-f445b20946ff",
+   "title": "Content Format Ideas",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-content-format-ideas-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8159-82d4-c869661dd401",
+   "title": "Content Format Ideas",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-content-format-ideas-392c18"
+  },
+  {
+   "id": "391c18ce-5aab-818a-8933-eb58f485bae5",
+   "title": "The \"Personal Brand Launch\" Scaling Protocol",
+   "len": 30628,
+   "created": "2026-07-02T23:06:00.000Z",
+   "key": "syn-the-personal-brand-launch-scaling-protocol-391c18"
+  },
+  {
+   "id": "392c18ce-5aab-8174-be4c-eb49ab46b07d",
+   "title": "The \"Personal Brand Launch\" Scaling Protocol",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-the-personal-brand-launch-scaling-protocol-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bd-9828-cb9607f51ab1",
+   "title": "The \"Personal Brand Launch\" Scaling Protocol",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-the-personal-brand-launch-scaling-protocol-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bf-988d-f48d89121413",
+   "title": "The \"Personal Brand Launch\" Scaling Protocol",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-personal-brand-launch-scaling-protocol-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8158-be05-c754bdfee20d",
+   "title": "The \"Personal Brand Launch\" Scaling Protocol",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-personal-brand-launch-scaling-protocol-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8144-a6bb-d3d70056ef5e",
+   "title": "Design Aesthetics Meeting 2025-11-16",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-design-aesthetics-meeting-2025-11-16-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f2-b921-fbbc172af903",
+   "title": "Design Aesthetics Meeting 2025-11-16",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-design-aesthetics-meeting-2025-11-16-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8175-9a2e-eff0c39633c6",
+   "title": "Design Aesthetics Meeting 2025-11-16",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-design-aesthetics-meeting-2025-11-16-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817a-aebf-f62028e77f88",
+   "title": "Design Aesthetics Meeting 2025-11-16",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-design-aesthetics-meeting-2025-11-16-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c8-b453-eb776575e95b",
+   "title": "A Strategic Investigation of Integral-Aware Leaders and Visionary Entrepreneurs in the Noida Ecosystem",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-a-strategic-investigation-of-integral-aware-leaders-and-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d7-b625-d084888120cd",
+   "title": "A Strategic Investigation of Integral-Aware Leaders and Visionary Entrepreneurs in the Noida Ecosystem",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-a-strategic-investigation-of-integral-aware-leaders-and-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c9-961d-d2efdb77cba8",
+   "title": "A Strategic Investigation of Integral-Aware Leaders and Visionary Entrepreneurs in the Noida Ecosystem",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-a-strategic-investigation-of-integral-aware-leaders-and-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e1-a8cf-cdc4e6d3734f",
+   "title": "A Strategic Investigation of Integral-Aware Leaders and Visionary Entrepreneurs in the Noida Ecosystem",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-a-strategic-investigation-of-integral-aware-leaders-and-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817a-a55b-c9c4ac501ff6",
+   "title": "A Strategic Dossier on Visionary Capital: Funding for Transformation-Focused Ventures in India",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-a-strategic-dossier-on-visionary-capital-funding-for-tra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8127-a746-c2ca3e477a80",
+   "title": "A Strategic Dossier on Visionary Capital: Funding for Transformation-Focused Ventures in India",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-a-strategic-dossier-on-visionary-capital-funding-for-tra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81de-b2e3-f5bd0006a4ab",
+   "title": "A Strategic Dossier on Visionary Capital: Funding for Transformation-Focused Ventures in India",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-a-strategic-dossier-on-visionary-capital-funding-for-tra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f6-b59f-f7f2a3fe020e",
+   "title": "Unreal Engine 5.7.0 Preview Installation Manual for Arch Linux",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-unreal-engine-5-7-0-preview-installation-manual-for-arch-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8169-a2ba-f14758d1e5e2",
+   "title": "Unreal Engine 5.7.0 Preview Installation Manual for Arch Linux",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-unreal-engine-5-7-0-preview-installation-manual-for-arch-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-af4b-cab680ab0c73",
+   "title": "Unreal Engine 5.7.0 Preview Installation Manual for Arch Linux",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-unreal-engine-5-7-0-preview-installation-manual-for-arch-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818b-8706-e938397fa36f",
+   "title": "THE ATLAS OF BEING: A Method Actor's Master Manual for Life, Stage, and Screen",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-the-atlas-of-being-a-method-actors-master-manual-for-lif-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819f-b442-d273cf8f4dd6",
+   "title": "THE ATLAS OF BEING: A Method Actor's Master Manual for Life, Stage, and Screen",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-atlas-of-being-a-method-actors-master-manual-for-lif-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d8-8180-e1b8610d9074",
+   "title": "THE ATLAS OF BEING: A Method Actor's Master Manual for Life, Stage, and Screen",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-atlas-of-being-a-method-actors-master-manual-for-lif-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8187-9f83-ff8acf6ad14b",
+   "title": "The Path to Type 1 Civilization",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-the-path-to-type-1-civilization-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8180-b6ed-defc1d66afda",
+   "title": "The Path to Type 1 Civilization",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-path-to-type-1-civilization-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812b-9208-ccb8ab718282",
+   "title": "The Path to Type 1 Civilization",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-path-to-type-1-civilization-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818b-9623-c038423a89c7",
+   "title": "ALM Research",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-alm-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818e-9a88-c249995cbf75",
+   "title": "ALM Research",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-alm-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819e-9adc-ec1a23bb1622",
+   "title": "ALM Research",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-alm-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81be-a4ac-e422bf906489",
+   "title": "First Principles Theorems and Frameworks for Quantitative Finance and Algorithmic Trading: A Comprehensive Guide for Higher-Order Meta-Perspective EA Development",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-first-principles-theorems-and-frameworks-for-quantitativ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d1-b504-ce6310acc5cb",
+   "title": "First Principles Theorems and Frameworks for Quantitative Finance and Algorithmic Trading: A Comprehensive Guide for Higher-Order Meta-Perspective EA Development",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-first-principles-theorems-and-frameworks-for-quantitativ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813a-84f2-fb4ffae856ff",
+   "title": "First Principles Theorems and Frameworks for Quantitative Finance and Algorithmic Trading: A Comprehensive Guide for Higher-Order Meta-Perspective EA Development",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-first-principles-theorems-and-frameworks-for-quantitativ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813a-ba9f-fbb543869fa2",
+   "title": "MFT EA Blueprint",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-mft-ea-blueprint-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814a-8023-fa06e25783ee",
+   "title": "MFT EA Blueprint",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-mft-ea-blueprint-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818f-9a1a-e85a5ad6ce15",
+   "title": "MFT EA Blueprint",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-mft-ea-blueprint-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815a-a7bd-e2b6497bcdc2",
+   "title": "EA Development Contextual Dataset",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-ea-development-contextual-dataset-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f8-a9ab-db40a460d7a0",
+   "title": "EA Development Contextual Dataset",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-ea-development-contextual-dataset-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8156-8d6d-ffda37b7082f",
+   "title": "EA Development Contextual Dataset",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-ea-development-contextual-dataset-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ab-b846-de69a4961ea2",
+   "title": "Design Aesthetics Context 2025-10-09T17:54:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-design-aesthetics-context-2025-10-09t17-54-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8104-b51d-f44e4ed3f93f",
+   "title": "Design Aesthetics Context 2025-10-09T17:54:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-design-aesthetics-context-2025-10-09t17-54-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ae-92ed-e81d8b9609d1",
+   "title": "Design Aesthetics Context 2025-10-09T17:54:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-design-aesthetics-context-2025-10-09t17-54-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811e-b911-fed7e4f42890",
+   "title": "Clean Github Repository",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-clean-github-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b9-bdac-e8c7cc54cecd",
+   "title": "Clean Github Repository",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-clean-github-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8197-9323-e5d2d7432cd5",
+   "title": "Clean Github Repository",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-clean-github-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818f-ac5e-c32ccfce2063",
+   "title": "Entrepreneurship and Investor-Founder Dynamics in India: A Comprehensive Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-entrepreneurship-and-investor-founder-dynamics-in-india-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810c-9369-eafbb17a80fe",
+   "title": "Entrepreneurship and Investor-Founder Dynamics in India: A Comprehensive Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-entrepreneurship-and-investor-founder-dynamics-in-india-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8157-a459-e0e0341cfac7",
+   "title": "Entrepreneurship and Investor-Founder Dynamics in India: A Comprehensive Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-entrepreneurship-and-investor-founder-dynamics-in-india-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a7-830c-c8007c7b6ea8",
+   "title": "Operation Starseed - A Strategic Framework for Global Consciousness Integration",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-operation-starseed-a-strategic-framework-for-global-cons-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d8-a7de-fd183e5a4a6d",
+   "title": "Operation Starseed - A Strategic Framework for Global Consciousness Integration",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-operation-starseed-a-strategic-framework-for-global-cons-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8188-8ca8-c0705e98ffda",
+   "title": "Operation Starseed - A Strategic Framework for Global Consciousness Integration",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-operation-starseed-a-strategic-framework-for-global-cons-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c1-be53-f32070383510",
+   "title": "Law of One Notes",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-law-of-one-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81df-afcb-db64401700ee",
+   "title": "Law of One Notes",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-law-of-one-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8157-b9f4-d7026f92aa32",
+   "title": "Law of One Notes",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-law-of-one-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8192-a7d3-d61815a7e233",
+   "title": "The Public APIs repository",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-public-apis-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8144-a9d9-cde9b2fba159",
+   "title": "The Public APIs repository",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-the-public-apis-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812f-8b1a-f2f5aac9bd64",
+   "title": "The Public APIs repository",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-public-apis-repository-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817a-85f7-e8e617588626",
+   "title": "LifeOS LangGraph Bot",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-lifeos-langgraph-bot-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81da-b8ca-f907fe426e05",
+   "title": "Interior Warfare: A Manual for the Conquest of Consciousness",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-interior-warfare-a-manual-for-the-conquest-of-consciousn-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8114-a9dd-eeedddb9b0df",
+   "title": "Interior Warfare: A Manual for the Conquest of Consciousness",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-interior-warfare-a-manual-for-the-conquest-of-consciousn-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8152-a350-ecc1e04043cf",
+   "title": "Interior Warfare: A Manual for the Conquest of Consciousness",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-interior-warfare-a-manual-for-the-conquest-of-consciousn-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c8-8e98-e11a2ca00e46",
+   "title": "Data Structure Format",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-data-structure-format-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8177-905c-e7028d9e7bcb",
+   "title": "Data Structure Format",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-data-structure-format-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8120-a234-d015affc1e2e",
+   "title": "Data Structure Format",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-data-structure-format-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8151-9365-d8877ff49c85",
+   "title": "Personal Action Plan for Optimal Sexual Health & Vitality",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-personal-action-plan-for-optimal-sexual-health-vitality-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8112-b2cb-ef24f645537a",
+   "title": "Personal Action Plan for Optimal Sexual Health & Vitality",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-personal-action-plan-for-optimal-sexual-health-vitality-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b8-a9f3-f85a54d6ddb7",
+   "title": "Personal Action Plan for Optimal Sexual Health & Vitality",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-personal-action-plan-for-optimal-sexual-health-vitality-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8184-acd1-eafc78c3d810",
+   "title": "Dashboard Layouts",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-dashboard-layouts-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819f-b74f-f7d5719422f6",
+   "title": "Dashboard Layouts",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-dashboard-layouts-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8117-9cc0-dadec5f70691",
+   "title": "Dashboard Layouts",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-dashboard-layouts-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8114-8291-d436b200b01d",
+   "title": "Structured Cognitive Scaffolding: A Framework for Advanced Prompt Design",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-structured-cognitive-scaffolding-a-framework-for-advance-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-b46c-fb0a128406d8",
+   "title": "Structured Cognitive Scaffolding: A Framework for Advanced Prompt Design",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-structured-cognitive-scaffolding-a-framework-for-advance-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b1-83a8-fe5242863801",
+   "title": "Structured Cognitive Scaffolding: A Framework for Advanced Prompt Design",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-structured-cognitive-scaffolding-a-framework-for-advance-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8174-b810-f2f9938d10d6",
+   "title": "IGS RESEARCH (Intelligence Gathering System)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-igs-research-intelligence-gathering-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811b-bd60-c08b6220f263",
+   "title": "IGS RESEARCH (Intelligence Gathering System)",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-igs-research-intelligence-gathering-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c4-8a7b-f31a15d4c832",
+   "title": "IGS RESEARCH (Intelligence Gathering System)",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-igs-research-intelligence-gathering-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8152-8564-d9c273514442",
+   "title": "RESEARCH REPORT: THE INTEGRAL OPERATOR FRAMEWORK",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-research-report-the-integral-operator-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f2-a856-ceb17f0c11a7",
+   "title": "RESEARCH REPORT: THE INTEGRAL OPERATOR FRAMEWORK",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-research-report-the-integral-operator-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8103-9ef9-fbde8ba113cf",
+   "title": "RESEARCH REPORT: THE INTEGRAL OPERATOR FRAMEWORK",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-research-report-the-integral-operator-framework-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8118-8674-ef0dff8f7971",
+   "title": "Multi-Agent n8n Social Media Agency: The Complete Implementation Guide",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-multi-agent-n8n-social-media-agency-the-complete-impleme-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812b-aecb-e47ae3185318",
+   "title": "Multi-Agent n8n Social Media Agency: The Complete Implementation Guide",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-multi-agent-n8n-social-media-agency-the-complete-impleme-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815e-95eb-ec3766eed9b2",
+   "title": "Multi-Agent n8n Social Media Agency: The Complete Implementation Guide",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-multi-agent-n8n-social-media-agency-the-complete-impleme-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b4-a9cf-da78c0a3bc69",
+   "title": "8 Zones New Report",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-8-zones-new-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f8-a7b4-c2f5bfd5863d",
+   "title": "8 Zones New Report",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-8-zones-new-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811a-8180-d86fd31beb43",
+   "title": "8 Zones New Report",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-8-zones-new-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8118-80d0-d790cd17bde7",
+   "title": "Market Intelligence Portfolio Architecture: Apex Predator v6.0",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-market-intelligence-portfolio-architecture-apex-predator-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818a-a395-e018f0f9d5d5",
+   "title": "Market Intelligence Portfolio Architecture: Apex Predator v6.0",
+   "len": 0,
+   "created": "2026-07-03T14:37:00.000Z",
+   "key": "syn-market-intelligence-portfolio-architecture-apex-predator-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a5-97d2-edfaaa706164",
+   "title": "Market Intelligence Portfolio Architecture: Apex Predator v6.0",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-market-intelligence-portfolio-architecture-apex-predator-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815c-80dc-fc77cdce8dc0",
+   "title": "Bio-Engineering Mandate",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-bio-engineering-mandate-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-aa6f-dd6738d3ae5c",
+   "title": "Bio-Engineering Mandate",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-bio-engineering-mandate-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a3-9f45-f5e18ea2bd44",
+   "title": "Present Situation 2025-08-31",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-present-situation-2025-08-31-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8138-9126-f61fae3c05ab",
+   "title": "Present Situation 2025-08-31",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-present-situation-2025-08-31-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814d-90d8-e596a769baf5",
+   "title": "IGNOU BA Psychology Honours Program: Optimal Study Strategies",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-ignou-ba-psychology-honours-program-optimal-study-strate-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8191-945e-c0edd57659d8",
+   "title": "IGNOU BA Psychology Honours Program: Optimal Study Strategies",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-ignou-ba-psychology-honours-program-optimal-study-strate-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8184-9da7-ed99d60b1985",
+   "title": "Strategic Positioning Framework for Premium Integral Theory Facilitator",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-strategic-positioning-framework-for-premium-integral-the-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8172-8246-c6b2afb4dc34",
+   "title": "API Keys",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-api-keys-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8171-b2c2-cb58c3349899",
+   "title": "API Keys",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-api-keys-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8109-a6a3-efaca463192c",
+   "title": "A Distillation of Introductions to The Zohar",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-a-distillation-of-introductions-to-the-zohar-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ea-a979-c3ce59598c5f",
+   "title": "A Distillation of Introductions to The Zohar",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-a-distillation-of-introductions-to-the-zohar-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816e-a637-c8b1b7a55f7b",
+   "title": "The Tree of Life: A Scientific Blueprint for a Meaningful Existence",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-tree-of-life-a-scientific-blueprint-for-a-meaningful-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8125-bcf9-fb60b3bc4f83",
+   "title": "The Tree of Life: A Scientific Blueprint for a Meaningful Existence",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-tree-of-life-a-scientific-blueprint-for-a-meaningful-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8159-8841-ce2eaa1ecb2d",
+   "title": "A Wisdom-Intelligence Distillation of Introductions to The Zohar",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-a-wisdom-intelligence-distillation-of-introductions-to-t-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d8-9f3d-d1a62f44e7ac",
+   "title": "A Wisdom-Intelligence Distillation of Introductions to The Zohar",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-a-wisdom-intelligence-distillation-of-introductions-to-t-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f9-802d-e1d5c6d6023a",
+   "title": "Generic Template Documentation for Self-Hosted n8n",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-generic-template-documentation-for-self-hosted-n8n-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e7-94b4-e83c93ba836f",
+   "title": "Generic Template Documentation for Self-Hosted n8n",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-generic-template-documentation-for-self-hosted-n8n-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b8-8cc2-e82f5dc31f36",
+   "title": "The Sovereign's Praxis: A Field Manual for Conquest",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-sovereigns-praxis-a-field-manual-for-conquest-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811b-9608-e9d300766cae",
+   "title": "The Sovereign's Praxis: A Field Manual for Conquest",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-sovereigns-praxis-a-field-manual-for-conquest-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811d-b033-d9eb78aeeac5",
+   "title": "The Sovereign's Codex: An Internal Cartography of the Self",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-sovereigns-codex-an-internal-cartography-of-the-self-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814e-bd76-c35fb1e2d92d",
+   "title": "The Sovereign's Codex: An Internal Cartography of the Self",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-the-sovereigns-codex-an-internal-cartography-of-the-self-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f5-947f-d37d7e6d733c",
+   "title": "IGNOU Details",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-ignou-details-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8109-839c-efc2c4ca4a03",
+   "title": "IGNOU Details",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-ignou-details-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818f-ad25-e8794ece0672",
+   "title": "Project: Website Development Research Papers",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-project-website-development-research-papers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81aa-ab31-c9637b809d68",
+   "title": "Project: Website Development Research Papers",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-project-website-development-research-papers-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8174-84f2-ea55917e2b3f",
+   "title": "Sexual Health",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-sexual-health-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818d-9535-d1616549b576",
+   "title": "Model Training Instructions",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-model-training-instructions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-bc00-f10b28249117",
+   "title": "Model Training Instructions",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-model-training-instructions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810b-8ad3-e2458366089b",
+   "title": "Neural Networks Project",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-neural-networks-project-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8146-9788-e7af0b89064b",
+   "title": "Neural Networks Project",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-neural-networks-project-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810d-a684-fa8ab955f1de",
+   "title": "Vectura Labs - Architectural Visualization Services: Pricing & Terms of Service",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-vectura-labs-architectural-visualization-services-pricin-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8186-856b-f96f0e7f5679",
+   "title": "Vectura Labs - Architectural Visualization Services: Pricing & Terms of Service",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-vectura-labs-architectural-visualization-services-pricin-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8119-b67b-f679b432d1db",
+   "title": "Jarvis_Blueprint_Development",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-jarvis-blueprint-development-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814a-a9be-e4e8d67a4291",
+   "title": "Jarvis_Blueprint_Development",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-jarvis-blueprint-development-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f0-b54a-ff96723b68b7",
+   "title": "PIL Rehab Establishment",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-pil-rehab-establishment-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8177-a79e-db0e09d642a1",
+   "title": "PIL Rehab Establishment",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-pil-rehab-establishment-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e8-a76e-fd3a1e5a2656",
+   "title": "Jarvis_Blueprint v4.0: A Comprehensive Development Guide",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-jarvis-blueprint-v4-0-a-comprehensive-development-guide-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cb-b8ee-c987f7095e0a",
+   "title": "Jarvis_Blueprint v4.0: A Comprehensive Development Guide",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-jarvis-blueprint-v4-0-a-comprehensive-development-guide-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d5-b6d3-c6e9d629546a",
+   "title": "Cultural Gravity & Consciousness: A Polarity Map of Hindu-Muslim Dynamics and the Struggle for Synergistic Transcendence",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-cultural-gravity-consciousness-a-polarity-map-of-hindu-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8136-882a-d4ea906ddddb",
+   "title": "Cultural Gravity & Consciousness: A Polarity Map of Hindu-Muslim Dynamics and the Struggle for Synergistic Transcendence",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-cultural-gravity-consciousness-a-polarity-map-of-hindu-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d4-8a9b-d00886f70383",
+   "title": "In-Depth Collective Shadow Analysis Report: India and Pakistan (May 2025 Conflict Context)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-in-depth-collective-shadow-analysis-report-india-and-pak-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815e-a4e4-dae403a73059",
+   "title": "In-Depth Collective Shadow Analysis Report: India and Pakistan (May 2025 Conflict Context)",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-in-depth-collective-shadow-analysis-report-india-and-pak-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8189-9cbe-e80d20d1d8c5",
+   "title": "Collective Shadow Analysis Report: India and Pakistan",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-collective-shadow-analysis-report-india-and-pakistan-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81eb-99c4-c9b5dd7ce97b",
+   "title": "100 Highly Relatable Memetic Hindi Slangs for AI Content Creation",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-100-highly-relatable-memetic-hindi-slangs-for-ai-content-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811f-a97e-e79b6369e36b",
+   "title": "100 Highly Relatable Memetic Hindi Slangs for AI Content Creation",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-100-highly-relatable-memetic-hindi-slangs-for-ai-content-392c18"
+  },
+  {
+   "id": "391c18ce-5aab-817d-8568-df0e0b298212",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 2830,
+   "created": "2026-07-02T23:07:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-391c18"
+  },
+  {
+   "id": "392c18ce-5aab-814c-94af-ea2931eea7d1",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d9-9905-f7db875d12bf",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819d-98c0-dd6d077a9b8e",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813f-a685-f62362e4c8ac",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8155-8fe7-e15caf9868e1",
+   "title": "Reels: Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-reels-fractured-realities-consciousness-conflict-the-sea-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d5-883f-c96e3422da61",
+   "title": "Reels: Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-reels-fractured-realities-consciousness-conflict-the-sea-392c18"
+  },
+  {
+   "id": "391c18ce-5aab-817d-8568-df0e0b298212",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 2830,
+   "created": "2026-07-02T23:07:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-391c18"
+  },
+  {
+   "id": "392c18ce-5aab-814c-94af-ea2931eea7d1",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d9-9905-f7db875d12bf",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819d-98c0-dd6d077a9b8e",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813f-a685-f62362e4c8ac",
+   "title": "Fractured Realities: Consciousness, Conflict & The Search for Higher Ground",
+   "len": 0,
+   "created": "2026-07-03T14:40:00.000Z",
+   "key": "syn-fractured-realities-consciousness-conflict-the-search-fo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819b-9039-f21623128346",
+   "title": "The Neuro-Adaptive Dopamine Hijack: 180-Second Reel Structure",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-neuro-adaptive-dopamine-hijack-180-second-reel-struc-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f3-b447-cf0a73dffe63",
+   "title": "The Neuro-Adaptive Dopamine Hijack: 180-Second Reel Structure",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-neuro-adaptive-dopamine-hijack-180-second-reel-struc-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813b-8254-cfa6cc47f5cc",
+   "title": "Reel Series: The Gravity of Division: South Asia\u2019s Conflict, Consciousness & Crossroads",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-reel-series-the-gravity-of-division-south-asias-conflict-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c4-ac60-e58e72598097",
+   "title": "Reel Series: The Gravity of Division: South Asia\u2019s Conflict, Consciousness & Crossroads",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-reel-series-the-gravity-of-division-south-asias-conflict-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812b-b9bb-d79b423826b6",
+   "title": "Kashmir Pehalgam Tensions: All Reports",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-kashmir-pehalgam-tensions-all-reports-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8183-be6b-efada62f9c89",
+   "title": "Kashmir Pehalgam Tensions: All Reports",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-kashmir-pehalgam-tensions-all-reports-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cf-843e-fafd1b3ed502",
+   "title": "Kashmir Pehalgam Tensions",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-kashmir-pehalgam-tensions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814c-9808-f1ac2362c7ca",
+   "title": "Kashmir Pehalgam Tensions",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-kashmir-pehalgam-tensions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d4-b082-cd6f1ca1c5d5",
+   "title": "You start $10,000 in debt. Using only a laptop and internet, what's the smartest strategy to reach $100,000 in net profit within 365 days?",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-you-start-10-000-in-debt-using-only-a-laptop-and-interne-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817a-9ae7-d2f32003f9a1",
+   "title": "You start $10,000 in debt. Using only a laptop and internet, what's the smartest strategy to reach $100,000 in net profit within 365 days?",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-you-start-10-000-in-debt-using-only-a-laptop-and-interne-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8131-97bf-ec923576ef91",
+   "title": "Potential Viral Reel clips from my Youtube Video",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-potential-viral-reel-clips-from-my-youtube-video-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a8-9658-e2cd030dc8f8",
+   "title": "Potential Viral Reel clips from my Youtube Video",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-potential-viral-reel-clips-from-my-youtube-video-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8163-a55f-f70c28417c92",
+   "title": "AI Trading Agent: System Design Document",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-ai-trading-agent-system-design-document-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f6-9069-ce331016b848",
+   "title": "AI Trading Agent: System Design Document",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-ai-trading-agent-system-design-document-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813a-9842-d793a106a904",
+   "title": "1 Million Follower / 180-Day Roadmap",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-1-million-follower-180-day-roadmap-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8114-985a-f9b3cce72bbc",
+   "title": "1 Million Follower / 180-Day Roadmap",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-1-million-follower-180-day-roadmap-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8127-aae7-fe2430181603",
+   "title": "$1 million in 365 days from scratch",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-1-million-in-365-days-from-scratch-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81df-a6eb-ea777ed45c5a",
+   "title": "$1 million in 365 days from scratch",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-1-million-in-365-days-from-scratch-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8150-81a9-e5315712beed",
+   "title": "Integral Systems Dynamics and the Law of One: An Integrated Metaphysical and Systems Framework",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-integral-systems-dynamics-and-the-law-of-one-an-integrat-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811f-bc34-dc530a7237e6",
+   "title": "Integral Systems Dynamics and the Law of One: An Integrated Metaphysical and Systems Framework",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-integral-systems-dynamics-and-the-law-of-one-an-integrat-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8168-bfeb-fad4f133847c",
+   "title": "Instagram Profile Optimization",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-instagram-profile-optimization-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8106-ad88-e7ffcfb3524e",
+   "title": "Ishan Parihar: A Vedic Astrology Report - Navigating a Path of Integration",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-ishan-parihar-a-vedic-astrology-report-navigating-a-path-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8193-a3fa-e99be8a03e40",
+   "title": "Ishan Parihar: A Vedic Astrology Report - Navigating a Path of Integration",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-ishan-parihar-a-vedic-astrology-report-navigating-a-path-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8134-962b-d9981bd4cad9",
+   "title": "Essential Ingredients for a Comprehensive Vedic Astrology Analysis (Using Jagannath Hora)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-essential-ingredients-for-a-comprehensive-vedic-astrolog-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816e-b12a-cf559b2e682a",
+   "title": "Essential Ingredients for a Comprehensive Vedic Astrology Analysis (Using Jagannath Hora)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-essential-ingredients-for-a-comprehensive-vedic-astrolog-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81dc-9c22-f5b4d53071db",
+   "title": "Competitor Research",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-competitor-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e4-9cb2-c736fecde182",
+   "title": "Competitor Research",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-competitor-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817b-a355-fa9c90730d0d",
+   "title": "TradingOS - Dynamic Adaptive Market Engagement Trading Framework (tOS)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-tradingos-dynamic-adaptive-market-engagement-trading-fra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8100-b19b-e9c1f2a10f9b",
+   "title": "TradingOS - Dynamic Adaptive Market Engagement Trading Framework (tOS)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-tradingos-dynamic-adaptive-market-engagement-trading-fra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8107-afb2-e1204daa431a",
+   "title": "The Informed Trader's Guide to Dynamic Instrument Selection: A Multi-Factor Approach",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-informed-traders-guide-to-dynamic-instrument-selecti-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8122-b996-fa8ea66249c2",
+   "title": "The Informed Trader's Guide to Dynamic Instrument Selection: A Multi-Factor Approach",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-informed-traders-guide-to-dynamic-instrument-selecti-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8106-aced-dfc7caca45a8",
+   "title": "Dynamic Adaptive Market Engagement (DAME) Strategy - Trading Framework",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-dynamic-adaptive-market-engagement-dame-strategy-trading-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814f-9140-ec1c107ae827",
+   "title": "Dynamic Adaptive Market Engagement (DAME) Strategy - Trading Framework",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dynamic-adaptive-market-engagement-dame-strategy-trading-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8162-81f7-f29daae77fb3",
+   "title": "Refined Watchlist for MT5 (Exness)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-refined-watchlist-for-mt5-exness-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8161-b869-e9e5cde81303",
+   "title": "Refined Watchlist for MT5 (Exness)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-refined-watchlist-for-mt5-exness-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815b-963a-e215e7023ceb",
+   "title": "Konark Parihar: Status Report - Uncovering Potential",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-konark-parihar-status-report-uncovering-potential-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8179-a2f1-c549d5b38a38",
+   "title": "Konark Parihar: Status Report - Uncovering Potential",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-konark-parihar-status-report-uncovering-potential-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818e-9eff-cab878064123",
+   "title": "Embodying Optimal Communication Pattern: A Dynamic and Adaptive Framework",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-embodying-optimal-communication-pattern-a-dynamic-and-ad-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b7-8b48-c56ffb4f91f5",
+   "title": "Embodying Optimal Communication Pattern: A Dynamic and Adaptive Framework",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-embodying-optimal-communication-pattern-a-dynamic-and-ad-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817c-9d95-c6e5f723001a",
+   "title": "A Condensed Representation of Academic Fields: A Systemic Perspective",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-a-condensed-representation-of-academic-fields-a-systemic-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8184-bc06-c849e8787578",
+   "title": "A Condensed Representation of Academic Fields: A Systemic Perspective",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-a-condensed-representation-of-academic-fields-a-systemic-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fe-b92c-fdb501348911",
+   "title": "The Theoretical Model of the Energy Ray Centers: An Integrative Approach",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-theoretical-model-of-the-energy-ray-centers-an-integ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8138-81e8-cf1f0ea5f9e2",
+   "title": "The Theoretical Model of the Energy Ray Centers: An Integrative Approach",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-theoretical-model-of-the-energy-ray-centers-an-integ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8153-86b4-e8051ab540d9",
+   "title": "Meta-Systemic Integral Theory (MSIT): A Framework for Navigating Complexity \u2013 Operationalized and Embodied",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-meta-systemic-integral-theory-msit-a-framework-for-navig-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814e-901d-f1423e0f2927",
+   "title": "Meta-Systemic Integral Theory (MSIT): A Framework for Navigating Complexity \u2013 Operationalized and Embodied",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-meta-systemic-integral-theory-msit-a-framework-for-navig-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a7-90a8-d81812f2d57c",
+   "title": "Instagram and Youtube Competitor Research and Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-instagram-and-youtube-competitor-research-and-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8165-9c1d-fb6b2783c78b",
+   "title": "Instagram and Youtube Competitor Research and Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-instagram-and-youtube-competitor-research-and-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b7-b0d4-fb36c359117a",
+   "title": "Architecting a Self-Optimizing Cognitive Exoskeleton: A Meta-Systemic Life Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-architecting-a-self-optimizing-cognitive-exoskeleton-a-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f8-b9d4-e3432cc3ed2b",
+   "title": "Architecting a Self-Optimizing Cognitive Exoskeleton: A Meta-Systemic Life Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-architecting-a-self-optimizing-cognitive-exoskeleton-a-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811a-b882-d3f2bc73f5e0",
+   "title": "The Anthology of Self-Expression Intelligence: Transcending Communicative Limitations Through Strategic Neurobehavioral Reengineering",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-anthology-of-self-expression-intelligence-transcendi-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816d-8bc4-de3090a540a8",
+   "title": "The Anthology of Self-Expression Intelligence: Transcending Communicative Limitations Through Strategic Neurobehavioral Reengineering",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-anthology-of-self-expression-intelligence-transcendi-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8172-a8fd-c977e0cf5f0c",
+   "title": "Attraction Mastery: A Comprehensive Report",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-attraction-mastery-a-comprehensive-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8138-86b8-fa08d70a068f",
+   "title": "Attraction Mastery: A Comprehensive Report",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-attraction-mastery-a-comprehensive-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8123-80ac-e03ece53fec1",
+   "title": "AM1.1",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-am1-1-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8114-8147-cc54e9ee3061",
+   "title": "David Snyder - Attraction Mastery",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-david-snyder-attraction-mastery-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81be-8116-d57aac1490fb",
+   "title": "David Snyder - Attraction Mastery",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-david-snyder-attraction-mastery-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e4-b598-e4bb54fe6f7d",
+   "title": "Report: Operationalizing Konark Parihar's Desired Life: A Meta-Systemic Integral Approach (Co-created & Evolving)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-report-operationalizing-konark-parihars-desired-life-a-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8172-ba38-d6ce0649eb7e",
+   "title": "Report: Operationalizing Konark Parihar's Desired Life: A Meta-Systemic Integral Approach (Co-created & Evolving)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-report-operationalizing-konark-parihars-desired-life-a-m-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81dd-8536-e0aabc1c7ed4",
+   "title": "Construct Architecture - Prompt",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-construct-architecture-prompt-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8125-95b7-fecefb0af3a9",
+   "title": "Construct Architecture - Prompt",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-construct-architecture-prompt-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8105-aed9-e7a58e109f81",
+   "title": "Construct Architecture: A Meta-Systematic Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-construct-architecture-a-meta-systematic-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813c-87eb-de0973e532ae",
+   "title": "Construct Architecture: A Meta-Systematic Analysis",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-construct-architecture-a-meta-systematic-analysis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81df-a14d-c26a06405d77",
+   "title": "Vocal Archetypes",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-vocal-archetypes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bb-8c31-e18c20f0af43",
+   "title": "Vocal Archetypes",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-vocal-archetypes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8113-9eec-ec950b522208",
+   "title": "Willpower Intelligence Research",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-willpower-intelligence-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8133-a4fb-f327b70024be",
+   "title": "Willpower Intelligence Research",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-willpower-intelligence-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ea-ba15-ca2c5e6891f3",
+   "title": "Ishan Scalp Diagnosis by Dermatologist AI",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-ishan-scalp-diagnosis-by-dermatologist-ai-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811c-a8ff-ef8d713d0842",
+   "title": "Ishan Scalp Diagnosis by Dermatologist AI",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-ishan-scalp-diagnosis-by-dermatologist-ai-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ab-a745-d74b509c3688",
+   "title": "The Complex Intersection of Gender Dynamics, Gender Equity, and Men's Issues: A Critical Analysis and the Genderism Framework",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-the-complex-intersection-of-gender-dynamics-gender-equit-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bd-b1e2-d86d9e323127",
+   "title": "The Complex Intersection of Gender Dynamics, Gender Equity, and Men's Issues: A Critical Analysis and the Genderism Framework",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-complex-intersection-of-gender-dynamics-gender-equit-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8129-abe7-dacde18c24f2",
+   "title": "Self Defense Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-self-defense-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8177-8495-d2273acc40c3",
+   "title": "Self Defense Operating System",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-self-defense-operating-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e1-b868-ef5633ce76e3",
+   "title": "Meta-Awareness Intelligence: The Architect of Tetra-Dimensional Reality (Unhinged Edition)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-meta-awareness-intelligence-the-architect-of-tetra-dimen-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8157-8af5-fc6d7e9e0418",
+   "title": "Meta-Awareness Intelligence: The Architect of Tetra-Dimensional Reality (Unhinged Edition)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-meta-awareness-intelligence-the-architect-of-tetra-dimen-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812b-befe-e93e93f63923",
+   "title": "Seduction Intelligence: The Master Handbook for Architecting Social Reality (Unhinged Edition)",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-seduction-intelligence-the-master-handbook-for-architect-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814a-9aa3-ec0de0c981da",
+   "title": "Seduction Intelligence: The Master Handbook for Architecting Social Reality (Unhinged Edition)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-seduction-intelligence-the-master-handbook-for-architect-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814b-a404-fbeb49b17a21",
+   "title": "Reconnecting: Finding Common Ground in a Fractured World",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-reconnecting-finding-common-ground-in-a-fractured-world-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816b-9aff-d4d557f7d082",
+   "title": "Reconnecting: Finding Common Ground in a Fractured World",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-reconnecting-finding-common-ground-in-a-fractured-world-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8167-8202-ea4cc470bd07",
+   "title": "Developing Communication strategies with Green despite its Complexity and Intolerance to hierarchies",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-developing-communication-strategies-with-green-despite-i-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815f-959d-f78794f14564",
+   "title": "Developing Communication strategies with Green despite its Complexity and Intolerance to hierarchies",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-developing-communication-strategies-with-green-despite-i-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8130-abdb-e864edc7069f",
+   "title": "Tactical Intelligence: A Comprehensive Handbook",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-tactical-intelligence-a-comprehensive-handbook-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e7-8a06-c6f69722f8b0",
+   "title": "Tactical Intelligence: A Comprehensive Handbook",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-tactical-intelligence-a-comprehensive-handbook-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81af-b0af-e07811c49d22",
+   "title": "Law of One: ReDo",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-law-of-one-redo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814e-b58b-d5ca2977fd7c",
+   "title": "Law of One: ReDo",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-law-of-one-redo-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c0-b534-cc2ad2e54a65",
+   "title": "Machine Learning Script MQL5",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-machine-learning-script-mql5-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8174-966c-cdd8344185bc",
+   "title": "Research Paper: Mirroring Culture: An Analysis of Systemic Bias in AI and the Framing of Gender Issues",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-research-paper-mirroring-culture-an-analysis-of-systemic-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-814e-93df-cb05cb3475c0",
+   "title": "Dream Analysis 24-12-24",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-analysis-24-12-24-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ad-b0d3-ce1747640c1c",
+   "title": "Back Cramp Diagnosis",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-back-cramp-diagnosis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a2-85df-f744e7cf4d18",
+   "title": "The Law of One: Framework for Life",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-the-law-of-one-framework-for-life-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c5-a697-e66af67f4ed6",
+   "title": "Atul Subash Case and Related Complex Systemic Issues",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-atul-subash-case-and-related-complex-systemic-issues-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ad-bcf6-de39ca2c9a31",
+   "title": "Atul Subhash",
+   "len": 0,
+   "created": "2026-07-03T14:36:00.000Z",
+   "key": "syn-atul-subhash-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b1-a620-c1dc6dacb831",
+   "title": "Indian Laws",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-indian-laws-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811d-b877-f1aba2d0c7cb",
+   "title": "All women play blackjack: know when to hold 'em",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-all-women-play-blackjack-know-when-to-hold-em-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a8-baf1-f6b6ebed056f",
+   "title": "Socio-Cultural-Systemic Shadows: Toward an Integrative Partnership Society",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-socio-cultural-systemic-shadows-toward-an-integrative-pa-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81eb-8372-c4483e720282",
+   "title": "Feminism vs Masculism Research",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-feminism-vs-masculism-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811e-b8d9-d01ad3954406",
+   "title": "Project Report: 2024-10-28T06:14:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-project-report-2024-10-28t06-14-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8188-9afb-de6f2be6273b",
+   "title": "Gentlemen, Find Your Wife by \u00a0Tom",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-gentlemen-find-your-wife-by-tom-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-9da2-fa968f6cd7f3",
+   "title": "Sage Hush Dating Apps Advice",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-sage-hush-dating-apps-advice-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815f-b015-dbe9ebdb1cb1",
+   "title": "Red Cord Research",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-red-cord-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b8-a339-c056ed333e91",
+   "title": "Application of the 80/20 Principle in Life\u2019s Aspects:",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-application-of-the-80-20-principle-in-lifes-aspects-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819a-ae3b-dbea3e502c56",
+   "title": "Research Paper: The Johns Hopkins Protocol for Psilocybin Therapy",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-research-paper-the-johns-hopkins-protocol-for-psilocybin-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818a-9269-f0f7a22b179a",
+   "title": "Research Paper on Integrating Dating Intelligence and Financial Intelligence: A Systems Theory Approach",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-research-paper-on-integrating-dating-intelligence-and-fi-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818b-afac-c82c43e334bf",
+   "title": "Dream Interpretation 2024-10-22",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-interpretation-2024-10-22-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8142-8504-e489f109b52a",
+   "title": "Shadow Work 2024-10-20",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-shadow-work-2024-10-20-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cb-ae14-ea7b2424be18",
+   "title": "Website Refinements",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-website-refinements-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811f-86c0-ea72e2162363",
+   "title": "Systemic Strategy: Transition from Quadrant S (Self-Employed) to Quadrant I (Investor)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-systemic-strategy-transition-from-quadrant-s-self-employ-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818a-a3b1-de11ac3e91bd",
+   "title": "Financial Intelligence Cashflow Quadrant Advanced Research",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-financial-intelligence-cashflow-quadrant-advanced-resear-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8178-83da-ce3a5d29481f",
+   "title": "2024-10-15 Shadow Work",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-2024-10-15-shadow-work-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ca-aece-c8b39ce68942",
+   "title": "Critique on Channelings by RA",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-critique-on-channelings-by-ra-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ce-bdb8-d916eb849afa",
+   "title": "Shadow Work 2024-10-11T03:33:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-shadow-work-2024-10-11t03-33-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8160-8685-fc1ae9c4be27",
+   "title": "Shadow Work Q3 2024-10-06T18:23:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-shadow-work-q3-2024-10-06t18-23-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8126-8a6f-d61bf4df259d",
+   "title": "Guidance on sharing my story of addiction with others",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-guidance-on-sharing-my-story-of-addiction-with-others-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81bf-aebb-d5a39e9d8373",
+   "title": "Quarterly Report Made on 2024-10-04",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-quarterly-report-made-on-2024-10-04-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8177-87f3-f6da4ec92680",
+   "title": "Feminist Destroyer DB",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-feminist-destroyer-db-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8181-8a2c-f89a667707d3",
+   "title": "Shadow Work September 2024",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-shadow-work-september-2024-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a1-bd85-d8c6107c4282",
+   "title": "Shadow Work Analysis 2024-10-03",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-shadow-work-analysis-2024-10-03-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8120-a5b1-ddbfcaed7e03",
+   "title": "Conscious Awareness and Unconscious Exploration: Polarity Map",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-conscious-awareness-and-unconscious-exploration-polarity-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b8-8109-ea13ec6f69e6",
+   "title": "Report: The Erosion of Empathy in the Gender Wars and the Role of DEI Movements",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-report-the-erosion-of-empathy-in-the-gender-wars-and-the-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f3-8aa7-edf42408150c",
+   "title": "Sex Addiction and Allergy",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-sex-addiction-and-allergy-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8132-9a27-f5681d023d0e",
+   "title": "Masculine and Feminine Polarity Map",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-masculine-and-feminine-polarity-map-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8116-84c8-c2f954134885",
+   "title": "Piyush Pamnani Problems",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-piyush-pamnani-problems-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e2-8fdf-ceaf9f634b72",
+   "title": "Dream Interpretation Report 2024-09-26",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-interpretation-report-2024-09-26-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817b-9873-dce28b17b1e1",
+   "title": "Trajectories and Context Maps for Professional Ventures 2024-09-27T04:37:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-trajectories-and-context-maps-for-professional-ventures-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a5-ac54-e4a804adc3c6",
+   "title": "Dream Shadow Work 2024-09-25",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-shadow-work-2024-09-25-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8110-bdbb-e627bcc39ead",
+   "title": "Dating Profile Research",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dating-profile-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812e-a477-e554f117209a",
+   "title": "Personalized Social Guidance",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-personalized-social-guidance-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81db-8d1f-cbf25247322b",
+   "title": "Manual on Mediumship and Channeling: A Guide for the Advanced Practitioner",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-manual-on-mediumship-and-channeling-a-guide-for-the-adva-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813f-8c9e-c9a174a0abf3",
+   "title": "Dream Shadow Work 2024-09-23",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-shadow-work-2024-09-23-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c2-8ccc-f33c81d0ddf0",
+   "title": "Dream Shadow Work 2024-09-22",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-shadow-work-2024-09-22-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f4-bb57-eb83a589219e",
+   "title": "Channeling Workshop",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-channeling-workshop-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8139-86b2-edf2ae4bda97",
+   "title": "Emptiness and Form (Polarity Map)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-emptiness-and-form-polarity-map-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a1-95ab-c2614ec6dbe4",
+   "title": "Dream Interpretation 2024-09-18",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-interpretation-2024-09-18-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8193-8d36-dcaa2c570934",
+   "title": "Dream Interpretation 2024-09-19",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-interpretation-2024-09-19-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818d-b06e-f8dd820e7390",
+   "title": "Profitable Creator Playbook",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-profitable-creator-playbook-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817b-933d-f703da4cad5b",
+   "title": "Personality Max Report",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-personality-max-report-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81da-8e40-e02206a9733a",
+   "title": "TEMPLATE - Questionnaire for Self-Context Prompt",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-template-questionnaire-for-self-context-prompt-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-81bc-e195199c07b7",
+   "title": "Dream Analysis 2024-09-17",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-dream-analysis-2024-09-17-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812e-a1e7-e86cc6cce46d",
+   "title": "Polarity Map Collection",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-polarity-map-collection-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8117-a56c-f9cea7a8ffba",
+   "title": "Context Map - The Integral Model",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-context-map-the-integral-model-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f8-8cc1-fe5ab029eb2f",
+   "title": "Context Map - Lines of Development",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-context-map-lines-of-development-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ac-88bd-cbacb398b705",
+   "title": "Context Map - The 7 Deadly Sins of Diversity, Equity, and Inclusion (DEI)",
+   "len": 0,
+   "created": "2026-07-03T14:39:00.000Z",
+   "key": "syn-context-map-the-7-deadly-sins-of-diversity-equity-and-in-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811e-8ede-ebfcc017083a",
+   "title": "Integral Zoom Links",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-integral-zoom-links-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-861d-e729686f675c",
+   "title": "Context Map - Introducing the 8 Zones",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-context-map-introducing-the-8-zones-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fe-b448-e13a317c8b8d",
+   "title": "The Myth of Evil: Why Polarities, Not Villains, Drive Injustice",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-myth-of-evil-why-polarities-not-villains-drive-injus-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f8-a96f-c06753c7fd8c",
+   "title": "Hair Diagnosis",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-hair-diagnosis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b5-8562-ee1ca6ac14f1",
+   "title": "Micro-Practices Session",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-micro-practices-session-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b2-8a6b-e6c4a262fbdb",
+   "title": "Report: How Introverts Can Express Their Value and Elevate Their Social Game",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-report-how-introverts-can-express-their-value-and-elevat-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-816e-915d-d99e8b9d4ea7",
+   "title": "The Value of Others: Summary",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-value-of-others-summary-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8143-9ac4-d7cb6d9bc7c1",
+   "title": "Attention Retention Report: The Primordial Impact of Words on Viewers",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-attention-retention-report-the-primordial-impact-of-word-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cc-a49b-c55f7f8f259e",
+   "title": "Meditation Transcript to Refine",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-meditation-transcript-to-refine-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8110-84d3-ff38d424819d",
+   "title": "Study: Acting for Reels",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-study-acting-for-reels-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8128-a79f-f60318bf8b6b",
+   "title": "Earth Healing Alliance: Contact with the Guardians of the Earth",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-earth-healing-alliance-contact-with-the-guardians-of-the-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e3-864c-eaf145c78800",
+   "title": "Objectives for Digital Marketing Agency and the Weekly Instagram Posting Schedule",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-objectives-for-digital-marketing-agency-and-the-weekly-i-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8120-a945-cceb551ed87e",
+   "title": "Aishwarya Shadow Analysis 2024-09-03T15:37:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-aishwarya-shadow-analysis-2024-09-03t15-37-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8158-8f8e-d472d19f35ae",
+   "title": "The Science of Kabballah Study Session",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-science-of-kabballah-study-session-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8105-b1a1-dbff0b6cf89c",
+   "title": "80/20 Principle Summary",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-80-20-principle-summary-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d7-97f0-f5ca3b9470ef",
+   "title": "Conversation with CA Krati Gupta on Corporation 2024-08-30T23:44:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-conversation-with-ca-krati-gupta-on-corporation-2024-08-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a8-b7f1-d666012fba27",
+   "title": "RA\u2019s observation on our group",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-ras-observation-on-our-group-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813c-bc90-db1e70d0af60",
+   "title": "Gender Movement Initiatives and Their Collective Interior Frictions Among the Gender Wars",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-gender-movement-initiatives-and-their-collective-interio-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81d6-9052-c54d016ebd5c",
+   "title": "Anika Guides Session",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-anika-guides-session-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-813f-b6b9-ea16d25a0efc",
+   "title": "Shadow Work 2024-08-02",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-shadow-work-2024-08-02-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819f-8aa1-f52530903b05",
+   "title": "Political Awareness Reel",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-political-awareness-reel-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812a-9f38-e383f87941e1",
+   "title": "Quetzalcoatl Session Questions",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-quetzalcoatl-session-questions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-819d-9639-e47b2813136f",
+   "title": "The Purpose of Life: A Deep Exploration",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-purpose-of-life-a-deep-exploration-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fc-95b6-e2f31b286805",
+   "title": "Memoir",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-memoir-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-b72a-f49a108312a1",
+   "title": "Mastering the Art of Capturing Attention: In-Depth Techniques and Strategies",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-mastering-the-art-of-capturing-attention-in-depth-techni-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810d-ac55-fbbb89c1c3ce",
+   "title": "Meta-Learning Comprehensive Handbook",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-meta-learning-comprehensive-handbook-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8175-8aa4-d016d8e17351",
+   "title": "Divorce Expert: 86% Of People Who Divorce Remarry! Why Sex Is Causing Divorces",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-divorce-expert-86-of-people-who-divorce-remarry-why-sex-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ad-b28b-ea231eab6034",
+   "title": "\u201cSpeed-Date Yourself\" Exercise",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-speed-date-yourself-exercise-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ff-a05d-e096e7cb12e0",
+   "title": "The Second Life Exercise",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-the-second-life-exercise-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81dc-b85e-fb122fb25246",
+   "title": "Elizabeth\u2019s Mental Hygiene Template",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-elizabeths-mental-hygiene-template-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811a-927b-e8b1fb792e7c",
+   "title": "Sara Loretta Notion Business System",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-sara-loretta-notion-business-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8113-88da-e6ee32dcee46",
+   "title": "Guided Meditation: Non-Dual Inner Transformation",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-guided-meditation-non-dual-inner-transformation-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818d-8e89-ee1171bc333e",
+   "title": "Business Investor Research",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-business-investor-research-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8171-997c-fd109b405b27",
+   "title": "MyGate Interactions",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-mygate-interactions-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810c-8aa7-c2538888d0f1",
+   "title": "Sales Pitch for Design Aesthetics 2024-06-13T14:04:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-sales-pitch-for-design-aesthetics-2024-06-13t14-04-00-00-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fc-b549-e18b6c336745",
+   "title": "Notes on Digital Marketing",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-notes-on-digital-marketing-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8185-a57c-e8045df99a78",
+   "title": "Message to Fam",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-message-to-fam-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-9797-c045bbc170b3",
+   "title": "I&S",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-i-s-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81c7-ab21-f163d82b105f",
+   "title": "How to Conduct Volume Spread Analysis (VSA)",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-how-to-conduct-volume-spread-analysis-vsa-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81eb-8793-d9fc734ea3a2",
+   "title": "Shadow Work 2024-05-21T03:10:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-shadow-work-2024-05-21t03-10-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811b-83e1-cff38330098b",
+   "title": "Questionnaire for a Comprehensive Self-Context Prompt",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-questionnaire-for-a-comprehensive-self-context-prompt-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-818a-a202-df8d37c9ee4b",
+   "title": "Design Aesthtics Meeting 2024-05-19T18:40:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-design-aesthtics-meeting-2024-05-19t18-40-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8165-a951-d42cdd87b923",
+   "title": "Backtesting for 100$",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-backtesting-for-100-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8165-87d3-d77e1c784721",
+   "title": "DA Systems Insights 2024-05-10T04:37:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-da-systems-insights-2024-05-10t04-37-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b1-8d67-c90e2b0803e9",
+   "title": "Shadow Work (1000$ Forex Account Blow) 2024-05-10T04:07:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-shadow-work-1000-forex-account-blow-2024-05-10t04-07-00-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8199-b3aa-d98156278345",
+   "title": "Systemic Thinking {Trading Loss} 2024-05-08T04:21:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-systemic-thinking-trading-loss-2024-05-08t04-21-00-000-0-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8115-92c2-efb918882a5f",
+   "title": "Your Vote: A Catalyst for Systemic Transformation",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-your-vote-a-catalyst-for-systemic-transformation-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ff-96b7-ece91784a2e0",
+   "title": "Shadow Work (From Overview to Advanced)",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-shadow-work-from-overview-to-advanced-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8182-8285-deb5fc49773b",
+   "title": "DEI (Diversity, Equity, and Inclusion)",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-dei-diversity-equity-and-inclusion-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ba-97f9-c3524d5ea7b1",
+   "title": "#Feminism_Movement - The Evolution of the Postmodern Green Culture and Its Pathologies",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-feminism-movement-the-evolution-of-the-postmodern-green-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cc-8eb5-cc9804ddd69d",
+   "title": "Just an Idea",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-just-an-idea-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8189-bea6-edab4bbc6b76",
+   "title": "Trade Notes",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-trade-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ea-bc21-c4c0818a5b8b",
+   "title": "Guided Meditations",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-guided-meditations-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810e-b1b0-edb7c1066b04",
+   "title": "desexualizing your brain is a cheat code to success",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-desexualizing-your-brain-is-a-cheat-code-to-success-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817c-a49f-fcd1f7d3828b",
+   "title": "Books Summarizations from Claude",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-books-summarizations-from-claude-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8170-9e98-e9509f2fbe32",
+   "title": "GPT Prompts with Unity derived Psy",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-gpt-prompts-with-unity-derived-psy-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8197-ab4b-c9c12c95c466",
+   "title": "Four Truths Summary",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-four-truths-summary-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8107-87bf-e029f708d5d9",
+   "title": "Diamond Model: Shadow Work Notes",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-diamond-model-shadow-work-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e7-a9a2-ece393a3a1b6",
+   "title": "Moving Through The Spiral: Somatic Psychotherapy, Polyvagal Theory and Embodied Communication (with \u0112len Awalom)",
+   "len": 0,
+   "created": "2026-07-03T14:38:00.000Z",
+   "key": "syn-moving-through-the-spiral-somatic-psychotherapy-polyvaga-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81b8-9f87-e7ed1b31aa8d",
+   "title": "Meeting 20-Feb 2024-02-20T19:06:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-meeting-20-feb-2024-02-20t19-06-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8195-877a-e4358e39c252",
+   "title": "Mummy Condition Diagnosis",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-mummy-condition-diagnosis-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ec-ae12-f1f3d88db5d2",
+   "title": "DEI Session from Integral Life",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-dei-session-from-integral-life-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a0-950f-fd1e574a4f2e",
+   "title": "Business Systems Personal Guidance",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-business-systems-personal-guidance-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-815f-847c-ec8afb963ad7",
+   "title": "Modern Women, Feminism and Gender Dynamics in the Culture",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-modern-women-feminism-and-gender-dynamics-in-the-culture-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-8640-e923550815fc",
+   "title": "Trading Lessons",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-trading-lessons-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81da-82c9-f26c88ab9a8b",
+   "title": "Best VoiceLab Models from ElevenLabs",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-best-voicelab-models-from-elevenlabs-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8181-b13f-d180f1cc08f6",
+   "title": "Rehab\u2019s Journey and Truth about Rehabs",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-rehabs-journey-and-truth-about-rehabs-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81a2-ad94-ce577744dbc1",
+   "title": "Message to Family",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-message-to-family-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fd-beca-e8923cb3ae41",
+   "title": "Trading Concepts to Study",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-trading-concepts-to-study-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8184-8004-e621ce25b85b",
+   "title": "B1 Notes",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-b1-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f9-90d0-fb38165510db",
+   "title": "Incident Report on Ishan's Experience of Rehab: Integral Analysis 2023-11-14T05:07:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-incident-report-on-ishans-experience-of-rehab-integral-a-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8188-a81c-ccbe9fe80831",
+   "title": "Extensive Shadow Work 2023-09-24",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-extensive-shadow-work-2023-09-24-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8148-b872-f7f0579244fd",
+   "title": "Shadow Work Package @September 21,2023  6:17 PM",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-shadow-work-package-september-21-2023-6-17-pm-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8108-ba85-d59030b5ebd1",
+   "title": "Architecture and Interior Design Curriculum",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-architecture-and-interior-design-curriculum-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8102-8331-eea119f93093",
+   "title": "Guide on living an optimal digital life",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-guide-on-living-an-optimal-digital-life-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81ec-b2e3-e3f97c246b36",
+   "title": "David Snyder WSS",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-david-snyder-wss-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81e3-9f21-f73bbf846d01",
+   "title": "Entrepreneur\u2019s Study",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-entrepreneurs-study-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fa-b563-c16e5a31f3b0",
+   "title": "Integral Business and Leadership",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-integral-business-and-leadership-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8161-a3b3-ddcdaf65bbad",
+   "title": "Business Plan GPT prompt",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-business-plan-gpt-prompt-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cd-a16e-f72ed1cd0ef5",
+   "title": "Law of One Refined",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-law-of-one-refined-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-812e-ac07-c021ece301e6",
+   "title": "Corporation Checklist Design Aesthetics CA",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-corporation-checklist-design-aesthetics-ca-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817f-8593-f8dd4003a736",
+   "title": "Dream Analysis 2023-06-12T10:48:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-dream-analysis-2023-06-12t10-48-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8185-927b-cc9867e45c64",
+   "title": "INTEGRAL FINANCE and Financial System",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-integral-finance-and-financial-system-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81f7-a123-e70352ca88d3",
+   "title": "Story Structures",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-story-structures-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cf-80e3-e2485e27c9b0",
+   "title": "DA Expansion in Noida 2023-05-16T09:48:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-da-expansion-in-noida-2023-05-16t09-48-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-817a-9558-c68546d81191",
+   "title": "Financial Meeting 2023-05-09T23:57:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-financial-meeting-2023-05-09t23-57-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-810c-b83c-e20bb701198c",
+   "title": "Other Dream Analysis 2023-05-03T18:09:00.000+05:30",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-other-dream-analysis-2023-05-03t18-09-00-000-05-30-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-811b-8566-d5b299bd72d6",
+   "title": "Dream Analysis - 3 May 2023",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-dream-analysis-3-may-2023-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81fc-b85a-fd044f06946a",
+   "title": "Plumbing and Sanitary Notes",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-plumbing-and-sanitary-notes-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-8105-8a2c-d7b30c571628",
+   "title": "Architectural Design Processa",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-architectural-design-processa-392c18"
+  },
+  {
+   "id": "392c18ce-5aab-81cb-ae26-f7b3f39c45e9",
+   "title": "History Rewriting (ported to Obsidian)",
+   "len": 0,
+   "created": "2026-07-03T14:35:00.000Z",
+   "key": "syn-history-rewriting-ported-to-obsidian-392c18"
+  }
+ ]
+}

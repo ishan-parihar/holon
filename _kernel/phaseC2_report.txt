@@ -1,0 +1,21 @@
+=== 1. the Area inheritance (relation as objects) ===
+  rows that now inherit an Area: 103
+
+=== 2. the Logbook money spine ===
+  Money rows: 997
+    expense: 744
+    transfer: 181
+    income: 71
+    no-amount: 1
+  sample of each bucket:
+    no-amount      'Weekly Financial Runway Review | 2026-07-13'                      -> None None
+    expense        'Travel | -80'                                                     -> 80.0 INR
+    transfer       'Pocket Money | 1000'                                              -> 1000.0 INR
+    income         'Mustakeem Payment | 2500'                                         -> 2500.0 INR
+  rows to write: 996
+    income: 71  total 254,305
+    expense: 744  total 437,130
+    transfer: 181  total 639,588
+  gross in: 254,305  gross out: 437,130  net: -182,824
+  moved between accounts: 639,588 (excluded from income and spending)
+  written: 996  failed: 0

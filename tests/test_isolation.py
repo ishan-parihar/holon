@@ -8,6 +8,7 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -56,6 +57,36 @@ class Isolated(KernelCase):
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         return code, out.getvalue(), err.getvalue()
+
+    def test_one_failed_request_does_not_end_the_broker(self):
+        """The broker is the only door an isolated body has; one bad request must not close it.
+
+        Measured live 2026-11-06: one body's `recall` raised a database error inside the broker's
+        kernel, the traceback left the request handler, and the service was gone — every other
+        body on the instance lost the organization at once. The handler now answers the request
+        that broke and the loop serves the next one.
+        """
+        from holon import cli
+        # a command whose kernel raises something the CLI does not catch: the broker's own
+        # handler must survive it and answer, and the next request must still be served.
+        original = cli.main
+        calls = {"n": 0}
+
+        def exploding(argv, broker=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("attempt to write a readonly database")
+            return original(argv, broker=broker)
+
+        cli.main = exploding
+        self.addCleanup(setattr, cli, "main", original)
+        code, out, err = self.agent("status")
+        self.assertNotEqual(code, 0, "the failed request is answered, not swallowed")
+        self.assertIn("readonly database", err, f"the client is told what happened: {err}")
+        # and the broker is still there for the next body
+        code, out, err = self.agent("status")
+        self.assertEqual(code, 0, f"the broker still answers after a failed request: {err}")
+        self.assertTrue(out.strip(), "the next request got its answer")
 
     def test_a_harness_runs_through_the_runner_and_hands_its_result_in_through_the_broker(self):
         decoy = self.tmp / "decoy"  # where a direct `holon --home $HOLON_HOME` would go: the broker ignores it
@@ -221,6 +252,74 @@ class Setup(KernelCase):
                         "the KB tree is inside the agent user's read reach")
         self.assertFalse(any(kb_root == p or kb_root in p.parents for p in writes),
                          "the KB tree is never a write: the kernel is its writer")
+
+    def test_a_driver_declares_the_trees_its_harness_must_read(self):
+        """A harness loads files the kernel cannot name for it: its bundle, its posture configs.
+
+        Measured live 2026-11-06: the adapter installer granted the agent user read on the
+        bundle it copied, and the next `holon isolation apply --force` undid it — the plan's
+        deny sweep fences every tree the kernel's reach does not name, and the kernel may not
+        name a harness's tree (law 2). So the driver declares it, as data, and the plan grants
+        it: the grant and the deny sweep read the same list, and the order stops mattering.
+        """
+        bundle = self.home.root / "adapters" / "fake" / "plugin"
+        bundle.mkdir(parents=True)
+        (bundle / "index.js").write_text("// the bundle\n")
+        driver = self.home.drivers_dir / "fake.toml"
+        driver.write_text(
+            'name = "fake"\ncommand = "true"\n'
+            f'reads = ["{bundle}"]\n')
+        reach = isolation.reach(self.k)
+        reads = [p.resolve() for p in reach["reads"]]
+        self.assertIn(bundle.resolve(), reads,
+                      "a driver's declared read tree is in the agent user's reach")
+        writes = [p.resolve() for p in reach["writes"]]
+        self.assertFalse(any(bundle.resolve() == p or bundle.resolve() in p.parents for p in writes),
+                         "a harness's own tree stays a read: the agent may not rewrite its own fence")
+
+    def test_the_instance_owner_can_still_read_the_trees_the_agent_may_write(self):
+        """The kernel's own backup copies the trees the agent may write.
+
+        Measured live 2026-11-06: every harness-owned file under the adapters tree answered
+        Permission denied to the kernel. The harness creates its own state as the agent user, and
+        POSIX gives the directory's owner no permission on those files — so `holon backup` raised
+        shutil.Error on all of them and the instance had NO valid backup, on the one machine where
+        the organization exists nowhere else. The plan now carries a default grant for the
+        instance's own user on every tree the agent may write: a default acl is the only one that
+        reaches the files the agent creates LATER (an access acl on the directory does not).
+        """
+        import shutil
+        from holon.execution import isolation as iso
+        me = getpass.getuser()
+        self.home.config_file.write_text(self.pipeline + f'\n[isolation]\nagent_user = "{me}"\n')
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = iso.setup_plan(self.k)
+        cmds = [" ".join(c) for c in plan["acl"]]
+        for tree in plan["writes"]:
+            if not Path(tree).is_dir():
+                continue
+            # The owner is the current user here and the agent is too (setfacl refuses an entry for
+            # an account that does not exist), so the grant is identified by its MODE: the owner
+            # gets `rX`, the agent gets `rwX`. A write tree carrying only the agent's grant is the
+            # defect this guard is for.
+            self.assertTrue(
+                any(c.startswith("setfacl -R -d -m") and f"u:{me}:rX" in c and tree in c for c in cmds),
+                f"the plan must leave the instance owner able to read {tree}: the kernel's backup "
+                f"copies it, and the agent's own files carry no permission for the owner")
+        # and the grant is one that works: applied to a real tree, a file written afterwards
+        # inherits the owner's read.
+        probe = self.k.home.root / "owner-read-probe"
+        probe.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, probe, ignore_errors=True)
+        subprocess.run(["setfacl", "-R", "-d", "-m", f"u:{me}:rX", str(probe)],
+                       capture_output=True, text=True, timeout=20, check=True)
+        made = probe / "written-later"
+        made.write_text("the agent's own file\n")
+        acl = subprocess.run(["getfacl", "-p", str(made)], capture_output=True, text=True,
+                             timeout=20).stdout
+        self.assertIn(f"user:{me}:r", acl,
+                      "a file written in a tree carrying the owner's default grant inherits it")
 
     def test_isolate_apply_refuses_without_force(self):
         """`isolate apply` rewrites the ACLs of the whole instance — the boundary between the

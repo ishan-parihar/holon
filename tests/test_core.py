@@ -656,6 +656,31 @@ class MemoryBehaviour(KernelCase):
         self.assertIn("confidence: high", buf.getvalue())
         self.assertIn("provenance: human:spec", buf.getvalue())
 
+    def test_a_database_error_is_an_answer_not_a_traceback(self):
+        """A command that hits a database error must answer, not raise.
+
+        Measured live 2026-11-06: an isolated body asked the broker for `recall`; the broker's
+        kernel held a read-only connection, and the sensor row raised
+        `sqlite3.OperationalError` — a class no CLI clause caught. The exception left the CLI,
+        left the broker's request handler, and ended the broker: the one door every isolated body
+        has, closed by one body's read.
+        """
+        from holon import cli
+        from holon.capabilities import memory as memory_mod
+        real = memory_mod.Memory.log_recall
+
+        def read_only(self, *a, **kw):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+        memory_mod.Memory.log_recall = read_only
+        self.addCleanup(setattr, memory_mod.Memory, "log_recall", real)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["--home", str(self.home.root), "--json", "recall", "the terrain"])
+        self.assertEqual(rc, 1, f"the command answered: {err.getvalue()}")
+        self.assertIn("OperationalError", out.getvalue() + err.getvalue(),
+                      "the answer names the error")
+
     def test_chair_promote_writes_the_derived_from_edge(self):
         from holon import cli
         a = self.k.memory.add_item("emp:x", "lesson", "Project the receipts before you ship", "work:r1")

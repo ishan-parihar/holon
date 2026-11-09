@@ -1,0 +1,22 @@
+=== STEP 4 — removals, one guarded call each ===
+
+-- 1. System (its values now live in Writer, and the venture tags in Area) --
+  rows whose Writer does not match System: 0
+  venture-tagged rows with no Area: 0
+  System holds 1069 values; all accounted for
+  [drop] System: absent_after=True
+
+-- 2. Progress (manual number, replaced by a computed percentage) --
+  29 rows carried a manual Progress; values: [0, 100]
+  dumped to _kernel/progress_retired.json
+  [drop] Progress: absent_after=True
+
+-- 3. Logbook.Project (one-way, empty, superseded by the dual Logs) --
+  rows holding Project: 0
+  Logbook.Logs exists: True
+    target: 38dc18ce-5aab-80a9-8913-000b1ef8286a dual: Logs
+  [drop] Project: absent_after=True
+
+-- after --
+  Trajectory: 27 properties -> ['Access', 'Area', 'Audience', 'Channel', 'Children', 'Current', 'Cycle', 'Driven By', 'Due', 'ID', 'Involves', 'Key', 'Link', 'Logs', 'Metric', 'Name', 'Owner', 'Parent', 'Priority', 'Serves', 'Start Date', 'Status', 'Summary', 'Target', 'Type', 'Unit', 'Writer']
+  Logbook: 20 properties -> ['Access', 'Amount', 'Area', 'Date', 'Duration', 'ID', 'Involves', 'Key', 'Logs', 'Month Label', 'Name', 'Period', 'Quarter Label', 'Source', 'Subtype', 'Summary', 'Type', 'Unit', 'Value', 'Week Label']

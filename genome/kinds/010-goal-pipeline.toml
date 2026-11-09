@@ -45,9 +45,11 @@ easy — write the numbers, not the story.
 1. `genome wake`. The QUEUE lists the eros with no outlet, the initiatives chartered but not
    committed, the vectors behind, the barriers assessed, and any finding retracted.
 2. `genome ask "<the question>"` to find the owner of an answer, rather than reading files.
-3. Record in one call: `genome new initiative --title "…" --set lifeos_key=traj-… --link
-   serves=TL-0001 --link moves=VC-001`. An initiative must serve the telos and move a vector;
-   the schema refuses it otherwise (E511).
+3. Record in one call: `genome new initiative --title "…" --set lifeos_key=traj-… --set
+   capacity=<the capacity it compounds> --link compounds=AX-001 --link moves=VC-001`. An
+   initiative must compound an axis and move a vector; the schema refuses it otherwise
+   (E511). The chain is `telos ← axis ← initiative`, never a direct hop to the telos: a
+   goal that does not name the axis and the capacity it compounds is a linear milestone.
 4. `genome move <ID> <state> --evidence <path | entity id | URL>` carries it through the
    lifecycle. `chartered` needs the Life-OS row; `committed` needs the operator's sign-off;
    `delivered` needs the artefact that shows it happened.
@@ -88,19 +90,24 @@ for (the Chair's directives and the AD records own that). It holds the operator'
 intent, and the evidence that keeps it honest.
 '''
 seed = [
-  { kind = "telos", title = "Systemic impact", set = { statement = "Become ultra-rich and powerful enough to create real social and systemic impact, including the political revamping of societal systems; wealth and power are the foundation that frees the time to research systemic intricacies and create that impact.", horizon = "as long as it takes", test = "the systemic change is named, the work that produced it is evidenced, and the hours spent on it grew", review = "monthly" } },
+  { kind = "telos", title = "Systemic impact", set = { statement = "Compounding sophistication is the mechanism on every axis; each axis is a compounding series; the systemic axis is the one whose compounding manifests as assets and structure. Impact is not the endpoint — it is what ultra-compounded systems do by default.", horizon = "as long as it takes", test = "each axis compounds: the rate of investment exceeds the rate of drain, and the work that produced the change is evidenced", review = "monthly" } },
   { kind = "vector", title = "Capital", set = { metric = "net worth (INR)", unit = "INR", standing = "unknown" }, link = { operates = "TL-0001" } },
   { kind = "vector", title = "Reach", set = { metric = "people reached by a piece you made", unit = "count", standing = "unknown" }, link = { operates = "TL-0001" } },
   { kind = "vector", title = "Time", set = { metric = "hours per week spent on systemic work", unit = "hours", standing = "unknown" }, link = { operates = "TL-0001" } },
   { kind = "vector", title = "Leverage", set = { metric = "institutions where a decision is yours", unit = "count", standing = "unknown" }, link = { operates = "TL-0001" } },
+  { kind = "axis", title = "Psychological", set = { lifeos_key = "axis-psychological", name = "Psychological", statement = "Know myself as a developing system: what I feel, want, value and avoid, and how each of those changes shape. The highest stage is not a fixed self but a self that can revise its own centre of gravity on purpose.", review = "monthly" }, link = { serves = "TL-0001" } },
+  { kind = "axis", title = "Spiritual", set = { lifeos_key = "axis-spiritual", name = "Spiritual", statement = "Contact with what the self is embedded in — meaning, states of consciousness, and the ground the other axes stand on. The highest stage is not an experience but a stable vantage.", review = "monthly" }, link = { serves = "TL-0001" } },
+  { kind = "axis", title = "Social", set = { lifeos_key = "axis-social", name = "Social", statement = "Stand in real relationship with other people and with the collective — not as a position to hold but as a capacity to meet. The highest stage is participation in a whole one helps make legitimate.", review = "monthly" }, link = { serves = "TL-0001" } },
+  { kind = "axis", title = "Resourcefulness", set = { lifeos_key = "axis-resourcefulness", name = "Resourcefulness", statement = "The capacity to acquire and use the means — money, tools, skills, systems — so that the mundane progressively stops being the constraint. The corpus's word for the target is progressive freedom from the mundane: form follows function, and the function is that the means keep accumulating themselves, leaving more of my time and energy for what actually matters.", review = "monthly" }, link = { serves = "TL-0001" } },
+  { kind = "axis", title = "Systemic", set = { lifeos_key = "axis-systemic", name = "Systemic", statement = "Understand and act on the systems that govern how people live — economy, governance, justice, civilisation. This is the axis the telos's impact leg lands on, and it is the one with no outcome root in the Life-OS today.", review = "monthly" }, link = { serves = "TL-0001" } },
   { kind = "eros", title = "Wealth", set = { intensity = 8, domain = "wealth" } },
   { kind = "eros", title = "Power", set = { intensity = 8, domain = "power" } },
   { kind = "eros", title = "Impact", set = { intensity = 10, domain = "impact" } },
   { kind = "eros", title = "Understanding", set = { intensity = 7, domain = "understanding" } },
-  { kind = "initiative", title = "Get 10k Cashflow per month", set = { lifeos_key = "traj-get-10k-cashflow-per-month", horizon = "monthly", area = "Finance", note = "The capital leg of the pipeline." }, link = { serves = "TL-0001", moves = "VC-001" } },
-  { kind = "initiative", title = "Launch my personal brand, services and platform", set = { lifeos_key = "traj-launch-my-personal-brand-services-and-platform", horizon = "2026-Q4", area = "Content", note = "The reach leg." }, link = { serves = "TL-0001", moves = "VC-002" } },
-  { kind = "initiative", title = "Reactivate my LifeOS", set = { lifeos_key = "traj-reactivate-my-lifeos", horizon = "2026", area = "LifeOS", note = "The time leg: the operating system that makes time available." }, link = { serves = "TL-0001", moves = "VC-003" } },
-  { kind = "initiative", title = "Create an actual relationship with the audience", set = { lifeos_key = "traj-create-an-actual-relationship-with-the-audience-based-on", horizon = "2026", area = "Relationships", note = "The relationship leg; the audience is how impact travels." }, link = { serves = "TL-0001", moves = "VC-002" } },
+  { kind = "initiative", title = "Get 10k Cashflow per month", set = { lifeos_key = "traj-get-10k-cashflow-per-month", horizon = "monthly", area = "Finance", note = "The capital leg of the pipeline." }, link = { compounds = "AX-004", moves = "VC-001" } },
+  { kind = "initiative", title = "Launch my personal brand, services and platform", set = { lifeos_key = "traj-launch-my-personal-brand-services-and-platform", horizon = "2026-Q4", area = "Content", note = "The reach leg." }, link = { compounds = "AX-003", moves = "VC-002" } },
+  { kind = "initiative", title = "Reactivate my LifeOS", set = { lifeos_key = "traj-reactivate-my-lifeos", horizon = "2026", area = "LifeOS", note = "The time leg: the operating system that makes time available." }, link = { compounds = "AX-001", moves = "VC-003" } },
+  { kind = "initiative", title = "Create an actual relationship with the audience", set = { lifeos_key = "traj-create-an-actual-relationship-with-the-audience-based-on", horizon = "2026", area = "Relationships", note = "The relationship leg; the audience is how impact travels." }, link = { compounds = "AX-003", moves = "VC-002" } },
 ]
 
 [kinds.telos]
@@ -112,8 +119,19 @@ transitions = { draft = ["stated"], stated = ["current", "draft"], current = ["s
 human_only = ["current", "superseded"]
 [kinds.telos.relations]
 operated-through = { to = "vector", inverse = "operates" }
-served-by = { to = "initiative", inverse = "serves" }
+served-by = { to = "axis", inverse = "serves" }
 proposed-by = { to = "eros", inverse = "proposes" }
+
+[kinds.axis]
+path = "goal-pipeline/axes"
+id = "AX-{n:03}"
+fields = { lifeos_key = "text", name = "text!", statement = "text!", capacity = "text", rate_metric = "text", rate_target = "text", review = "enum:weekly|monthly|quarterly" }
+states = ["proposed", "stated", "current", "superseded"]
+transitions = { proposed = ["stated"], stated = ["current", "proposed"], current = ["superseded"] }
+human_only = ["current", "superseded"]
+[kinds.axis.relations]
+serves = { to = "telos", min = 1, inverse = "served-by" }
+compounded-by = { to = "initiative", inverse = "compounds" }
 
 [kinds.eros]
 path = "goal-pipeline/eros"
@@ -142,14 +160,14 @@ moved-by = { to = "initiative", inverse = "moves" }
 [kinds.initiative]
 path = "goal-pipeline/initiatives"
 id = "IN-{n:03}"
-fields = { lifeos_key = "text", horizon = "text", area = "text", axis = "text", next_rung = "int", note = "text" }
+fields = { lifeos_key = "text", horizon = "text", area = "text", capacity = "text", note = "text" }
 states = ["proposed", "chartered", "committed", "active", "delivered", "retired", "stale"]
 transitions = { proposed = ["chartered", "retired", "stale"], chartered = ["committed", "proposed", "stale"], committed = ["active", "chartered", "stale"], active = ["delivered", "committed", "stale"], delivered = ["active", "retired", "stale"], stale = ["chartered", "proposed"] }
 human_only = ["committed"]
 evidence_on = ["delivered", "stale"]
 quarantine = "stale"
 [kinds.initiative.relations]
-serves = { to = "telos", min = 1, inverse = "served-by" }
+compounds = { to = "axis", min = 1, inverse = "compounded-by" }
 moves = { to = "vector", min = 1, inverse = "moved-by" }
 blocked-by = { to = "barrier", inverse = "blocks" }
 evidenced-by = { to = "finding", taint = ["retracted"], inverse = "evidences" }
@@ -220,9 +238,9 @@ kind = "vector"
 group_count = true
 into = "docs/STATUS.md#goal-pipeline-vector-counts"
 
-[views.stage-goals]
+[views.compounding-goals]
 kind = "initiative"
-where = ["axis!=", "next_rung>0"]
-columns = ["title", "axis", "next_rung", "lifeos_key"]
-sort = "next_rung"
+where = ["state!=retired", "state!=stale"]
+columns = ["title", "capacity", "lifeos_key"]
+sort = "title"
 wake = true

@@ -1,0 +1,19 @@
+{
+ "done": [
+  "Archive a row or database",
+  "Capture a life event",
+  "Capture an intention",
+  "Change a schema safely",
+  "Distill a note",
+  "Enrich an untriaged event",
+  "Keep an identity row true",
+  "Log a note",
+  "Maintain a life area",
+  "Maintain an entity",
+  "Plan a quarter",
+  "Run the weekly review",
+  "Triage the inbox",
+  "Write or improve a skill"
+ ],
+ "failed": {}
+}

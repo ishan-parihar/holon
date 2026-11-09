@@ -1,0 +1,21 @@
+LifeOS Skills: the procedures of the workspace, one row per skill. The architecture lives on the Agent Spec page; this database holds what to DO.
+
+TYPE LADDER (property Type): Protocol | Playbook | Reference.
+- Protocol: a repeatable procedure with steps and rules.
+- Playbook: a longer operating guide for a job that has more than one shape.
+- Reference: facts, schemas and option lists an agent consults rather than follows.
+
+CORE PROPERTIES: ID | Name (title) | Type | Key (skill-<slug>) | Summary | When to use | Status (Draft | Testing | Active | Archived) | Access (Shared | Private | Sealed) | Owner (Me | Agent) | Domain (relation -> an Areas row).
+
+HOW TO USE THIS DATABASE
+1. Scan `When to use` to decide whether a row is the one you need. That column is the trigger: it says the situation, not the steps.
+2. When it matches, read the row's page body. The body holds the steps, the rules that explain why each step exists, and a changelog.
+3. Follow the steps. If the reality differs from what the row says, fix the row — a protocol that describes a process nobody follows is worse than no protocol.
+4. When you have done the same multi-step work twice, write a new row (the "Write or improve a skill" protocol says how).
+
+RULES
+1. One skill per class of work. If two rows would answer the same question, merge them into one. The name is class-level: "Enrich an untriaged event", not "fix the 2634 rows".
+2. The steps live in the page body, never in a column. Columns hold what can be grouped and filtered; prose lives in the body.
+3. Key is written once and never changed.
+4. Status Draft means the protocol has not been proven yet; Active means it has been used and survived; Archived means it stopped being true — archive it rather than leaving it to mislead.
+5. A skill never repeats the Agent Spec. Point at the Agent Spec and keep only what the procedure adds.

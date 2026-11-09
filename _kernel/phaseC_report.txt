@@ -1,0 +1,85 @@
+
+-- 1. Area inheritance --
+  rows that inherit an Area from their Parent: 58
+
+-- 2. Anchor derivation --
+  live rows that resolve to an Anchor: 399 of 535
+  live rows that do not: 136
+     by status: {'Inbox': 35, 'Active': 11, 'Done': 75, 'Backlog': 15}
+     by type:   {'Task': 65, 'Campaign': 2, 'Content': 58, 'Project': 11}
+     Task      'Use compositor IPC; your shell needs explicit capability' (Inbox)
+     Task      'Daily Digestion Practice (10 min/day)' (Active)
+     Task      'Step 9: Wire relational graph via suggest-links + batch-' (Inbox)
+     Task      'Step 7: Configure 10 Pillars (Drive Activation) + 15 Val' (Inbox)
+     Task      'Step 6: Link 5 Matrix patterns + configure 25+ metrics a' (Inbox)
+     Task      'Step 4: Archive 100 Potentiator noise entries to Life Lo' (Inbox)
+     Task      'Step 3: Relocate 60+ People from Significator to GreatWa' (Inbox)
+     Campaign  'Demonstrate technical depth through code. Every post sho' (Active)
+     Campaign  'Optimize GitHub profile as the first impression for recr' (Active)
+     Content   'Instagram Carousel — Shadow Coordinates Framework' (Active)
+     Content   'Substack Essay — Suffering Has Coordinates' (Done)
+     Content   'YouTube Explainer #1 — Tensor System' (Active)
+  the anchors themselves:
+     'Launch my personal brand, services and platform'        167 rows
+     'Reactivate my LifeOS'                                   134 rows
+     'Get 10k Cashflow per month'                             53 rows
+     'Create an actual relationship with the audience base'   25 rows
+     'Year 2 (Route A): Platform Traction — The Supercharg'   1 rows
+     'Year 2 (Route B): Vertical Wedge Scale — The Model S'   1 rows
+     'Year 2 (Route C): Strategic Capital — The NASA Play'    1 rows
+     'Year 3 (Route A): Platform Dominance — The AWS Play'    1 rows
+     'Year 3 (Route B): Vertical Platform — The Salesforce'   1 rows
+     'Year 3 (Route C): Enterprise Expansion — The Palanti'   1 rows
+     'Year 4: Convergence — Infrastructure Sovereignty'       1 rows
+     'Year 5: Compounding — The Trillion-Dollar Trajectory'   1 rows
+     'Year 2: Traction — Survival + Platform Adoption'        1 rows
+     'Year 3: Scale — Network Effects + Team Growth'          1 rows
+     'Year 4: Market Position — Enterprise + International'   1 rows
+     'Year 5: Compounding — Trillionaire Trajectory Possib'   1 rows
+     'Year 6: Market Dominance'                               1 rows
+     'Year 7: Civilization-Scale Infrastructure'              1 rows
+     'Year 8: Exponential Growth'                             1 rows
+     'Year 9: Global Dominance'                               1 rows
+     'Year 10: Trillion-Dollar Trajectory'                    1 rows
+     'Year 11: Compounding Acceleration'                      1 rows
+     'Year 12: Infrastructure Sovereignty'                    1 rows
+     'Years 13-15: The Trillionaire Outcome'                  1 rows
+  rows that would anchor to a DONE goal: 0
+
+-- 3. Closed On for the rows retired today --
+  rows retired today: 6
+
+-- 4. the three proven duplicate Goals --
+  'Year 3: Scale — Network Effects + Team Growth' (Backlog, cycle ['2028'], serves ['Sovereignty'])
+     committed counterpart: 'Year 3 (Route A): Platform Dominance — The AWS Play' (Active, cycle ['2028'])
+     its text is preserved in the counterpart's body
+  'Year 4: Market Position — Enterprise + International' (Backlog, cycle ['2029'], serves ['Sovereignty'])
+     committed counterpart: 'Year 4: Convergence — Infrastructure Sovereignty' (Active, cycle ['2029'])
+     its text is preserved in the counterpart's body
+  'Year 5: Compounding — Trillionaire Trajectory Possible' (Backlog, cycle ['2030'], serves ['Sovereignty'])
+     committed counterpart: 'Year 5: Compounding — The Trillion-Dollar Trajectory' (Active, cycle ['2030'])
+     its text is preserved in the counterpart's body
+
+-- the plan --
+  rows to write: 405
+     110 x Anchor -> 'Reactivate my LifeOS' (Charter of Area 'LifeOS')
+     110 x Anchor -> 'Launch my personal brand, services' (root Goal of its tree)
+      58 x Area inherited from Parent
+      26 x Anchor -> 'Launch my personal brand, services' (Charter of Area 'Content')
+      24 x Anchor -> itself (it is a root Goal)
+      21 x Anchor -> 'Launch my personal brand, services' (Charter of Area 'Research Engine')
+      20 x Anchor -> 'Create an actual relationship with' (root Goal of its tree)
+      17 x Anchor -> 'Get 10k Cashflow per month' (Charter of Area 'Job Engine')
+
+  written: 347  failed: 58
+    FAIL 399c18ce-5aab-8106-a088-d1ab3a5443f2: PATCH /v1/pages/399c18ce-5aab-8106-a088-d1ab3a5443f2 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 395c18ce-5aab-8194-92b4-e5a8381c82f7: PATCH /v1/pages/395c18ce-5aab-8194-92b4-e5a8381c82f7 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 395c18ce-5aab-812d-9c2f-dc4220334087: PATCH /v1/pages/395c18ce-5aab-812d-9c2f-dc4220334087 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 395c18ce-5aab-8176-8ab9-fd9b1867588e: PATCH /v1/pages/395c18ce-5aab-8176-8ab9-fd9b1867588e -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 393c18ce-5aab-810e-8c07-ca42019fc4f7: PATCH /v1/pages/393c18ce-5aab-810e-8c07-ca42019fc4f7 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 38dc18ce-5aab-813a-b349-e57f512f5545: PATCH /v1/pages/38dc18ce-5aab-813a-b349-e57f512f5545 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 38dc18ce-5aab-81c8-8de6-d50e622d09c1: PATCH /v1/pages/38dc18ce-5aab-81c8-8de6-d50e622d09c1 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+    FAIL 38dc18ce-5aab-813d-af76-cf9f7de66bd7: PATCH /v1/pages/38dc18ce-5aab-813d-af76-cf9f7de66bd7 -> HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"body failed validation: body.properties.Area.relation[0] should be
+
+-- 5. the Logbook Amount formula (it still tested for 'Financial') --
+  [ok] Amount is now: if(prop("Type") == "Money", toNumber(last(split(prop("Name"), "|"))), 0)

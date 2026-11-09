@@ -1,0 +1,27 @@
+LifeOS Trajectory: every row is intent with an end.
+
+LADDER (property Type): Goal > Project | Campaign > Task | Content.
+Parent is required except while Status is Inbox. Children is the inverse of Parent.
+- Goal: the horizon is NOT in the type name. It is read from Cycle: a Goal points at a Cadence Quarter or Year row.
+
+STATUS SCALE: Inbox | Backlog | Active | Paused | Done | Dropped.
+- Inbox: captured, not yet shaped. Every agent-created row starts here.
+- Backlog: shaped, not yet scheduled.
+- Active: being worked now.
+- Paused: deliberately held.
+- Done: finished.
+- Dropped: abandoned or superseded. Dropped rows are kept for history and backlinks - never deleted.
+
+PRIORITY SCALE: P1 | P2 | P3 | P4.
+
+CORE PROPERTIES: ID | Name (title) | Type | Status | Priority | Area (relation -> an Areas row) | Summary | Key | Owner (Me | Agent) | Serves (relation -> Profile Value) | Cycle (relation -> Cadence) | Due | Start Date | Parent | Children | Involves (relation -> Atlas) | Link | Access | Target | Current | Unit | Progress | Audience | Channel | System.
+
+RULES
+1. Key is a stable machine key (traj-<slug>). It is written once and never changed.
+2. System records who wrote the row - forge, campaigns, compass or human - and, for rows that came from a venture, which one. The v2 plan moves the writer into the Key prefix and retires this column; until that reissue happens, System is the provenance of record.
+3. Owner = Agent when the row was produced by an agent system; Owner = Me otherwise.
+4. Serves links a goal or project to the Profile Value it serves.
+5. Area routes the row to a life domain or venture; it never changes Status.
+6. Due is the date the row is due - the "Today" view filters on it, never on Status alone.
+7. An entity that now lives in the Atlas keeps a Dropped placeholder row here so every backlink survives; its Involves relation points at the Atlas row.
+8. Agents never write Progress, never write a Sealed row, never write identity rows.

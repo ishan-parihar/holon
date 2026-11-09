@@ -1,0 +1,23 @@
+== Profile: 5 views, inspecting 0
+== Trajectory: 10 views, inspecting 10
+   38dc18ce-5aab-80aa-ac8f-000c9caa6188 name='Compass'                  type=table      subtasks=show       scope=parents                prop=None
+   396c18ce-5aab-8122-9bcd-000cf75091bb name='Goals'                    type=table      subtasks=None       scope=None                   prop=None
+   396c18ce-5aab-8139-95bd-000ce4e51a8e name='Vision'                   type=table      subtasks=None       scope=None                   prop=None
+   396c18ce-5aab-814f-ac91-000c2e98dc6b name='Hierarchy'                type=table      subtasks=None       scope=None                   prop=None
+   396c18ce-5aab-8180-88fe-000c7e764a3a name='Actions'                  type=table      subtasks=None       scope=None                   prop=None
+   396c18ce-5aab-81d3-b960-000cebd9d599 name='Today'                    type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-811c-a6dd-000c632bb387 name='Active by Area'           type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-8123-9cba-000cc7bc91db name='Due this week'            type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-816e-87ef-000cb0e79a24 name='Inbox'                    type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-8194-805d-000cf809aca0 name='Inbox'                    type=table      subtasks=None       scope=None                   prop=None
+== Logbook: 942 views, inspecting 3
+   40fc18ce-5aab-8144-a682-000cc3ad3f97 name='Last 7 days'              type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-81f9-8c2d-000c4b1bde67 name='Quick capture'            type=form       subtasks=None       scope=None                   prop=None
+   410c18ce-5aab-8183-8546-000c14a84bea name='Last 7 days'              type=table      subtasks=None       scope=None                   prop=None
+== Synthesis: 5 views, inspecting 0
+== Atlas: 6 views, inspecting 2
+   40fc18ce-5aab-811e-a2b1-000ca59fba62 name='Reconnect Today'          type=table      subtasks=None       scope=None                   prop=None
+   40fc18ce-5aab-818a-af9b-000c69c67b1c name='Reconnect Today'          type=table      subtasks=None       scope=None                   prop=None
+== Cadence: 3 views, inspecting 2
+   40fc18ce-5aab-811d-aa25-000c894eca63 name='Review due'               type=table      subtasks=None       scope=None                   prop=None
+   410c18ce-5aab-8188-8aef-000c0ae9ad6f name='Review due'               type=table      subtasks=None       scope=None                   prop=None

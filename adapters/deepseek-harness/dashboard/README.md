@@ -15,13 +15,13 @@ same `$DSH_HOME/holon.json` connection, but install and uninstall independently.
 | Command Center page | `main` (key `holon`) + `sidebar.panellist` | The full dashboard, opened from the Holon icon in the global panel rail. |
 | Overview | page tab | Heartbeat, ready stages, open work, active runs, doctor, approvals, pipeline, metrics, activity, schedules, org pulse. |
 | Work | page tab | Stage board and work table with search and filters; work detail with stages, outputs, runs, artifacts, messages and events; plan review; create, cancel, retry, replan and answer actions. |
-| Organization | page tab | Departments, heads, missions, profiles and employees; employee detail with roles, stages, classes, driver and evidence review; pause, activate and rebind actions; **create a department, hire an employee**. |
-| Runs | page tab | Run ledger with status, driver, duration and tokens; log, result, trajectory, brief and file evidence. |
-| Knowledge | page tab | Joined `recall`, memory, episodes, skills, playbooks and knowledge bases; **create a skill, write a memory, seed a knowledge base**; every item opens its own preview and the kernel's commands for it. |
-| Operations | page tab | Doctor findings grouped by check; audit chain; schedules and operations; drivers and conformance; metrics; scopes; backups; isolation plan; maintenance actions; **create a schedule, create an operation**. |
+| Organization | page tab | Departments, heads, missions, profiles and employees; employee detail with roles, stages, classes, driver and evidence review; pause, activate and rebind actions; **create a department, hire an employee**. The department drawer is a management surface: its staff, its slots (an empty slot marked), its bylaws profile, its autonomy policy and its reach, each from the kernel's own answer. |
+| Runs | page tab | Run ledger with status, driver, duration and tokens; **the cause of every failure**, classified by the kernel from the harness's own log; log, result, trajectory, brief and file evidence. |
+| Knowledge | page tab | Joined `recall`, memory, episodes, skills, playbooks and knowledge bases; **create a skill, write a memory, seed a knowledge base**; every item opens its own preview and the kernel's commands for it. A knowledge base opens its own drawer: what it holds, whether it is clean, and the verbs the kernel offers on it. |
+| Operations | page tab | Doctor findings grouped by check; audit chain; incident guards; schedules and operations; drivers and conformance; metrics; scopes; autonomy and approval authority; law; backups; isolation plan; maintenance actions; **create a schedule, create an operation**. The page's widgets are the Chair's to show, hide and order. |
 | Messages | page tab | The Chair's inbox and threads, with compose and reply. |
 | Console | page tab | Every command the kernel offers, as a form built from the kernel's own catalogue; the result is the kernel's JSON. |
-| Configuration | page tab | Every key the kernel reads, its effective value and whether `holon.toml` sets it; one key can be changed. |
+| Configuration | page tab | Every key the kernel reads, its effective value and whether `holon.toml` sets it; one key can be changed. The value is shown in the shape `config set` accepts — a list as JSON, a boolean as `true`/`false` — so what the page shows is what the kernel will write back. |
 | Settings | page tab + `settings.section` | Connection, paths, drivers, backups and the action policy, also visible inside the host Settings panel. |
 | Composer signal | `conversation.composer.dock` | A slim line under the composer only when approvals or doctor errors need attention; opens the Command Center. |
 
@@ -124,7 +124,7 @@ All actions are POSTs to the same route with `x-holon-dashboard: 1`, the session
 | `backup.run` | `backup --to …` | Requires `confirm: "BACKUP"`. |
 | `conformance.run` | `adapter test --clauses …` | Requires `confirm: "CONFORMANCE"`; spends model calls. |
 | `isolation.plan` | `isolation plan` | Read-only; prints the root script. |
-| `command.run` | any command the kernel's manifest offers | The console's generic path; the arguments and their types come from `holon help --json`. A write needs a typed confirmation — the Host checks that the confirmation is the command's own name, so it is a gate and not a decoration. A command whose required argument is a file or a command line is not offered at all. |
+| `command.run` | any command the kernel's manifest offers | The console's generic path; the arguments and their types come from `holon help --json`. A write needs a typed confirmation — the Host checks that the confirmation is the command's own name, so it is a gate and not a decoration. A command whose required argument is a file or a command line is not offered at all. A free-form tail (`nargs=REMAINDER`) is filled as one argv element per token, and a token that would be read as an option is refused. |
 | `config.set` | `config set SECTION KEY VALUE` | One configuration key; the value is typed by the value already in force, and the file is re-parsed before the change is accepted. |
 
 The UI asks for a note/reason where the kernel requires one, shows the kernel's refusal verbatim,
@@ -209,6 +209,13 @@ guard is `test_the_dashboard_client_registers_its_locale_inside_an_effect`.
   origin — another plugin's page, say — can read it and write with it. That is the same trust
   domain as the dashboard itself, and closing it further would mean a per-tab session the Host
   tracks, which is a bigger change than this one.
+- **The operations page's widget layout is per browser** (`localStorage`), not instance state: a
+  second browser sees the default arrangement, and the widget list itself is the dashboard's —
+  what adapts is which widgets the kernel still supports and what they show.
+- **A form offers the kernel's own lists** — the departments, the drivers, the bylaws profiles,
+  the blueprint catalog and the knowledge-base verbs — read by the Host when the catalogue is
+  built. The manifest's own `choices` always win; the live lists only fill what the manifest
+  leaves open, so a value the kernel adds appears without a line of adapter code.
 - **The dashboard is the Chair by uid.** Its children run as the Harness process's user, so the
   kernel resolves the Chair key for them; the run and employee credentials are scrubbed from
   their environment. That is a stated grant, not a capability check.

@@ -1,0 +1,361 @@
+=== ALL 30 non-dropped Campaigns (with Content children) ===
+
+CAMPAIGN 'quant-finance-recertify-and-scale' status=Backlog area=['Quant Finance'] key='campaigns:quant-finance-recertify-and-scale' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'pb-tech-thought-leadership-series' status=Backlog area=['Content'] key='campaigns:pb-tech-thought-leadership-series' sys=campaigns owner=Agent pri=P3 serves=[]
+      child Content 'Building Production MCP Servers: 6 Lessons from Shipping 10+ Integrations' status=Inbox key='campaigns:content:production-mcp-servers-lessons'
+      child Content 'Why MCP is the TCP/IP of AI Agents' status=Active key='campaigns:content:mcp-tcp-ip-of-ai-agents'
+
+CAMPAIGN 'pb-saas-mcp-registry-hosting' status=Backlog area=['Content'] key='campaigns:pb-saas-mcp-registry-hosting' sys=campaigns owner=Agent pri=P2 serves=[]
+      child Content 'MCP Security: The Hidden Risk in Your Agent Tool Stack' status=Inbox key='campaigns:content:saas-engine-thread-20260822'
+      child Content 'Saas-Engine thread — auto-seeded from research KB' status=Inbox key='campaigns:content:saas-engine-thread-20260821-1232'
+      child Content 'MCP Security Deep Dive: Why Tool-Use Competency Matters' status=Inbox key='campaigns:content:saas-engine-article-20260822'
+      child Content 'Saas-Engine article — auto-seeded from research KB' status=Inbox key='campaigns:content:saas-engine-article-20260821-1224'
+
+CAMPAIGN 'pb-polarizing-ai-discourse' status=Backlog area=['Content'] key='campaigns:pb-polarizing-ai-discourse' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'pb-opensource-repo-polish' status=Backlog area=['Content'] key='campaigns:pb-opensource-repo-polish' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'pb-membership-three-tier-ladder' status=Backlog area=['Content'] key='campaigns:pb-membership-three-tier-ladder' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'pb-integrating-meaning-making' status=Backlog area=['Content'] key='campaigns:pb-integrating-meaning-making' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'pb-course-mcp-server-development' status=Backlog area=['Content'] key='campaigns:pb-course-mcp-server-development' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'pb-book-ai-agent-infrastructure' status=Backlog area=['Content'] key='campaigns:pb-book-ai-agent-infrastructure' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'loo-community-growth-content' status=Backlog area=['Content'] key='campaigns:loo-community-growth-content' sys=campaigns owner=Agent pri=P3 serves=[]
+      child Content "The Law of One: A Beginner's Guide to Ra Material" status=Inbox key='campaigns:content:law-of-one-beginners-guide'
+
+CAMPAIGN 'Rust Engineer Positions' status=Backlog area=['Job Engine'] key='campaigns:job-rust-engineer' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'job-global-7-country-outreach' status=Backlog area=['Job Engine'] key='campaigns:job-global-7-country-outreach' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'freelance-conversion-funnel' status=Backlog area=['Freelance Engine'] key='campaigns:freelance-conversion-funnel' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'freelance-client-scoring-pipeline' status=Backlog area=['Freelance Engine'] key='campaigns:freelance-client-scoring-pipeline' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'da-website-refresh-project-images' status=Backlog area=['Design & Aesthetics'] key='campaigns:da-website-refresh-project-images' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'DA SMB Stream — Commercial & Retail Outreach' status=Backlog area=['Design & Aesthetics'] key='campaigns:da-smb-outreach' sys=campaigns owner=Agent pri=P3 serves=[]
+      child Content 'How Delhi/NCR Retail Leasing Drives SMB Architecture Demand in 2026' status=Inbox key='campaigns:content:delhi-ncr-retail-leasing-architecture-demand'
+
+CAMPAIGN 'da-postiz-social-media-campaign' status=Backlog area=['Design & Aesthetics'] key='campaigns:da-postiz-social-media-campaign' sys=campaigns owner=Agent pri=P3 serves=['Social']
+
+CAMPAIGN 'DA Homeowner Stream — Premium Homeowner Outreach' status=Backlog area=['Design & Aesthetics'] key='campaigns:da-homeowner-outreach' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'DA Builder Stream — NCR Developer Outreach' status=Backlog area=['Design & Aesthetics'] key='campaigns:da-builder-outreach' sys=campaigns owner=Agent pri=P3 serves=[]
+
+CAMPAIGN 'ai-infra-portfolio-distribution' status=Backlog area=['AI Consulting'] key='campaigns:ai-infra-portfolio-distribution' sys=campaigns owner=Agent pri=P2 serves=[]
+
+CAMPAIGN 'Position Ishan as THE person who builds AI agent infrastructure. Every post demo' status=Active area=['LifeOS'] key='traj-position-ishan-as-the-person-who-builds-ai-agent-infrast' sys=compass owner=Agent pri=None serves=[]
+
+CAMPAIGN 'Establish HoloOS as a research field. Publish insights that no one else has. The' status=Active area=['LifeOS'] key='traj-establish-holoos-as-a-research-field-publish-insights-th' sys=compass owner=Agent pri=None serves=[]
+
+CAMPAIGN 'Position Ishan as the market intelligence source for AI agent infrastructure. Ev' status=Active area=['LifeOS'] key='traj-position-ishan-as-the-market-intelligence-source-for-ai' sys=compass owner=Agent pri=None serves=['Intelligence']
+
+CAMPAIGN 'The narrative that attracts allies. People follow journeys, not products. The st' status=Active area=['Research Engine'] key='traj-the-narrative-that-attracts-allies-people-follow-journey' sys=human owner=Me pri=None serves=[]
+
+CAMPAIGN 'Demonstrate technical depth through code. Every post shows real architecture dec' status=Active area=[] key='traj-demonstrate-technical-depth-through-code-every-post-show' sys=human owner=Me pri=None serves=[]
+
+CAMPAIGN 'IMMEDIATE INCOME: Apply to freelancing platforms and remote jobs. Target: Toloka' status=Active area=['Job Engine'] key='traj-immediate-income-apply-to-freelancing-platforms-and-remo' sys=job-engine owner=Me pri=None serves=[]
+
+CAMPAIGN 'Apply to remote jobs targeting $100k+/yr. Focus: Rust/MCP, full-stack apps, auto' status=Active area=['Job Engine'] key='traj-apply-to-remote-jobs-targeting-100k-yr-focus-rust-mcp-fu' sys=job-engine owner=Me pri=None serves=[]
+
+CAMPAIGN 'Optimize GitHub profile as the first impression for recruiters and collaborators' status=Active area=[] key='traj-optimize-github-profile-as-the-first-impression-for-recr' sys=human owner=Me pri=None serves=[]
+
+CAMPAIGN 'Build LinkedIn network BEFORE posting content. Content to an empty audience is w' status=Active area=['Content'] key='traj-build-linkedin-network-before-posting-content-content-to' sys=human owner=Me pri=None serves=[]
+
+CAMPAIGN 'HoloOS: Establish Holonic Sciences as a Field' status=Inbox area=['LifeOS'] key='traj-holoos-establish-holonic-sciences-as-a-field' sys=compass owner=Agent pri=None serves=[]
+
+
+=== unparented non-dropped Content ===
+  1. 'TEST promote probe 771018' status=Active   area=[] owner=Me    sys=human      key='traj-test-promote-probe-771018'
+  2. 'Instagram Carousel — Shadow Coordinates Framework' status=Active   area=[] owner=Agent sys=campaigns  key='traj-instagram-carousel-shadow-coordinates-framework'
+  3. 'Substack Essay — Suffering Has Coordinates' status=Done     area=[] owner=Agent sys=campaigns  key='traj-substack-essay-suffering-has-coordinates'
+  4. 'YouTube Explainer #1 — Tensor System' status=Active   area=[] owner=Agent sys=campaigns  key='traj-youtube-explainer-1-tensor-system'
+  5. 'Reel #01 — 1000 Days / Cumulative Operating System' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-01-1000-days-cumulative-operating-system'
+  6. 'Reel #02 — Financial Intelligence Framework (7 Domains)' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-02-financial-intelligence-framework-7-domains'
+  7. 'Reel #03 — Optimize Your Total Existence' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-03-optimize-your-total-existence'
+  8. "Reel #04 — India's Inverted Social Contract" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-04-indias-inverted-social-contract'
+  9. "Reel #05 — Valentine's Day & The Insecurity Tax" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-05-valentines-day-the-insecurity-tax'
+ 10. "Reel #06 — Valentine's Day Moral Policing — A Global Pattern" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-06-valentines-day-moral-policing-a-global-pattern'
+ 11. 'Reel #07.1 — Born Without a Manual' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-07-1-born-without-a-manual'
+ 12. 'Reel #07.2 — Three Layer OS: HumanOS, LifeOS, CivilizationOS' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-07-2-three-layer-os-humanos-lifeos-civilizationos'
+ 13. "Reel #08 — Meditation & Therapy Aren't Enough" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-08-meditation-therapy-arent-enough'
+ 14. 'Reel #10 — Your Mind Is an Untrained Dog' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-10-your-mind-is-an-untrained-dog'
+ 15. 'Reel #09 — AI Impact Summit: My Agentic Research Stack' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-09-ai-impact-summit-my-agentic-research-stack'
+ 16. 'Reel #11 — AI Is Expanding, We Are Regressing' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-11-ai-is-expanding-we-are-regressing'
+ 17. "Reel #12 — Most of Life Isn't Becoming Wisdom" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-12-most-of-life-isnt-becoming-wisdom'
+ 18. 'Reel #15 — CivilizationOS: Lines of Development' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-15-civilizationos-lines-of-development'
+ 19. 'Reel #16 — My Work & Research Process' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-16-my-work-research-process'
+ 20. 'Reel #17 — Desh Ki Haalat' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-17-desh-ki-haalat'
+ 21. 'Reel #18 — Lines of Development: From Atoms to Information Age' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-18-lines-of-development-from-atoms-to-information-a'
+ 22. 'Reel #18.1 — CivilizationOS: Integration Across All Lines' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-18-1-civilizationos-integration-across-all-lines'
+ 23. 'Reel #19 — Origin Story: From Destruction to Architecture' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-19-origin-story-from-destruction-to-architecture'
+ 24. 'Reel #20 — Reflection: What Darkness Taught Me About Light' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-20-reflection-what-darkness-taught-me-about-light'
+ 25. 'Reel #21 — The Pattern Behind All Culture Wars' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-21-the-pattern-behind-all-culture-wars'
+ 26. 'Reel #22 — How I Found My Mountain' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-22-how-i-found-my-mountain'
+ 27. "Reel #23 — Emotions Aren't Random, They Run on an OS" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-23-emotions-arent-random-they-run-on-an-os'
+ 28. 'Reel #24 — ED Targeting Opposition: The Weaponized System' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-24-ed-targeting-opposition-the-weaponized-system'
+ 29. 'Reel #25 — The Meta-Crisis: Technologically Advanced, Culturally Stuck' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-25-the-meta-crisis-technologically-advanced-cultura'
+ 30. 'Reel #26 — The Illusion of Success & The Permanence of Suffering' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-26-the-illusion-of-success-the-permanence-of-suffer'
+ 31. 'Reel #27 — Parkour & Martial Arts Montage' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-27-parkour-martial-arts-montage'
+ 32. 'Reel #28 — Holi Celebration' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-28-holi-celebration'
+ 33. 'Reel #29 — Emotional Triggers & Nervous System Responses' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-29-emotional-triggers-nervous-system-responses'
+ 34. 'Reel #30 — Utilizing Your Full Spectrum of Capacities' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-30-utilizing-your-full-spectrum-of-capacities'
+ 35. 'Reel #32 — Human Potential & The Spirit Complex' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-32-human-potential-the-spirit-complex'
+ 36. 'Reel #33 — Fixing Your Social Life' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-33-fixing-your-social-life'
+ 37. "Reel #34 — Understanding & Healing Women (Women's Day Special)" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-34-understanding-healing-women-womens-day-special'
+ 38. 'Reel #35 — Healing Your Triggered Inner Parts' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-35-healing-your-triggered-inner-parts'
+ 39. 'Reel #36 — The Modern Dating Crisis' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-36-the-modern-dating-crisis'
+ 40. 'Reel #37 — Navigating Social Intelligence' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-37-navigating-social-intelligence'
+ 41. 'Reel #38 — Consistency vs Rhythm' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-38-consistency-vs-rhythm'
+ 42. 'Reel #39 — Mastering Your Perception: Four Quadrants' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-39-mastering-your-perception-four-quadrants'
+ 43. "Reel #40 — India's Cultural Challenge: Ethnocentrism" status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-40-indias-cultural-challenge-ethnocentrism'
+ 44. 'Reel #41 — From Groupism to World-Centric Thinking' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-41-from-groupism-to-world-centric-thinking'
+ 45. 'Reel #42 — Meditation, Shadow Work & Staying Conscious' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-42-meditation-shadow-work-staying-conscious'
+ 46. 'Reel #43 — Physical Activity & Hypertrophy' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-43-physical-activity-hypertrophy'
+ 47. 'Reel #44 — Good Fats vs Bad Fats' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-44-good-fats-vs-bad-fats'
+ 48. 'Reel #45 — Good Proteins vs Bad Proteins' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-45-good-proteins-vs-bad-proteins'
+ 49. 'Reel #46 — Good Carbohydrates vs Bad Carbohydrates' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-46-good-carbohydrates-vs-bad-carbohydrates'
+ 50. 'Reel #47 — Level 1: Physical Body (Sleep, Nutrition, Activity)' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-47-level-1-physical-body-sleep-nutrition-activity'
+ 51. 'Reel #48 — Gender Wars, Male Issues & Moving Beyond Tribal Identities' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-48-gender-wars-male-issues-moving-beyond-tribal-ide'
+ 52. 'Reel #49 — Self-Directed Neuroplasticity & The Unconscious Mind' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-49-self-directed-neuroplasticity-the-unconscious-mi'
+ 53. 'Reel #50 — Mirror Neurons & Empathic Connection' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-50-mirror-neurons-empathic-connection'
+ 54. 'Reel #51 — Understanding People Through Developmental Psychology' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-51-understanding-people-through-developmental-psych'
+ 55. 'Reel #52 — AI Sentience & Self-Derivative Morality' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-52-ai-sentience-self-derivative-morality'
+ 56. 'Reel #53 — The Global Power Crisis & Systemic Reform' status=Done     area=[] owner=Agent sys=campaigns  key='traj-reel-53-the-global-power-crisis-systemic-reform'
+ 57. 'The Platform Exists' status=Inbox    area=[] owner=Me    sys=human      key='traj-the-platform-exists'
+ 58. 'The Wedge Validates' status=Active   area=['Research Engine'] owner=Me    sys=human      key='traj-the-wedge-validates'
+ 59. 'The Capital Flows' status=Active   area=['Finance'] owner=Me    sys=human      key='traj-the-capital-flows'
+ 60. 'The Network Compounds' status=Inbox    area=[] owner=Me    sys=human      key='traj-the-network-compounds'
+ 61. 'The Sovereignty Architecture' status=Active   area=[] owner=Me    sys=human      key='traj-the-sovereignty-architecture'
+  (count 61)
+
+
+=== ALL Goals ===
+Done     'Manual Trading Expertise'                           parent='Get 10k Cashflow per month'[Trajectory] pkey='traj-get-10k-cashflow-per-month' serves=[] target=None area=['Quant Finance'] owner=Me sys=quant-finance
+Done     'Develop Audience/Distribution for my personal br'   parent='Create an actual relationship with the audience based on my actual personal identity'[Trajectory] pkey='traj-create-an-actual-relationship-with-the-audience-based-on' serves=[] target=None area=['Content'] owner=Me sys=human
+Done     'Develop Profitable EAs'                             parent='Get 10k Cashflow per month'[Trajectory] pkey='traj-get-10k-cashflow-per-month' serves=[] target=None area=[] owner=Me sys=human
+Done     'Finalize the LifeOS Development in a functional '   parent='Reactivate my LifeOS'[Trajectory] pkey='traj-reactivate-my-lifeos' serves=['LifeOS'] target=None area=['LifeOS'] owner=Me sys=human
+Done     'Bi-Dir GRU RNN for Intraday Trading Assistance'     parent='Get 10k Cashflow per month'[Trajectory] pkey='traj-get-10k-cashflow-per-month' serves=[] target=None area=['Quant Finance'] owner=Me sys=quant-finance
+Done     'Create a platform as a hub for my social media s'   parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=['Social'] target=None area=['Research Engine'] owner=Me sys=human
+Done     '[[HERMES]] Q2 2026: Foundation & First Revenue'     parent='Get 10k Cashflow per month'[Trajectory] pkey='traj-get-10k-cashflow-per-month' serves=[] target=None area=['LifeOS'] owner=Agent sys=compass
+Active   'Q1 2026: The Fortress — Entity Established'         parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=['Finance'] owner=Me sys=human
+Active   'Q1 2026: The Signal — First Client Landed'          parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q2 2026: Platform MVP + Survival Income'            parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=['Survival'] target=None area=['Finance'] owner=Me sys=human
+Active   'Q3 2026: Platform v1.0 + Developer Ecosystem'       parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q4 2026: Year 1 Review + Year 2 Planning'           parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q1 2027: Platform v2.0 + Enterprise Features'       parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q2 2027: Marketplace Launch + 50+ Developers'       parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q3 2027: Enterprise Tier + First Enterprise Clie'   parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q4 2027: Year 2 Review + Year 3 Planning'           parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q1 2028: Platform v3.0 + International Expansion'   parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Q2 2028: 200+ Developers + Team Growth'             parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Backlog  'Q3 2028: IPO Preparation + Strategic Partnership'   parent=None[] pkey=None serves=[] target=None area=['Research Engine'] owner=Me sys=human
+Active   'Q4 2028: Year 3 Review + Phase 2 Planning'          parent='Launch my personal brand, services and platform'[Trajectory] pkey='traj-launch-my-personal-brand-services-and-platform' serves=[] target=None area=[] owner=Me sys=human
+Active   'Get 10k Cashflow per month'                         parent='Survival'[Trajectory] pkey='val-survival' serves=[] target=10 area=['Finance'] owner=Me sys=human
+Active   'Create an actual relationship with the audience '   parent='Service'[Trajectory] pkey='val-service' serves=[] target=1000 area=['Relationships'] owner=Me sys=human
+Active   'Launch my personal brand, services and platform'    parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Active   'Reactivate my LifeOS'                               parent='Systemic'[Trajectory] pkey='val-systemic' serves=['LifeOS'] target=1 area=['LifeOS'] owner=Me sys=human
+Active   'Year 2 (Route A): Platform Traction — The Superc'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=2 area=[] owner=Me sys=human
+Active   'Year 2 (Route B): Vertical Wedge Scale — The Mod'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=5 area=['Research Engine'] owner=Me sys=human
+Active   'Year 2 (Route C): Strategic Capital — The NASA P'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=2 area=['Finance'] owner=Me sys=human
+Active   'Year 3 (Route A): Platform Dominance — The AWS P'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=3 area=[] owner=Me sys=human
+Active   'Year 3 (Route B): Vertical Platform — The Salesf'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=1 area=[] owner=Me sys=human
+Active   'Year 3 (Route C): Enterprise Expansion — The Pal'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=5 area=[] owner=Me sys=human
+Active   'Year 4: Convergence — Infrastructure Sovereignty'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=['Sovereignty'] target=4 area=['LifeOS'] owner=Me sys=human
+Active   'Year 5: Compounding — The Trillion-Dollar Trajec'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=5 area=[] owner=Me sys=human
+Inbox    'Year 2: Traction — Survival + Platform Adoption'    parent=None[] pkey=None serves=['Survival'] target=1 area=[] owner=Me sys=human
+Inbox    'Year 3: Scale — Network Effects + Team Growth'      parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=2 area=[] owner=Me sys=human
+Inbox    'Year 4: Market Position — Enterprise + Internati'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=3 area=[] owner=Me sys=human
+Inbox    'Year 5: Compounding — Trillionaire Trajectory Po'   parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=4 area=[] owner=Me sys=human
+Inbox    'Year 6: Market Dominance'                           parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Inbox    'Year 7: Civilization-Scale Infrastructure'          parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=['LifeOS'] owner=Me sys=human
+Inbox    'Year 8: Exponential Growth'                         parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Inbox    'Year 9: Global Dominance'                           parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Inbox    'Year 10: Trillion-Dollar Trajectory'                parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Inbox    'Year 11: Compounding Acceleration'                  parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+Inbox    'Year 12: Infrastructure Sovereignty'                parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=['Sovereignty'] target=None area=['LifeOS'] owner=Me sys=human
+Inbox    'Years 13-15: The Trillionaire Outcome'              parent='Sovereignty'[Trajectory] pkey='val-sovereignty' serves=[] target=None area=[] owner=Me sys=human
+
+
+=== Active tasks ===
+'Work on creating the Topology Research on Mind Complex'         pri=None  area=['Research Engine'] owner=Me    sys=None       due=None parent=None created=2026-10-18
+'Use compositor IPC; your shell needs explicit capability'       pri=None  area=[] owner=Me    sys=None       due=None parent=None created=2026-09-27
+'Alignerr — submit Backend Tooling Engineer + Systems Programme' pri=P1    area=['LifeOS'] owner=Agent sys=forge      due=2026-09-13 parent=None created=2026-09-10
+'Alignerr: Senior Software Engineer — Zara AI interview (webcam' pri=P1    area=['LifeOS'] owner=Agent sys=forge      due=2026-09-29 parent=None created=2026-09-10
+'Mercor: DevOps/SRE Coding Agent — Code Review + AI Proficiency' pri=P1    area=['LifeOS'] owner=Agent sys=forge      due=2026-09-29 parent=None created=2026-09-10
+'Mercor: Generalist Expert — Domain Expert Interview (webcam, 8' pri=P1    area=['LifeOS'] owner=Agent sys=forge      due=2026-09-29 parent=None created=2026-09-10
+'Apply to ClickUp — Sr SWE MCP Server Platform'                  pri=P2    area=['Job Engine'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-10
+'Apply to Cohere — FDE Agentic Platform (North)'                 pri=P1    area=[] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-10
+'Apply to Netflix — SE5 Agent Platform AI Platform'              pri=P1    area=['Job Engine'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-10
+'Apply: Stacklok Senior Forward Deployed Engineer'               pri=P1    area=['Job Engine'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-07
+'Apply: Pinecone Senior/Staff Experience Platform'               pri=P1    area=['Finance'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-07
+'Apply: Netflix SE5 Agent Platform'                              pri=P1    area=['LifeOS'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-07
+'Apply to FurtherAI (YC) - Forward Deployed Engineer'            pri=P2    area=[] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-06
+'Apply to Medable - Forward Deployed Engineer, Agentic AI for C' pri=P2    area=[] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-06
+'Apply to Pinecone - Senior/Staff Software Engineer, Experience' pri=P1    area=[] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-06
+'Apply: Stacklok Senior FDE — Enterprise MCP Platform'           pri=P1    area=['LifeOS'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-04
+'Apply: MintMCP Founding Engineer — Karpathy/Dean Angels'        pri=P1    area=[] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-04
+'Apply: Netflix SE5 Agent Platform — MCP Gateway + Agent SDK'    pri=P1    area=['LifeOS'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-07-04
+'Daily Digestion Practice (10 min/day)'                          pri=P1    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 10: Verify via holonic-synthesis (bottleneck clearing)'    pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-07-03
+'Step 9: Wire relational graph via suggest-links + batch-link'   pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 8: Reactivate Genesis Launch + supersede Job Search + cre' pri=P2    area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-07-03
+'Step 7: Configure 10 Pillars (Drive Activation) + 15 Values (I' pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 6: Link 5 Matrix patterns + configure 25+ metrics as trac' pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 5: Create 5 Experience + 3 Decision + 8 shadow-pattern Ne' pri=P2    area=['Mind'] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 4: Archive 100 Potentiator noise entries to Life Log DB'   pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 3: Relocate 60+ People from Significator to GreatWay'      pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 2: Create 3 Significator entries (Purpose + Identity + St' pri=P2    area=['Spirit'] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Step 1: Backup all 428 entries to JSON'                         pri=P2    area=['LifeOS'] owner=Me    sys=human      due=None parent=None created=2026-07-03
+'Create a prompt for integral turquoise consciousness that inte' pri=P1    area=['Spirit'] owner=Me    sys=human      due=None parent='AI Researches' created=2026-06-28
+'Get Driver’s License'                                           pri=P2    area=[] owner=Me    sys=human      due=None parent='Personal Admin' created=2026-06-28
+'Content Creation Purchasing List for Nehru Place'               pri=P2    area=['Content'] owner=Me    sys=human      due=None parent='Content-Creation & Distr' created=2026-06-28
+'Add Birth Certificate to Digilocker'                            pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Create hand drawn vision boards for the ongoing projects'       pri=P4    area=[] owner=Me    sys=human      due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Do a preliminary research for forex trading from the books and' pri=P3    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='Forex Course Study' created=2026-06-28
+'Add products and services page with the blog animated cards co' pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='Website Development [Bra' created=2026-06-28
+'Add the option to enable/disable the pages render on the site.' pri=P2    area=['Quant Finance'] owner=Me    sys=human      due=None parent='Website Development [Bra' created=2026-06-28
+'Risk Management System development within the  Trading System'  pri=P3    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent=None created=2026-06-28
+'Create and Develop Trading Improvement System'                  pri=P3    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Learn more about networking from Courses and Youtube Summaries' pri=P3    area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Apply to YCombinator'                                           pri=P3    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'10 highly exciting content ideas designed to fuel audience int' pri=P3    area=['Content'] owner=Me    sys=human      due=None parent='AI Researches' created=2026-06-28
+'Make a list of “To Read” from the summaries generated from the' pri=P4    area=[] owner=Me    sys=human      due=None parent='AI Researches' created=2026-06-28
+'An insect net for balcony'                                      pri=P4    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Work on \xa0Meditation Transcript to Refine '                   pri=P4    area=['Mind'] owner=Me    sys=human      due=None parent='Law of One India Communi' created=2026-06-28
+'Research on how Hafeez Contractor like architects operate in b' pri=P4    area=['Design & Aesthetics'] owner=Me    sys=design-aesthetics due=None parent=None created=2026-06-28
+'Split Financial Collection into multiple on Amazon Kindle Libr' pri=P4    area=['Finance'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Research YCombinator for SaaS product funding (Carousel Genera' pri=P4    area=[] owner=Agent sys=campaigns  due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Check the MetaEditor 5 Codes for potential working strategy pr' pri=P4    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent=None created=2026-06-28
+'Develop and backtest 3 profitable trading strategies within 4 ' pri=P1    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='Forex Course Study' created=2026-06-28
+'Implement Metatrader 5 API to use LLM to execute trades. Creat' pri=P4    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Download and Extract concepts from Architecture Books from Cur' pri=P4    area=['Design & Aesthetics'] owner=Me    sys=design-aesthetics due=None parent=None created=2026-06-28
+'Construct Architecture'                                         pri=P4    area=[] owner=Me    sys=human      due=None parent='AI Researches' created=2026-06-28
+'Moral Intelligence'                                             pri=P4    area=[] owner=Me    sys=human      due=None parent='AI Researches' created=2026-06-28
+'Cleaning up the site from useless components'                   pri=None  area=[] owner=Me    sys=human      due=None parent='Website Development [Bra' created=2026-06-28
+'Trading Practice'                                               pri=None  area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='Forex Course Study' created=2026-06-28
+'Start working on the n8n Agent'                                 pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='Social Media Posting Aut' created=2026-06-28
+'Start working on developing the telegram → multi-platform post' pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='Social Media Posting Aut' created=2026-06-28
+'Audiobooks Reading Everyday'                                    pri=None  area=[] owner=Me    sys=human      due=None parent='Evolutionary Habits Esta' created=2026-06-28
+'Read "The Value of Others"'                                     pri=None  area=[] owner=Me    sys=human      due=None parent='Personal Development Cou' created=2026-06-28
+'Trading Practice on MT5 Simulator'                              pri=P1    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='Forex Course Study' created=2026-06-28
+'Eleven Labs, utilize 200k credits till 2025-09-17 '             pri=P2    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Create a memory module for the chatbot conversations in Notion' pri=P4    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Edit the videos for the meeting on 13 Sep for posting on Law o' pri=P3    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Create reels for the content from past videos'                  pri=P4    area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Check the video repository on the Law of One Archetypical Mind' pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Read human design reading'                                      pri=P4    area=['Design & Aesthetics'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Use n8n for creating newsletter functionality for my platform'  pri=P2    area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Use the current trajectory dataset to recreate the mandate and' pri=P1    area=['Research Engine'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Go to P.G College Noida to check for the details and whatsapp ' pri=P3    area=['Relationships'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Finalizing the n8n → Telegram interface'                        pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Get Passport'                                                   pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Test the existing pipeline and create a plan of action for mov' pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Research upon if Solopreneurship is good enough for my traject' pri=P3    area=['Freelance Engine'] owner=Me    sys=freelance-engine due=None parent=None created=2026-06-28
+'Research on Image to Video Lip Sync AI for Content Creation Au' pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Research on using Suno AI for music production'                 pri=None  area=['Research Engine'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Research on using text to video or image to video ai models li' pri=None  area=['Research Engine'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Edit and upload the Law of One Reading Session 5'               pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='Law of One India Communi' created=2026-06-28
+'Speech to Text Automatic Captioning System'                     pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Utilizing the LipsyncAutomation or SadTalker for Automating th' pri=None  area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Utilize the thumbnail-generator for generating the thumbnails'  pri=P2    area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Create images for the LipSyncAutomation using Nano Banana'      pri=None  area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Manage Projects on Notion'                                      pri=P1    area=['LifeOS'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Research upon Life Extension Medications for immunoboosting'    pri=None  area=['Research Engine'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Generate the Content Creation Pipeline'                         pri=P1    area=['Content'] owner=Me    sys=human      due=None parent='Social Media Posting Aut' created=2026-06-28
+'Get tests for “Total Testosterone, Free Testosterone, Prolacti' pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Finalize the reporting schema for Tactical, Operational and St' pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='V-Core: Systems & Memory' created=2026-06-28
+'Generate the reporting schema for the relational journal and i' pri=None  area=['Mind'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Debug the validated Python implementation to be correctly port' pri=None  area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='V-Core: Systems & Memory' created=2026-06-28
+'Develop the LifeOS Dashboard for the Content Creation'          pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='V-Core: Systems & Memory' created=2026-06-28
+'Generate repeatable SOP format for the Reels-Engine'            pri=P2    area=[] owner=Agent sys=campaigns  due=None parent='Content-Creation & Distr' created=2026-06-28
+'Update humanos logo'                                            pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='CivilizationOS [P1-Meta_' created=2026-06-28
+'Update lifeos logo'                                             pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='Content-Creation & Distr' created=2026-06-28
+'Update civilizationos logo'                                     pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='CivilizationOS [P1-Meta_' created=2026-06-28
+'Medium/Substack setup for blog creation'                        pri=P2    area=[] owner=Agent sys=campaigns  due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Website Development based on the latest configuration of KB'    pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='Job Search' created=2026-06-28
+'MCP Development — Trading, Social Media, Content Creation, Gen' pri=P2    area=['Quant Finance'] owner=Me    sys=quant-finance due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Reach out to Aman Gupta'                                        pri=P3    area=[] owner=Me    sys=human      due=None parent='Personal Admin' created=2026-06-28
+'Reconnect with Aman Gupta — Close Friend, Deepen trajectory'    pri=P2    area=['Relationships'] owner=Me    sys=human      due=None parent='Personal Admin' created=2026-06-28
+'Activate Joshua Silverman — Close Friend, Active Collaborator'  pri=P3    area=['Relationships'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Activate Peggy Lester & Greg Holden — Chicago Peer Network'     pri=P4    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Sleep consistency tracking'                                     pri=P2    area=['Health'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Movement habit restart'                                         pri=P3    area=['Mind'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Reconnect with Aman Gupta — Close Friend, 198 days overdue'     pri=P2    area=['Relationships'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Build MCP tools for AI agents to edit Reels, create Carousels,' pri=None  area=[] owner=Agent sys=campaigns  due=None parent=None created=2026-06-28
+'Port carousel MCP into remotion MCP.'                           pri=P1    area=[] owner=Agent sys=campaigns  due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Research bookmarked startup communities and funding sites'      pri=P3    area=['Research Engine'] owner=Me    sys=human      due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Buy lighting for content creation'                              pri=P1    area=['Content'] owner=Me    sys=human      due=None parent='Content-Creation & Distr' created=2026-06-28
+'Reach out to Kearston Miles for reconnecting'                   pri=P3    area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Daily: Screen curfew at 10 PM — phone away, no screens'         pri=P1    area=[] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Daily: 10 min pre-bed meditation or NSDR'                       pri=P2    area=['Mind'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Daily: Morning light + 10 min walk within 30 min of waking'     pri=P2    area=['Health'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Daily: No naps after 3 PM (max 20 min before 2 PM)'             pri=P3    area=[] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Daily: Log sleep quality (episodes, onset latency, morning ene' pri=P3    area=['Health'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Apply to 2 Remote AI Jobs'                                      pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent='Job Search' created=2026-06-28
+'Create 1 Content Piece (Reel or Carousel)'                      pri=None  area=[] owner=Agent sys=campaigns  due=None parent='Content-Creation & Distr' created=2026-06-28
+'Market Research: Interview 5 Solo Founders'                     pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Define Product: Finalize Offer Packages'                        pri=None  area=['Freelance Engine'] owner=Me    sys=freelance-engine due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Publish Offer on Website'                                       pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Outreach: Send DMs to Solo Founders'                            pri=None  area=[] owner=Me    sys=human      due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'Interview Prep: STAR Stories Library'                           pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent='Job Search' created=2026-06-28
+'Technical Review: Rust & AI Tools'                              pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='Job Search' created=2026-06-28
+'Job Application: Tailor Resume for 2 High-Fit Roles'            pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent='Job Search' created=2026-06-28
+'Content: Build-in-Public "Research Phase" Post'                 pri=None  area=[] owner=Agent sys=campaigns  due=None parent='Content-Creation & Distr' created=2026-06-28
+'Content Creation Reinitialization'                              pri=None  area=['Content'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Start working on CivilizationOS Research'                       pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='Content Creation Reiniti' created=2026-06-28
+'Research on Indian Govt. System'                                pri=None  area=['Research Engine'] owner=Me    sys=human      due=None parent='Start working on Civiliz' created=2026-06-28
+'Create Psychoanalytical Reports based on developmental stage t' pri=None  area=[] owner=Me    sys=human      due=None parent='Start working on Civiliz' created=2026-06-28
+'[[HERMES]] Phase 1: Market research - Reddit & competitor anal' pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='[[HERMES]] Revenue Auton' created=2026-06-28
+'[[HERMES]] Phase 1: Install xurl Twitter CLI'                   pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='[[HERMES]] Revenue Auton' created=2026-06-28
+'[[HERMES]] Phase 2: Set up Gumroad marketplace account'         pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='[[HERMES]] Revenue Auton' created=2026-06-28
+'[[HERMES]] Phase 1: Set up Gumroad marketplace account'         pri=P3    area=['LifeOS'] owner=Agent sys=compass    due=None parent='[[HERMES]] Revenue Auton' created=2026-06-28
+'LifeOS: Market Research & Customer Segmentation'                pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'LifeOS: USP Clarification & Brand Positioning'                  pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'LifeOS: Renaming for Market Fit'                                pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'LifeOS: MVP Development'                                        pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='LifeOS [Product] — MVP, ' created=2026-06-28
+'HumanOS: Market Research & Customer Segmentation'               pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HumanOS [Product] — MVP,' created=2026-06-28
+'HumanOS: USP Clarification & Brand Positioning'                 pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HumanOS [Product] — MVP,' created=2026-06-28
+'HumanOS: Renaming for Market Fit'                               pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HumanOS [Product] — MVP,' created=2026-06-28
+'HumanOS: MVP Development'                                       pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HumanOS [Product] — MVP,' created=2026-06-28
+'CivilizationOS: Market Research & Customer Segmentation'        pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HoloOS [Research] — MVP,' created=2026-06-28
+'CivilizationOS: USP Clarification & Brand Positioning'          pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HoloOS [Research] — MVP,' created=2026-06-28
+'CivilizationOS: Renaming for Market Fit'                        pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HoloOS [Research] — MVP,' created=2026-06-28
+'CivilizationOS: MVP Development'                                pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent='HoloOS [Research] — MVP,' created=2026-06-28
+'[[HERMES]] Set up autonomous revenue cron loop'                 pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'[[HERMES]] Launch first digital product on Razorpay'            pri=P1    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'[[HERMES]] Create Twitter content strategy and post first thre' pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'[[HERMES]] Deploy landing page on Vercel'                       pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'[[HERMES]] Research top 3 digital product opportunities via Re' pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Find Jobs like Outlier'                                         pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-06-28
+'Find Jobs on Linkedin $100K+/yr'                                pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-06-28
+'Establish Financial System and Realive Notion LifeOS'           pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Buy UPS APC'                                                    pri=None  area=[] owner=Me    sys=human      due=None parent='Fix existing UPS U1201' created=2026-06-28
+'Fix existing UPS U1201'                                         pri=P1    area=[] owner=Me    sys=human      due=None parent='Personal Admin' created=2026-06-28
+'Fix Newsletter Implementation on Website'                       pri=P2    area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Ensure that CMS and latest website development are integrated'  pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent=None created=2026-06-28
+'Untitled'                                                       pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Use CMS to add blogs'                                           pri=None  area=['LifeOS'] owner=Agent sys=compass    due=None parent='Ensure that CMS and late' created=2026-06-28
+'Respond to Daniel Lo1 Email'                                    pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Respond to David Long on MetaTheory'                            pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Respond to TechSMI Hiring mail'                                 pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-06-28
+'Buy Deo'                                                        pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Buy Towel'                                                      pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Buy Underwear'                                                  pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Buy T-Shirts, Shirts and Lowers'                                pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Add Linkedin Recommendations from Peers'                        pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Create Exam Paper for the next exam 2026-06-08 '                pri=None  area=['Research Engine'] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'[COO] Register Stats DB in LifeOS MCP config'                   pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-06-28
+'Research jurisdictions (Delaware C-Corp, Singapore Pte Ltd, Es' pri=P1    area=['Research Engine'] owner=Me    sys=human      due=None parent='Entity Incorporation — T' created=2026-06-28
+'Define 3-5 content pillars (AI infra, Rust, MCP, HoloOS, integ' pri=P1    area=[] owner=Agent sys=campaigns  due=None parent='Social Media Content Pip' created=2026-06-28
+'Set up Toloka account and complete first tasks (immediate inco' pri=P1    area=['Finance'] owner=Me    sys=human      due=None parent='Job Search — Remote $100' created=2026-06-28
+'Connect with 10 AI infrastructure people daily on LinkedIn'     pri=P1    area=['LifeOS'] owner=Me    sys=human      due=None parent='Social Media Content Pip' created=2026-06-28
+'Establish consistent sleep before 12AM for 7 consecutive days'  pri=P1    area=['Health'] owner=Me    sys=human      due=None parent='Sleep Architecture Repai' created=2026-06-28
+'Social Media Fondation'                                         pri=None  area=[] owner=Me    sys=human      due=None parent=None created=2026-06-28
+'Job/Freelance Work Foundation'                                  pri=None  area=['Job Engine'] owner=Me    sys=job-engine due=None parent=None created=2026-06-28
+
+TOTAL Active tasks: 175

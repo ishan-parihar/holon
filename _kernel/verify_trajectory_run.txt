@@ -1,0 +1,46 @@
+
+41/41 checks green
+
+  [PASS] all 8 data sources readable  ({'Areas': 13, 'Profile': 22, 'Trajectory': 1071, 'Logbook': 7984, 'Synthesis': 365, 'Atlas': 77, 'Cadence': 79, 'Skills': 23})
+  [PASS] Trajectory still holds 1,071 rows  (1071)
+  [PASS] Logbook still holds 7,984 rows  (7984)
+  [PASS] Metric exists (rich_text)
+  [PASS] Writer exists (select)
+  [PASS] Logs exists (relation to Logbook)
+  [PASS] System is gone
+  [PASS] Progress is gone
+  [PASS] Logbook.Project is gone
+  [PASS] Logbook.Logs is the twin
+  [PASS] Trajectory has 27 properties  (27)
+  [PASS] Trajectory.'Driven By' points at Synthesis
+  [PASS] Trajectory has no 'Distilled From'
+  [PASS] Profile.'Distilled From' points at Synthesis
+  [PASS] Synthesis keeps 'Drives' and 'Condenses Into'
+  [PASS] every relation in the spine is dual
+  [PASS] Status options are the six of the scale  (['Inbox', 'Backlog', 'Active', 'Paused', 'Done', 'Dropped'])
+  [PASS] every Status option carries a description
+  [PASS] every Type option carries the matrix
+  [PASS] no live Goal is parented to a Dropped row
+  [PASS] every top-level live Goal serves a Profile Value
+  [PASS] Profile.Served By holds the goal links  (37)
+  [PASS] every Active row carries a Cycle
+  [PASS] the Active set is small enough to be a week  (79)
+  [PASS] the current week holds a sane number of rows  (26)
+  [PASS] Inbox is not a flood  ({'Backlog': 252, 'Inbox': 61, 'Dropped': 536, 'Active': 79, 'Done': 141, 'Paused': 2})
+  [PASS] no live row has a parent of the wrong kind
+  [PASS] the rows still waiting for a parent are counted, not guessed  (49 rows (30 campaigns, 61 content, 19 projects) - proposal published)
+  [PASS] no live Task is parented to a Task
+  [PASS] Writer is set on every row that had a writer  ({None: 2, 'forge': 398, 'campaigns': 114, 'compass': 94, 'human': 463})
+  [PASS] Owner = Agent only for the campaigns engine  (owner={'Me': 957, 'Agent': 114} writer={None: 2, 'forge': 398, 'campaigns': 114, 'compass': 94, 'human': 463})
+  [PASS] every goal with a Target has a Unit
+  [PASS] some goals name a metric  (3)
+  [PASS] Logbook.Subtype still empty (a known gap)  (Logbook.Subtype is the open item)
+  [PASS] the five subtasks are retired  (5)
+  [PASS] Involves points at Atlas on the rows that name a person  (83)
+  [PASS] the Trajectory contract states the legal-parent matrix  (3367)
+  [PASS] the contract names the reading order
+  [PASS] the contract names the polling queues
+  [PASS] the Skills architecture reference page has a body  (9261)
+  [PASS] the Skills protocols reference page has a body  (6911)
+  status: {'Backlog': 252, 'Inbox': 61, 'Dropped': 536, 'Active': 79, 'Done': 141, 'Paused': 2}
+  awaiting a parent: 49

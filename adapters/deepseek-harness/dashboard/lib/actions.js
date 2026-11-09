@@ -161,7 +161,11 @@ export async function runAction(holon, config, name, payload) {
       return { action: name, result: value };
     }
     case 'isolation.plan': {
-      const value = await holon.json(['isolation', 'plan'], { timeoutMs: 60000 });
+      // `mode: 'rw'`: `isolation plan` is a MUTATING command (it writes the root script into the
+      // instance), and the read-only seat refuses a mutating command by name. The button asked
+      // for no mode, so the default (`ro`) applied and the one action that teaches the operator
+      // how to close the trust boundary always failed with a refusal.
+      const value = await holon.json(['isolation', 'plan'], { mode: 'rw', timeoutMs: 60000 });
       return { action: name, result: value };
     }
     case 'command.run': {

@@ -1,0 +1,13 @@
+{
+ "done": [
+  "life-os-notion.api-traps",
+  "life-os-notion.architecture",
+  "life-os-notion.client",
+  "life-os-notion.eval.log-a-workout",
+  "life-os-notion.eval.note-and-idea",
+  "life-os-notion.eval.rename-an-option",
+  "life-os-notion.protocols",
+  "life-os-notion.verify"
+ ],
+ "failed": {}
+}

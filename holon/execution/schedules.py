@@ -105,7 +105,7 @@ def hire_command(conn: sqlite3.Connection, dept_id: str | None, missing: list[st
     else:
         # no vocabulary mapping: name the stage-free form and let the reader decide
         parts.append("--roles " + ",".join(missing))
-    parts.append("--driver " + _a_configured_driver(home))
+    parts.append("--driver " + _a_configured_driver(home, conn, dept_id))
     # `hr hire` requires four more flags a department's charter cannot derive -- the operator
     # chooses who is hired, what they are called and why. Measured 2026-10-27 on the live
     # instance: the printed command named only --dept/--slot/--driver, so running it verbatim
@@ -120,8 +120,8 @@ def hire_command(conn: sqlite3.Connection, dept_id: str | None, missing: list[st
     return "holon hr hire " + " ".join(parts)
 
 
-def _a_configured_driver(home=None) -> str:
-    """A driver the instance actually configures, for a command the operator will run.
+def _a_configured_driver(home=None, conn=None, dept_id=None) -> str:
+    """A driver the instance actually runs, for a command the operator will run.
 
     Found 2026-10-27 by validating the claim "the command the note names runs": the note
     printed `--driver <driver>`, and `--driver` is **required** -- so the printed command was
@@ -129,13 +129,29 @@ def _a_configured_driver(home=None) -> str:
     class the gate exists to close, one layer up: the operator's command refuses, so the fix
     is named, and the fix refuses too. `holon drivers` enumerates what the instance has, so
     the note names one of those. The first in name order is deterministic, and the guard
-    asserts the named one is in `drivers.available(home)`."""
+    asserts the named one is in `drivers.available(home)`.
+
+    Measured 2026-11-06: the first in name order was a driver nobody ran. The live instance
+    ran its bodies on one harness and kept four more configured, so a hire note could name a
+    harness the organization had never dispatched -- and a *new* hire is exactly the moment
+    the fleet's harness has to be named. The driver the organization actually runs is now
+    preferred: the department's own (a hire that fills a gap in that department follows the
+    department), else the organization's most common, else the first configured (the old
+    fallback, unchanged).
+    """
     try:
         from holon.execution import drivers as D
-        if home is not None:
-            names = sorted(D.available(home))
-            if names:
-                return names[0]
+        names = sorted(D.available(home)) if home is not None else []
+        if conn is not None:
+            for scope in (dept_id, None):
+                sql = ("SELECT driver, count(*) n FROM employees WHERE driver IS NOT NULL "
+                       "AND trim(driver) <> ''" + (" AND dept_id=?" if scope else "") +
+                       " GROUP BY driver ORDER BY n DESC, driver")
+                for row in conn.execute(sql, (scope,) if scope else ()):
+                    if row[0] in names:
+                        return row[0]
+        if names:
+            return names[0]
     except Exception:
         pass
     return "generic-shell"  # the distribution's own builtin: always safe to name

@@ -805,6 +805,102 @@ class Reach(KernelCase):
 
 
 
+
+class ApplyVerifies(KernelCase):
+    """`apply()` verifies the grant landed, because a setfacl that exits 0 is not proof of it.
+
+    Two ways the grant can fail SILENTLY, both measured on 2026-11-06/07:
+    a named entry whose id the writing process could not map (stored as ACL_UNDEFINED_ID,
+    4294967295 — the entry names nobody), and a named entry the ACL's mask reduces to nothing
+    (a harness's own tree under a dot-directory in the home: `user:<agent>:x` under a mask of 0, so the agent could not
+    traverse into the harness it was supposed to run — while the plan that granted it reported
+    success). A boundary that silently grants nothing is worse than one that refuses to be
+    applied.
+
+    The plan is narrowed to ONE path before it is applied: the real plan also sweeps the kernel
+    user's whole home (that is what the boundary does), and a test that applies all of it would
+    re-fence the operator's own machine to prove a point about one directory.
+    """
+
+    def _plan_for(self, granted: Path):
+        from holon.execution import isolation
+        # A clean base: the directory starts with no extended ACL and no inherited default one.
+        # A tree that already carries an ACL (or a default ACL its children inherit) is not a
+        # neutral starting point — the plan's own setfacl then works against whatever is there,
+        # and the guard would be measuring the tree's history instead of the plan.
+        subprocess.run(["setfacl", "-b", "-k", str(granted)], check=True)
+        agent = os.getlogin()
+        self.home.config_file.write_text(
+            self.pipeline + f"\n[isolation]\nagent_user = \"{agent}\"\nreads = [\"{granted}\"]\n")
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = isolation.setup_plan(self.k)
+        narrow = {**plan,
+                  "acl": [c for c in plan["acl"] if any(str(granted) in str(a) for a in c)],
+                  "reads": [str(granted)], "writes": [], "chains": [], "runs": str(granted)}
+        return narrow
+
+    def test_a_clean_plan_reports_nothing(self):
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        failed = isolation.apply(plan)
+        self.assertEqual(failed, [], f"the plan applied cleanly: {failed}")
+
+    def test_a_grant_the_mask_nullifies_is_reported(self):
+        """The live shape: the entry is there, correct-looking, and worth nothing."""
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        self.assertEqual(isolation.apply(plan), [], "the plan applied cleanly")
+        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:x,m::-", str(granted)], check=True)
+
+        failed = isolation._unguarded(plan)
+
+        self.assertTrue(any(str(granted) in f and "mask" in f for f in failed),
+                        f"the inert grant is reported by name: {failed}")
+
+    def test_a_chain_dir_granted_read_but_not_traversal_is_reported(self):
+        """Granted is not the same as walkable.
+
+        A chain dir is where the agent WALKS THROUGH, so it needs `x` there — and a mask can
+        reduce a grant to exactly the bits that do not help: `r-` is a grant, and the agent
+        still cannot get through the door. Measured live on 2026-11-06: the harness's own
+        hardening routine (`chmod 700`) applies to the ACL's mask, so every traversal grant the
+        boundary wrote was erased, the named entry survived looking healthy, and the probe
+        reported the harness unreadable. A check that asks "is there a grant?" passes on that
+        tree; a check that asks "is the permission the path NEEDS effective?" does not.
+        """
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        plan["chains"] = [str(granted)]
+        plan["reads"] = []
+        isolation.apply(plan)
+        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:r", str(granted)], check=True)
+
+        failed = isolation._unguarded(plan)
+
+        self.assertTrue(any(str(granted) in f and "'x' is needed" in f for f in failed),
+                        f"a chain dir that cannot be walked through is reported: {failed}")
+
+    def test_a_grant_that_never_landed_is_reported(self):
+        """The other silent failure: the command that would have granted it never ran."""
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        plan["acl"] = [c for c in plan["acl"] if str(granted) not in c]
+
+        failed = isolation.apply(plan)
+
+        self.assertTrue(any(str(granted) in f and "does not name" in f for f in failed),
+                        f"the missing grant is reported by name: {failed}")
+
+
 class Deployment(KernelCase):
     """The other half of the audit: what a deployment actually has, and what it says
     about a boundary that is absent.

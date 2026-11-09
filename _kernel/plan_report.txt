@@ -1,0 +1,179 @@
+TOTAL PAGES TO PATCH: 9935
+PROFILE ROWS TO CREATE: 22
+
+Per-job targeted page counts:
+  atlas_drop         Trajectory=77
+  atlas_relink       Atlas=77
+  backfill_atlas     Atlas=83
+  backfill_log       Logbook=7984
+  backfill_serves    Trajectory=17
+  backfill_syn       Synthesis=797
+  backfill_traj      Trajectory=1071
+  logbook_seal       Logbook=116
+  logbook_type       Logbook=1850
+  syn_priority       Synthesis=45
+  traj_priority      Trajectory=320
+  traj_status        Trajectory=594
+  traj_type13        Trajectory=13
+
+Notes:
+  - logbook_seal targets: 116 rows (clinical title/content markers)
+  - atlas: 77 of 90 untyped Trajectory rows have an Atlas counterpart; 13 are non-contacts (typed in Trajectory)
+  - profile_copies: 22 rows to create (Value=19)
+  - serves: 17 Trajectory intent rows linked to Profile Values (profile ids available: True)
+
+Area coverage by database (pages receiving an Area relation):
+  Logbook      5350
+  Trajectory   735
+
+Seal targets (Access=Sealed):
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-004 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-008 — calendar duration test'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-012 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-009 — test mood log from fresh agent'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-019 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-001 — Slept full 10h after long while, woke fresh. Ni'
+  3c3c18ce type=Subjective   | '2026-08-03-mood-snapshot-001 — mood-snapshot — feeling good'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-019 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-03-mood-snapshot-002 — mood-snapshot — audit re-test subjective'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-011 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-022 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Systemic     | '2026-08-10-symptom-log-001 — scalp infection'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-011 — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-001 — wake-state at start of inverted day; no specifi'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-012 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-03-mood-snapshot-004 — mood-snapshot — help routing test'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-010 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Systemic     | '2026-08-04-symptom-log-002 — symptom-log — severe dermatitis allergies'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-006 — mood-snapshot — Hesitant to leave comfort zone '
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-005 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-002 — mood-snapshot — Hesitant to leave comfort zone '
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-021 — mood-snapshot — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-004 — checks default mood-snapshot'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-008 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Systemic     | '2026-08-04-symptom-log-001 — severe dermatitis allergies'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-013 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-006 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-03-mood-snapshot-003 — mood-snapshot — productive day, deep work'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-010 — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-006 — mood-snapshot'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-001 — mood-snapshot'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-020 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-008 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Systemic     | '2026-08-06-symptom-log-001 — scalp infection flare-up'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-017 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-016 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-004 — mood-snapshot — Hesitant to leave comfort zone '
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-001 — morning after dream about Aishwarya, residual e'
+  3c3c18ce type=Subjective   | '2026-08-03-mood-snapshot-005 — mood-snapshot — audit test'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-004 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-014 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-005 — mood-snapshot — morning after dream about Aishw'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-016 — mood-snapshot — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-014 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-017 — mood-snapshot — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-009 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-003 — mood-snapshot — 06:12 — about to sleep after in'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-006 — mood-snapshot — audit test'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-013 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-005 — mood-snapshot — Hesitant to leave comfort zone '
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-011 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=None         | 'Physiological Log — 2026-08'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-003 — mood-snapshot — Slept full 10h after long while'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-007 — mood-snapshot — legacy test'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-020 — mood-snapshot — calm morning'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-007 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-10-mood-snapshot-001 — Weekly review check-in: steady focus on infrast'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-002 — audit test'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-005 — mood-snapshot'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-007 — calendar fix test'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-015 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-010 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-002 — Morning dream — two themes: (1) Walking with Ai'
+  3c3c18ce type=Subjective   | '2026-08-06-mood-snapshot-003 — mood-snapshot — Hesitant to leave comfort zone '
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-018 — mood-snapshot — Slept full 10h after long while'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-002 — 06:12 — about to sleep after inverted day. Low '
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-021 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-05-mood-snapshot-003 — legacy test'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-015 — mood-snapshot — wake-state at start of inverted'
+  3c3c18ce type=Subjective   | '2026-08-04-mood-snapshot-009 — mood-snapshot — Morning dream — two themes: (1)'
+  3c3c18ce type=Subjective   | '2026-08-11-mood-snapshot-018 — mood-snapshot — wake-state at start of inverted'
+  3c4c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c4c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — calm morning'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Hesitant to leave comfort zone for Akshay meet. Lonely nocturn'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Hesitant to leave comfort zone for Akshay meet. Lonely nocturn'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Hesitant to leave comfort zone for Akshay meet. Lonely nocturn'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Hesitant to leave comfort zone for Akshay meet. Lonely nocturn'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — calm morning'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Mid-afternoon check-in, feeling grounded in the work here'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Morning dream — two themes: (1) Walking with Aishwarya Jha, sc'
+  3c5c18ce type=Subjective   | 'mood-snapshot — Hesitant to leave comfort zone for Akshay meet. Lonely nocturn'
+  3c5c18ce type=Subjective   | 'mood-snapshot — wake-state at start of inverted day; no specific emotional wei'
+  94b13bbb type=Activity     | 'Socialize - Mummy Skin Diagnosis'
+
+Sample patches:
+  [Logbook] 0001354e-b4df-445c-af21-9d607a251178 jobs=['backfill_log']
+{"Key": {"rich_text": [{"type": "text", "text": {"content": "log-20260830-travel"}}]}, "Summary": {"rich_text": [{"type": "text", "text": {"content": "Travel"}}]}}
+  [Logbook] 0016598a-7813-4789-b65c-b2ae1de66ce5 jobs=['backfill_log']
+{"Key": {"rich_text": [{"type": "text", "text": {"content": "log-20240822-work-editing"}}]}, "Summary": {"rich_text": [{"type": "text", "text": {"content": "Work - Editing"}}]}}
+  [Logbook] 001b8bbf-82bb-404d-9fe2-e60a4928b9b3 jobs=['backfill_log']
+{"Key": {"rich_text": [{"type": "text", "text": {"content": "log-20240827-work-social-media-scheduling-systems"}}]}, "Summary": {"rich_text": [{"type": "text", "text": {"content": "Work - Social Media Scheduling Systems"}}]}}
+  [Logbook] 002cc21f-ee69-4b7f-9679-3e8dbfdb4182 jobs=['backfill_log']
+{"Key": {"rich_text": [{"type": "text", "text": {"content": "log-20241004-reels"}}]}, "Summary": {"rich_text": [{"type": "text", "text": {"content": "Reels"}}]}}
+
+PROFILE COPIES:
+  val-collaboration            ['Value']    <- 'identity:val-collaboration' | 'Collaboration'
+  val-survival                 ['Value']    <- 'identity:val-survival' | 'Survival'
+  val-wisdom                   ['Value']    <- 'identity:val-wisdom' | 'Wisdom'
+  val-courage                  ['Value']    <- 'identity:val-courage' | 'Courage'
+  val-service                  ['Value']    <- 'identity:val-service' | 'Service'
+  val-excellence               ['Value']    <- 'identity:val-excellence' | 'Excellence'
+  val-sovereignty              ['Value']    <- 'identity:val-sovereignty' | 'Sovereignty'
+  val-integration              ['Value']    <- 'identity:val-integration' | 'Integration'
+  val-evolution                ['Value']    <- 'identity:val-evolution' | 'Evolution'
+  val-integrity                ['Value']    <- 'identity:val-integrity' | 'Integrity'
+  val-therapeutic-impact       ['Value']    <- 'identity:val-therapeutic-impact' | 'Therapeutic-Impact'
+  val-trading                  ['Value']    <- 'identity:val-trading' | 'Trading'
+  val-lifeos                   ['Value']    <- 'identity:val-lifeos' | 'LifeOS'
+  val-ai-consulting            ['Value']    <- 'identity:val-ai-consulting' | 'AI-Consulting'
+  val-meta-theory              ['Value']    <- 'identity:val-meta-theory' | 'Meta-Theory'
+  val-systemic                 ['Value']    <- 'identity:val-systemic' | 'Systemic'
+  val-intelligence             ['Value']    <- 'identity:val-intelligence' | 'Intelligence'
+  val-social                   ['Value']    <- 'identity:val-social' | 'Social'
+  val-financial                ['Value']    <- 'identity:val-financial' | 'Financial'
+  purpose-purpose              ['Purpose']  <- '' | 'Purpose'
+  identity-ishan-parihar       ['Identity'] <- '' | 'Identity (Ishan Parihar)'
+  vision-policy                ['Vision']   <- 'identity:vision-policy(derived-from:purpose+values)' | 'Strategic-Ideal'

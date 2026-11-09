@@ -34,7 +34,7 @@ from holon.bylaws import units
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
 from holon.core.paths import Home
 from holon.core.vocab import CHAIR, EXECUTIVE
-from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security
+from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security, failure
 from holon.execution.briefs import kernel_env
 from holon.execution import policy as run_policy
 from holon.execution.org import Org, approver_ref
@@ -1854,9 +1854,23 @@ class Kernel:
                 "confidence": round(conf, 3), "source": "classifier"}
 
     def _failure_cause(self, task_id: str) -> str:
-        """Failure triage for an incident: the decision model's reading of the last failed run's log."""
-        r = self.wconn.execute("SELECT log_path FROM runs WHERE task_id=? AND status IN ('failed','timeout') AND "
-                               "log_path IS NOT NULL ORDER BY started_at DESC LIMIT 1", (task_id,)).fetchone()
+        """Failure triage for an incident: the MEASURED cause of the last failed run.
+
+        The kernel classifies every failed run from its own log when the run ends
+        (holon.execution.failure), so the incident names a measurement instead of a model's guess.
+        Measured 2026-11-06: the incidents on the live instance carried "Likely cause (decision
+        model, 89%): environment: a missing tool, file, permission, credential or network path" —
+        a guess, and the corpus says 263 of the failures were one permission fault and 40 were one
+        route timeout. The decision model is still asked when the log says nothing a rule can
+        classify: a guess labelled as a guess beats silence.
+        """
+        r = self.wconn.execute("SELECT log_path, failure_class FROM runs WHERE task_id=? AND status IN "
+                               "('failed','timeout') AND log_path IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+                               (task_id,)).fetchone()
+        recorded = (r["failure_class"] if r else None)
+        if recorded and recorded != "unknown":
+            _, evidence = failure.classify_log(r["log_path"])
+            return f"\nMeasured cause: {recorded}" + (f" — {evidence}" if evidence else "") + "."
         try:
             tail = Path(r[0]).read_text(errors="replace")[-6000:] if r else ""
         except OSError:
@@ -2649,6 +2663,7 @@ class Kernel:
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         out = []
         out += self._incidents(swept or [])
+        out += self._resolve_failure_incidents()
         out += self._build_regression()
         out += self._guard_triggers()
         out += self._probation_reviews()
@@ -2894,6 +2909,7 @@ class Kernel:
             if r:
                 out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
+        out.extend(self._waive_unguarded_closes())
         return out
 
     def _resolve_incidents(self, failing: set[str]) -> list[dict]:
@@ -2980,9 +2996,87 @@ class Kernel:
         # what exists.
         return None
 
+    def _waive_unguarded_closes(self) -> list[dict]:
+        """Record the waiver a doctor incident closed by hand never got.
+
+        The close sweep leaves every close it makes either a registered guard or a recorded
+        waiver. An incident a PERSON closed leaves neither, so doctor's `incident.guard` warns
+        on it forever, and the warning names a command the Chair must run by hand — five times,
+        for closes this mechanism had made correctly every other time. Measured live on
+        2026-11-06: five such incidents (`isolation.off`, `isolation.runner`,
+        `isolation.reach`, `isolation.broker`, `schedule.nowake`), all closed on 2026-10-26/27,
+        all still warning.
+
+        The re-check genuinely exists for a doctor incident — the check that just reported
+        clean — which is the same reason the close sweep records a waiver when no
+        `[checks.class]` names one. So the same waiver is recorded here, and only for the
+        population this mechanism opened: an incident the Chair wrote by hand is the Chair's
+        to waive (`holon incident waive`), not the kernel's to wave.
+        """
+        out = []
+        with write_txn(self.wconn):
+            for row in self.wconn.execute(
+                    "SELECT id, title FROM tasks WHERE stage IS NULL AND source='kernel' AND status='done' AND "
+                    "task_class='incident' AND title LIKE 'Incident: doctor reports %'").fetchall():
+                if self.wconn.execute("SELECT 1 FROM guards WHERE work_id=?", (row["id"],)).fetchone():
+                    continue
+                if self.auth._get(f"incident:{row['id']}:waived"):
+                    continue
+                check = row["title"][len("Incident: doctor reports "):]
+                self.auth._put_raw(f"incident:{row['id']}:waived",
+                                   f"the doctor check `{check}` has no `[checks.class]` entry, so no "
+                                   f"command-decidable guard can be registered for it; `holon doctor` itself is "
+                                   f"the re-check, and this incident was closed without one (the waiver is "
+                                   f"recorded by the kernel's own sweep)"[:400])
+                out.append({"incident": row["id"], "title": row["title"], "waived": True})
+        return out
+
     def _incident_open(self, title: str) -> bool:
         return bool(self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND title=? AND status IN "
                                        "('blocked','open','waiting','needs_input')", (title,)).fetchone())
+
+    def _resolve_failure_incidents(self) -> list[dict]:
+        """Close a "runs keep failing on <task>" incident whose task stopped failing.
+
+        The doctor incidents close when their check reports clean (`_resolve_incidents`); a
+        run-failure incident is a different title population and had no such rule, so the live
+        board on 2026-11-06 carried **eight** of them open, three of them naming tasks whose
+        research stage had already finished. An incident a run recovered stays open, nobody
+        reads it, and the next real one arrives beside a pile of closed-but-open ones — the
+        same lie `_resolve_incidents` records, one layer over.
+
+        The rule names its trigger: the incident closes when the stage it names has RECOVERED —
+        its last run did not fail or expire, or the stage itself is finished. A stage that is
+        still failing has a failed run as its latest one and keeps its incident. (The first
+        draft asked instead whether any run had failed SINCE the incident opened, which closed
+        every incident the moment it was opened — the failures that opened it all came before.
+        A rule that closes an incident at birth is not a rule.) It goes through `Work._set`, so
+        the close is hash-chained like every other status change (law 4).
+        """
+        out = []
+        with write_txn(self.wconn):
+            rows = self.wconn.execute(
+                "SELECT id, title, created_at FROM tasks WHERE stage IS NULL AND source='kernel' AND "
+                "task_class='incident' AND title LIKE 'Incident: runs keep%' AND status IN "
+                "('open','blocked','waiting','needs_input')").fetchall()
+            for row in rows:
+                task = (re.findall(r"runs keep (?:failing|dying) on (\S+)", row["title"]) or [None])[0]
+                if not task:
+                    continue
+                stage = self.wconn.execute("SELECT status FROM tasks WHERE id=?", (task,)).fetchone()
+                if stage is not None and stage["status"] in ("done", "cancelled"):
+                    recovered = True
+                else:
+                    last = self.wconn.execute(
+                        "SELECT status FROM runs WHERE task_id=? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                        (task,)).fetchone()
+                    # no run at all: the stage never ran, or the task it named is gone
+                    recovered = last is None or last["status"] not in ("failed", "timeout")
+                if not recovered:
+                    continue
+                self.work._set(row["id"], "done", note="the stage that was failing recovered", actor="kernel")
+                out.append({"incident": row["id"], "title": row["title"], "closed": True})
+        return out
 
     def _incident(self, title: str, intent: str) -> dict | None:
         dept = self.config["healing"]["incident_dept"]
@@ -3028,6 +3122,26 @@ class Kernel:
                 out.append(r)
         return out
 
+    def _inside_an_incident(self, task_id: str) -> bool:
+        """Is this stage part of an incident's own research?
+
+        The recursion, measured on the live instance on 2026-11-06: **~70 incident research
+        stages, most of them carrying 10 or 11 failed runs**, and a chain of incidents in which
+        every incident was the previous one's research. A failing stage opens an incident; that
+        incident's research stage fails; it opens another; and the backoff never engages, because
+        the backoff is per TASK and every link in the chain is a NEW task with zero failures.
+        The chain is why 274 bodies went to incident research in six days (2026-10-26..31) on
+        four underlying causes.
+
+        The first incident in the chain is the one to fix. A stage inside an incident is that
+        incident's research, and the second incident is the same cause wearing another title —
+        so it is not opened. The backoff then does its work on the one stage that is failing.
+        """
+        row = self.wconn.execute(
+            "SELECT p.task_class FROM tasks t JOIN tasks p ON p.id=t.parent_id WHERE t.id=?",
+            (task_id,)).fetchone()
+        return bool(row and row["task_class"] == "incident")
+
     def _incidents(self, swept: list[dict]) -> list[dict]:
         h = self.config["healing"]
         out = []
@@ -3035,6 +3149,8 @@ class Kernel:
             n = self.wconn.execute("SELECT count(*) FROM runs WHERE task_id=? AND status='timeout'",
                                    (s["task"],)).fetchone()[0]
             if n >= int(h["lease_expiries_for_incident"]):
+                if self._inside_an_incident(s["task"]):
+                    continue
                 r = self._incident(f"Incident: runs keep dying on {s['task']}",
                                    f"{n} runs of the {s['stage']} stage {s['task']} expired their lease (last employee "
                                    f"{s['employee']}). Find why the harness run dies and fix it.")
@@ -3048,6 +3164,8 @@ class Kernel:
                 "HAVING n>=?", (int(h["run_failures_for_incident"]),)).fetchall():
             title = f"Incident: runs keep failing on {r['task_id']}"
             if self._incident_open(title):
+                continue
+            if self._inside_an_incident(r["task_id"]):
                 continue
             i = self._incident(title, f"{r['n']} runs of the {r['stage']} stage {r['task_id']} ended without a valid "
                                f"result (last employee {r['emp']}). Read their driver.log files under "
