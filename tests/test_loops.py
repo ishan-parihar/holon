@@ -1,7 +1,8 @@
 """R5: the feedback loops. Every loop has a sensor, a comparator, and an actuator that is work."""
 
-from holon.core.vocab import EXECUTIVE
+from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.integrity import doctor
+from holon.core.db import write_txn
 from tests.helpers import JD, KernelCase
 
 
@@ -584,3 +585,157 @@ class DeadWorkdir(KernelCase):
         from holon.integrity import doctor
         self.add("Live digest", dept="eng", task_class="demo", workdir=str(self.workdir))
         self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "workdir.missing"], [])
+
+
+class TheIncidentLoopDoesNotChurn(KernelCase):
+    """The incident loop, measured on the live instance on 2026-11-06.
+
+    ~70 incident research stages, most of them carrying 10 or 11 failed runs, and a chain of
+    incidents in which every incident was the previous one's research. 274 bodies went to
+    incident research in six days (2026-10-26..31) on four underlying causes. The backoff
+    (`Kernel.backed_off`) is per TASK, so every new link in that chain reset it — which is why
+    the churn was structural rather than a missing threshold.
+    """
+
+    pipeline = ('[pipeline]\nresearch = "always"\nshape = "never"\nretro = "never"\n'
+                '[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\n')
+
+    def setUp(self):
+        super().setUp()
+        o = self.k.org
+        o.create_dept("ops", "Operations", "Run things")
+        self.lead = o.hire(name="Lu", title="Head of Ops", dept="ops", job_description=JD, slot="lead",
+                           driver="fake", reason="r", status="active")["id"]
+        self.researcher = o.hire(name="Rita", title="Researcher", dept="ops", job_description=JD,
+                                 roles=["researcher"], driver="fake", reason="r", status="active")["id"]
+
+    def _incident_work(self, title="Incident: runs keep failing on tsk_root", task_id=None):
+        return self.k.work.add_work(title, "why it fails", dept="ops", source="kernel",
+                                    requested_by="kernel", priority=1, task_class="incident",
+                                    acceptance="the cause is fixed and the failing path works again")
+
+    def _fail_stage(self, task_id, times=3):
+        """Make a stage's runs keep failing, the way a broken harness does."""
+        for _ in range(times):
+            claimed = self.k.claim("research", self.researcher, task_id=task_id)
+            self.assertIsNotNone(claimed, "the stage is claimable again after a failed attempt")
+            run_dir = self.home.run_dir(claimed.run["id"])
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "driver.log").write_text("Error: failed to spawn: Permission denied (os error 13)\n")
+            self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"),
+                                      str(run_dir / "driver.log"))
+            self.k.work.release(claimed.run["id"], "failed", "the harness died")
+
+    def _stage_of(self, work_id, stage="research"):
+        rows = self.k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage=?",
+                                    (work_id, stage)).fetchall()
+        return rows[0]["id"] if rows else None
+
+    def test_an_incidents_own_failing_stage_opens_no_second_incident(self):
+        """The recursion: the incident's research stage fails, and it used to open another
+        incident naming that stage — whose own research stage failed, and opened another. Each
+        link was a NEW task, so the per-task backoff never engaged. The first incident is the
+        one to fix; a stage inside an incident is its research, and the second incident is the
+        same cause wearing another title."""
+        incident = self._incident_work("Incident: the queue is stuck")
+        stage = self._stage_of(incident["id"])
+        self.assertIsNotNone(stage, "an incident's own research stage exists")
+        self._fail_stage(stage, times=3)          # run_failures_for_incident
+
+        opened = [t["title"] for t in self.k.triggers()
+                  if str(t.get("title", "")).startswith("Incident: runs keep")]
+
+        self.assertEqual(opened, [], f"no second incident may be opened for a stage inside an incident: {opened}")
+        self.assertEqual(self.k.work.get(incident["id"])["status"], "open",
+                         "the incident that owns the failing stage is still on the board")
+
+    def test_a_run_failure_incident_closes_when_the_stage_it_names_recovered(self):
+        """The other half of the loop. A doctor incident closes when its check reports clean
+        (`_resolve_incidents`); a run-failure incident had no such rule, so the live board
+        carried eight of them open, several naming stages that had already finished. An
+        incident a run recovered stays open, nobody reads it, and the next real one arrives
+        beside a pile of closed-but-open ones."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)                  # the stage keeps failing
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertTrue(opened, f"a stage that keeps failing opens an incident: {self.k.triggers()}")
+        incident = opened[0]["incident"]
+        self.assertEqual(self.k.work.get(incident)["status"], "open")
+
+        # the stage recovers: its last run is the one that worked (the same run the kernel
+        # records when a body submits). It is in its backoff window, which is why the recovery
+        # is recorded rather than re-run: `backed_off` holds a stage that just failed for ten
+        # minutes, and a rule that only closes an incident after that window is a rule that
+        # keeps it open for no reason.
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "UPDATE runs SET status='succeeded' WHERE id=(SELECT id FROM runs WHERE task_id=? "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1)", (stage,))
+
+        closed = [t for t in self.k.triggers() if t.get("incident") == incident]
+
+        self.assertTrue(closed, f"the incident whose stage recovered is closed: {closed}")
+        self.assertEqual(self.k.work.get(incident)["status"], "done")
+
+    def test_a_run_failure_incident_stays_open_while_the_stage_it_names_is_still_failing(self):
+        """The rule must not be a blanket close: a stage whose LAST run failed is still failing,
+        and its incident stays on the board."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        incident = opened[0]["incident"]
+
+        self.k.triggers()
+
+        self.assertEqual(self.k.work.get(incident)["status"], "open",
+                         "a stage that is still failing keeps its incident on the board")
+
+
+class HandClosedIncidents(KernelCase):
+    """K-2, one layer over: the close sweep leaves a guard or a waiver; a PERSON left neither."""
+
+    # the doctor phase runs every 30 minutes: the waiver sweep lives inside it, because the
+    # re-check it records is the doctor check itself
+    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 30\n'
+
+    def _done_doctor_incident(self, check):
+        w = self.k.work.add_work(f"Incident: doctor reports {check}", "`holon doctor` reports: something",
+                                 dept="eng", source="kernel", requested_by="kernel", priority=1,
+                                 task_class="incident", acceptance="doctor is clean for this check")
+        self.k.work._set(w["id"], "done", note="I fixed it", actor="chair")
+        return w["id"]
+
+    def test_a_doctor_incident_closed_by_hand_is_waived_not_warned(self):
+        """Measured live on 2026-11-06: five incidents closed on 2026-10-26/27 still produced
+        the `incident.guard` warning on every doctor pass, and the warning named a command the
+        Chair must run by hand five times — for closes this mechanism had made correctly every
+        other time. The re-check for a doctor incident genuinely exists (the check that just
+        reported clean), so the same waiver is recorded."""
+        first = self._done_doctor_incident("isolation.off")
+
+        title = "Incident: doctor reports isolation.off"
+        before = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
+        self.assertTrue(any(title in f["message"] for f in before),
+                        f"the hand-closed incident is warned about: {before}")
+
+        waived = [t for t in self.k.triggers() if t.get("incident") == first]
+
+        self.assertTrue(waived, f"the sweep records the waiver the close never got: {waived}")
+        after = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
+        self.assertFalse(any(title in f["message"] for f in after),
+                         f"the warning is gone once the waiver exists: {after}")
+
+    def test_the_sweep_never_waives_an_incident_the_chair_wrote(self):
+        """Only the population this mechanism opened. An incident the Chair wrote by hand may
+        name something no check covers at all, and the refusal to waive it is what keeps
+        `holon incident waive` the Chair's act."""
+        hand = self.k.work.add_work("Incident: the lettings agent misread the tenancy",
+                                    "fix it", dept="eng", source=CHAIR, requested_by="chair",
+                                    priority=2, task_class="incident", acceptance="fixed")
+        self.k.work._set(hand["id"], "done", note="handled", actor="chair")
+
+        waived = [t.get("incident") for t in self.k.triggers()]
+
+        self.assertNotIn(hand["id"], waived, "a hand-written incident is the Chair's to waive")

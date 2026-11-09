@@ -334,6 +334,32 @@ class StaffingReach(KernelCase):
         self.assertIn("--driver", note, "the real gap still names a driver")
         self.assertRegex(note, r"--driver \S+", "the real gap's driver is never empty")
 
+    def test_the_hire_note_names_the_driver_the_organization_runs(self):
+        """The fleet's harness is named at the moment a hire joins it.
+
+        Measured on the live instance (2026-11-06): the note named the first configured driver
+        in name order, which was a harness the organization had never dispatched — the instance
+        ran its bodies on another one and kept four drivers configured. A new hire is exactly
+        the moment the fleet's harness has to be named, so the note must name the driver the
+        organization actually runs (the department's own first, then the organization's).
+        """
+        from holon.execution.schedules import staffing_note
+        drivers_dir = self.k.home.drivers_dir
+        drivers_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("aaa-driver", "zzz-driver"):
+            (drivers_dir / f"{name}.toml").write_text(f'name = "{name}"\ncommand = "true"\n')
+        # the whole organization moves onto one harness, as an instance that adopted a default does
+        for (eid,) in self.k.wconn.execute("SELECT id FROM employees").fetchall():
+            self.k.org.set_driver(eid, "zzz-driver", "the fleet moved")
+        self.k.org.hire(name="Zoe", title="maker", dept="eng", job_description=JD, slot="maker",
+                        driver="zzz-driver", reason="staffing", status="active")
+        self.k.org.create_dept("gap2", "Gap2", "A department nobody staffs")
+        note = staffing_note(self.k.wconn, self.k.org.dept("gap2")["id"], "full", home=self.k.home)
+        self.assertIn("--driver zzz-driver", note,
+                      f"the note must name the driver the organization runs: {note}")
+        self.assertNotIn("--driver aaa-driver", note,
+                         f"a driver nobody runs is not the one to hire on: {note}")
+
     def test_a_dept_employee_covers_their_own_lanes(self):
         self.k.org.create_dept("ghost", "Ghost", "A department nobody staffs")
         self.k.org.hire(name="Gee", title="maker", dept="ghost", job_description=JD, slot="maker",

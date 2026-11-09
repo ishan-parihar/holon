@@ -102,6 +102,22 @@ OUTCOMES = {
 
 # ── runs ─────────────────────────────────────────────────────────────────
 RUN_STATUSES = ("running", "succeeded", "failed", "timeout", "abandoned")
+# Why a run failed, read from the harness's own log (holon.execution.failure). One vocabulary: the
+# kernel writes it on the run row, the Command Center's run ledger and the native `holon_run` read
+# it, and the incident that names a failing stage names it too. Before this the cause lived only in
+# a log file: the 2026-11-06 terrain audit read 362 failed runs' logs by hand and found that 263 of
+# them were one permission fault and 40 were one route timeout — four causes behind 341 failures,
+# none of them visible to the operator who has to fix them.
+FAILURE_CLASSES = (
+    "permission",            # the process was refused a path it needed
+    "route_timeout",         # the model route did not answer in time
+    "missing_dependency",    # a library or binary the harness needs is not there
+    "invalid_configuration", # the harness's own configuration did not parse
+    "tools_refused",         # the seat refused the harness's calls
+    "no_output",             # the harness wrote nothing before it was stopped
+    "deadline",              # it spoke, and was stopped at its deadline anyway
+    "unknown",               # the log does not say
+)
 
 # ── people and authority ─────────────────────────────────────────────────
 EMPLOYEE_STATUSES = ("probation", "active", "paused", "retired")

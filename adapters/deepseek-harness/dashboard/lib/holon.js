@@ -263,6 +263,10 @@ export class Holon {
       }
       return { json: null, text, stderr: String(stderr ?? ''), status: 0 };
     } catch (error) {
+      // A child that ran and answered in prose is not a failure: the `not_json` error carries the
+      // answer in its stdout, and wrapping it as a command failure lost both the code and the
+      // answer (the console has to show the prose a command prints, not call it a refusal).
+      if (error?.code === 'not_json') throw error;
       // The child's EXIT CODE is not an HTTP status. It is reported as `exitCode` and never as
       // `status`: a kernel refusal exits 4, a usage error exits 2, and a RangeError inside the
       // error responder would take the whole route down instead of answering the Chair.

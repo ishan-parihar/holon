@@ -879,6 +879,28 @@ class Doctor(KernelCase):
                           "a check touching the department's own tree partly is still ours")
             k.close()
 
+    def test_a_failing_check_carries_the_duration_and_the_budget_it_was_given(self):
+        """The smoke runner already measures both (`run_smoke` records `seconds`; the check
+        declares `timeout`), and the doctor was showing neither — so a check that flaps read as
+        a check that is simply broken.
+
+        Measured live on 2026-11-06: the `model gateway` probe budgets itself at 60 s inside a
+        120 s check, the route's median is ~50 s, and the finding said "failed" with no number.
+        The one fact that explains the flap was the one fact the doctor dropped: a duration
+        against the budget is the measurement; the binary was the flap.
+        """
+        k = self.k
+        k.config["smoke"] = {"every_min": 5, "dept": {"eng": {"checks": [
+            {"name": "slow-route", "cmd": "sh -c 'sleep 2; exit 1'", "critical": True, "timeout": 120,
+             "reason": "a route that answers slowly"},
+        ]}}}
+        k.run_smoke()
+        findings = [f for f in doctor.run(k) if f["check"] == "smoke.critical"]
+        self.assertTrue(findings, "the failing check is reported")
+        msg = findings[0]["message"]
+        self.assertIn("120s budget", msg,
+                      f"the finding names the budget the check was given: {msg}")
+
 
 class Operations(KernelCase):
     def test_the_heartbeat_backs_the_instance_up(self):

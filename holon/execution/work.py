@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from holon.core import contract, vocab
 from holon.core.db import log_event, now, write_txn
+from holon.execution import failure
 from holon.core.ids import new_id
 from holon.execution.staleness import fingerprint
 
@@ -541,8 +542,40 @@ class Work:
             "UPDATE runs SET status=?, ended_at=?, exit_code=?, tokens_in=coalesce(?, tokens_in),"
             " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost) WHERE id=?",
             (status, now(), exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"), metrics.get("cost"), run_id))
+        if status in ("failed", "timeout"):
+            # Why it failed, read from the harness's own log while the log is still the record of
+            # the run. A run row that said only "failed" made every reader go to the log file
+            # separately: the 2026-11-06 terrain audit read 362 of them by hand to find four
+            # causes behind 341 failures. The class is written here, once, so the ledger, the
+            # native tool and the incident all answer the same way.
+            cls, _evidence = failure.classify_log(run.get("log_path"))
+            self.conn.execute("UPDATE runs SET failure_class=? WHERE id=?", (cls, run_id))
         self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None)
         return run
+
+    def classify_failures(self) -> dict:
+        """Classify the failed runs' logs and write the cause on their rows.
+
+        The class is written when a run ends (`_close_run`), so a run that failed before the
+        rule existed carries none. The Command Center's run ledger reads that column, and the
+        corpus it was built to explain — 362 failed and timed out runs, every one of them
+        written before the rule landed — was all of them. The column was there, and empty:
+        the surface was built, the evidence was not behind it. This is the sweep that fills it,
+        with the same rule and the same answer.
+
+        Only rows with no class are touched, so the sweep never overwrites a class the kernel
+        wrote when the run ended, and running it twice changes nothing.
+        """
+        rows = [dict(r) for r in self.conn.execute(
+            "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') AND failure_class IS NULL"
+        ).fetchall()]
+        counts: dict[str, int] = {}
+        with write_txn(self.conn):
+            for r in rows:
+                cls, _evidence = failure.classify_log(r["log_path"])
+                self.conn.execute("UPDATE runs SET failure_class=? WHERE id=?", (cls, r["id"]))
+                counts[cls] = counts.get(cls, 0) + 1
+        return {"classified": len(rows), "classes": counts}
 
     def heartbeat(self, run_id: str) -> dict:
         run = self.get_run(run_id)

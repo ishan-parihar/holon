@@ -567,7 +567,12 @@ def cmd_emp_card(args, k):
 @command("task add", "intake", "add work (a root, or nested under --parent). The Chair acts directly; "
          "an intake key (G4) files into its own department only, at its floor",
          arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
-         arg("--acceptance", help="how done will be judged"), arg("--project", help="project ref, e.g. traj:<node>"),
+         # `text=True`: the body resolves this the way `--intent` is resolved (`_text_arg`), so
+         # a value of `@/etc/passwd` is a FILE READ. The console refuses a file-resolvable
+         # argument only if the manifest says so — an unmarked one let the browser read a file
+         # into the work graph (the D-02 class, re-opened through this argument).
+         arg("--acceptance", text=True, help="how done will be judged"),
+         arg("--project", help="project ref, e.g. traj:<node>"),
          arg("--parent"), arg("--after", action="append", default=[], help="work this waits for (repeat)"),
          arg("--dept"), arg("--assign", help="employee id"), arg("--priority", type=int, default=3,
                                                                   choices=list(vocab.PRIORITIES)),
@@ -770,7 +775,10 @@ def _own_run(args, k, run_id: str) -> dict:
     return run
 
 
-@command("submit", "employee", "hand in a run's result (result.json, or --file)", arg("run_id"), arg("--file"))
+# `--file` names a path the body reads (`_read`), so it carries the `path` marker: without it the
+# console offered the browser a file read the fence exists to refuse.
+@command("submit", "employee", "hand in a run's result (result.json, or --file)", arg("run_id"),
+         arg("--file", path=True))
 def cmd_submit(args, k):
     _own_run(args, k, args.run_id)
     env = json.loads(_read(args.file)) if args.file else None
@@ -810,6 +818,14 @@ def cmd_run_heartbeat(args, k):
     _own_run(args, k, args.run_id)
     r = k.work.heartbeat(args.run_id)
     _out(args, {"run": r["id"], "lease_until": r["lease_until"]}, f"lease extended to {r['lease_until']}")
+
+
+@command("run classify", "chair", "classify the failed runs' logs and write the cause on their rows "
+         "(the Command Center's run ledger reads it)", mutates=True)
+def cmd_run_classify(args, k):
+    out = k.work.classify_failures()
+    counts = ", ".join(f"{c}={n}" for c, n in sorted(out["classes"].items()))
+    _out(args, out, f"{out['classified']} runs classified ({counts})")
 
 
 @command("run finish", "kernel", "a supervisor hands a finished body in: salvage result.json, submit it, "
@@ -2341,6 +2357,17 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         print(f"holon: not allowed: {e}", file=sys.stderr)
         return FORBIDDEN
     except (LookupError, ValueError, RuntimeError, OSError) as e:
+        if args.json:
+            print(json.dumps({"error": type(e).__name__, "message": str(e)}))
+        else:
+            print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as e:
+        # A database error is an answer, not a crash. Measured live 2026-11-06: an isolated body
+        # asked the broker for `recall`, the broker's kernel held a read-only connection, and the
+        # sensor row raised `sqlite3.OperationalError` — which no clause above caught, so it
+        # escaped the CLI, escaped the broker's request handler, and ended the broker: the one
+        # door every isolated body has, closed by one body's read.
         if args.json:
             print(json.dumps({"error": type(e).__name__, "message": str(e)}))
         else:

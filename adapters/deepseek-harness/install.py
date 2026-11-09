@@ -4,6 +4,7 @@
     python3 adapters/deepseek-harness/install.py --holon-home ~/holon \\
         [--dsh /path/to/dsh] [--profile holon] [--model deepseek-flash] \\
         [--base-url <endpoint>] [--api-key-file <file>] \\
+        [--provider <route>] [--api-key-env <VAR>] [--context-window <n>] \\
         [--register-dsh-home ~/.dsh] [--dry-run]
 
 What it writes, and why each piece is the instance's and not the user's:
@@ -16,8 +17,12 @@ What it writes, and why each piece is the instance's and not the user's:
    applies its row);
 4. Holon's skills exported to `$DSH_HOME/skills` for the profile outside a run; a run's
    department-resolved skills are registered by the bundle directly from `runs/<id>/skills`;
-5. a model selection and, when asked, the DeepSeek API key or base URL in `$DSH_HOME/.env`
-   (mode 0600; the key is never printed or passed on a command line);
+5. a model selection and, when asked, the API key or base URL in `$DSH_HOME/.env`
+   (mode 0600; the key is never printed or passed on a command line). With `--provider NAME` the
+   profile declares that route as an OpenAI-compatible provider profile whose key arrives through
+   the environment variable `--api-key-env` (default `<NAME>_API_KEY`) — the shape an instance
+   whose models run on a local gateway needs, since the shipped `headless` profile carries no
+   DeepSeek credential;
 6. `$DSH_HOME/holon.json` — the home and command the bundle uses outside a kernel-dispatched run;
 7. the instance driver `config/drivers/deepseek-harness.toml`, pinning the absolute `dsh`, the
    isolated DSH_HOME and the profile, and validating it before it lands.
@@ -46,13 +51,42 @@ import install_lib  # noqa: E402  (R3: one installer seam)
 
 PROFILE = "holon"
 DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_CONTEXT_WINDOW = 1048576
+# The profile's own model route. Two shapes:
+#   - the default: the official DeepSeek route (provider `deepseek-official`), whose key arrives as
+#     DEEPSEEK_API_KEY and whose endpoint is DEEPSEEK_BASE_URL;
+#   - `--provider NAME`: any OpenAI-compatible route, declared as a `llm-pi-ai` provider profile
+#     (the same shape the operator's own Harness profile uses), with the key read from the env var
+#     the profile names. This is the shape an instance whose models run on a local gateway needs:
+#     the shipped `headless` profile has no DeepSeek credential, so a body on the default route
+#     dies at its first model call with MISSING_CREDENTIAL.
 MODEL_PATCH = """# Holon adapter: the model this instance's bodies run on (adapters/deepseek-harness).
 - id: agent-default-model
   name: '@deepseek-ai/dsh-agent-default-model'
   config:
-    provider: deepseek-official
+    provider: {provider}
     model: "{model}"
 """
+
+PROVIDER_PATCH = """- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      {provider}:
+        displayName: {display}
+        apiKeyEnv: {api_key_env}
+        api: openai-completions
+        baseURL: {base_url}
+        models:
+          - id: {model}
+            name: {model}
+            contextWindow: {context_window}
+"""
+
+# The patch entries this installer owns: it rewrites them on every run, so a re-run with a new
+# model or route actually applies (the entries are the installer's, not the operator's).
+MANAGED_ENTRIES = ("agent-default-model", "llm-pi-ai")
+ENTRY_RE = re.compile(r"^- id:\s*[\"']?([A-Za-z0-9_.-]+)[\"']?\s*$")
 
 
 def _run(argv: list[str], env: dict[str, str], timeout: int = 240) -> str:
@@ -66,17 +100,19 @@ def _run(argv: list[str], env: dict[str, str], timeout: int = 240) -> str:
             f"`{' '.join(argv[:4])}` exited {p.returncode}: {detail[0] if detail else 'no output'}")
     return p.stdout + p.stderr
 
-def _write_env(path: Path, api_key: str | None, base_url: str | None) -> bool:
-    """Merge the two keys into the Harness's private .env, preserving every other line."""
-    updated = {}
-    if api_key is not None:
-        if "\n" in api_key or "\r" in api_key:
-            raise install_lib.InstallError("the API key file contains a newline; that is not a key")
-        updated["DEEPSEEK_API_KEY"] = api_key
-    if base_url:
-        updated["DEEPSEEK_BASE_URL"] = base_url.rstrip("/")
+def _write_env(path: Path, values: dict[str, str]) -> bool:
+    """Merge the given names into the Harness's private .env, preserving every other line.
+
+    The key never lands on a command line or in the driver file: the bootstrap reads
+    `$DSH_HOME/.env` into the process environment, and the provider profile names the env var it
+    reads (`apiKeyEnv`).
+    """
+    updated = {k: v for k, v in values.items() if v is not None}
     if not updated:
         return False
+    for name, value in updated.items():
+        if "\n" in value or "\r" in value:
+            raise install_lib.InstallError(f"the value for {name} contains a newline; that is not a value")
     lines = path.read_text().splitlines() if path.exists() else []
     out, seen = [], set()
     for line in lines:
@@ -95,21 +131,71 @@ def _write_env(path: Path, api_key: str | None, base_url: str | None) -> bool:
     return True
 
 
-def _write_model_patch(path: Path, model: str) -> bool:
-    """Select the model in the profile's own patch layer, from the template's `[]` or beside it."""
+def _entry_spans(lines: list[str]) -> list[tuple[int, int, str]]:
+    """The line spans of every top-level `- id:` entry in a patch file."""
+    starts = [(i, m.group(1)) for i, line in enumerate(lines) if (m := ENTRY_RE.match(line))]
+    return [(s, starts[i + 1][0] if i + 1 < len(starts) else len(lines), eid)
+            for i, (s, eid) in enumerate(starts)]
+
+
+def _rewrite_entries(text: str, blocks: dict[str, str]) -> str:
+    """Replace the installer's own entries in a profile patch; every other entry stays.
+
+    The entries are found by their id, so a re-run with a new model or route applies (the old
+    code left an existing `agent-default-model` override untouched, which meant the installer's
+    own promise — "re-run the installer after changing the model" — did not hold).
+    """
+    lines = text.splitlines()
+    # the shipped template's root is an empty list (`[]`); the entries replace it
+    if [l for l in lines if l.strip() and not l.strip().startswith("#")] == ["[]"]:
+        lines = [l for l in lines if l.strip() != "[]"]
+    spans = _entry_spans(lines)
+    out: list[str] = []
+    skip_to = 0
+    for idx, line in enumerate(lines):
+        if idx < skip_to:
+            continue
+        span = next((sp for sp in spans if sp[0] == idx), None)
+        if span is None:
+            out.append(line)
+            continue
+        start, end, eid = span
+        if eid not in blocks:
+            out.extend(lines[start:end])
+            skip_to = end
+            continue
+        # the installer's marker introduces its entry: drop it with the entry
+        while out and out[-1].startswith("# Holon adapter:"):
+            out.pop()
+        cut = end
+        while cut > start + 1 and not lines[cut - 1].strip():
+            cut -= 1
+        skip_to = cut
+    while out and not out[-1].strip():
+        out.pop()
+    body = "\n".join(out).rstrip()
+    for block in blocks.values():
+        body = (body + "\n\n" if body else "") + block.rstrip()
+    return body + "\n"
+
+
+def _write_route_patch(path: Path, provider: str, model: str, api_key_env: str | None = None,
+                       base_url: str | None = None, context_window: int = DEFAULT_CONTEXT_WINDOW) -> bool:
+    """Write the profile's model route: the default model entry, plus the provider profile when
+    the route is a custom one. The installer's own entries are rewritten; others are kept."""
+    text = path.read_text() if path.exists() else "[]\n"
     if not re.fullmatch(r"[A-Za-z0-9._:/-]+", model):
         raise install_lib.InstallError(f"model {model!r} is not a plain model id")
-    text = path.read_text() if path.exists() else "[]\n"
-    if re.search(r"(?m)^\s*-?\s*id:\s*agent-default-model\b", text):
-        print("model: profile patch already overrides agent-default-model; left unchanged")
+    blocks = {"agent-default-model": MODEL_PATCH.format(provider=provider, model=model).rstrip()}
+    if api_key_env and base_url:
+        blocks["llm-pi-ai"] = PROVIDER_PATCH.format(
+            provider=provider, display=provider.replace("-", " ").title(), api_key_env=api_key_env,
+            base_url=base_url.rstrip("/"), model=model, context_window=context_window).rstrip()
+    new_text = _rewrite_entries(text, blocks)
+    if path.exists() and path.read_text() == new_text:
         return False
-    body = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#")).strip()
-    block = MODEL_PATCH.format(model=model)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if body in ("", "[]"):
-        path.write_text(block)
-    else:
-        path.write_text(text.rstrip() + "\n\n" + block)
+    path.write_text(new_text)
     path.chmod(0o600)
     return True
 
@@ -187,11 +273,37 @@ def _harness_read_root(dsh: str) -> str:
     return str(real.parent)
 
 
-def _driver_text(dsh: str, profile: str, dsh_home: Path) -> str:
+def _stable_launcher(launcher: str, dest: Path) -> Path:
+    """A link the driver pins, so a Harness upgrade does not invalidate the driver.
+
+    Measured live (2026-11-06): the instance's driver pinned the launcher path the installer
+    found on 2026-11-04, and a Harness upgrade moved that path (`~/.npm/_npx/…` →
+    `~/.local/share/dsh-service/npm-cache/_npx/…`). The driver was left naming a file that no
+    longer existed, so every dispatch failed at the harness's first exec — and nothing said so:
+    the driver loaded, the smoke check tested a different harness, and the instance ran 341 failed
+    bodies without one of them naming the dead path. The link is refreshed on every install, and
+    the driver's own `build_cmd` runs it, so a stale link fails the check that watches it.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(os.path.realpath(launcher))
+    if dest.is_symlink() or dest.exists():
+        if dest.is_symlink() and Path(os.readlink(dest)) == target:
+            return dest
+        dest.unlink()
+    dest.symlink_to(target)
+    return dest
+
+
+def _driver_text(dsh: str, profile: str, dsh_home: Path, reads: list[str] | None = None) -> str:
     """The live driver: the template with the launcher, profile and home pinned absolutely."""
     q = shlex.quote(str(dsh))
+    reads_line = ""
+    if reads:
+        listed = ", ".join(f'"{r}"' for r in reads)
+        reads_line = ("\n# the bundle this harness loads: the kernel grants it as a read, so the plan's\n"
+                      "# deny sweep cannot fence it behind the installer's back\n"
+                      f"reads = [{listed}]")
     return f'''# Holon driver for DeepSeek Harness — written by adapters/deepseek-harness/install.py.
-# Re-run the installer rather than editing this file: it re-pins the launcher and the profile.
 # The task is the employee's identity card plus the stage brief ({{briefing}}); the holon-native
 # bundle registers the run's skills, injects the run facts, and enforces policy.json. The body
 # hands its result in with the native holon_submit tool (which writes result.json and calls
@@ -206,7 +318,7 @@ timeout_s = 3600
 result = "file"
 read_only = ""
 act_args = ""
-read_only_enforced = false
+read_only_enforced = false{reads_line}
 build_cmd = "{q} --version"
 
 [env]
@@ -220,7 +332,14 @@ def main() -> int:
     ap.add_argument("--dsh", help="the dsh launcher to pin (default: the first on PATH)")
     ap.add_argument("--profile", default=PROFILE, help="Harness profile name (default: holon)")
     ap.add_argument("--model", default=DEFAULT_MODEL, help="model the profile's bodies run on")
-    ap.add_argument("--base-url", help="DeepSeek-compatible endpoint (written to DSH_HOME/.env)")
+    ap.add_argument("--provider", help="a custom OpenAI-compatible route id: the profile declares it as a "
+                                       "provider profile whose key arrives through the environment "
+                                       "(default: the official DeepSeek route)")
+    ap.add_argument("--api-key-env", help="the env var the custom route reads (default: <PROVIDER>_API_KEY)")
+    ap.add_argument("--context-window", type=int, default=DEFAULT_CONTEXT_WINDOW,
+                    help="the model's context window, as the custom route declares it")
+    ap.add_argument("--base-url", help="the endpoint (with --provider: the route's baseURL; without it: "
+                                       "DEEPSEEK_BASE_URL in DSH_HOME/.env)")
     ap.add_argument("--api-key-file", help="file holding the endpoint's key (mode 0600 in DSH_HOME/.env)")
     ap.add_argument("--register-dsh-home",
                     help="also write holon.json into an existing Harness home (e.g. ~/.dsh)")
@@ -233,6 +352,19 @@ def main() -> int:
 
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.profile):
         raise install_lib.InstallError(f"profile {a.profile!r} is not a plain profile name")
+    if a.provider is not None:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.provider):
+            raise install_lib.InstallError(f"provider {a.provider!r} is not a plain route id")
+        if not a.base_url:
+            raise install_lib.InstallError(f"--provider {a.provider} needs --base-url: the route's endpoint "
+                                          "is what the profile declares")
+        if not a.base_url.startswith(("http://", "https://")):
+            raise install_lib.InstallError(f"--base-url {a.base_url!r} is not an http(s) endpoint")
+    api_key_env = None
+    if a.provider is not None:
+        api_key_env = a.api_key_env or (a.provider.replace("-", "_").upper() + "_API_KEY")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", api_key_env):
+            raise install_lib.InstallError(f"--api-key-env {api_key_env!r} is not a plain environment name")
     home = Path(a.holon_home).expanduser().resolve()
     adapter_home = home / "adapters" / "deepseek-harness"
     dsh_home = adapter_home / "home"
@@ -247,10 +379,14 @@ def main() -> int:
         print(f"would initialize profile: {a.profile} (from the shipped headless template)")
         print(f"would install bundle: {plugin_dest}")
         print(f"would export skills to: {dsh_home / 'skills'}")
+        print(f"would run the bodies on: {a.provider or 'deepseek-official'}/{a.model}"
+              + (f" (key in {api_key_env})" if api_key_env else ""))
+        print(f"would link the launcher: {adapter_home / 'bin' / 'dsh'} -> {dsh}")
 
         print(f"would write driver: {home / 'config' / 'drivers' / 'deepseek-harness.toml'}")
         print()
-        print(_driver_text(dsh, a.profile, dsh_home))
+        print(_driver_text(str(adapter_home / "bin" / "dsh"), a.profile, dsh_home,
+                          [str(adapter_home / "plugin")]))
         return 0
 
     if not (home / "holon.toml").exists():
@@ -258,6 +394,8 @@ def main() -> int:
     env = {**os.environ, "DSH_HOME": str(dsh_home)}
     adapter_home.mkdir(parents=True, exist_ok=True)
     dsh_home.mkdir(parents=True, exist_ok=True)
+    dsh = str(_stable_launcher(dsh, adapter_home / "bin" / "dsh"))
+    print(f"launcher: {dsh}")
     print("isolation: " + _grant_agent_write(dsh_home, home))
 
     api_key = None
@@ -290,13 +428,23 @@ def main() -> int:
     install_lib.export_skills(home, dsh_home / "skills")
     print(f"skills: {dsh_home / 'skills'}")
 
-    if _write_env(dsh_home / ".env", api_key, a.base_url):
+    env_values: dict[str, str] = {}
+    if a.provider is None:
+        if api_key:
+            env_values["DEEPSEEK_API_KEY"] = api_key
+        if a.base_url:
+            env_values["DEEPSEEK_BASE_URL"] = a.base_url.rstrip("/")
+    elif api_key:
+        env_values[api_key_env] = api_key
+    if _write_env(dsh_home / ".env", env_values):
         print(f"credentials: {dsh_home / '.env'} (mode 0600)")
     else:
-        print("credentials: none written — export DEEPSEEK_API_KEY in the launch environment or pass --api-key-file")
+        print("credentials: none written — export the provider's key in the launch environment or pass --api-key-file")
 
-    if _write_model_patch(profile_dir / "cordis.patch.yml", a.model):
-        print(f"model: {a.model} -> {profile_dir / 'cordis.patch.yml'}")
+    provider = a.provider or "deepseek-official"
+    if _write_route_patch(profile_dir / "cordis.patch.yml", provider, a.model, api_key_env,
+                          a.base_url if a.provider else None, a.context_window):
+        print(f"model: {provider}/{a.model} -> {profile_dir / 'cordis.patch.yml'}")
 
     kernel_cmd = shutil.which("holon") or str(install_lib.HOLON)
     print(f"config: {_write_operator_config(dsh_home, home, [kernel_cmd])}")
@@ -326,7 +474,7 @@ def main() -> int:
         print(f"operator config: {_write_operator_config(operator_home, home, [kernel_cmd])}")
         print("dashboard: refresh the Web page to load the Command Center")
 
-    driver = _driver_text(dsh, a.profile, dsh_home)
+    driver = _driver_text(dsh, a.profile, dsh_home, [str(adapter_home / "plugin")])
     installed = install_lib.write_driver(home, "deepseek-harness", driver)
     print(f"driver: {installed}")
 
@@ -334,7 +482,14 @@ def main() -> int:
     if "id: holon-native" not in dump:
         raise install_lib.InstallError("the composed profile does not contain holon-native; "
                                        "the bundle selection did not apply")
-    print("profile dump: holon-native is composed")
+    if f"provider: {provider}" not in dump or f"model: {a.model}" not in dump:
+        raise install_lib.InstallError(f"the composed profile does not run {provider}/{a.model}; "
+                                       "the model patch did not apply")
+    if a.provider is not None and (f"{a.provider}:" not in dump
+                                   or f"baseURL: {a.base_url.rstrip('/')}" not in dump):
+        raise install_lib.InstallError(f"the composed profile does not declare the provider route "
+                                       f"{a.provider}; the profile patch did not apply")
+    print(f"profile dump: {provider}/{a.model} is composed")
     print("verify: " + install_lib.verify(home, dsh, ("--version",), env_extra={"DSH_HOME": str(dsh_home)}))
     if _agent_user(home):
         print("isolation: the agent user must also be able to read the Harness installation;")

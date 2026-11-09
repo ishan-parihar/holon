@@ -9,6 +9,7 @@ import queue
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -357,3 +358,128 @@ class ApplyTokenRotation(KernelCase):
         self.assertNotIn("webhook_token", self.sync.cfg, "nothing was rotated")
         self.assertEqual(self.sync.apply_event(body, None, path_verified=True), (200, "token stored"))
         self.assertEqual(self.sync.cfg["webhook_token"], "rotated-by-anyone")
+
+
+class TheMirrorSurvivesItsOwnErrors(KernelCase):
+    """A long-running service must outlive the errors it meets.
+
+    Measured live on 2026-11-06: the mirror died on a change the newer code made — an exception
+    that is neither a Notion error nor an OS error, so the loop's `except (NotionError, OSError)`
+    let it out — and it STAYED dead, so the Chair's page stopped with a traceback and nothing
+    reported it. The broker already carries this rule ("a request that breaks the handler is
+    that request's failure, not the service's end", 2026-11-06, measured live); the mirror is
+    the same service in another dress.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeNotion()
+        self.sync = hn.Sync(self.home, hn.Notion("tok", self.fake.base, min_interval=0))
+
+    def tearDown(self):
+        self.sync.close()
+        self.fake.close()
+        super().tearDown()
+
+    def test_an_error_that_is_neither_notion_nor_an_os_error_does_not_end_the_service(self):
+        calls = []
+
+        def push():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("a change the newer code made")
+            if len(calls) >= 3:
+                raise KeyboardInterrupt  # the test's stop, not the mirror's
+            return {"created": 0, "updated": 0}
+
+        self.sync.push = push
+        self.sync.receiver = lambda port, inbox: None
+        self.sync.upgrade_schema = lambda: []
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.sync.serve(0, push_every=0, poll_every=1e9, reconcile_every=1e9, verify_every=1e9,
+                            error_sleep=0)
+
+        self.assertGreaterEqual(len(calls), 2,
+                                "the service outlived the error: the exception is that pass's failure, "
+                                "not the service's end")
+
+    def test_the_mirror_stamps_its_liveness_where_doctor_can_read_it(self):
+        """A service that stops has to be visible to `holon doctor`. The stamp is the kernel's own
+        `.clock/last_tick` pattern, so the mirror proves it is alive the way the heartbeat
+        does — and the broker's liveness check is a connection; the mirror is a different shape
+        (no door to knock on), so it needs its own stamp."""
+        clock = self.home.root / "adapters" / "notion" / ".clock"
+        passes = []
+
+        def push():
+            passes.append(1)
+            if len(passes) >= 2:
+                raise KeyboardInterrupt  # the test's stop, after one stamped pass
+            return {"created": 0, "updated": 0}
+
+        self.sync.push = push
+        self.sync.receiver = lambda port, inbox: None
+        self.sync.upgrade_schema = lambda: []
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.sync.serve(0, push_every=0, poll_every=1e9, reconcile_every=1e9, verify_every=1e9,
+                            error_sleep=0)
+
+        self.assertTrue(clock.exists(), "the mirror wrote its liveness stamp")
+        age = time.time() - int((clock / "last_tick").read_text().strip())
+        self.assertLess(age, 60, "the stamp is the last pass, not the last start")
+
+
+class TheMirrorsHealthIsVisible(KernelCase):
+    """The mirror's own log is the record of how it went. Measured live on 2026-11-07: **4,355
+    error rows and 8 non-errors since 2026-10-13** — the mirror failing on every pass for
+    twenty-five days with no check, no incident and no message."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeNotion()
+        self.sync = hn.Sync(self.home, hn.Notion("tok", self.fake.base, min_interval=0))
+        self.sync.setup("parent-page", [CHAIR])   # Notion is configured on this instance
+
+    def tearDown(self):
+        self.sync.close()
+        self.fake.close()
+        super().tearDown()
+
+    def _stamp(self, seconds_ago):
+        (self.home.root / "adapters" / "notion" / ".clock").mkdir(parents=True, exist_ok=True)
+        (self.home.root / "adapters" / "notion" / ".clock" / "last_tick").write_text(
+            str(int(time.time() - seconds_ago)))
+
+    def test_a_mirror_that_has_stopped_is_reported(self):
+        from holon.integrity import doctor
+        self.sync.log("error", "Notion 404: object_not_found")
+        self._stamp(3600)
+        findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
+        self.assertTrue(findings, "a stopped mirror is reported")
+        self.assertIn("not running", findings[0]["message"])
+
+    def test_a_mirror_failing_on_every_pass_is_reported(self):
+        from holon.integrity import doctor
+        for _ in range(5):
+            self.sync.log("error", "Notion 404: Could not find data_source with ID: d588…")
+        self._stamp(0)
+        findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
+        self.assertTrue(findings, "a mirror failing on every pass is reported")
+        self.assertIn("failing on every pass", findings[0]["message"])
+
+    def test_a_healthy_mirror_is_not_reported(self):
+        from holon.integrity import doctor
+        self.sync.log("push", "created 1")
+        self._stamp(0)
+        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "notion.mirror"], [])
+
+    def test_an_instance_with_no_notion_configured_is_quiet(self):
+        """The Chair's mirror is optional: a fresh instance must not be told about a service it
+        does not run."""
+        from holon.integrity import doctor
+        self.sync.close()
+        (self.home.root / "adapters" / "notion" / "sync.db").unlink(missing_ok=True)
+        (self.home.root / "adapters" / "notion" / "notion.json").unlink(missing_ok=True)
+        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "notion.mirror"], [])

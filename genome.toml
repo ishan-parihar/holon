@@ -43,7 +43,7 @@ ledger = "native:the regression-ledger table in AGENTS.md, guard-checked by holo
 regressions = "native:the regression ledger's rows (a bite plus the law that prevents it)"
 workflows = "native:the organization's own board — `holon task list` / api_board / [budget] caps"
 state = "docs/STATUS.md"
-worklog = "docs/design"
+worklog = "docs/kb/WORKLOG.md"
 feed = "overlay:the operator's overlay messages"
 runbook = "PERSONAL.md"
 
@@ -82,6 +82,7 @@ max_lines = 600
 dir_globs = ["holon", "tests", "docs"]
 
 [card]
+privacy = "internal"
 architecture = "AGENTS.md"
 # The `runbook` role above is `native:` (a holon-native mechanism owns it), so the card's
 # `operate` class would otherwise be empty. This file pointer names the section that

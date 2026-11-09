@@ -21,7 +21,8 @@ from pathlib import Path
 BUNDLE = Path(__file__).resolve().parents[1] / "adapters" / "deepseek-harness" / "dashboard"
 
 CONSOLE_GUARD = r"""
-import { buildArgv, consoleCommands } from '__LIB__/console.js';
+import { buildArgv, consoleCommands, runCommand } from '__LIB__/console.js';
+import { HolonError } from '__LIB__/holon.js';
 
 const failures = [];
 const check = (name, ok, detail) => { if (!ok) failures.push(name + (detail ? ' — ' + detail : '')); };
@@ -66,8 +67,20 @@ refused('a value of the wrong type', row(), { title: 't', intent: 'x', priority:
 refused('a path argument', row({ args: [{ name: 'to', flag: '--to', kind: 'string', positional: false, required: false, choices: null, path: true }] }), { to: '/etc/x' });
 refused('a shell argument', row({ args: [{ name: 'cmd', flag: '--cmd', kind: 'string', positional: false, required: false, choices: null, shell: true }] }), { cmd: 'id' });
 
-// A free-form tail (`argparse.REMAINDER`) would let the browser pass anything.
-refused('a free-form argument', row({ args: [{ name: 'tokens', flag: 'tokens', kind: 'array', positional: true, required: false, choices: null, freeform: true }] }), { tokens: 'x' });
+// A free-form tail (`argparse.REMAINDER`) is the kernel's own trailing arguments. The command
+// stays offered — withholding it left every knowledge-base action unreachable — the tail reaches
+// argv as one element per token, and a token argparse would read as an option is refused.
+const tail = row({ command: 'kb run', args: [
+  { name: 'slug', flag: 'slug', kind: 'string', positional: true, required: true, choices: null },
+  { name: 'verb', flag: 'verb', kind: 'string', positional: true, required: true, choices: null },
+  { name: 'tokens', flag: 'tokens', kind: 'array', positional: true, required: false, choices: null, freeform: true },
+] });
+const tailArgv = buildArgv(tail, { slug: 'kb1', verb: 'find', tokens: ['a query', 'and more'] });
+check('the tail reaches argv as tokens', JSON.stringify(tailArgv) === JSON.stringify(
+  ['kb1', 'find', 'a query', 'and more']), JSON.stringify(tailArgv));
+const noTail = buildArgv(tail, { slug: 'kb1', verb: 'lint' });
+check('an unsupplied tail is no tail', JSON.stringify(noTail) === JSON.stringify(['kb1', 'lint']), JSON.stringify(noTail));
+refused('a token that would be read as an option', tail, { slug: 'kb1', verb: 'find', tokens: ['--exec'] });
 
 // The catalogue: the runtime's own seat and the credential-minting commands are not offered.
 const rows = [
@@ -76,11 +89,14 @@ const rows = [
   { command: 'hr key', actor: 'chair', mutates: true, help: '', offerable: false, args: [] },
   { command: 'kb run', actor: 'any', mutates: true, help: '', offerable: true,
     args: [{ name: 'tokens', flag: 'tokens', kind: 'array', positional: true, required: false, choices: null, freeform: true }] },
+  { command: 'x tail', actor: 'chair', mutates: true, help: '', offerable: true,
+    args: [{ name: 'tokens', flag: 'tokens', kind: 'array', positional: true, required: false, choices: null, freeform: true, shell: true }] },
 ];
 const offered = consoleCommands(rows).map((c) => c.command);
 check('the runtime seat is not offered', !offered.includes('dispatch'), JSON.stringify(offered));
 check('a credential command is not offered', !offered.includes('hr key'), JSON.stringify(offered));
-check('a free-form command is not offered', !offered.includes('kb run'), JSON.stringify(offered));
+check('a free-form command is offered', offered.includes('kb run'), JSON.stringify(offered));
+check('a free-form tail that reaches a shell is not offered', !offered.includes('x tail'), JSON.stringify(offered));
 check('an ordinary command is offered', offered.includes('status'), JSON.stringify(offered));
 
 // A command whose REQUIRED argument is fenced can never run from a browser: the console used to
@@ -96,6 +112,15 @@ check('a command whose required argument is fenced is not offered', !offered2.in
 check('a command with an optional fenced argument is offered', offered2.includes('dept create'), JSON.stringify(offered2));
 const fenced = consoleCommands([optional])[0].args.find((a) => a.name === 'profile');
 check('the fenced argument is published with its fence', fenced && fenced.fenced === 'path', JSON.stringify(fenced));
+
+// A command that answers in PROSE is not a refusal: the knowledge-base verbs print the genome
+// CLI's own output whatever `--json` says, and the console used to call that an error while the
+// answer was in the child's stdout.
+const proseHolon = {
+  json: async () => { throw new HolonError('did not print JSON', { code: 'not_json', stdout: 'lint: clean [core, records]' }); },
+};
+const prose = await runCommand(proseHolon, { command: 'kb run', mutates: true, args: [] }, {});
+check('a command that answers in prose answers in prose', prose.result === 'lint: clean [core, records]', JSON.stringify(prose));
 
 if (failures.length) { console.error('FAILED: ' + failures.join(' | ')); process.exit(1); }
 console.log('CONSOLE GUARD OK');
@@ -128,8 +153,9 @@ const rows = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const catalogue = consoleCommands(rows);
 const names = catalogue.map((c) => c.command);
 const unreachable = rows
-  .filter((r) => r && r.offerable && !(r.args || []).some((a) => a && a.freeform))
+  .filter((r) => r && r.offerable)
   .filter((r) => (r.args || []).some((a) => a && a.required && (a.path || a.shell)))
+  .filter((r) => (r.args || []).some((a) => a && a.freeform && (a.path || a.shell)))
   .map((r) => r.command);
 for (const command of unreachable) {
   check('a command that could never run is not offered: ' + command, !names.includes(command), JSON.stringify(names));
@@ -186,6 +212,62 @@ console.log('MANIFEST GUARD OK');
 """
 
 
+CHOICES_GUARD = r"""
+import { liveChoices } from '__LIB__/console.js';
+
+const failures = [];
+const check = (name, ok, detail) => { if (!ok) failures.push(name + (detail ? ' — ' + detail : '')); };
+
+// The kernel's own lists, read through the same calls the Host makes.
+const holon = {
+  home: '/tmp/holon-choices-guard',
+  json: async (args) => {
+    const key = args.join(' ');
+    if (key === 'dept list') return [{ slug: 'engines' }, { slug: 'tools' }];
+    if (key === 'drivers') return { operant: { stages: ['execute'] } };
+    if (key === 'dept profiles') return [{ name: 'light' }, { name: 'standard' }];
+    if (key === 'kb list') return { 'kb1': { blueprint: 'venture-pipeline', dept: 'tools' } };
+    return [];
+  },
+};
+const rows = [
+  { command: 'dept profile', actor: 'chair', mutates: true, help: '', offerable: true,
+    args: [{ name: 'slug', flag: 'slug', kind: 'string', positional: true, required: true, choices: null },
+      { name: 'profile', flag: 'profile', kind: 'string', positional: true, required: true, choices: null }] },
+  { command: 'hr hire', actor: 'chair', mutates: true, help: '', offerable: true,
+    args: [{ name: 'name', flag: '--name', kind: 'string', positional: false, required: true, choices: null },
+      { name: 'dept', flag: '--dept', kind: 'string', positional: false, required: true, choices: null },
+      { name: 'driver', flag: '--driver', kind: 'string', positional: false, required: false, choices: null },
+      { name: 'lane', flag: '--lane', kind: 'string', positional: false, required: false, choices: ['auto', 'fast'] }] },
+  { command: 'kb run', actor: 'any', mutates: true, help: '', offerable: true,
+    args: [{ name: 'slug', flag: 'slug', kind: 'string', positional: true, required: true, choices: null },
+      { name: 'verb', flag: 'verb', kind: 'string', positional: true, required: true, choices: null,
+        help: 'find, view, ask, wake, show, lint, new, move, set or link' }] },
+  { command: 'kb seed', actor: 'chair', mutates: true, help: '', offerable: true,
+    args: [{ name: 'blueprint', flag: 'blueprint', kind: 'string', positional: true, required: true, choices: null },
+      { name: 'slug', flag: 'slug', kind: 'string', positional: true, required: true, choices: null }] },
+];
+const catalogue = await liveChoices(holon, rows);
+const arg = (command, name) => catalogue.find((row) => row.command === command).args.find((a) => a.name === name);
+
+// The kernel's own values reach the form: a department, a driver, a bylaws profile, a knowledge-
+// base blueprint and the verbs of a knowledge base.
+check('the departments are offered', JSON.stringify(arg('hr hire', 'dept').choices) === JSON.stringify(['engines', 'tools']), JSON.stringify(arg('hr hire', 'dept')));
+check('the drivers are offered', JSON.stringify(arg('hr hire', 'driver').choices) === JSON.stringify(['operant']), JSON.stringify(arg('hr hire', 'driver')));
+check('the bylaws profiles are offered', JSON.stringify(arg('dept profile', 'profile').choices) === JSON.stringify(['light', 'standard']), JSON.stringify(arg('dept profile', 'profile')));
+check('the knowledge-base verbs are offered', JSON.stringify(arg('kb run', 'verb').choices) === JSON.stringify(
+  ['find', 'view', 'ask', 'wake', 'show', 'lint', 'new', 'move', 'set', 'link']), JSON.stringify(arg('kb run', 'verb')));
+check('the blueprints the instance knows are offered', JSON.stringify(arg('kb seed', 'blueprint').choices) === JSON.stringify(
+  ['venture-pipeline']), JSON.stringify(arg('kb seed', 'blueprint')));
+
+// The kernel's OWN choices are the law: the live list never replaces them.
+check('the manifest choices win', JSON.stringify(arg('hr hire', 'lane').choices) === JSON.stringify(['auto', 'fast']), JSON.stringify(arg('hr hire', 'lane')));
+
+if (failures.length) { console.error('FAILED: ' + failures.join(' | ')); process.exit(1); }
+console.log('CHOICES GUARD OK');
+"""
+
+
 class ConsoleFenceTest(unittest.TestCase):
     """The generic console's own guards, exercised against the real module."""
 
@@ -233,6 +315,18 @@ class ConsoleFenceTest(unittest.TestCase):
             manifest = Path(tmp) / "manifest.json"
             manifest.write_text(json.dumps(cli.manifest()))
             result = self._run(MANIFEST_GUARD, str(manifest))
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+
+    def test_a_form_offers_the_values_the_kernel_holds(self) -> None:
+        """The choices a form offers are the kernel's own lists, not the adapter's memory.
+
+        Traced 2026-11-05 (the operating-surface round): the department drawer asked the Chair
+        to type a bylaws profile, the hire form asked for a driver and a department slug, and the
+        knowledge-base seed asked for a blueprint — each a value the kernel already holds and
+        the browser could not see. The Host now publishes the kernel's own lists with the
+        catalogue, and a form offers them.
+        """
+        result = self._run(CHOICES_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
 
 

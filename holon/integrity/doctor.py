@@ -113,6 +113,16 @@ def _smoke_findings(k, add):
                 "these findings appear.")
     for r in results:
         if not r["ok"]:
+            # How long it took, against the budget it was given. The smoke runner already
+            # measures both (`run_smoke` records `seconds`; the check declares `timeout`), and the
+            # doctor was showing neither — so a check that flaps read as a check that is simply
+            # broken. Measured live on 2026-11-06: the `model gateway` probe budgets itself at
+            # 60 s inside a 120 s check, the route's median is ~50 s, and the finding said
+            # "failed" with no number, so the one fact that explains the flap was the one fact the
+            # doctor dropped. A duration against the budget is the measurement; the binary was
+            # the flap.
+            took = f" after {r['seconds']:g}s" if r.get("seconds") is not None else ""
+            budget = f" of a {r['timeout']:g}s budget" if r.get("timeout") else ""
             # G14 (2026-11-04): a check whose command names no tree inside the department's own
             # reach is a check about somewhere else, and its failure is not this organization's
             # error. Measured on the live instance: 12 of `career-pipeline`'s 20 checks run
@@ -123,16 +133,72 @@ def _smoke_findings(k, add):
             # import that declared these checks is A's own to fix.
             if r["critical"] and r.get("elsewhere"):
                 add("warning", "smoke.elsewhere",
-                    f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}), and its command "
-                    f"names no tree in that department's reach -- this check is not about a system "
+                    f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}){took}{budget}, and its "
+                    f"command names no tree in that department's reach -- this check is not about a system "
                     f"this organization operates"
                     + (f": {r['tail'][-200:]}" if r["tail"] else "")
                     + " -- fix it in the pool that declared it, or widen that department's reach on purpose")
                 continue
             add("error" if r["critical"] else "warning", "smoke.critical" if r["critical"] else "smoke.check",
-                f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']})"
+                f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}){took}{budget}"
                 + (f" — {r['reason']}" if r["reason"] else "") + (f": {r['tail'][-200:]}" if r["tail"] else "")
                 + (" — its agents wait until it passes" if r["critical"] else ""))
+
+
+def _notion_mirror(k, add) -> None:
+    """The Chair's Notion mirror: is it running, and is it succeeding?
+
+    The mirror is a long-running service in its own right (`adapters/notion/holon_notion.py`),
+    and until this check it had no liveness at all — the broker has one (`isolation.broker`
+    connects to it), the mirror had none. Measured live on 2026-11-07: it had logged an error on
+    **every one of its 4,355 passes since 2026-10-13** (a 404 on a data source the instance's
+    `notion.json` names), and no check, no incident and no message said so. Twenty-five days of
+    a broken mirror, invisible.
+
+    Two findings, because they are two different problems: a mirror that has STOPPED (its
+    liveness stamp is stale) and a mirror that RUNS AND FAILS (its recent log rows are all
+    errors). The stamp is the kernel's own `.clock/last_tick` pattern, so the mirror proves it
+    is alive the way the heartbeat does; the log is the mirror's own record of how it went.
+    """
+    cfg = k.home.root / "adapters" / "notion" / "notion.json"
+    db = k.home.root / "adapters" / "notion" / "sync.db"
+    if not cfg.exists():
+        return   # Notion is not configured on this instance: nothing to report
+    stamp = k.home.root / "adapters" / "notion" / ".clock" / "last_tick"
+    if stamp.exists():
+        try:
+            age_min = (time.time() - int(stamp.read_text().strip())) / 60
+        except (ValueError, OSError):
+            age_min = None
+        if age_min is None:
+            add("warning", "notion.mirror",
+                "the Notion mirror's liveness stamp (adapters/notion/.clock/last_tick) is unreadable: it "
+                "should hold one integer, the unix seconds of the mirror's last pass")
+        elif age_min > 15:
+            add("warning", "notion.mirror",
+                f"the Notion mirror's last pass was {int(age_min)} minutes ago: it is not running, so the "
+                "Chair's page is not being kept in step with the organization")
+    elif not db.exists():
+        add("warning", "notion.mirror",
+            "Notion is configured but the mirror has never run (no adapters/notion/sync.db, no liveness stamp)")
+    if not db.exists():
+        return
+    try:
+        conn = connect(db, readonly=True)
+        rows = conn.execute("SELECT ts, kind, detail FROM log ORDER BY ts DESC LIMIT 20").fetchall()
+        conn.close()
+    except sqlite3.Error as e:
+        add("warning", "notion.mirror", f"the Notion mirror's log could not be read ({e}); the mirror's health "
+            "is unknown")
+        return
+    if not rows:
+        add("warning", "notion.mirror", "the Notion mirror has logged nothing: it is not running")
+        return
+    errors = [r for r in rows if r["kind"] == "error"]
+    if errors and len(errors) == len(rows):
+        add("warning", "notion.mirror",
+            f"the Notion mirror is failing on every pass: {len(errors)} errors in its last {len(rows)} log "
+            f"rows — {errors[0]['detail'][:180]}")
 
 
 def run(k) -> list[dict]:
@@ -180,6 +246,7 @@ def run(k) -> list[dict]:
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _smoke_findings(k, add)
+    _notion_mirror(k, add)
 
     # K-2: a closed incident with neither a registered guard nor a waiver
     for t in q("SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' AND stage IS NULL"):

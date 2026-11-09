@@ -14,6 +14,12 @@
     read_only_enforced = false   # true if the harness itself denies writes on observe stages (an
                                  # observe alias/profile); the kernel's workdir guard still runs unless
                                  # the instance sets [planner] trust_harness_read_only = true
+    reads    = ["/path/its/harness/needs"]  # optional trees the harness itself must read and no
+                                 driver [env] names: its bundle, its posture configs. The kernel
+                                 grants them as reads (they are data, like [isolation] reads,
+                                 declared by the thing that needs them), so a hand-set grant from
+                                 an installer is not undone by the next `isolation apply`'s
+                                 deny sweep.
     [env]                              # optional extra environment
     FOO = "bar"
 
@@ -68,6 +74,7 @@ class Driver:
     build_cmd: str = ""                 # a cheap command naming the harness build (a version report);
                                         # run once per driver per tick and cached, it is the build fallback (H10)
     stages: list[str] = field(default_factory=lambda: list(vocab.STAGES))
+    reads: list[str] = field(default_factory=list)   # trees the harness must read (its bundle, its configs)
     env: dict[str, str] = field(default_factory=dict)
     source: str = ""
 
@@ -76,13 +83,17 @@ class Driver:
         data = tomllib.loads(text)
         unknown = set(data) - {"name", "command", "cwd", "timeout_s", "result", "read_only", "act_args",
                                "read_only_enforced", "stages", "duties", "env", "scope_fingerprint", "usage_line",
-                               "build_cmd"}
+                               "build_cmd", "reads"}
         if "duties" in data:  # pre-graph drivers named four duties; observe-capable ones serve every observe stage
             stages = {LEGACY_STAGE.get(d, d) for d in data.pop("duties")}
             data["stages"] = sorted(stages | ({"research", "shape", "retro"} if "plan" in stages else set()))
         bad = set(data.get("stages", [])) - set(vocab.STAGES)
         if bad:
             raise DriverError(f"{source}: unknown stages {sorted(bad)}")
+        reads = data.get("reads") or []
+        if not isinstance(reads, list) or any(not isinstance(r, str) or not r.startswith("/") for r in reads):
+            raise DriverError(f"{source}: reads must be a list of absolute paths")
+        data["reads"] = reads
         if unknown:
             raise DriverError(f"{source}: unknown keys {sorted(unknown)}")
         if not data.get("name") or not data.get("command"):

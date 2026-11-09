@@ -1,0 +1,22 @@
+-- 0020: a failed run carries WHY it failed (2026-11-06).
+--
+-- Until now a run row said `failed` and nothing else: the cause was in the harness's own log
+-- file, under the instance, reachable only by opening it. The 2026-11-06 terrain audit read 362
+-- failed and timed out runs' logs by hand and found four causes behind 341 failures — 263
+-- permission faults, 40 route timeouts, 23 missing libraries, a handful of configuration and
+-- deadline cases. One reading, one person, and no operator-facing surface showed any of it: the
+-- Command Center's run ledger rendered a wall of "failed", the native `holon_run` returned a raw
+-- log tail, and the incident the kernel opened for a stage that kept failing carried a
+-- decision model's guess ("Likely cause (decision model, 89%)") instead of a measurement.
+--
+-- The class is written by the kernel when the run ends (holon.execution.failure), from the run's
+-- own log, so every reader sees one answer: the ledger can group by it, the native tool returns
+-- it, and the incident names it.
+--
+-- No CHECK constraint: the column is added by ALTER TABLE, so the table's CREATE statement in
+-- sqlite_master never mentions it and the lint's schema.vocab check cannot read a list that is
+-- not there. The vocabulary still lives in one place (holon.core.vocab.FAILURE_CLASSES) and the
+-- classifier refuses to write a class outside it; a guard test proves every class it can return
+-- is one of the vocabulary's.
+
+ALTER TABLE runs ADD COLUMN failure_class TEXT;

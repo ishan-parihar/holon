@@ -45,6 +45,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime
 import urllib.error
 import urllib.request
@@ -371,7 +372,8 @@ UNMIRRORED = {
         "token_hash": "a credential: never leaves the kernel",
         "tool_calls": "usage detail; metrics aggregates cost per verified result",
         "duration_s": "usage detail; metrics shows cycle time by stage",
-        "harness_build": "kernel regression analysis groups judgments by it (H10)"},
+        "harness_build": "kernel regression analysis groups judgments by it (H10)",
+        "failure_class": "why the run failed, read from its own log (holon run show)"},
 }
 TABLES = {"departments": "departments", "employees": "employees", "work": "tasks", "runs": "runs"}
 
@@ -892,7 +894,7 @@ class Sync:
         return self.check(repair=True)
 
     def serve(self, port: int, push_every: float = 20, poll_every: float = 60, reconcile_every: float = 900,
-              verify_every: float = 3600) -> None:
+              verify_every: float = 3600, error_sleep: float = 10) -> None:
         inbox: queue.Queue[str] = queue.Queue()
         print(f"schema: {self.upgrade_schema() or 'matches'}", flush=True)
         self.receiver(port, inbox)
@@ -928,10 +930,29 @@ class Sync:
                     if r["created"] or r["updated"]:
                         print(f"push: {r}", flush=True)
                     last_push = now
+                # The mirror's own liveness stamp, the way the kernel's heartbeat stamps
+                # `.clock/last_tick`: a service that stops has to be visible to `holon doctor`,
+                # or it dies the way this one did on 2026-11-06 — on a driver file the newer
+                # installer wrote, with the Chair's mirror gone and nothing saying so.
+                clock = self.dir / ".clock"
+                clock.mkdir(parents=True, exist_ok=True)
+                (clock / "last_tick").write_text(str(int(time.time())))
             except (NotionError, OSError) as err:  # Notion or the network is down: keep going, retry later
                 self.log("error", str(err))
                 print(f"error: {err}", flush=True)
-                time.sleep(10)
+                time.sleep(error_sleep)
+            except Exception as err:
+                # An error inside the loop is this pass's failure, not the service's end.
+                # Measured live 2026-11-06: the mirror died on something that is neither a
+                # Notion error nor an OS error — a change the newer code made — and it STAYED
+                # dead, so the Chair's mirror stopped with a traceback and nothing reported it.
+                # The broker already carries this rule ("a request that breaks the handler is
+                # that request's failure, not the service's end"); this is the same service in
+                # another dress. The traceback is kept, because a swallowed cause is the one
+                # thing an operator cannot act on.
+                self.log("error", f"{type(err).__name__}: {err}")
+                print(f"error: {type(err).__name__}: {err}\n{traceback.format_exc()}", flush=True)
+                time.sleep(error_sleep)
 
 
 def prefer_ipv4() -> None:

@@ -44,8 +44,9 @@ bundle runs inside the harness process.
 
 ```sh
 python3 adapters/deepseek-harness/install.py --holon-home ~/holon \
-    [--dsh /path/to/dsh] [--profile holon] [--model deepseek-flash] \
-    [--base-url <endpoint>] [--api-key-file ~/.config/holon/model.key] \
+    [--dsh /path/to/dsh] [--profile holon] [--model large-stack] \
+    [--provider <route>] [--base-url <endpoint>] [--api-key-file ~/.config/holon/model.key] \
+    [--api-key-env <VAR>] [--context-window 1048576] \
     [--register-dsh-home ~/.dsh] [--dry-run]
 ```
 
@@ -57,8 +58,9 @@ It writes, idempotently:
 - `…/adapters/deepseek-harness/plugin/holon-native` — the bundle copied out of this checkout, so a
   moved source tree does not break the profile; the profile selects it with `dsh plugin add`;
 - `…/home/skills` — the exported standard skills;
-- `…/home/.env` — `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL` when asked, mode 0600, never printed;
+- `…/home/.env` — the model credential, mode 0600, never printed;
 - `…/home/holon.json` — the instance home and kernel command the bundle uses outside a run;
+- `…/bin/dsh` — a link to the launcher the driver pins (see below);
 - `$HOLON_HOME/config/drivers/deepseek-harness.toml` — the pinned driver, parsed before it lands.
 
 Then:
@@ -78,15 +80,61 @@ the profile, and rewrites the driver. It never touches the operator's own profil
 
 ## Model credentials
 
-The shipped `headless` profile disables the stored-credential and account routes: API-key routes
-read the launch environment, then `<cwd>/.env`, then `$DSH_HOME/.env`. The installer therefore
-writes `DEEPSEEK_API_KEY` (and optionally `DEEPSEEK_BASE_URL`) into the isolated `$DSH_HOME/.env`,
-never onto a command line. Without one, a body's first model call fails with `MISSING_CREDENTIAL`;
-the driver still starts, so `--clauses driver` conformance passes; a real stage fails at its first model call until a key is provided.
+The shipped `headless` profile disables the stored-credential and account routes. The key arrives
+through the environment: the launch environment, then `<cwd>/.env`, then `$DSH_HOME/.env`. The
+installer writes it there (mode 0600), never onto a command line and never into the driver.
+
+Two routes are expressible:
+
+| Route | How | Where the key lands |
+|---|---|---|
+| the official DeepSeek route (the default) | `--model deepseek-flash` | `DEEPSEEK_API_KEY` in `$DSH_HOME/.env`; `--base-url` writes `DEEPSEEK_BASE_URL` |
+| any OpenAI-compatible route | `--provider <route> --base-url <url> --api-key-file <file>` | the env var the route names (`--api-key-env`, default `<ROUTE>_API_KEY`) |
+
+A custom route is declared in the profile as an `llm-pi-ai` provider profile — the same shape the
+operator's own Harness profile uses — and the profile's `agent-default-model` points at it:
+
+```yaml
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: <route>
+    model: "<model>"
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      <route>:
+        apiKeyEnv: <ROUTE_API_KEY>
+        api: openai-completions
+        baseURL: <url>
+        models:
+          - id: "<model>"
+            contextWindow: <n>
+```
+
+The installer's own entries are rewritten on every run (so "re-run after changing the model"
+holds), and an entry the installer does not own is left alone. The installer refuses a provider
+without an endpoint, and verifies the composed profile actually carries the route before it
+writes the driver.
+
+Without a credential, a body's first model call fails with `MISSING_CREDENTIAL`; the driver still
+starts, so `--clauses driver` conformance passes; a real stage fails at its first model call until
+a key is provided.
+
+## The launcher the driver pins
+
+The driver pins `…/adapters/deepseek-harness/bin/dsh` — a link the installer refreshes to the
+launcher it found — not the launcher's own path. Measured live (2026-11-06): the driver pinned
+the path the installer found on 2026-11-04, a Harness upgrade moved that path, and the driver went
+on naming a file that no longer existed: every dispatch would have died at the harness's first
+exec, and nothing said so, because the smoke check watched a different harness. The link is
+refreshed on every install, and the instance's critical `harness` smoke check runs that same link,
+so a stale link fails a check instead of a thousand runs.
 
 The `holon` profile selects `deepseek-official` / `deepseek-flash` through `agent-default-model` in
-the profile patch; `--model` changes it. The patch starts as `[]`, which is valid YAML only on its
-own — the installer rewrites that case instead of appending a second top-level entry.
+the profile patch by default; `--model` changes it. The patch starts as `[]`, which is valid YAML
+only on its own — the installer rewrites that case instead of appending a second top-level entry.
 
 ## The posture, honestly
 
