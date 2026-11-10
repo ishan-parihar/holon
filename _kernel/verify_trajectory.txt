@@ -4,11 +4,12 @@ LIVE ROW COUNTS
   Areas           13 rows  13 properties
   Profile         22 rows  13 properties
   Trajectory    1076 rows  39 properties
-  Logbook       7984 rows  23 properties
+  Logbook       7984 rows  19 properties
   Synthesis      365 rows  15 properties
   Atlas           77 rows  22 properties
   Cadence         79 rows  10 properties
   Skills          23 rows  18 properties
+  Streams         41 rows  19 properties
   Trajectory status: {'Backlog': 254, 'Inbox': 61, 'Dropped': 539, 'Active': 79, 'Done': 141, 'Paused': 2}
   Trajectory Type:   {'Goal': 49, 'Task': 772, 'Content': 72, 'Campaign': 37, None: 99, 'Project': 47}
 
@@ -82,9 +83,9 @@ AREA IS NOT COPIED WHERE IT CAN BE INHERITED
 ========================================================================
 CYCLE AND THE COMMITMENT CLOCK
 ========================================================================
-  [PASS] the current week holds committed rows - 26
+  [FAIL] the current week (2026-W46) holds committed rows - 0
   [PASS] every Active row carries a Cycle - 79 Active rows
-  [PASS] the This Week formula marks the current week's rows - formula 26 vs stored 26
+  [PASS] the This Week formula marks the current week's rows - formula 0 vs stored 0
   [PASS] Cycle Key mirrors the Cycle's key
 
 ========================================================================
@@ -96,10 +97,11 @@ CLOSED ON AND MEASURED ON: history exists where it is honest
 ========================================================================
 THE EVIDENCE LOOP: the money spine
 ========================================================================
-  [PASS] every Money row carries a Subtype - {'': 1, 'expense': 744, 'transfer': 181, 'income': 71}
+  [PASS] every Money row carries a class - {'Runway snapshot': 1, 'Expense': 744, 'Transfer': 181, 'Income': 71}
   [PASS] every Money row carries a Value, except the one with no amount to read - 1 rows without a Value
-  [PASS] the Amount formula tests for the current Type, not the retired one - if(prop("Type") == "Money", toNumber(last(split(prop("Name"), "|"))), 
-  income 254,305 · expense 437,130 · moved between accounts 639,588
+  [PASS] the money out rows carry a negative Value, as their stream's Value Means says - 830 rows signed negative
+  [PASS] the Dimension is a formula over the Type, so every row carries one - formula
+  income 254,305 · expense -382,612 · moved between accounts 131,462
   [PASS] the cashflow goal names a metric that the spine can now answer
 
 ========================================================================
@@ -119,6 +121,3 @@ THE VIEWS AND THE SKILL PACKAGE
 ========================================================================
   [PASS] the Skills architecture reference page has a body
   [PASS] the Skills protocols reference page has a body
-
-========================================================================
-PASSED: every check green
