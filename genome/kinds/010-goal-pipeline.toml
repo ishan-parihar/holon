@@ -1,13 +1,13 @@
 # goal-pipeline: the operator's strategic intent as a knowledge base — one telos the
 # operator owns, the eros that propose it, the vectors that make it operable, the
-# initiatives that serve it, the barriers in the way, and the findings that keep it honest.
+# initiatives that serve it.
 #
 # Applied by `genome init --blueprint goal-pipeline`; this file is copied verbatim to
 # genome/kinds/. The check is `genome blueprint check genome/blueprints/goal-pipeline.toml`.
 [blueprint]
 name = "goal-pipeline"
 version = "1"
-summary = "one telos the operator owns, the eros that propose it, the vectors that make it operable, the initiatives that serve it, the barriers in the way, and the findings that keep it honest"
+summary = "one telos the operator owns, the eros that propose it, the vectors that make it operable, and the initiatives that serve it"
 modules = ["core", "records"]
 privacy = "internal"
 routes = [
@@ -15,8 +15,6 @@ routes = [
   ["what is driving it, and which drives have no outlet yet", "`genome find eros` / `genome view eros-unspent`"],
   ["which work serves the telos, and what is ready to be committed", "`genome view initiatives-to-commit`"],
   ["which means are moving and which are behind", "`genome view vectors-off-target`"],
-  ["what is in the way", "`genome view barriers-open`"],
-  ["what we know, and how sure we are", "`genome find finding`"],
   ["what the operator has ruled on, and what is still open", "`genome q list`"],
   ["how the pipeline is run, step by step", "docs/playbooks/goal-pipeline.md"],
 ]
@@ -25,25 +23,25 @@ playbook = '''
 it can be read, questioned and revised without a second document drifting from the first. The
 pipeline has one end (the `telos`), the drives that propose it (the `eros`), the means that make
 it operable (the `vector`s), the work that serves it (the `initiative`s), the obstacles (the
-`barrier`s) and what we know (the `finding`s).
+and the initiatives that serve it).
 
 **Who decides.** The operator is the only authority on their own telos, their own drives, their
 targets, and what counts as established. Agents propose; people dispose. Every state marked
 human-only in the schema (`current` and `superseded` on a telos, `acknowledged`/`channeled`/
 `spent` on an eros, `targeted` on a vector, `committed` on an initiative, `established` on a
-finding, `accepted` on a barrier) is entered with `--human <name>`, and lint warns when the
+`committed` on an initiative) is entered with `--human <name>`, and lint warns when the
 history lacks the sign-off. **Never run a `--human` command yourself: it is a record, not
 authentication, and the sign-off is the operator's to give.**
 
 **The end is not the means.** A `vector` is a means — capital, reach, leverage, time. A `telos`
 is the end. An `eros` is a drive, not an end: it may be *proposed as* a telos, and only the
 operator can ratify that. If the pipeline ever runs a vector as though it were the telos, the
-tell is that a `finding` about impact is hard to produce while a `finding` about revenue is
-easy — write the numbers, not the story.
+tell is that the revenue number is easy to produce and the impact number is not — write the
+numbers, not the story.
 
 **The loop.**
 1. `genome wake`. The QUEUE lists the eros with no outlet, the initiatives chartered but not
-   committed, the vectors behind, the barriers assessed, and any finding retracted.
+   committed, the vectors behind, and the initiatives chartered but not committed.
 2. `genome ask "<the question>"` to find the owner of an answer, rather than reading files.
 3. Record in one call: `genome new initiative --title "…" --set lifeos_key=traj-… --set
    capacity=<the capacity it compounds> --link compounds=AX-001 --link moves=VC-001`. An
@@ -71,13 +69,10 @@ key — the Trajectory `Key`, never a database id, so nothing environment-specif
 
 **What a review is.** A dated design record under `docs/design` (the genome's `audits` role),
 not an entity: it is frozen the day it is written, and the *state* of the pipeline lives in the
-kinds. A review moves a vector's `standing`, opens or closes a barrier, promotes an eros, and
+kinds. A review moves a vector's `standing`, promotes an eros, and
 proposes a new initiative — each as a `move` on an entity, so the change is attributable.
 
-**Retractions cascade.** A `finding` that turns out to be wrong goes to `retracted` (the
-operator's call). Lint then flags every initiative that rests on it (E510); those initiatives
-must be quarantined (`--evidence` the retracted finding) or the link removed before the
-initiative can be committed or delivered. One hop per review, each hop a reviewed step.
+
 
 **The numbers.** A vector's `current` is a number, and its `standing` is derived at review time
 from `current` against `target` — never written on the spot. A number without an artefact
@@ -169,29 +164,6 @@ quarantine = "stale"
 [kinds.initiative.relations]
 compounds = { to = "axis", min = 1, inverse = "compounded-by" }
 moves = { to = "vector", min = 1, inverse = "moved-by" }
-blocked-by = { to = "barrier", inverse = "blocks" }
-evidenced-by = { to = "finding", taint = ["retracted"], inverse = "evidences" }
-
-[kinds.barrier]
-path = "goal-pipeline/barriers"
-id = "BR-{n:03}"
-fields = { category = "enum:capability|law|dependency|decision|resource|attention", note = "text" }
-states = ["named", "assessed", "addressed", "cleared", "accepted"]
-transitions = { named = ["assessed"], assessed = ["addressed", "accepted", "named"], addressed = ["cleared", "assessed"], cleared = ["assessed"], accepted = ["named"] }
-human_only = ["accepted"]
-[kinds.barrier.relations]
-blocks = { to = "initiative", inverse = "blocked-by" }
-
-[kinds.finding]
-path = "goal-pipeline/findings"
-id = "FI-{n:03}"
-fields = { claim = "text!", evidence_class = "enum:measured|inferred|asserted", subject = "text", note = "text" }
-states = ["draft", "measured", "established", "retracted"]
-transitions = { draft = ["measured", "retracted"], measured = ["established", "retracted", "draft"], established = ["retracted", "draft"], retracted = ["draft"] }
-human_only = ["established", "retracted"]
-evidence_on = ["measured"]
-[kinds.finding.relations]
-about = { to = "vector", min = 1, inverse = "finding-about" }
 
 [views.telos-current]
 kind = "telos"
@@ -218,15 +190,7 @@ kind = "vector"
 where = ["standing=behind"]
 wake = true
 
-[views.barriers-open]
-kind = "barrier"
-state = "assessed"
-wake = true
 
-[views.findings-retracted]
-kind = "finding"
-state = "retracted"
-wake = true
 
 [views.pipeline-counts]
 kind = "initiative"
