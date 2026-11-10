@@ -374,12 +374,17 @@ def phase_verify(plan: bool) -> bool:
 
     money = [r for r in rows if text_of(r, "Type") == "Money"]
     bad = 0
+    signed = 0
     for r in money:
         tail = money_value(text_of(r, "Name"))
-        amt = prop(r, "Amount").get("formula", {}).get("number")
-        if tail is not None and amt is not None and abs(tail - amt) > 0.001:
+        val = prop(r, "Value").get("number")
+        if tail is None or val is None:
+            continue
+        if abs(tail - val) > 0.001:
             bad += 1
-    print(f"  money rows: {len(money)}, Amount disagrees with the title: {bad}")
+        if val < 0:
+            signed += 1
+    print(f"  money rows: {len(money)}, Value disagrees with the title's sign: {bad}, signed negative: {signed}")
     ok &= not bad
 
     settled = sum(1 for r in rows
@@ -414,9 +419,156 @@ def phase_remove(plan: bool) -> None:
         print(f"  removed {name}")
 
 
+# ---------------------------------------------------------------------------
+# phase: money  — the sign moves into Value, then the retiring columns go
+# ---------------------------------------------------------------------------
+
+def phase_money(plan: bool) -> None:
+    """Carry the signed amount in Value, as each money stream's Value Means says.
+
+    The title already holds the sign ("Travel | -80"); Value held the magnitude. The
+    workspace's capture protocol says the number belongs in Value and that Amount is
+    retiring, so the sign moves into Value and Amount goes. Nothing is lost: the title
+    is the operator's own text and is never rewritten.
+    """
+    rows = [r for r in logbook_rows() if text_of(r, "Type") == "Money"]
+    plan_rows = []
+    for r in rows:
+        val = money_value(text_of(r, "Name"))
+        if val is None:
+            continue
+        if (r["properties"].get("Value") or {}).get("number") != val:
+            plan_rows.append((r["id"], text_of(r, "Name")[:40], val))
+    print(f"  money rows whose Value does not yet carry the sign: {len(plan_rows)} of {len(rows)}")
+    if plan:
+        for pid, title, val in plan_rows[:5]:
+            print(f"    {title!r} -> {val:g}")
+        print("  (nothing written in plan mode)")
+        return
+    done = 0
+    t0 = time.time()
+    for pid, title, val in plan_rows:
+        try:
+            L.patch(f"/v1/pages/{pid}", {"properties": {"Value": {"number": val}}})
+        except Exception as exc:                       # noqa: BLE001
+            print(f"  ! {pid} {title!r}: {exc}", flush=True)
+            continue
+        done += 1
+        if done % BATCH == 0:
+            print(f"    ... {done}/{len(plan_rows)}  ({done / max(time.time() - t0, 0.001):.1f}/s)", flush=True)
+    print(f"  signed {done} money rows in {time.time() - t0:.0f}s", flush=True)
+
+
+def phase_retire(plan: bool) -> None:
+    """Drop the columns the workspace's own capture protocol retires."""
+    sch = L.schema(L.DS["Logbook"])
+    for name in ("Amount", "Subtype", "Week Label", "Month Label", "Quarter Label"):
+        if name not in sch:
+            continue
+        if plan:
+            print(f"  REMOVE {name}")
+            continue
+        L.patch(f"/v1/data_sources/{L.DS['Logbook']}", {"properties": {name: None}})
+        time.sleep(0.4)
+        print(f"  removed {name}")
+
+
+# ---------------------------------------------------------------------------
+# phase: summary — the title and the summary stop holding the same text
+# ---------------------------------------------------------------------------
+
+def phase_summary(plan: bool) -> None:
+    """Clear the Summary where it is the Name.
+
+    The protocol says: "Fill Summary only when the body has content: its first sentence.
+    With an empty body, leave Summary empty; Name is the summary." On 6,836 of 7,984
+    rows the two held the same string, so the summary column was the title column again.
+    Clearing it loses nothing - the text stays in the Name - and stops the list from
+    showing every row twice.
+    """
+    rows = logbook_rows()
+    plan_rows = []
+    for r in rows:
+        name = text_of(r, "Name").strip()
+        summ = text_of(r, "Summary").strip()
+        if summ and summ == name:
+            plan_rows.append((r["id"], name[:44]))
+    print(f"  rows whose Summary is its Name: {len(plan_rows)} of {len(rows)}")
+    if plan:
+        print("  (nothing written in plan mode)")
+        return
+    done = 0
+    t0 = time.time()
+    for pid, name in plan_rows:
+        try:
+            L.patch(f"/v1/pages/{pid}", {"properties": {"Summary": {"rich_text": []}}})
+        except Exception as exc:                       # noqa: BLE001
+            print(f"  ! {pid} {name!r}: {exc}", flush=True)
+            continue
+        done += 1
+        if done % BATCH == 0:
+            print(f"    ... {done}/{len(plan_rows)}  ({done / max(time.time() - t0, 0.001):.1f}/s)", flush=True)
+    print(f"  cleared {done} summaries in {time.time() - t0:.0f}s", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# phase: involves — the people the stream says a row needs
+# ---------------------------------------------------------------------------
+
+PERSON_RE = re.compile(r"^.*?\s+w\s+(.+)$")
+
+
+def phase_involves(plan: bool) -> None:
+    """Link the person a "<kind> w <person>" title names, as the stream asks.
+
+    The protocol: "If the stream has Needs Involves, set Involves to the Atlas row.
+    Never type a name that exists in the Atlas without linking it." So this reads the
+    title's person, finds them in the Atlas, and links. A name the Atlas does not carry
+    is reported, not invented: an Atlas row is an entity, and a guessed one is a second
+    home for a person the operator may already have under another name.
+    """
+    streams, _ = streams_by_name()
+    atlas = {text_of(r, "Name").strip().lower(): r for r in L.query_data_source(L.DS["Atlas"], page_size=100)}
+    needs = {nm for nm, r in streams.items() if text_of(r, "Needs Involves")}
+    rows = logbook_rows()
+    plan_rows = []
+    unmatched = {}
+    for r in rows:
+        title = text_of(r, "Name")
+        m = PERSON_RE.match(title.strip())
+        if not m:
+            continue
+        person = m.group(1).strip()
+        key = person.lower()
+        hit = atlas.get(key)
+        if hit is None:
+            unmatched[person] = unmatched.get(person, 0) + 1
+            continue
+        if not text_of(r, "Involves"):
+            plan_rows.append((r["id"], title[:44], person, hit["id"]))
+    print(f"  rows naming a person the Atlas carries: {len(plan_rows)}")
+    print(f"  names the Atlas does not carry: {unmatched}")
+    if plan:
+        print("  (nothing written in plan mode)")
+        return
+    done = 0
+    t0 = time.time()
+    for pid, title, person, aid in plan_rows:
+        try:
+            L.patch(f"/v1/pages/{pid}", {"properties": {"Involves": {"relation": [{"id": aid}]}}})
+        except Exception as exc:                       # noqa: BLE001
+            print(f"  ! {pid} {title!r}: {exc}", flush=True)
+            continue
+        done += 1
+        if done % BATCH == 0:
+            print(f"    ... {done}/{len(plan_rows)}  ({done / max(time.time() - t0, 0.001):.1f}/s)", flush=True)
+    print(f"  linked {done} rows in {time.time() - t0:.0f}s", flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=["add", "formulas", "migrate", "verify", "remove", "all"], default="all")
+    ap.add_argument("--phase", choices=["add", "formulas", "migrate", "money", "retire",
+                                        "summary", "involves", "verify", "remove", "all"], default="all")
     ap.add_argument("--plan", action="store_true")
     args = ap.parse_args()
 
@@ -429,8 +581,20 @@ def main() -> None:
     if args.phase in ("migrate", "all"):
         print("== migrate ==")
         phase_migrate(args.plan)
+    if args.phase in ("money", "all"):
+        print("== money ==")
+        phase_money(args.plan)
+    if args.phase in ("summary", "all"):
+        print("== summary ==")
+        phase_summary(args.plan)
+    if args.phase in ("involves", "all"):
+        print("== involves ==")
+        phase_involves(args.plan)
     if args.phase in ("verify", "all"):
         phase_verify(args.plan)
+    if args.phase in ("retire", "all"):
+        print("== retire ==")
+        phase_retire(args.plan)
     if args.phase in ("remove", "all"):
         print("== remove ==")
         phase_remove(args.plan)

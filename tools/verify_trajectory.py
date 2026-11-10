@@ -295,18 +295,30 @@ def main():
     w("=" * 72)
     lb = rows["Logbook"]
     money = [p for p in lb if val(p, "Type") == "Money"]
-    subtypes = Counter(val(p, "Subtype") for p in money)
-    check("every Money row carries a Subtype", subtypes.get(None, 0) == 0, str(dict(subtypes)))
+    # The class moved from Subtype to the Stream, and the sign moved into the Value.
+    # Subtype and Amount are retired, so reading them would read nothing.
+    stream_names = {s["id"]: val(s, "Name") for s in query_data_source(DS["Streams"], page_size=100)}
+
+    def money_class(p):
+        rel = (p.get("properties", {}).get("Stream") or {}).get("relation") or []
+        if rel:
+            return stream_names.get(rel[0].get("id"))
+        return (val(p, "Subtype") or "").capitalize() or None
+
+    classes = Counter(money_class(p) for p in money)
+    check("every Money row carries a class", classes.get(None, 0) == 0, str(dict(classes)))
     no_value = [p for p in money if val(p, "Value") is None]
     check("every Money row carries a Value, except the one with no amount to read",
           len(no_value) <= 1, f"{len(no_value)} rows without a Value")
-    amounts = get(f"/v1/data_sources/{DS['Logbook']}")["properties"]["Amount"]
-    check("the Amount formula tests for the current Type, not the retired one",
-          '"Money"' in (amounts.get("formula", {}).get("expression") or ""),
-          amounts.get("formula", {}).get("expression", "")[:70])
-    income = sum(val(p, "Value") or 0 for p in money if val(p, "Subtype") == "income")
-    expense = sum(val(p, "Value") or 0 for p in money if val(p, "Subtype") == "expense")
-    transfer = sum(val(p, "Value") or 0 for p in money if val(p, "Subtype") == "transfer")
+    signed = sum(1 for p in money if (val(p, "Value") or 0) < 0)
+    check("the money out rows carry a negative Value, as their stream's Value Means says",
+          signed > 0, f"{signed} rows signed negative")
+    dim = get(f"/v1/data_sources/{DS['Logbook']}")["properties"].get("Dimension", {})
+    check("the Dimension is a formula over the Type, so every row carries one",
+          dim.get("type") == "formula", dim.get("type", "missing"))
+    income = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Income")
+    expense = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Expense")
+    transfer = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Transfer")
     w(f"  income {income:,.0f} · expense {expense:,.0f} · moved between accounts {transfer:,.0f}")
     check("the cashflow goal names a metric that the spine can now answer",
           any(val(p, "Metric") == "money:income" for p in traj))
