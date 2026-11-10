@@ -9,6 +9,7 @@ failure, so the shell can gate on it.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import sys
 from collections import Counter
@@ -25,6 +26,7 @@ DS = {
     "Atlas": "581a7a3f-9068-4c8d-bd80-fce24ca83e21",
     "Cadence": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
     "Skills": "934915f2-3d88-4dce-b83c-9d3a57a7e62a",
+    "Streams": "cdda13f1-515e-447d-8877-3b2d68dc07a4",
 }
 DB = {
     "Areas": "7e744eab-3d08-4a4e-b0f6-f99de208103f",
@@ -263,12 +265,19 @@ def main():
     w("\n" + "=" * 72)
     w("CYCLE AND THE COMMITMENT CLOCK")
     w("=" * 72)
+    # The week is derived, not frozen. A hardcoded week made this check report a
+    # mismatch that had nothing to do with what it checks: the Trajectory's "This
+    # Week" formula reads now(), so after the week rolled over it marked the new
+    # week while the comparison read the old one.
+    iso = dt.date.today().isocalendar()
+    current_key = f"{iso.year}-W{iso.week:02d}"
     week_key = None
     for c in rows["Cadence"]:
-        if (val(c, "Key") or "") == "2026-W45":
+        if (val(c, "Key") or "") == current_key:
             week_key = c["id"]
-    this_week = [p for p in live if val(p, "Cycle") == [week_key]]
-    check("the current week holds committed rows", len(this_week) >= 20, str(len(this_week)))
+    this_week = [p for p in live if week_key and val(p, "Cycle") == [week_key]]
+    check(f"the current week ({current_key}) holds committed rows",
+          len(this_week) >= 20, str(len(this_week)))
     check("every Active row carries a Cycle",
           not [p for p in live if val(p, "Status") == "Active" and not val(p, "Cycle")],
           f"{sum(1 for p in live if val(p,'Status')=='Active')} Active rows")
@@ -277,7 +286,7 @@ def main():
           set(p["id"] for p in tw) == set(p["id"] for p in this_week),
           f"formula {len(tw)} vs stored {len(this_week)}")
     check("Cycle Key mirrors the Cycle's key",
-          all((val(p, "Cycle Key") or None) == "2026-W45" for p in this_week))
+          all((val(p, "Cycle Key") or None) == current_key for p in this_week))
 
     w("\n" + "=" * 72)
     w("CLOSED ON AND MEASURED ON: history exists where it is honest")
