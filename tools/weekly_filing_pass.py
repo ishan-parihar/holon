@@ -149,15 +149,17 @@ def area_ids() -> dict:
 # the reading's canonical form
 # ---------------------------------------------------------------------------
 
-def canonical_line(entries: int, prior: int | None, streams: Counter, money: dict,
-                   money_rows: Counter, direction: str = "") -> str:
+def canonical_line(dimension: str, entries: int, prior: int | None, streams: Counter,
+                   money: dict, money_rows: Counter, direction: str = "") -> str:
     """The one line the lens can read, and the pass can recompute.
 
     Stable by construction: the same numbers always produce the same text, and the
     text carries every number the reading claims. A field the pass cannot fill is
-    written as its absence, never as a zero.
+    written as its absence, never as a zero. The dimension is in the line too, so
+    the lens selects a reading by what it says rather than by parsing a name or a
+    key — the same discipline the rollup's section uses.
     """
-    parts = [f"entries={entries}"]
+    parts = [f"dimension={dimension}", f"entries={entries}"]
     parts.append(f"prior={prior}" if prior is not None else "prior=none")
     mix = ",".join(f"{s}×{n}" for s, n in streams.most_common())
     parts.append(f"streams={mix}" if mix else "streams=none")
@@ -180,7 +182,9 @@ def parse_canonical(line: str) -> dict:
         key, _, value = part.partition("=")
         key = key.strip()
         value = value.strip()
-        if key == "entries":
+        if key == "dimension":
+            out["dimension"] = value
+        elif key == "entries":
             out["entries"] = int(value)
         elif key == "prior":
             out["prior"] = None if value == "none" else int(value)
@@ -312,8 +316,8 @@ def find_synthesis(key: str):
 
 def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict) -> str:
     """Create or update the Synthesis row. Returns its id."""
-    canonical = canonical_line(reading["entries"], reading["prior"], reading["streams"],
-                               reading["money"], reading["money_rows"])
+    canonical = canonical_line(reading["dimension"], reading["entries"], reading["prior"],
+                               reading["streams"], reading["money"], reading["money_rows"])
     prose = prose_line(week_key, reading["dimension"], reading["entries"], reading["prior"],
                        reading["streams"])
     summary = f"{prose}\n{canonical}"
@@ -396,8 +400,8 @@ def main() -> int:
             print("  nothing to file")
             continue
         for dim, reading in plan["readings"].items():
-            canonical = canonical_line(reading["entries"], reading["prior"], reading["streams"],
-                                       reading["money"], reading["money_rows"])
+            canonical = canonical_line(reading["dimension"], reading["entries"], reading["prior"],
+                                       reading["streams"], reading["money"], reading["money_rows"])
             print(f"  {dim:11} {reading['entries']:4} entries · {reading['key']}")
             print(f"      {canonical}")
         if args.dry_run:
