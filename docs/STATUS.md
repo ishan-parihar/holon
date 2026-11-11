@@ -239,8 +239,9 @@ whose inputs changed (AGENTS.md).
 > review of the Logbook's architecture (stage-diagnostics,
 > `research/audits/context-pack-2026-11-11-round1/`), the gaps it verified were closed
 > against the live workspace. Eight units, each with a guard and a commit; the plan of
-> record is
-> [`docs/design/2026-11-11-the-gap-closing-execution.md`](../stage-diagnostics/docs/design/2026-11-11-the-gap-closing-execution.md).
+> record is the stage-diagnostics repo's
+> `docs/design/2026-11-11-the-gap-closing-execution.md` (a sibling repository; the
+> review's own round is beside it under `research/audits/`).
 > **The dimension map has a home at last**: it was stated in four places and derived
 > by guess, and the home was already there — the Streams database carries a Type and a
 > Dimension on all 41 rows, so the formula is now generated from the workspace's own
