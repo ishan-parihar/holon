@@ -235,6 +235,38 @@ whose inputs changed (AGENTS.md).
 
 ## 6. What is next
 
+> **2026-11-12, the credibility engine's foundation is declared and proven; the
+> organisation around it had three faults** — the `oss-growth` department now exists on
+> the live instance with its charter, its seven-root reach, five passing smoke checks and
+> **seven operations staged unapproved, zero schedules and zero bodies**: the foundation,
+> not the operation. Its pool is a sibling repository
+> (`~/Documents/github/my-projects/oss-growth`; the operator's goal and protocols live
+> there because the instrument is universal and only the goal is operator context).
+> **The script lane was run end to end as the uncredentialed agent user through the
+> isolation runner** and produced the same live readings the operator's shell does — 1 of
+> 100 upstream PRs, 16 monthly downloads, 0 external contributors — and the distribution
+> gate correctly **refused** (exit 2, naming `operant` and `switchpost`). What that proof
+> uncovered is in the pool's
+> `docs/2026-11-12-red-team-report.md`: **the isolation runner was inactive *and*
+> disabled**, so the instance's entire health-gate layer was blind and every smoke check
+> for every department failed with `IsolationError`; starting it unmasked four
+> pre-existing `career-pipeline` smoke failures (none caused here, all hidden behind the
+> outage). **The venture import dropped one of seven protocols and said nothing** —
+> `legacy_cron` carries no `event` field, so an event-triggered operation cannot be
+> imported at all, and the CLI prints neither branch's `skipped` list although the
+> summary computes it. **The instance had no `[budget]` block at all**, so every cap on
+> five live departments defaulted to *no cap*; this department's is now capped and
+> dept-scoped, and the global one is the Chair's. The engine itself was hardened for the
+> scale it was built for: it now *detects* an authenticated `gh` instead of assuming one
+> (the agent user's `gh` resolves and answers nothing), caches public responses by
+> path+query because unauthenticated search allows ~10 requests a minute, reads an
+> optional credential from a **file** a department can grant as an `[isolation] reads`
+> path, and turns law 3 from a sentence into `--gate`, which exits 2 unless every named
+> repository passes the readiness floor. **Six decisions are the Chair's alone** and are
+> listed in the red-team report: enable the runner (it will not survive a reboot), hire a
+> body, approve the operations, grant a read-only token, set the global budget, and fix
+> the import's dropped-protocol silence in the kernel.
+
 > **2026-11-11, the Life-OS loop exists and runs** — after a fresh-context red-team
 > review of the Logbook's architecture (stage-diagnostics,
 > `research/audits/context-pack-2026-11-11-round1/`), the gaps it verified were closed
