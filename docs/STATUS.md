@@ -235,6 +235,40 @@ whose inputs changed (AGENTS.md).
 
 ## 6. What is next
 
+> **2026-11-11, the Life-OS loop exists and runs** — after a fresh-context red-team
+> review of the Logbook's architecture (stage-diagnostics,
+> `research/audits/context-pack-2026-11-11-round1/`), the gaps it verified were closed
+> against the live workspace. Eight units, each with a guard and a commit; the plan of
+> record is
+> [`docs/design/2026-11-11-the-gap-closing-execution.md`](../stage-diagnostics/docs/design/2026-11-11-the-gap-closing-execution.md).
+> **The dimension map has a home at last**: it was stated in four places and derived
+> by guess, and the home was already there — the Streams database carries a Type and a
+> Dimension on all 41 rows, so the formula is now generated from the workspace's own
+> table and no Type literal remains in the generator. The check that had never run —
+> the formula against the live select — **failed on its first execution** and named four
+> dead Type names (`Subjective`, `Relational`, `ScreenTime`, `Sleep`) that had been
+> evaluating harmlessly on every one of the 7,984 rows. The vault now declares the join
+> between its `entry_type` and Notion's `Type`, which had never been declared anywhere,
+> and a check proves it against the workspace.
+> **The filing loop exists**: `tools/weekly_filing_pass.py` writes one Synthesis row per
+> dimension per week and points each Logbook row at it — 11 readings, 61 rows filed,
+> every reading's numbers recomputed from the rows it points at, a second pass a no-op.
+> The reading carries a `Direction` the pass never writes, because the judgment is the
+> operator's; a dimension-week with no direction is **un-attested**, never zero. The
+> lens now reads those readings instead of the raw log, and files nothing for a period
+> with none.
+> **Four defects the rollup had been hiding** are gone: its week boundary was a UTC
+> server filter that hid every row logged before 05:30 IST (W37 read 27 instead of 29),
+> its money was one net summing an income with a movement and a balance, its streams
+> were never named because `Stream` is a relation, and its section was appended rather
+> than replaced. Five weeks now carry a rollup.
+> **Still the operator's, and named as such:** the five axis ratifications (all
+> `un-attested`, and the verifier now fails identically for all five), the absent
+> `telos` row, `environment` (the one entry type with no way into the workspace, and
+> its dimension is disputed), the Spirit Area (248 rows sit under Mind), the views
+> (the API cannot enumerate them, so `Period` and `Duration` stay), `Access` and the
+> ~300 Atlas names, and the 24 rows filed by hand that still point at nothing.
+
 > **2026-11-11, the credibility engine's instrument is built and its wiring is not** — the
 > architecture, the six laws and the routine table landed in
 > [`docs/architecture/the-credibility-engine.md`](architecture/the-credibility-engine.md),
