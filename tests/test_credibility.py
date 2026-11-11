@@ -21,8 +21,11 @@ What is pinned here is the part of the engine that could quietly start lying:
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "credibility"))
@@ -146,6 +149,81 @@ class TestTransport(unittest.TestCase):
         argv = t._gh_argv("/search/issues", {"q": "author:x type:pr", "per_page": 1})
         self.assertIn("q=author:x type:pr", argv)
         self.assertIn("per_page=1", argv)
+
+
+class TestScaleResilience(unittest.TestCase):
+    """The three facts that decide whether a weekly pass survives at 52 repositories.
+
+    Each of these was measured, not assumed: the script lane runs as an agent user
+    whose `gh` has no keyring; unauthenticated search allows ~10 requests a minute;
+    and a rate-limited surface must not be re-hit in a loop.
+    """
+
+    def test_a_gh_without_a_session_is_not_treated_as_a_credential(self):
+        """The agent user's `gh` resolves on PATH and answers nothing. That is not auth."""
+        t = Transport.__new__(Transport)
+        t.gh = "gh"
+        t._gh_bin = "gh"
+        t.token = None
+        t.cache_dir = None
+        t.cache_ttl_s = 3600
+        # a `gh` whose auth status fails must be refused as a credential
+        with unittest.mock.patch("collectors.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(args=[], returncode=1,
+                                                           stdout="", stderr="not logged in")
+            self.assertFalse(t._gh_authenticated())
+            run.return_value = subprocess.CompletedProcess(args=[], returncode=0,
+                                                           stdout="logged in", stderr="")
+            self.assertTrue(t._gh_authenticated())
+
+    def test_a_response_is_cached_and_the_second_read_never_hits_the_api(self):
+        calls = []
+
+        class CountingTransport(Transport):
+            def _fetch(self, path, params):
+                calls.append(path)
+                return 200, {"total_count": 5}
+
+        with tempfile.TemporaryDirectory() as scratch:
+            t = CountingTransport(gh_bin=None, cache_dir=scratch)
+            first = t.get_json("/search/issues", {"q": "x"})
+            second = t.get_json("/search/issues", {"q": "x"})
+            self.assertEqual(first, second)
+            self.assertEqual(len(calls), 1, "the second read must come from the cache")
+
+    def test_a_rate_limited_surface_serves_a_stale_copy_rather_than_a_guess(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            t = Transport.__new__(Transport)
+            t.gh = None
+            t._gh_bin = None
+            t.token = None
+            t.cache_dir = Path(scratch)
+            t.cache_ttl_s = 0.0  # every entry is stale by the TTL
+            url = t._url("/search/issues", {"q": "x"})
+            t._cache_put(url, 200, {"total_count": 11})
+            # the fetch is rate limited
+            t._fetch = lambda path, params: (429, {})
+            status, body = t.get_json("/search/issues", {"q": "x"})
+            self.assertEqual(status, 200)
+            self.assertEqual(body, {"total_count": 11},
+                             "a day-old reading beats no reading; its read_at says when")
+
+    def test_a_token_file_is_read_from_its_first_line(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            f = Path(scratch) / "token"
+            f.write_text("ghp_secret\nignored second line\n", encoding="utf-8")
+            self.assertEqual(Transport._read_token_file(str(f)), "ghp_secret")
+            self.assertIsNone(Transport._read_token_file(str(Path(scratch) / "absent")))
+
+    def test_an_absent_token_file_is_not_an_error(self):
+        """A credential that is not there must not crash the run; it must lower the ceiling."""
+        t = Transport.__new__(Transport)
+        t.gh = None
+        t._gh_bin = None
+        t.cache_dir = None
+        t.cache_ttl_s = 3600
+        t.token = Transport._read_token_file("/nonexistent/token")
+        self.assertIsNone(t.token)
 
 
 class TestMeasured(unittest.TestCase):

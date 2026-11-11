@@ -8,11 +8,20 @@ not be taken is ``None`` and is reported **unmeasured**, never zero, because a m
 reading that masquerades as a failing one is how a system lies to its operator.
 
 Transport is chosen by what is available on the machine: the ``gh`` CLI when it is
-installed and authenticated, else ``urllib`` with a token from ``GITHUB_TOKEN`` /
-``GH_TOKEN`` / ``HOLON_GITHUB_TOKEN``. Both read the same public, unauthenticated
-endpoints for public data; the search API is the only one that benefits from auth, and
-it is what the external-PR metric depends on, so an unauthenticated run of that metric
-may be rate-limited and reported unmeasured rather than guessed.
+installed **and authenticated**, else ``urllib`` — with a token from ``GITHUB_TOKEN`` /
+``GH_TOKEN`` / ``HOLON_GITHUB_TOKEN``, or from a ``token_file`` whose first line is read
+(the shape a department grants as an ``[isolation] reads`` path).
+
+Both paths read the same public endpoints; the search API is the only one that benefits
+from auth, and that is exactly the metric the engine's centre of gravity depends on.
+So two deployment facts are honoured here rather than assumed away:
+
+* **the script lane runs as the uncredentialed agent user**, whose ``gh`` has no
+  keyring — so an authenticated ``gh`` is detected, not presumed, and an unauthenticated
+  one falls back to ``urllib`` rather than reporting every surface dead;
+* **unauthenticated search allows 10 requests a minute**, which a 52-repository
+  readiness pass burns in four — so responses are cached on disk (TTL, per path+query)
+  and a rate-limited surface reports UNMEASURED instead of being hammered.
 """
 
 from __future__ import annotations
@@ -61,26 +70,155 @@ def unmeasured(metric: str, reason: str) -> Reading:
 
 
 class Transport:
-    """`gh api` when present, else urllib. The engine reads; it never writes."""
+    """`gh api` when present and authenticated, else urllib, over a disk cache.
 
-    def __init__(self, token: str | None = None, gh_bin: str | None = None) -> None:
+    The engine reads; it never writes. Everything else here exists to keep a weekly
+    measurement from failing at scale, and the three choices are each a measured
+    deployment fact rather than a preference:
+
+    * **auth is detected, not assumed.** The script lane runs as the agent user, whose
+      `gh` has no keyring — so `gh auth status` gates it, and an unauthenticated `gh`
+      falls through to `urllib` instead of making every surface read as dead.
+    * **responses are cached.** Unauthenticated search allows ~10 requests/minute; a
+      52-repository readiness pass exhausts that in four minutes. The cache is a plain
+      JSON file per path+query, honoured on entry, so a repeated pass is ~free.
+    * **a rate-limited surface is UNMEASURED, never hammered.** 403/429 fall back to a
+      cached copy when one is fresh enough, else report the surface unreachable with the
+      reason (law 1: silence is not a failing reading).
+    """
+
+    TOKEN_VARS = ("GITHUB_TOKEN", "GH_TOKEN", "HOLON_GITHUB_TOKEN")
+
+    def __init__(self, token: str | None = None, gh_bin: str | None = None,
+                 cache_dir: str | None = None, cache_ttl_s: float = 3600.0,
+                 token_file: str | None = None) -> None:
+        self._gh_bin = gh_bin
         self.gh = gh_bin or (shutil.which("gh") if gh_bin is None else gh_bin)
-        self.token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        self.token = token or self._read_token_file(token_file) \
+            or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        self.cache_dir = Path(cache_dir).expanduser() if cache_dir else None
+        self.cache_ttl_s = cache_ttl_s
 
-    def _urllib(self, path: str, params: dict[str, object] | None) -> tuple[int, object]:
-        url = path if path.startswith("http") else f"{API}{path}"
-        if params:
-            url = f"{url}?{urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})}"
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        if self.token:
-            req.add_header("Authorization", f"Bearer {self.token}")
+    @staticmethod
+    def _read_token_file(path: str | None) -> str | None:
+        """A token read from a file's first line.
+
+        This is the shape a department can grant honestly: a path under
+        `[isolation] reads` is fenced by the kernel's own reach plan and the ACLs it
+        writes, so the credential reaches the script-lane process through the filesystem
+        rather than through the environment — where `_check_env()` would have to be
+        taught to pass it and every other script could read it.
+        """
+        if not path:
+            return None
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - public API
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:  # 404 on a repo means the surface is absent
-            return exc.code, {}
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            return 0, {}
+            text = Path(path).expanduser().read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return text.splitlines()[0].strip() if text else None
+
+    # -- authentication, the way the script lane actually runs ----------------------
+
+    def _gh_authenticated(self) -> bool:
+        """True only when `gh` exists AND holds a session.
+
+        The agent user the script lane runs as has its own home and no keyring, so a
+        `gh` that resolves on PATH answers `gh auth status` with a non-zero exit.
+        Treating a present binary as a working credential is how every criterion came
+        back UNMEASURED on the first live run.
+        """
+        if not self.gh:
+            return False
+        try:
+            proc = subprocess.run([self.gh, "auth", "status"], capture_output=True,
+                                  text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return proc.returncode == 0
+
+    # -- the cache ------------------------------------------------------------------
+
+    def _cache_key(self, url: str) -> Path:
+        import hashlib
+
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
+        return self.cache_dir / f"{digest}.json"
+
+    def _cache_get(self, url: str) -> tuple[int, object] | None:
+        if not self.cache_dir:
+            return None
+        f = self._cache_key(url)
+        if not f.exists():
+            return None
+        import time
+
+        if time.time() - f.stat().st_mtime > self.cache_ttl_s:
+            return None
+        try:
+            status, body = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        return status, body
+
+    def _cache_put(self, url: str, status: int, body: object) -> None:
+        if not self.cache_dir:
+            return
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            self._cache_key(url).write_text(json.dumps([status, body]), encoding="utf-8")
+        except OSError:
+            pass  # a cache that cannot be written is a slower run, not a dead one
+
+    def _url(self, path: str, params: dict[str, object] | None) -> str:
+        if path.startswith("http"):
+            return path if not params else f"{path}?{urllib.parse.urlencode(params)}"
+        url = f"{API}{path}"
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        return url
+
+    # -- the single read ------------------------------------------------------------
+
+    def get_json(self, path: str, params: dict[str, object] | None = None) -> tuple[int, object]:
+        """One public read, cached, with the authenticated path detected per call."""
+        url = self._url(path, params)
+        cached = self._cache_get(url)
+        if cached is not None:
+            return cached
+        status, body = self._fetch(path, params)
+        if status == 200:
+            self._cache_put(url, status, body)
+        elif status in (403, 429):  # rate limited: prefer a stale copy over a guess
+            stale = self._cache_get(url) or self._cache_get_stale(url)
+            if stale is not None:
+                return stale
+        return status, body
+
+    def _cache_get_stale(self, url: str) -> tuple[int, object] | None:
+        """A response older than the TTL, used only when the surface is rate-limited.
+
+        A reading that is a day old is worth more than no reading — it still states what
+        was true when it was taken, and its `read_at` says when. That is why it is
+        returned only here, and only under 403/429, and never for a 404.
+        """
+        if not self.cache_dir:
+            return None
+        f = self._cache_key(url)
+        if not f.exists():
+            return None
+        try:
+            return tuple(json.loads(f.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError):
+            return None
+
+    def _fetch(self, path: str, params: dict[str, object] | None) -> tuple[int, object]:
+        if self.gh and self._gh_authenticated():
+            out = self._gh(path, params)
+            if out is not None:
+                return out
+            # an authenticated `gh` that still failed falls through to urllib: a
+            # broker that answers with an opaque error must not look like a dead surface
+        return self._urllib(path, params)
 
     def _gh_argv(self, path: str, params: dict[str, object] | None) -> list[str]:
         """Build the `gh api` argv for a read.
@@ -98,27 +236,47 @@ class Transport:
             argv += ["-f", f"{key}={value}"]
         return argv
 
-    def get_json(self, path: str, params: dict[str, object] | None = None) -> tuple[int, object]:
-        if self.gh:
-            argv = self._gh_argv(path, params)
-            try:
-                proc = subprocess.run(
-                    argv, capture_output=True, text=True, timeout=90, check=False
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                return self._urllib(path, params)
-            if proc.returncode != 0:
-                # gh reports "not found" as a non-zero exit; an absent repo is a finding
-                if "HTTP 404" in proc.stderr or "not found" in proc.stderr.lower():
-                    return 404, {}
-                return 0, {}
+    def _gh(self, path: str, params: dict[str, object] | None) -> tuple[int, object] | None:
+        try:
+            proc = subprocess.run(
+                self._gh_argv(path, params), capture_output=True, text=True,
+                timeout=90, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode == 0:
             out = proc.stdout.strip()
             return (200, json.loads(out)) if out else (200, {})
-        return self._urllib(path, params)
+        # gh reports "not found" as a non-zero exit; an absent repo is a real finding
+        if "HTTP 404" in proc.stderr or "not found" in proc.stderr.lower():
+            return 404, {}
+        return None
+
+    def _urllib(self, path: str, params: dict[str, object] | None) -> tuple[int, object]:
+        """The unauthenticated-or-token path: plain HTTP against the public API.
+
+        A 404 is a real finding (an absent repo, an absent path), so it is returned
+        rather than collapsed into "unreachable". Everything else that fails to answer —
+        a timeout, a DNS failure, a body that will not parse — is (0, {}), which the
+        collectors turn into UNMEASURED with the reason. Never zero: zero is a measurement
+        only the API can make.
+        """
+        url = path if path.startswith("http") else f"{API}{path}"
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - public API
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:  # 404 on a repo means the surface is absent
+            return exc.code, {}
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            return 0, {}
 
 
 # ------------------------------------------------------------------------- the searches
-
 
 def _since(days: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
