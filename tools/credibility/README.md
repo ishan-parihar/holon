@@ -11,33 +11,55 @@ This file is how to run it.
 ## Run it
 
 ```sh
-python3 tools/credibility/measure.py --goal tools/credibility/goal.claude-for-oss.toml \
+python3 tools/credibility/measure.py --goal /path/to/your-goal.toml \
                                     --out exports/latest \
-                                    --repos holon operant switchpost \
+                                    --repos your-flagship another-repo \
+                                    --cache-dir data/cache \
                                     --with-evidence
 ```
 
 | Flag | What it does |
 |---|---|
-| `--goal` | the goal TOML: criteria, thresholds, applicant. **Operator context — lives in `$HOLON_HOME`.** |
-| `--out` | where the three artefacts are written |
+| `--goal` | the goal TOML: criteria, thresholds, applicant. **Operator context — lives in the operator's pool or `$HOLON_HOME`, never in this distribution.** |
+| `--out` | where the artefacts are written |
 | `--repos` | run the readiness pass over these repositories (omit to skip it) |
 | `--with-evidence` | list the individual pull requests behind the upstream count |
+| `--gate` | the distribution gate (law 3): exit **2** unless every named repo passes the readiness floor. Run it *first*, separately. |
+| `--token-file` | a file whose first line is a GitHub token — the shape a department grants as an `[isolation] reads` path, rather than an environment variable every other script could read |
+| `--cache-dir` | where public responses are cached (see *Scale* below) |
+| `--max-age-minutes` | the cache's TTL (default 60) |
 
 It writes three files, and the routine diffs the JSON one month to month:
 
 - **`gap-report.md`** — where you stand, how far off, why anything is unmeasured
 - **`reviewer-packet.md`** — the same truth as a stranger can check it in ten minutes
 - **`ledger.json`** — the machine-readable export
+- **`readiness.md` / `readiness.json`** — the readiness matrix (with `--repos`)
 
 Exit code is always 0 for a *measurement*, including one that found a failing surface: a
 reading that found nothing has still done its job, and the finding is in the report. Only
 a goal file that does not parse is an error, because that is a defect in the
 configuration rather than a result.
 
+**`--gate` is the one exception**, and deliberately so: it answers a single question —
+may attention be spent on this repository — and its exit code *is* the answer. A lane
+that runs it first cannot publish into a repository a stranger cannot act in.
+
+## Scale: three facts that are measured, not assumed
+
+1. **The script lane runs as the agent user**, whose `gh` resolves on PATH and answers
+   nothing — it has its own home and no keyring. The transport therefore *detects* an
+   authenticated `gh` rather than assuming one, and falls back to `urllib`.
+2. **Unauthenticated search allows ~10 requests a minute**, and the readiness pass makes
+   ~10 calls per repository. So responses are cached on disk by path+query, and a
+   rate-limited surface serves a stale copy rather than being hammered or guessed.
+3. **A token is optional but not free**: without one the ceiling is the unauthenticated
+   one. Above ~10 repositories a read-only token at `--token-file` is the difference
+   between a run and a wall.
+
 ## Write a goal
 
-Copy `goal.claude-for-oss.toml`. A criterion names the metric a collector reads and the
+Copy `goal.example.toml`. A criterion names the metric a collector reads and the
 threshold the programme states:
 
 ```toml
