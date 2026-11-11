@@ -16,6 +16,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from notion_client import get, query_data_source, plain_text  # noqa: E402
+import lifeos_rules as R  # noqa: E402
 
 DS = {
     "Areas": "822de34f-9d0f-417d-a1f6-91970e27251c",
@@ -121,8 +122,19 @@ def main():
     w("=" * 72)
     for n in ("Type", "Status", "Cycle", "Anchor", "Area", "Parent", "Children",
               "Closed On", "Measured On", "Cycle Key", "This Week", "Metric", "Target",
-              "Unit", "Current", "Writer", "Owner", "Serves", "Logs", "Channel", "Link"):
+              "Unit", "Current", "Writer", "Owner", "Serves", "Channel", "Link"):
         check(f"Trajectory.{n} exists", n in props["Trajectory"])
+    # `Logs` was the DUAL half of the Logbook's `Evidences` relation — Notion builds a
+    # dual pair as one synced relation, so retiring one half removes the other. The
+    # Trajectory's copy went away two hours after the Logbook's did, and I only found
+    # out when this check fired again: a retirement that breaks its twin is invisible
+    # until something asks. So the check now names both halves: one gone and the
+    # other gone is a completed retirement. One gone and one back is a pair that is
+    # half-alive, and one that never existed was never a pair.
+    check("Trajectory.Logs (Logbook.Evidences' twin) is gone",
+          "Logs" not in props["Trajectory"])
+    check("Logbook.Evidences (Trajectory.Logs' twin) is gone",
+          "Evidences" not in props["Logbook"])
     check("Trajectory.Audience is gone", "Audience" not in props["Trajectory"])
     check("Areas.Charter exists", "Charter" in props["Areas"])
     check("Trajectory.Anchored (the twin) exists", "Anchored" in props["Trajectory"])
@@ -306,16 +318,17 @@ def main():
     money = [p for p in lb if val(p, "Type") == "Money"]
     # The class moved from Subtype to the Stream, and the sign moved into the Value.
     # Subtype and Amount are retired, so reading them would read nothing.
-    stream_names = {s["id"]: val(s, "Name") for s in query_data_source(DS["Streams"], page_size=100)}
+    streams = list(query_data_source(DS["Streams"], page_size=100))
+    stream_names = {s["id"]: val(s, "Name") for s in streams}
 
-    def money_class(p):
-        rel = (p.get("properties", {}).get("Stream") or {}).get("relation") or []
-        if rel:
-            return stream_names.get(rel[0].get("id"))
-        return (val(p, "Subtype") or "").capitalize() or None
-
-    classes = Counter(money_class(p) for p in money)
-    check("every Money row carries a class", classes.get(None, 0) == 0, str(dict(classes)))
+    # The class a row's money belongs to is declared by its stream, in the Streams
+    # table's `Money Class`. This tool does not carry a second list of stream names:
+    # the operator can correct a stream's class in the table where the stream lives.
+    stream_class = {r["id"]: R.text_of(r, "Money Class") or R.NON_MONEY
+                    for r in streams}
+    kinds = Counter(R.stream_class_of(p, stream_class) for p in money)
+    check("every Money row carries a declared money class", kinds.get(R.NON_MONEY, 0) == 0,
+          str(dict(kinds)))
     no_value = [p for p in money if val(p, "Value") is None]
     check("every Money row carries a Value, except the one with no amount to read",
           len(no_value) <= 1, f"{len(no_value)} rows without a Value")
@@ -325,24 +338,30 @@ def main():
     dim = get(f"/v1/data_sources/{DS['Logbook']}")["properties"].get("Dimension", {})
     check("the Dimension is a formula over the Type, so every row carries one",
           dim.get("type") == "formula", dim.get("type", "missing"))
-    income = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Income")
-    expense = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Expense")
+    income = sum(val(p, "Value") or 0 for p in money
+                 if R.stream_class_of(p, stream_class) == R.INCOME)
+    expense = sum(val(p, "Value") or 0 for p in money
+                  if R.stream_class_of(p, stream_class) == R.EXPENSE)
     # Transfers are NOT summed into the cashflow, and the reason is the workspace's
     # own: the Transfer stream's Value Means reads "INR, sign as written. Never summed
     # into Expense or Income." A movement is not a gain and not a loss, and each row
     # carries one leg of it. Summing them into a single figure — which is what the old
     # "moved between accounts" line did — is the class of error the retired Amount
     # column died of: a right-looking number with the wrong basis.
-    movement = [p for p in money if money_class(p) == "Transfer"]
-    moved = sum(abs(val(p, "Value") or 0) for p in movement)
+    totals = R.money_totals(money, stream_class, {r["id"]: R.text_of(r, "Name") for r in streams})
+    income, expense = totals["income"], totals["expense"]
+    movement = [p for p in money if R.stream_class_of(p, stream_class) == R.TRANSFER]
     w(f"  income {income:,.0f} (positive = money in, as the Income stream's Value Means says)")
     w(f"  expense {expense:,.0f} (negative = money out, as the Expense stream's Value Means says)")
-    w(f"  transfers {len(movement)} rows · gross movement {moved:,.0f} — one leg per row, "
-      f"never summed into either line and never a net")
-    check("no transfer row contributes to the income line", income == sum(
-        val(p, "Value") or 0 for p in money if money_class(p) == "Income"), str(income))
-    check("no transfer row contributes to the expense line", expense == sum(
-        val(p, "Value") or 0 for p in money if money_class(p) == "Expense"), str(expense))
+    w(f"  transfers {len(movement)} rows · gross movement {totals['movement']:,.0f} — one leg "
+      f"per row, never summed into either line and never a net")
+    same_money = lambda a, b: abs(a - b) < 0.005  # noqa: E731  the line prints a rupee
+    check("no transfer row contributes to the income line", same_money(income, sum(
+        val(p, "Value") or 0 for p in money
+        if R.stream_class_of(p, stream_class) == R.INCOME)), str(income))
+    check("no transfer row contributes to the expense line", same_money(expense, sum(
+        val(p, "Value") or 0 for p in money
+        if R.stream_class_of(p, stream_class) == R.EXPENSE)), str(expense))
     check("the cashflow goal names a metric that the spine can now answer",
           any(val(p, "Metric") == "money:income" for p in traj))
 
