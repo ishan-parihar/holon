@@ -228,9 +228,12 @@ def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
         if not dim or dim == "unassigned":
             skipped["unassigned"] += 1
             continue
-        if status == "Filed" and not rel_ids(r, "Distilled Into"):
+        # A row the operator filed by hand is the operator's: the pass may complete
+        # its missing edge, but it may not unfile it later.
+        was_filed = status == "Filed" and not rel_ids(r, "Distilled Into")
+        if was_filed:
             hand_filed += 1
-        by_dim[dim].append(r)
+        by_dim[dim].append((r, was_filed))
 
     readings = {}
     for dim, dim_rows in sorted(by_dim.items()):
@@ -238,7 +241,7 @@ def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
         money = defaultdict(float)
         money_rows = Counter()
         access = "Private"
-        for r in dim_rows:
+        for r, _ in dim_rows:
             sids = rel_ids(r, "Stream")
             stream = names.get(sids[0], "") if sids else ""
             if stream:
@@ -251,7 +254,8 @@ def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
                 access = "Shared"
         readings[dim] = {
             "dimension": dim,
-            "rows": dim_rows,
+            "rows": [r for r, _ in dim_rows],
+            "pairs": dim_rows,
             "entries": len(dim_rows),
             "prior": prior_counts.get(dim) if prior_counts.get(dim) else None,
             "streams": streams,
@@ -297,40 +301,62 @@ def find_synthesis(key: str):
 
 
 def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict) -> str:
-    """Create or update the Synthesis row. Returns its id."""
+    """Create or update the Synthesis row. Returns its id.
+
+    **An update writes only what the operator cannot have changed.** The reading's
+    `Status`, `Access`, `Area`, `Name`, `Key`, `Type` and `Captured` are the
+    operator's working surface: they say how far the reading has been taken and who
+    may see it. A re-run of the pass that reset them would silently undo the
+    operator's work — the "second pass changed nothing" I once measured was measured
+    on readings nobody had touched. So an update writes the `Summary` (the numbers,
+    which are the machine's) and `Drawn From` (the rows the numbers came from), and
+    leaves the rest alone.
+    """
     canonical = canonical_line(reading["dimension"], reading["entries"], reading["prior"],
                                reading["streams"], reading["money"], reading["money_rows"])
     prose = prose_line(week_key, reading["dimension"], reading["entries"], reading["prior"],
                        reading["streams"])
     summary = f"{prose}\n{canonical}"
+    computed = {
+        "Summary": {"rich_text": [{"text": {"content": summary}}]},
+        "Drawn From": {"relation": [{"id": r["id"]} for r in reading["rows"]]},
+    }
+    area = DIMENSION_AREA.get(reading["dimension"])
+    existing = find_synthesis(reading["key"])
+    if existing:
+        L.patch(f"/v1/pages/{existing['id']}", {"properties": computed})
+        return existing["id"]
     props = {
         "Name": {"title": [{"text": {"content": reading["name"]}}]},
         "Key": {"rich_text": [{"text": {"content": reading["key"]}}]},
         "Type": {"select": {"name": SYNTHESIS_TYPE}},
         "Status": {"status": {"name": "Raw"}},
         "Captured": {"date": {"start": monday.isoformat()}},
-        "Summary": {"rich_text": [{"text": {"content": summary}}]},
         "Access": {"select": {"name": reading["access"]}},
-        "Drawn From": {"relation": [{"id": r["id"]} for r in reading["rows"]]},
     }
-    area = DIMENSION_AREA.get(reading["dimension"])
+    props.update(computed)
     if area and area in areas:
         props["Area"] = {"relation": [{"id": areas[area]}]}
-    existing = find_synthesis(reading["key"])
-    if existing:
-        L.patch(f"/v1/pages/{existing['id']}", {"properties": props})
-        return existing["id"]
     body = {"parent": {"type": "data_source_id", "data_source_id": L.DS["Synthesis"]},
             "properties": props}
     return L.post("/v1/pages", body)["id"]
 
 
 def file_rows(reading: dict, synthesis_id: str) -> int:
-    """Point each row at the reading: Status → Filed, Distilled Into → it."""
+    """Point each row at the reading: Status → Filed, Distilled Into → it.
+
+    A row that is already Filed and already points at this reading is left alone —
+    the pass is a no-op on a week it has already filed, and a run that rewrites 61
+    unchanged rows is a run that may clobber a change made a second earlier.
+    """
     written = 0
     for r in reading["rows"]:
+        status = text_of(r, "Status")
+        distilled = rel_ids(r, "Distilled Into")
+        if status == "Filed" and distilled == [synthesis_id]:
+            continue
         props = {"Distilled Into": {"relation": [{"id": synthesis_id}]}}
-        if text_of(r, "Status") != "Filed":
+        if status != "Filed":
             props["Status"] = {"status": {"name": "Filed"}}
         L.patch(f"/v1/pages/{r['id']}", {"properties": props})
         written += 1
@@ -338,14 +364,27 @@ def file_rows(reading: dict, synthesis_id: str) -> int:
 
 
 def unfile_rows(reading: dict) -> int:
-    """The reversal: the rows go back to Captured and the edge is cleared."""
+    """The reversal: the rows go back to Captured and the edge is cleared.
+
+    **A row the operator filed by hand is not unfileable by this pass.** The operator
+    marked it Filed before the pass existed; the pass completed its missing edge and
+    its status, but the judgement behind that status is theirs. Reversing a filing
+    the operator made is not a reversal, it is an overwrite — and the reversal is
+    the one path a run offers for undoing a mistake, so it must not make one.
+    """
     written = 0
-    for r in reading["rows"]:
+    spared = 0
+    for r, was_filed in reading["pairs"]:
+        if was_filed:
+            spared += 1
+            continue
         L.patch(f"/v1/pages/{r['id']}", {"properties": {
             "Status": {"status": {"name": "Captured"}},
             "Distilled Into": {"relation": []},
         }})
         written += 1
+    if spared:
+        print(f"     {spared} rows were filed by hand: left as the operator left them")
     return written
 
 

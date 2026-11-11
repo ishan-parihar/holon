@@ -174,6 +174,46 @@ class TestThePassNeverJudges(unittest.TestCase):
         self.assertNotIn("direction", ("invest", "maintain", "drain", "unclear"))
 
 
+class TestTheOperatorsWorkSurvives(unittest.TestCase):
+    """The pass writes into a live log the operator has already worked in. Two of the
+    things it used to do would have undone that work."""
+
+    def test_an_update_writes_only_what_the_operator_cannot_have_changed(self):
+        """Status, Access, Area, Name, Key, Type and Captured are the operator's."""
+        source = TOOL.read_text(encoding="utf-8")
+        computed = source.split("def write_reading(")[1].split("area = ")[0]
+        self.assertIn("Summary", computed)
+        self.assertIn("Drawn From", computed)
+        for theirs in ('"Status"', '"Access"', '"Area"', '"Name"', '"Key"',
+                       '"Type"', '"Captured"'):
+            self.assertNotIn(theirs, computed,
+                             f"an update must not write {theirs} — it belongs to the operator")
+
+    def test_the_created_reading_sets_what_an_update_never_touches(self):
+        source = TOOL.read_text(encoding="utf-8")
+        body = source.split("    if existing:")[1].split("    body = {")[0]
+        for theirs in ('"Status"', '"Access"', '"Type"', '"Captured"'):
+            self.assertIn(theirs, body, "create sets it, update leaves it")
+
+    def test_a_row_the_operator_filed_by_hand_is_not_unfiled(self):
+        rows = [row("byhand", 8, status="Filed")]
+        p = plan(rows)
+        reading = p["readings"]["body"]
+        self.assertEqual(len(reading["pairs"]), 1)
+        spared = [r for r, was in reading["pairs"] if was]
+        self.assertEqual([r["id"] for r in spared], ["byhand"])
+        # the pass completes its missing edge but its status is the operator's
+        self.assertEqual(F.text_of(spared[0], "Status"), "Filed")
+        self.assertEqual(F.rel_ids(spared[0], "Distilled Into"), [])
+
+    def test_a_row_that_is_already_filed_and_pointing_here_is_not_patched(self):
+        """A no-op run must be a no-op, not a rewrite of 61 unchanged rows."""
+        source = TOOL.read_text(encoding="utf-8")
+        body = source.split("def file_rows(")[1].split("def unfile_rows(")[0]
+        self.assertIn('distilled == [synthesis_id]', body,
+                      "a row already pointing at this reading is left alone")
+
+
 class TestIdempotence(unittest.TestCase):
     def test_a_second_pass_over_the_same_week_changes_nothing(self):
         """The same rows, already filed and pointing at the reading, are left alone."""
