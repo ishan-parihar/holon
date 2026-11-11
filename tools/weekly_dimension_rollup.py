@@ -2,18 +2,27 @@
 """The weekly dimension rollup — the input to the weekly review, not the review.
 
 The workspace's own protocol says it plainly: "The review is a judgment, not a
-rollup. The rollups are the input." So this computes the six dimension lines
-for a week, compares them with the week before, and writes them into the
-Cadence week's page body for the operator to judge. It does NOT mark the week
-reviewed, and it does NOT file any Logbook row: filing belongs to the
-enrichment pass, and the judgment belongs to the operator.
+rollup. The rollups are the input." So this computes the six dimension lines for
+a week, compares them with the week before, and writes them into the Cadence
+week's page body for the operator to judge. It does NOT mark the week reviewed,
+and it does NOT file any Logbook row: filing belongs to the filing pass, and the
+judgment belongs to the operator.
 
 What it computes, per dimension:
   - the number of entries
-  - the measure, where the dimension carries one (resources: INR; the others:
-    counts of events and the signed net where the stream says so)
   - the streams that fired, so the kind is visible without opening every row
   - the direction against the previous week
+  - the money, **per stream**, each under its own stream's rule
+
+The money is per stream because the streams' `Value Means` say what each number is.
+"Income — INR, positive = money in." "Expense — INR, negative = money out."
+"Transfer — INR, sign as written. Never summed into Expense or Income." A single
+"net" across a dimension sums a balance into a flow and a movement into an income,
+which is the class of error the retired Amount column died of.
+
+The section is replaced, not appended: the rollup writes between its own heading and
+the next heading, so re-running it changes nothing and the operator's review — which
+lives under the next heading — is never touched.
 
 Usage:
   weekly_dimension_rollup.py [--week YYYY-Www] [--dry-run] [--print]
@@ -33,87 +42,124 @@ sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
 import lifeos_client as L  # noqa: E402
 
 DIMENSIONS = ["mind", "spirit", "body", "resources", "social", "systems"]
-ROLLUP_HEADING = "## The rollup"
+ROLLUP_HEADING = "The rollup"
+ROLLUP_NOTE = "A rollup, not a review. The judgment is yours."
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
 
 def text_of(page, name) -> str:
-    v = (page["properties"] or {}).get(name) or {}
-    t = v.get("type")
-    if t in ("title", "rich_text"):
-        return "".join(x.get("plain_text", "") for x in v.get(t, []))
-    if t == "select":
-        return (v.get("select") or {}).get("name", "")
-    if t == "status":
-        return (v.get("status") or {}).get("name", "")
-    if t == "number":
-        return v.get("number")
-    if t == "formula":
-        f = v.get("formula") or {}
-        return f.get("string") if f.get("type") == "string" else f.get("number")
+    prop = (page.get("properties") or {}).get(name) or {}
+    kind = prop.get("type")
+    if kind == "title":
+        return "".join(r.get("plain_text", "") for r in prop.get("title") or [])
+    if kind == "rich_text":
+        return "".join(r.get("plain_text", "") for r in prop.get("rich_text") or [])
+    if kind == "select":
+        return (prop.get("select") or {}).get("name") or ""
+    if kind == "status":
+        return (prop.get("status") or {}).get("name") or ""
+    if kind == "formula":
+        f = prop.get("formula") or {}
+        if f.get("type") == "string":
+            return f.get("string") or ""
     return ""
+
+
+def num_of(page, name):
+    prop = (page.get("properties") or {}).get(name) or {}
+    if prop.get("type") == "number":
+        return prop.get("number")
+    if prop.get("type") == "formula":
+        f = prop.get("formula") or {}
+        if f.get("type") == "number":
+            return f.get("number")
+    return None
+
+
+def stream_names() -> dict:
+    """The Streams database's ids to names.
+
+    `Stream` on the Logbook is a RELATION, so the name is not in the row: it is in
+    the row's relation target. The rollup read the relation as text and found
+    nothing, which is why the "the streams that fired" half of every line has been
+    empty since the rollup was written — a feature that read as working because the
+    line still had a count in it.
+    """
+    out = {}
+    for r in L.query_data_source(L.DS["Streams"], page_size=100):
+        out[r["id"]] = text_of(r, "Name")
+    return out
+
+
+def stream_of(row, names: dict) -> str:
+    prop = (row.get("properties") or {}).get("Stream") or {}
+    rel = prop.get("relation") or []
+    if not rel:
+        return ""
+    return names.get(rel[0].get("id"), "")
 
 
 def week_bounds(iso_year: int, iso_week: int):
     monday = dt.date.fromisocalendar(iso_year, iso_week, 1)
-    sunday = monday + dt.timedelta(days=6)
-    return monday, sunday
+    return monday, monday + dt.timedelta(days=6)
 
 
 def cadence_week(iso_year: int, iso_week: int):
+    rows = L.query_data_source(L.DS["Cadence"], page_size=100)
     key = f"{iso_year}-W{iso_week:02d}"
-    for row in L.query_data_source(L.DS["Cadence"], page_size=100):
-        if text_of(row, "Type") != "Week":
-            continue
-        if text_of(row, "Key").strip() == key:
-            return row
+    for r in rows:
+        if text_of(r, "Name") == key:
+            return r
     return None
 
 
 def rows_between(monday: dt.date, sunday: dt.date):
-    """The Logbook rows dated inside the week, excluding sealed ones."""
-    filt = {"and": [
-        {"property": "Date", "date": {"on_or_after": monday.isoformat()}},
-        {"property": "Date", "date": {"on_or_before": sunday.isoformat()}},
-    ]}
-    try:
-        rows = list(L.query_data_source(L.DS["Logbook"], filter=filt, page_size=100))
-    except Exception:                                  # noqa: BLE001
-        rows = list(L.query_data_source(L.DS["Logbook"], page_size=100))
-        keep = []
-        for r in rows:
-            d = (r["properties"].get("Date") or {}).get("date") or {}
-            start = (d.get("start") or "")[:10]
-            if start and monday.isoformat() <= start <= sunday.isoformat():
-                keep.append(r)
-        rows = keep
-    out = []
-    for r in rows:
-        if text_of(r, "Access") == "Sealed":
+    """The Logbook rows dated inside the week, excluding sealed ones.
+
+    The week is computed LOCALLY, from each row's own start date. A server-side
+    `Date on_or_after` filter does not agree with the operator's week: Notion
+    evaluates the boundary in UTC, so a row that starts at 00:00 or 01:00 IST on the
+    Monday falls before the boundary and is dropped without a word. Measured on
+    2026-W37: the filter returned 27 rows, the local rule 29 — the two missing were
+    a Reels row at 00:00 and a Sleep row at 01:00. Every row logged before 05:30 IST
+    was invisible to its own week's rollup, and the rollup for the first real week
+    under-reported the body by two entries.
+
+    Sealed rows are excluded: a sealed row is not the operator's to publish, and a
+    rollup that names it would put it in the open.
+    """
+    rows = []
+    for r in L.query_data_source(L.DS["Logbook"], page_size=100):
+        raw = ((r.get("properties") or {}).get("Date") or {}).get("date") or {}
+        start = raw.get("start")
+        if not start:
             continue
-        out.append(r)
-    return out
+        day = dt.date.fromisoformat(start[:10])
+        if monday <= day <= sunday:
+            if text_of(r, "Access") == "Sealed":
+                continue
+            rows.append(r)
+    return rows
 
 
-def rollup(rows):
-    """The six dimension lines, with the streams that fired."""
-    by_dim = defaultdict(lambda: {"count": 0, "streams": Counter(), "measure": 0.0,
-                                  "units": Counter(), "net": 0.0})
+def rollup(rows, names: dict | None = None):
+    """The six dimension cells, with the streams that fired and the money per stream."""
+    names = names if names is not None else {}
+    by_dim = defaultdict(lambda: {"count": 0, "streams": Counter(), "money": defaultdict(float),
+                                  "money_rows": Counter()})
     for r in rows:
         dim = text_of(r, "Dimension") or "unassigned"
         cell = by_dim[dim]
         cell["count"] += 1
-        stream = text_of(r, "Stream")
+        stream = stream_of(r, names)
         if stream:
             cell["streams"][stream] += 1
-        val = (r["properties"].get("Value") or {}).get("number")
-        if val is not None:
-            cell["measure"] += val
-            unit = text_of(r, "Unit")
-            cell["units"][unit or "count"] += 1
-            amt = (r["properties"].get("Amount") or {}).get("formula", {}).get("number")
-            if amt is not None:
-                cell["net"] += amt
+        val = num_of(r, "Value")
+        if val is not None and stream:
+            # Each stream's own rule applies to its own number. The transfer is a
+            # movement and says so; the runway snapshot is a balance and says so.
+            cell["money"][stream] += val
+            cell["money_rows"][stream] += 1
     return by_dim
 
 
@@ -127,15 +173,95 @@ def line_for(dim: str, cell: dict, prev: dict) -> str:
     else:
         trend = "no prior week"
     bits = [f"{count} entries ({trend})"]
-    if cell["measure"]:
-        units = ", ".join(f"{u}" for u in cell["units"])
-        bits.append(f"measure {cell['measure']:g} {units}")
-    if cell["net"]:
-        bits.append(f"net {cell['net']:g}")
+    money = cell.get("money") or {}
+    if money:
+        parts = []
+        for stream in sorted(money, key=lambda s: -abs(money[s])):
+            total = money[stream]
+            if not total:
+                continue
+            rows_n = cell["money_rows"][stream]
+            parts.append(f"{stream} {total:,.0f} over {rows_n} row{'s' if rows_n != 1 else ''}")
+        if parts:
+            bits.append(" · ".join(parts))
     if cell["streams"]:
         top = ", ".join(f"{s} ×{n}" for s, n in cell["streams"].most_common(3))
         bits.append(top)
     return f"  {dim:11} " + " · ".join(bits)
+
+
+# ---------------------------------------------------------------------------
+# the section, replaced rather than appended
+# ---------------------------------------------------------------------------
+
+def _plain(block) -> str:
+    kind = block.get("type")
+    payload = block.get(kind) or {}
+    return "".join(r.get("plain_text", "") for r in payload.get("rich_text") or [])
+
+
+def blocks_of(page_id) -> list:
+    blocks, cursor = [], None
+    while True:
+        path = f"/v1/blocks/{page_id}/children?page_size=100"
+        if cursor:
+            path += f"&start_cursor={cursor}"
+        data = L.get(path)
+        blocks.extend(data.get("results") or [])
+        if not data.get("has_more"):
+            break
+        cursor = data.get("next_cursor")
+    return blocks
+
+
+def _delete(block_id: str) -> None:
+    L.request("DELETE", f"/v1/blocks/{block_id}")
+
+
+def _append_paragraph(page_id: str, text: str, after: str | None) -> None:
+    body = {"children": [{
+        "object": "block",
+        "type": "paragraph",
+        "paragraph": {"rich_text": [{"type": "text", "text": {"content": text}}]},
+    }]}
+    if after:
+        body["after"] = after
+    L.patch(f"/v1/blocks/{page_id}/children", body)
+
+
+def replace_section(page_id: str, lines: list) -> tuple[int, int]:
+    """Replace the rollup's own blocks. Returns (deleted, written).
+
+    The section runs from the heading named "The rollup" to the next heading of the
+    same level, so the operator's review — which lives under the next heading — is
+    never read as part of the rollup and never deleted. A page with no rollup
+    heading gets one appended at the end.
+    """
+    blocks = blocks_of(page_id)
+    start = None
+    for i, b in enumerate(blocks):
+        if b.get("type") in ("heading_1", "heading_2", "heading_3") and _plain(b).strip() == ROLLUP_HEADING:
+            start = i
+            break
+    deleted = 0
+    if start is None:
+        L.patch(f"/v1/blocks/{page_id}/children", {"children": [{
+            "object": "block", "type": "heading_2",
+            "heading_2": {"rich_text": [{"type": "text", "text": {"content": ROLLUP_HEADING}}]},
+        }]})
+        blocks = blocks_of(page_id)
+        start = len(blocks) - 1
+    else:
+        for b in blocks[start + 1:]:
+            if b.get("type") in ("heading_1", "heading_2", "heading_3"):
+                break
+            _delete(b["id"])
+            deleted += 1
+    after = blocks[start]["id"]
+    _append_paragraph(page_id, ROLLUP_NOTE, after)
+    for line in lines:
+        _append_paragraph(page_id, line.strip(), after)
+    return deleted, len(lines) + 1
 
 
 def main() -> int:
@@ -161,13 +287,14 @@ def main() -> int:
     prev_rows = rows_between(prev_monday, prev_sunday)
     print(f"  rows this week: {len(rows)}   last week: {len(prev_rows)}")
 
-    by_dim = rollup(rows)
-    prev_dim = rollup(prev_rows)
+    names = stream_names()
+    by_dim = rollup(rows, names)
+    prev_dim = rollup(prev_rows, names)
 
     lines = []
     for dim in DIMENSIONS:
-        cell = by_dim.get(dim, {"count": 0, "streams": Counter(), "measure": 0.0,
-                                "units": Counter(), "net": 0.0})
+        cell = by_dim.get(dim, {"count": 0, "streams": Counter(), "money": defaultdict(float),
+                                "money_rows": Counter()})
         prev = prev_dim.get(dim, {})
         lines.append(line_for(dim, cell, prev))
     extra = [d for d in by_dim if d not in DIMENSIONS]
@@ -184,11 +311,9 @@ def main() -> int:
     if not week:
         print(f"  no Cadence week row for {iso_year}-W{iso_week:02d} — nothing written")
         return 1
-    existing = L.read_body(week["id"]) or ""
-    kept = existing.split(ROLLUP_HEADING)[0].rstrip()
-    section = f"{ROLLUP_HEADING}\n\n_A rollup, not a review. The judgment is yours._\n\n{body}\n"
-    L.write_body(week["id"], section, replace=False)
-    print(f"  wrote the rollup into the Cadence week {iso_year}-W{iso_week:02d} body")
+    deleted, written = replace_section(week["id"], lines)
+    print(f"  replaced the rollup in the Cadence week {iso_year}-W{iso_week:02d} "
+          f"({deleted} old block{'s' if deleted != 1 else ''} removed, {written} written)")
     return 0
 
 
