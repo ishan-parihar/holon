@@ -1,11 +1,24 @@
 ---
-status: proposed
+status: executing
 date: 2026-11-11
+partial-supersession: "Units 1 and 2 landed 2026-11-12 (the department exists, its operations are staged unapproved, and law 3 is now a command). Units 3-8 are unchanged. Superseded in part only: sections below are the record of intent for what has not yet landed."
 description: "The forward deployment trajectory for the credibility engine: eight units from a built instrument to a defensible application, each useful the moment it lands, with its guard and its one-line signal."
 tags: [credibility-engine, deployment, trajectory, claude-for-oss]
 closes: "the build-order list at the foot of docs/architecture/the-credibility-engine.md"
-verified-by: "the live run of tools/credibility/measure.py against the public APIs, recorded in this unit"
+verified-by: "the live run of tools/credibility/measure.py against the public APIs, and the pool's docs/2026-11-12-red-team-report.md for the 2026-11-12 foundation"
 ---
+
+> **2026-11-12 — Units 1 and 2 have landed; the record below is the intent for 3 to 8.**
+> Unit 1's *declaration* half is done: the department `oss-growth` exists on the live
+> instance with its charter, its seven-root reach and its five smoke checks, and its seven
+> operations are staged **unapproved** — no schedule was lit and no body hired, which is
+> the state Unit 1 was meant to reach. Its *budget* half landed dept-scoped, and the
+> instance's **global** budget — which turned out not to exist at all, five live
+> departments unbounded — is still the Chair's, so that part of the unit is open. Unit 2
+> landed: `--gate` exits 2 unless every named repository passes the readiness floor, and
+> it was proven to refuse correctly. The foundation's own red-team is in the operator's
+> pool (`~/Documents/github/my-projects/oss-growth/docs/2026-11-12-red-team-report.md`),
+> which is where the operator-side facts belong.
 
 # Forward Deployment Trajectory — the credibility engine
 
