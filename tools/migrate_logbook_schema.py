@@ -45,6 +45,11 @@ STREAMS_DS = "cdda13f1-515e-447d-8877-3b2d68dc07a4"
 # ---------------------------------------------------------------------------
 DIMENSIONS = ["mind", "spirit", "body", "resources", "social", "systems"]
 
+# The fallback map, used only when the workspace cannot be read. THE MAP'S HOME IS
+# THE WORKSPACE: the Streams database carries Type and Dimension on every one of its
+# 41 rows, so it is a human-authored table with per-kind semantics, not a literal in
+# a script. `load_type_map()` reads it; this literal is what the tool falls back to
+# offline, and the drift check below is what proves the one in use matches it.
 TYPE_TO_DIMENSION = {
     "Body": "body",
     "Diet": "body",
@@ -61,6 +66,33 @@ TYPE_TO_DIMENSION = {
     "Work": "systems",
     "System": "systems",
 }
+
+
+def load_type_map(streams: dict) -> dict:
+    """The Type -> dimension map from the Streams, which is where it lives.
+
+    The Streams database carries a Dimension on every row, so the map is the
+    workspace's own and a wrong row is fixable in Notion rather than in this script.
+    The fallback literal is used only when no streams were read, and the caller says
+    so — a map that silently falls back is how two answers get believed at once.
+    """
+    got: dict = {}
+    for r in streams.values():
+        ty = text_of(r, "Type")
+        dim = text_of(r, "Dimension")
+        if ty and dim and ty not in got:
+            got[ty] = dim
+    return got
+
+
+def type_map(streams: dict, quiet: bool = False) -> dict:
+    """The map in force: the Streams' pairs if they were read, else the literal."""
+    got = load_type_map(streams) if streams else {}
+    if got:
+        return got
+    if not quiet:
+        print("  ! no streams read — using the fallback Type map literal")
+    return dict(TYPE_TO_DIMENSION)
 
 # The streams whose Type is Spirit rather than Mind: the practice and the frame.
 SPIRIT_STREAMS = {"meditation", "practice", "frame revision"}
@@ -168,16 +200,27 @@ def default_area(stream_row):
     return ids[0] if isinstance(ids, list) and ids else None
 
 
-def dimension_formula() -> str:
-    """The Dimension, derived. One formula, every row, no writes."""
+def dimension_formula(type_map: dict | None = None) -> str:
+    """The Dimension, derived. One formula, every row, no writes.
+
+    Generated from the map in force — the Streams' own (Type, Dimension) pairs when
+    the workspace was read. A literal Type name appears in this function's output and
+    nowhere in its source, so the map has exactly one home.
+    """
     pairs = defaultdict(list)
-    for t, d in TYPE_TO_DIMENSION.items():
+    for t, d in (type_map or TYPE_TO_DIMENSION).items():
         pairs[d].append(t)
     out = ""
     for d in DIMENSIONS:
         conds = " or ".join(f'prop("Type") == "{t}"' for t in sorted(pairs[d]))
         out += f"if({conds}, \"{d}\", "
     return out + '"unassigned"' + ")" * len(DIMENSIONS)
+
+
+def formula_type_names(expression: str) -> list:
+    """The Type names a formula branches on, in the order it reads them."""
+    import re as _re
+    return _re.findall(r'prop\("Type"\) == "([^"]+)"', expression)
 
 
 # ---------------------------------------------------------------------------
@@ -244,10 +287,10 @@ def phase_add(plan: bool) -> None:
 # ---------------------------------------------------------------------------
 
 def phase_formulas(plan: bool) -> None:
+    streams, _ = streams_by_name()
+    tmap = type_map(streams)
     sch = L.schema(L.DS["Logbook"])
-    dim_expr = dimension_formula()
-    amt_expr = ('if(prop("Type") != "Money", 0, '
-                'if(prop("Subtype") == "expense", -abs(prop("Value")), abs(prop("Value"))))')
+    dim_expr = dimension_formula(tmap)
 
     if "Dimension" in sch and sch["Dimension"].get("type") == "select":
         if plan:
@@ -257,14 +300,16 @@ def phase_formulas(plan: bool) -> None:
             time.sleep(0.4)
     if plan:
         print(f"  SET Logbook.Dimension formula: {dim_expr[:100]}...")
-        print(f"  SET Logbook.Amount formula:    {amt_expr[:100]}...")
         return
+    # Amount is RETIRED (the sign moved into Value, as each money stream's Value Means
+    # says). This phase used to write it, so re-running it would have resurrected a
+    # retired column whose whole reason for dying was that it disagreed with Value on
+    # 829 of 997 money rows.
     L.patch(f"/v1/data_sources/{L.DS['Logbook']}", {"properties": {
         "Dimension": {"formula": {"expression": dim_expr}},
-        "Amount": {"formula": {"expression": amt_expr}},
     }})
     time.sleep(0.4)
-    print("  Dimension and Amount are now formulas")
+    print("  Dimension is now a formula, generated from the Streams")
 
 
 # ---------------------------------------------------------------------------
@@ -352,9 +397,13 @@ def phase_verify(plan: bool) -> bool:
     print(f"  Dimension is a formula: {'yes' if is_formula else 'NO'}")
     ok &= is_formula
 
+    # The map in force: the Streams' own pairs.
+    tmap = type_map(streams)
+    print(f"  the map came from: {'the Streams' if load_type_map(streams) else 'the fallback literal'}")
+
     bydim = defaultdict(list)
     for r in streams.values():
-        bydim[TYPE_TO_DIMENSION.get(text_of(r, "Type"), "")].append(text_of(r, "Name"))
+        bydim[tmap.get(text_of(r, "Type"), "")].append(text_of(r, "Name"))
     for d in DIMENSIONS:
         print(f"  {d:11} streams: {len(bydim.get(d, []))} {bydim.get(d, [])[:4]}")
         ok &= bool(bydim.get(d))
@@ -362,7 +411,7 @@ def phase_verify(plan: bool) -> bool:
     wrong = 0
     unassigned = 0
     for r in rows:
-        want = TYPE_TO_DIMENSION.get(text_of(r, "Type"), "")
+        want = tmap.get(text_of(r, "Type"), "")
         got = text_of(r, "Dimension")
         if not want:
             unassigned += 1
@@ -371,6 +420,30 @@ def phase_verify(plan: bool) -> bool:
     print(f"  rows whose Dimension disagrees with its Type: {wrong}")
     print(f"  rows whose Type names no dimension: {unassigned}")
     ok &= wrong == 0 and unassigned == 0
+
+    # The check that has never run: the formula and the live select are two
+    # artefacts, and nothing compared them. A formula carrying a Type the select
+    # does not offer is dead text; a select option the formula does not name is a
+    # row that lands in "unassigned". Both read as healthy.
+    expression = (dim.get("formula") or {}).get("expression") or ""
+    options = [o.get("name") for o in ((sch.get("Type", {}).get("select") or {}).get("options") or [])]
+    named = formula_type_names(expression)
+    dead = sorted({n for n in named if n not in options})
+    missing = sorted({o for o in options if o not in named})
+    print(f"  the formula names {len(set(named))} Types; the select offers {len(options)}")
+    print(f"    Type names in the formula the select does not offer: {dead}")
+    print(f"    Type options the formula does not name: {missing}")
+    ok &= not dead and not missing
+
+    # The drift check: the formula in the workspace against the map in the
+    # workspace's own table. Two artefacts a person can edit independently.
+    generated = dimension_formula(tmap)
+    drift = generated.strip() != expression.strip()
+    print(f"  the formula matches the map generated from the Streams: {'yes' if not drift else 'NO'}")
+    if drift:
+        print(f"    live:    {expression}")
+        print(f"    derived: {generated}")
+    ok &= not drift
 
     money = [r for r in rows if text_of(r, "Type") == "Money"]
     bad = 0

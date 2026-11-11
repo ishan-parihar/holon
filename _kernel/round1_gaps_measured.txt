@@ -1,0 +1,191 @@
+========================================================================
+THE SCHEMAS AS THEY STAND
+========================================================================
+  Areas       13 properties: Access, Charter, Entities, Events, Key, Knowledge, Name, Skills, Status, Streams, Summary, Type, Work
+  Atlas       22 properties: Access, Area, Children, City, Community Type, Desired Trajectory, Involved In, Key, Name, Networking Profile, Parent, Professional Domain, Reconnect By, Referenced In, Relationship Status, Status, Strategic Value, Subject Of, Summary, Timezone, Touch Every, Type
+  Cadence     10 properties: Children, Dates, ID, Key, Name, Parent, Planned Work, Review Done, Summary, Type
+  Logbook     19 properties: Access, Area, Date, Dimension, Distilled Into, Duration, Evidences, ID, Involves, Key, Name, Period, Source, Status, Stream, Summary, Type, Unit, Value
+  Profile     13 properties: Access, Children, Distilled From, ID, Key, Last Updated, Name, Parent, Review Cadence, Served By, Status, Summary, Type
+  Skills      18 properties: Access, Area, Children, ID, Key, Last Reviewed, Name, Operates On, Owner, Parent, Path, Status, Summary, Trigger, Type, Used By, Uses, When to use
+  Streams     19 properties: Access, Children, Default Area, Dimension, Events, Expected Every, ID, Key, Last Logged, Measured By, Name, Needs Involves, Parent, Shape, Status, Summary, Type, Unit, Value Means
+  Synthesis   15 properties: Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+  Trajectory  39 properties: Access, Anchor, Anchored, Area, Axis, Channel, Chartered, Children, Closed On, Current, Current Stage, Cycle, Cycle Key, Driven By, Due, ID, Involves, Key, Link, Logs, Measured On, Measures, Metric, Name, Next Rung, Owner, Parent, Priority, Reading State, Serves, Stage Line, Start Date, Status, Summary, Target, This Week, Type, Unit, Writer
+  Logbook.Period         -> formula
+  Logbook.Evidences      -> relation
+  Logbook.Duration       -> formula
+  Logbook.Span           -> ABSENT
+  Logbook.Amount         -> ABSENT
+  Logbook.Subtype        -> ABSENT
+  Logbook.Week Label     -> ABSENT
+  Logbook.Month Label    -> ABSENT
+  Logbook.Quarter Label  -> ABSENT
+
+========================================================================
+THE LOGBOOK, EVERY ROW
+========================================================================
+  rows 7984
+  status {'Captured': 7959, 'Void': 1, 'Filed': 24}
+  type   {'Interaction': 1208, 'Mind': 377, 'Activity': 4730, 'Spirit': 248, 'Work': 10, 'System': 122, 'Diet': 291, 'Body': 1, 'Money': 997}
+  Value/Unit by Type:
+    Activity         0/4730  carry a Value ·     0 carry a Unit ·  2803 carry a Stream
+    Body             0/1     carry a Value ·     0 carry a Unit ·     0 carry a Stream
+    Diet             0/291   carry a Value ·     1 carry a Unit ·     1 carry a Stream
+    Interaction      0/1208  carry a Value ·     0 carry a Unit ·   811 carry a Stream
+    Mind             0/377   carry a Value ·     0 carry a Unit ·     2 carry a Stream
+    Money          996/997   carry a Value ·   996 carry a Unit ·   997 carry a Stream
+    Spirit           0/248   carry a Value ·     0 carry a Unit ·   248 carry a Stream
+    System           0/122   carry a Value ·     0 carry a Unit ·     1 carry a Stream
+    Work             0/10    carry a Value ·     0 carry a Unit ·     8 carry a Stream
+  rows carrying Involves: 94
+  rows carrying Area: 5351
+  rows carrying Distilled Into: 0 across 0 targets
+  the 24 Filed rows:
+               System       2026-08-04-sleep-session-030 — sleep-session   stream=Sleep session          distilled=[]
+               Activity     Reels                                          stream=Reels                  distilled=[]
+               Money        Toothbrush | -80                               stream=Expense                distilled=[]
+               Money        Groceries from Mandi | -300                    stream=Expense                distilled=[]
+               Money        RAVIT | -30.00                                 stream=Expense                distilled=[]
+               Work         Work - Knowledge base for CivilizationOS Est   stream=Work session           distilled=[]
+               Work         Work - IGNOU Assignments                       stream=Work session           distilled=[]
+               Work         Work - WebDev                                  stream=Work session           distilled=[]
+               Activity     Series                                         stream=Series                 distilled=[]
+               Activity     Sleep                                          stream=Sleep                  distilled=[]
+               Work         Work - EA Development                          stream=Work session           distilled=[]
+               Work         Work - Updating the Custom Rom Backup          stream=Work session           distilled=[]
+               Interaction  Socialize w Konark                             stream=Socialize              distilled=[]
+               Work         Work - Setting up A16 Custom Rom on my phone   stream=Work session           distilled=[]
+               Activity     Videos                                         stream=Videos                 distilled=[]
+               Activity     Sleep                                          stream=Sleep                  distilled=[]
+               Activity     Chores                                         stream=Chores                 distilled=[]
+               Work         Study - Joe Dispenza Course                    stream=Learning               distilled=[]
+               Work         Work - Sociology Research Paper                stream=Work session           distilled=[]
+               Activity     Sleep                                          stream=Sleep                  distilled=[]
+               Diet         Breakfast                                      stream=Meal                   distilled=[]
+               Spirit       Meditation                                     stream=Meditation             distilled=[]
+               Activity     Videos                                         stream=Videos                 distilled=[]
+               Activity     Sleep                                          stream=Sleep                  distilled=[]
+
+========================================================================
+THE SYNTHESIS DATABASE (the filing pass's home)
+========================================================================
+  365 rows
+    Abliterated Notes                                              props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Involuntary Musical Imagery After Substance‑Induced Psychosi   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    The integration would also involve working on the architectu   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Decision: Ship 3 content campaigns simultaneously (Shipped/E   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Decision: Reduce Track B to 30 hrs/week; protect Track A 20    props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Decision: Activate Track A via Arc.dev + Braintrust this wee   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Gentlemen, Find Your Wife by  Tom                              props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Sage Hush Dating Apps Advice                                   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Context Map - The 7 Deadly Sins of Diversity, Equity, and In   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Conversation with CA Krati Gupta on Corporation 2024-08-30T2   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Jarvis_Blueprint v4.0: A Comprehensive Development Guide       props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    TradingOS - Dynamic Adaptive Market Engagement Trading Frame   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    The Informed Trader's Guide to Dynamic Instrument Selection:   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    A Condensed Representation of Academic Fields: A Systemic Pe   props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    AM1.1                                                          props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Business Systems Personal Guidance                             props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Social Dynamics                                                props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Trading Algo Bots                                              props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Content Creation Strategies                                    props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+    Business Studies                                               props=Access, Area, Captured, Condenses Into, Drawn From, Drives, ID, Key, Name, Referenced In, Source, Source URL, Status, Summary, Type
+
+========================================================================
+THE TRAJECTORY'S AXIS ROWS (the publish path's address)
+========================================================================
+  1076 Trajectory rows; 5 axis/telos keys
+    axis-psychological     reading=un-attested  stage=- measured=-
+    axis-resourcefulness   reading=un-attested  stage=- measured=-
+    axis-social            reading=un-attested  stage=- measured=-
+    axis-spiritual         reading=un-attested  stage=- measured=-
+    axis-systemic          reading=un-attested  stage=- measured=-
+
+========================================================================
+THE CADENCE WEEKS (where the rollup lands)
+========================================================================
+  79 Cadence rows
+    2026                                           blocks=0    rollup_heading=False
+    2026-W36                                       blocks=0    rollup_heading=False
+    2026-W37                                       blocks=3    rollup_heading=True
+    2026-W38                                       blocks=0    rollup_heading=False
+    2026-W39                                       blocks=0    rollup_heading=False
+    2026-W40                                       blocks=0    rollup_heading=False
+    2026-W41                                       blocks=0    rollup_heading=False
+    2026-W42                                       blocks=0    rollup_heading=False
+    2026-W43                                       blocks=0    rollup_heading=False
+    2026-W44                                       blocks=0    rollup_heading=False
+    2026-W45                                       blocks=0    rollup_heading=False
+    2026-W46                                       blocks=0    rollup_heading=False
+    2026-W47                                       blocks=0    rollup_heading=False
+    2026-W48                                       blocks=0    rollup_heading=False
+    2026-W49                                       blocks=0    rollup_heading=False
+    2026-W50                                       blocks=0    rollup_heading=False
+    2026-W51                                       blocks=0    rollup_heading=False
+    2026-W52                                       blocks=0    rollup_heading=False
+    2026-W53                                       blocks=0    rollup_heading=False
+    2027                                           blocks=0    rollup_heading=False
+    2027-W01                                       blocks=0    rollup_heading=False
+    2027-W02                                       blocks=0    rollup_heading=False
+    2027-W03                                       blocks=0    rollup_heading=False
+    2027-W04                                       blocks=0    rollup_heading=False
+    2027-W05                                       blocks=0    rollup_heading=False
+    2027-W06                                       blocks=0    rollup_heading=False
+    2027-W07                                       blocks=0    rollup_heading=False
+    2027-W08                                       blocks=0    rollup_heading=False
+    2027-W09                                       blocks=0    rollup_heading=False
+    2027-W10                                       blocks=0    rollup_heading=False
+    2027-W11                                       blocks=0    rollup_heading=False
+    2027-W12                                       blocks=0    rollup_heading=False
+    2027-W13                                       blocks=0    rollup_heading=False
+    2028                                           blocks=0    rollup_heading=False
+    2029                                           blocks=0    rollup_heading=False
+    2030                                           blocks=0    rollup_heading=False
+    2031                                           blocks=0    rollup_heading=False
+    2032                                           blocks=0    rollup_heading=False
+    2033                                           blocks=0    rollup_heading=False
+    2034                                           blocks=0    rollup_heading=False
+    2035                                           blocks=0    rollup_heading=False
+    2036                                           blocks=0    rollup_heading=False
+    2037                                           blocks=0    rollup_heading=False
+    Apr 2026                                       blocks=0    rollup_heading=False
+    Apr 2027                                       blocks=0    rollup_heading=False
+    Aug 2026                                       blocks=0    rollup_heading=False
+    Aug 2027                                       blocks=0    rollup_heading=False
+    Dec 2026                                       blocks=0    rollup_heading=False
+    Dec 2027                                       blocks=0    rollup_heading=False
+    Feb 2026                                       blocks=0    rollup_heading=False
+    Feb 2027                                       blocks=0    rollup_heading=False
+    Jan 2026                                       blocks=0    rollup_heading=False
+    Jan 2027                                       blocks=0    rollup_heading=False
+    Jul 2026                                       blocks=0    rollup_heading=False
+    Jul 2027                                       blocks=0    rollup_heading=False
+    Jun 2026                                       blocks=0    rollup_heading=False
+    Jun 2027                                       blocks=0    rollup_heading=False
+    Mar 2026                                       blocks=0    rollup_heading=False
+    Mar 2027                                       blocks=0    rollup_heading=False
+    May 2026                                       blocks=0    rollup_heading=False
+    May 2027                                       blocks=0    rollup_heading=False
+    Nov 2026                                       blocks=0    rollup_heading=False
+    Nov 2027                                       blocks=0    rollup_heading=False
+    Oct 2026                                       blocks=0    rollup_heading=False
+    Oct 2027                                       blocks=0    rollup_heading=False
+    Q1 2026                                        blocks=0    rollup_heading=False
+    Q1 2027                                        blocks=0    rollup_heading=False
+    Q1 2028                                        blocks=0    rollup_heading=False
+    Q2 2026                                        blocks=0    rollup_heading=False
+    Q2 2027                                        blocks=0    rollup_heading=False
+    Q2 2028                                        blocks=0    rollup_heading=False
+    Q3 2026                                        blocks=0    rollup_heading=False
+    Q3 2027                                        blocks=0    rollup_heading=False
+    Q3 2028                                        blocks=0    rollup_heading=False
+    Q4 2026                                        blocks=0    rollup_heading=False
+    Q4 2027                                        blocks=0    rollup_heading=False
+    Q4 2028                                        blocks=0    rollup_heading=False
+    Sep 2026                                       blocks=0    rollup_heading=False
+    Sep 2027                                       blocks=0    rollup_heading=False
+
+========================================================================
+THE VIEWS (can the API enumerate them?)
+========================================================================
+  /v1/data_sources/a1769af1-3ab6-4f77-bbd0-57f920c62311/views: HTTP 400: {"object":"error","status":400,"code":"invalid_request_url","message":"Invalid request URL.","request_id":"281
+  /v1/views: HTTP 400: {"object":"error","status":400,"code":"validation_error","message":"At least one of database_id or data_source
