@@ -1,0 +1,304 @@
+"""The credibility engine's own guards — run offline, against fakes, on every push.
+
+What is pinned here is the part of the engine that could quietly start lying:
+
+- **unmeasured is never zero.** A surface the collectors cannot reach reports
+  UNMEASURED with the reason, never 0, because a missing reading that reads as a
+  failing one is the one failure a measurement system must not have.
+- **the count excludes its own repositories.** The external-PR metric must not credit
+  a maintainer's own merge traffic; the query that does the exclusion is asserted here,
+  because dropping `-user:` would silently turn the engine's centre of gravity into a
+  vanity number.
+- **contributors are counted by author identity, not by pull request.** The criterion
+  asks how many distinct people trusted the project with a merge.
+- **the packet carries its evidence.** Every rendered claim links to the surface it was
+  read from, or it does not render.
+- **a hand-read number is marked as one.** A manual metric keeps its evidence URL but is
+  stamped `(read by hand)` so it never passes itself off as a live API reading.
+- **readiness is a floor of four, not a wishlist.** A repository missing a licence or a
+  contributing guide cannot have its attention spent on it (law 3).
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "credibility"))
+
+from collectors import GitHubCollector, Reading, Transport, unmeasured  # noqa: E402
+from ledger import Goal, Row, measure, reviewer_packet, to_json, gap_report  # noqa: E402
+from readiness import WEIGHTS, audit_repo  # noqa: E402
+
+OWNER = "someone"
+
+
+class FakeTransport:
+    """The public surfaces, as tables. No network, no clock, no tokens.
+
+    Two distinctions it must be able to make, because the engine's integrity rests on
+    both: a surface that **answers zero** (a real measurement of nothing) and a surface
+    that is **unreachable** (no measurement at all). `dead` holds substrings of the
+    path/query that should fail to answer, which is the difference the ledger reports.
+    """
+
+    def __init__(self, search: dict | None = None, contents: set | None = None,
+                 repo: dict | None = None, dead: set | None = None) -> None:
+        self.search = search or {}
+        self.contents = contents or set()
+        self.repo = repo or {"stargazers_count": 7, "topics": ["a", "b", "c"], "description": "x"}
+        self.dead = dead or set()
+
+    def _is_dead(self, text: str) -> bool:
+        return any(marker in text for marker in self.dead)
+
+    def get_json(self, path: str, params: dict | None = None):
+        if path == "/search/issues":
+            q = (params or {}).get("q", "")
+            if self._is_dead(q):
+                return 0, {}
+            for key, body in self.search.items():
+                if key in q:
+                    return 200, body
+            return 200, {"total_count": 0, "items": []}
+        if "/contents/" in path:
+            if self._is_dead(path):
+                return 0, {}
+            # a path is stored by its repo-relative form; the transport builds the full one
+            tail = path.split("/contents/", 1)[1]
+            return (200, {"name": tail}) if tail in self.contents else (404, {})
+        if path.endswith(f"/repos/{OWNER}/example"):
+            return 200, self.repo
+        return 404, {}
+
+
+def _gh(**kw) -> GitHubCollector:
+    """Build a collector whose transport is a fake, bypassing Transport's init."""
+    gh = GitHubCollector.__new__(GitHubCollector)
+    gh.owner = OWNER
+    gh.t = FakeTransport(**kw)
+    return gh
+
+
+GOAL = f"""
+[goal]
+id     = "test-goal"
+reward = "the reward"
+source = "https://example.test/terms"
+
+[github]
+owner    = "{OWNER}"
+flagship = "example"
+
+[[criterion]]
+id          = "external_prs"
+metric      = "github.prs_merged_external_12mo"
+threshold   = 100
+window_days = 365
+
+[[criterion]]
+id          = "manual_metric"
+metric      = "github.dependents"
+repo        = "example"
+threshold   = 500
+value       = 612
+evidence_url = "https://github.com/{OWNER}/example/network/dependents"
+
+[[criterion]]
+id          = "unreachable_metric"
+metric      = "github.external_contributors_12mo"
+repo        = "example"
+threshold   = 20
+"""
+
+
+def load_goal() -> Goal:
+    """The goal fixture, written to a temp file so `tomllib` reads it the same way it reads an operator's."""
+    import tempfile
+
+    scratch = Path(tempfile.mkdtemp(prefix="cred-goal-"))
+    (scratch / "goal.toml").write_text(GOAL.replace("{OWNER}", OWNER), encoding="utf-8")
+    return Goal.load(scratch / "goal.toml")
+
+
+class TestTransport(unittest.TestCase):
+    """The `gh` argv is a contract, not a detail: a wrong flag reads as a dead surface.
+
+    The first live run reported every criterion UNMEASURED because `gh api` was called
+    without a method. `gh` answers a call that carries fields with POST, `POST
+    /search/issues` is a 404, and a 404 is indistinguishable in the ledger from a
+    surface the engine cannot reach. Both pins below are what a future refactor would
+    otherwise break silently.
+    """
+
+    def test_every_read_states_its_method(self):
+        t = Transport.__new__(Transport)
+        t.gh = "gh"
+        argv = t._gh_argv("/search/issues", {"q": "author:x type:pr"})
+        self.assertIn("-X", argv)
+        self.assertIn("GET", argv)
+        self.assertNotIn("POST", argv)
+
+    def test_the_params_still_reach_the_argv(self):
+        t = Transport.__new__(Transport)
+        t.gh = "gh"
+        argv = t._gh_argv("/search/issues", {"q": "author:x type:pr", "per_page": 1})
+        self.assertIn("q=author:x type:pr", argv)
+        self.assertIn("per_page=1", argv)
+
+
+class TestMeasured(unittest.TestCase):
+    def setUp(self):
+        self.gh = _gh(search={
+            f"author:{OWNER} type:pr is:merged -user:{OWNER}": {"total_count": 37},
+        })
+
+    def test_a_search_that_matches_counts(self):
+        reading = self.gh.prs_merged_external(365)
+        self.assertTrue(reading.measured)
+        self.assertEqual(reading.value, 37)
+        self.assertIn("-user:" + OWNER, reading.detail)
+
+    def test_the_query_excludes_its_own_repositories(self):
+        reading = self.gh.prs_merged_external(365)
+        self.assertIn(f"-user:{OWNER}", reading.detail,
+                      "without the exclusion a maintainer's own merge traffic would count")
+
+    def test_an_unreachable_surface_reports_unmeasured_with_the_reason(self):
+        gh = _gh(dead={"type:pr is:merged"})
+        reading = gh.external_contributors("example", 365)
+        self.assertFalse(reading.measured)
+        self.assertIsNone(reading.value)
+        self.assertIn("unreachable", reading.detail)
+
+    def test_a_surface_that_answers_zero_is_a_measurement_not_an_unreachable_one(self):
+        """A repository with no external merges is genuinely at zero; only silence is unknown."""
+        gh = _gh()
+        reading = gh.external_contributors("example", 365)
+        self.assertTrue(reading.measured)
+        self.assertEqual(reading.value, 0)
+
+    def test_unmeasured_is_never_zero(self):
+        """The invariant the whole instrument rests on: a missing reading is not a failing one."""
+        reading = unmeasured("some.metric", "surface unreachable")
+        self.assertIsNone(reading.value)
+        self.assertFalse(reading.measured)
+
+    def test_the_reading_carries_its_source_and_timestamp(self):
+        reading = self.gh.prs_merged_external(365)
+        self.assertTrue(reading.source.startswith("https://github.com/search?q="))
+        self.assertTrue(reading.read_at)
+
+
+class TestContributors(unittest.TestCase):
+    def test_counted_by_author_identity_not_by_pull_request(self):
+        gh = _gh(search={
+            f"repo:{OWNER}/example type:pr is:merged": {
+                "total_count": 5,
+                "items": [
+                    {"user": {"login": "a"}, "title": "one"},
+                    {"user": {"login": "a"}, "title": "two"},
+                    {"user": {"login": "b"}, "title": "three"},
+                    {"user": {"login": OWNER}, "title": "mine"},
+                    {"user": {"login": "b"}, "title": "four"},
+                ],
+            },
+        })
+        reading = gh.external_contributors("example", 365)
+        self.assertEqual(reading.value, 2, "five PRs, four authors, but only two external ones")
+        self.assertNotIn(OWNER, reading.detail)
+
+
+class TestLedger(unittest.TestCase):
+    def setUp(self):
+        self.goal = load_goal()
+        self.gh = _gh(
+            search={f"author:{OWNER} type:pr is:merged -user:{OWNER}": {"total_count": 37}},
+            dead={f"repo:{OWNER}/example type:pr is:merged"},
+        )
+
+    def test_the_gap_names_the_shortfall(self):
+        rows = measure(self.goal, self.gh, None)
+        row = next(r for r in rows if r.criterion.id == "external_prs")
+        self.assertEqual(row.verdict, "SHORT")
+        self.assertEqual(row.shortfall, 63)
+
+    def test_a_manual_metric_is_marked_as_read_by_hand(self):
+        rows = measure(self.goal, self.gh, None)
+        row = next(r for r in rows if r.criterion.id == "manual_metric")
+        self.assertTrue(row.restated)
+        self.assertEqual(row.value, 612)
+        self.assertIn("read by hand", row.reading.detail)
+
+    def test_the_unreachable_row_is_unmeasured_not_zero(self):
+        rows = measure(self.goal, self.gh, None)
+        row = next(r for r in rows if r.criterion.id == "unreachable_metric")
+        self.assertIsNone(row.value)
+        self.assertEqual(row.verdict, "UNMEASURED")
+        self.assertIsNone(row.shortfall)
+        self.assertIsNone(row.met)
+
+    def test_the_report_warns_that_unmeasured_is_not_a_pass(self):
+        rows = measure(self.goal, self.gh, None)
+        text = gap_report(self.goal, rows)
+        self.assertIn("unmeasured", text.lower())
+        self.assertIn("not a pass", text.lower())
+
+    def test_every_rendered_claim_links_to_its_surface(self):
+        rows = measure(self.goal, self.gh, None)
+        text = reviewer_packet(self.goal, rows, evidence=[])
+        self.assertIn("](https://github.com/search?q=", text)
+        self.assertIn(OWNER + "/example/network/dependents", text)
+        self.assertIn("read by hand", text)
+
+    def test_the_json_export_carries_the_provenance(self):
+        rows = measure(self.goal, self.gh, None)
+        payload = to_json(self.goal, rows)
+        self.assertEqual(payload["summary"]["met"], 1)
+        self.assertEqual(payload["summary"]["short"], 1)
+        self.assertEqual(payload["summary"]["unmeasured"], 1)
+        for crit in payload["criteria"]:
+            self.assertIn("source", crit)
+            self.assertIn("read_at", crit)
+            self.assertIn("metric", crit)
+
+
+class TestReadiness(unittest.TestCase):
+    CONTENTS = {"LICENSE", "README.md", "CONTRIBUTING.md", "genome.toml",
+                ".github/ISSUE_TEMPLATE", ".github/PULL_REQUEST_TEMPLATE",
+                "CODE_OF_CONDUCT.md", "SECURITY.md"}
+    # The label search is a different query, so the fake must be told it separately:
+    # the funnel's entry tag is measured, not assumed.
+    FULL = {"search": {'label:"good first issue"': {"total_count": 4}}}
+
+    def test_the_floor_is_licence_readme_contributing_and_genome(self):
+        gh = _gh(contents=self.CONTENTS, **self.FULL)
+        result = audit_repo(gh, "example")
+        self.assertTrue(result.passed)
+        self.assertEqual(result.score, sum(WEIGHTS.values()))
+        self.assertEqual(result.missing, [])
+
+    def test_a_repo_missing_a_licence_fails_the_floor(self):
+        gh = _gh(contents={"README.md", "CONTRIBUTING.md", "genome.toml"}, **self.FULL)
+        result = audit_repo(gh, "example")
+        self.assertFalse(result.passed, "no licence, so no downstream, so no distribution (law 3)")
+        self.assertIn("license", result.missing)
+
+    def test_the_fix_list_is_ordered_by_weight(self):
+        gh = _gh(contents={"README.md"})
+        result = audit_repo(gh, "example")
+        fixes = result.fix_list()
+        # only README and the three default topics are present; the rest are owed
+        self.assertEqual(len(fixes), len(WEIGHTS) - 2)
+        self.assertEqual(fixes[0].split(":")[0], "license")
+        self.assertEqual(fixes[1].split(":")[0], "contributing")
+
+    def test_topics_need_three_not_one(self):
+        gh = _gh(contents=self.CONTENTS, repo={"stargazers_count": 0, "topics": ["only-one"]})
+        result = audit_repo(gh, "example")
+        self.assertFalse(result.present["topics"])
+
+
+if __name__ == "__main__":
+    unittest.main()

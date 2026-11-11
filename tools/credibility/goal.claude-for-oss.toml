@@ -1,0 +1,76 @@
+# A goal file for the credibility engine: a declared threshold, a measured value, a gap.
+#
+# This file is OPERATOR CONTEXT. It names the applicant, the published programme and the
+# criteria it states, and it lives in the operator's $HOLON_HOME, never in the universal
+# distribution (law 6). Copy it, change [goal] and [criterion].*, run:
+#
+#     python3 tools/credibility/measure.py --goal this-file.toml --out exports/latest
+#
+# Every metric here is read from a public API at run time. Nothing is typed by hand, so
+# the report cannot be made to say something the surfaces do not.
+
+[goal]
+id     = "claude-for-oss"
+reward = "6 months of Claude Ultra"
+source = "https://www.anthropic.com/claude-for-oss-terms"
+notes  = "Eligibility is one criterion from the maintainer track, plus every general requirement."
+
+[github]
+owner    = "ishan-parihar"
+flagship = "holon"           # the one repository that gets the adoption funnel (law 4)
+
+# --------------------------------------------------------------------------- criteria
+# comparator ">=" is a floor; "<=" is a cap. window_days is the programme's own window.
+
+[[criterion]]
+id          = "upstream_prs_merged_12mo"
+track       = "maintainer"
+label       = "Pull requests merged into public repositories you do not own, last 12 months"
+metric      = "github.prs_merged_external_12mo"
+threshold   = 100
+window_days = 365
+
+[[criterion]]
+id          = "external_contributors_12mo"
+track       = "maintainer"
+label       = "Unique external contributors with PRs merged into a repo you maintain, last 12 months"
+metric      = "github.external_contributors_12mo"
+repo        = "holon"
+threshold   = 20
+window_days = 365
+
+[[criterion]]
+id          = "monthly_downloads"
+track       = "maintainer"
+label       = "Combined monthly package downloads across any public registry"
+metric      = "registry.monthly_downloads"
+threshold   = 200000
+packages    = [{ name = "igs-mcp-server", registry = "npm" }]
+
+[[criterion]]
+id          = "dependents"
+track       = "maintainer"
+label       = "Dependent repositories / packages on the GitHub dependency graph"
+metric      = "github.dependents"
+repo        = "holon"
+threshold   = 500
+window_days = 0
+# GitHub publishes no count of dependents, and no registry counts dependent
+# repositories, so this criterion is read by hand off the public dependents page and
+# recorded here with the URL it was read from. Uncomment and fill it in when measured;
+# leave it absent and the engine reports it UNMEASURED rather than guessing (law 1).
+# value        = 0
+# evidence_url = "https://github.com/ishan-parihar/holon/network/dependents"
+
+# ------------------------------------------------------------------ standing (logged)
+# Not criteria the engine targets — a reviewer does not believe a star count. Recorded so
+# the packet can show the shape of the work behind the numbers above.
+
+[[criterion]]
+id          = "flagship_stars"
+track       = "context"
+label       = "Stars on the flagship repository (logged, never optimised for)"
+metric      = "github.stars"
+repo        = "holon"
+threshold   = 0
+window_days = 0

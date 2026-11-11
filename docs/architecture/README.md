@@ -19,6 +19,7 @@ six files.
 | "what may this role do, and what does this config key mean?" | [`docs/BYLAWS.md`](../BYLAWS.md) |
 | "I am writing a harness — what must I honor?" | [`docs/CONTRACT.md`](../CONTRACT.md) |
 | "what command does X?" | [`docs/COMMANDS.md`](../COMMANDS.md) |
+| "how does a repo earn standing it cannot buy?" | [the credibility engine](the-credibility-engine.md) |
 | "why is this not a task runner with agents?" | [against a task runner](against-a-task-runner.md) |
 | "how does it actually get smarter?" | [the learning organization](the-learning-organization.md) |
 | "how does an agent get contained, and why is it off by default?" | [the trust boundary](security-and-trust-boundary.md) |
