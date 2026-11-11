@@ -36,44 +36,18 @@ import os
 import sys
 from collections import Counter, defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
 
 import lifeos_client as L  # noqa: E402
+import lifeos_rules as R  # noqa: E402
+from lifeos_rules import num_of, text_of  # noqa: E402
 
 DIMENSIONS = ["mind", "spirit", "body", "resources", "social", "systems"]
 ROLLUP_HEADING = "The rollup"
 ROLLUP_NOTE = "A rollup, not a review. The judgment is yours."
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
-
-
-def text_of(page, name) -> str:
-    prop = (page.get("properties") or {}).get(name) or {}
-    kind = prop.get("type")
-    if kind == "title":
-        return "".join(r.get("plain_text", "") for r in prop.get("title") or [])
-    if kind == "rich_text":
-        return "".join(r.get("plain_text", "") for r in prop.get("rich_text") or [])
-    if kind == "select":
-        return (prop.get("select") or {}).get("name") or ""
-    if kind == "status":
-        return (prop.get("status") or {}).get("name") or ""
-    if kind == "formula":
-        f = prop.get("formula") or {}
-        if f.get("type") == "string":
-            return f.get("string") or ""
-    return ""
-
-
-def num_of(page, name):
-    prop = (page.get("properties") or {}).get(name) or {}
-    if prop.get("type") == "number":
-        return prop.get("number")
-    if prop.get("type") == "formula":
-        f = prop.get("formula") or {}
-        if f.get("type") == "number":
-            return f.get("number")
-    return None
 
 
 def stream_names() -> dict:
@@ -142,11 +116,20 @@ def rows_between(monday: dt.date, sunday: dt.date):
     return rows
 
 
-def rollup(rows, names: dict | None = None):
-    """The six dimension cells, with the streams that fired and the money per stream."""
+def rollup(rows, names: dict | None = None, classes: dict | None = None):
+    """The six dimension cells, with the streams that fired and the money.
+
+    The money is counted under each stream's DECLARED class — the Streams table's
+    `Money Class`, which is where the operator corrects it. Income and expense are
+    summed with their own signs; a transfer is a movement and is counted and
+    measured gross, never net; a balance is the latest snapshot; anything else with
+    a Value is a measure of the thing (minutes, kcal) and is never money.
+    """
     names = names if names is not None else {}
+    classes = classes if classes is not None else {}
     by_dim = defaultdict(lambda: {"count": 0, "streams": Counter(), "money": defaultdict(float),
-                                  "money_rows": Counter()})
+                                  "money_rows": Counter(), "transfers": 0, "movement": 0.0,
+                                  "balance": None, "balance_count": 0})
     for r in rows:
         dim = text_of(r, "Dimension") or "unassigned"
         cell = by_dim[dim]
@@ -155,11 +138,21 @@ def rollup(rows, names: dict | None = None):
         if stream:
             cell["streams"][stream] += 1
         val = num_of(r, "Value")
-        if val is not None and stream:
-            # Each stream's own rule applies to its own number. The transfer is a
-            # movement and says so; the runway snapshot is a balance and says so.
-            cell["money"][stream] += val
-            cell["money_rows"][stream] += 1
+        if val is None:
+            continue
+        kind = R.stream_class_of(r, classes)
+        if kind == R.INCOME:
+            cell["money"]["Income"] += val
+            cell["money_rows"]["Income"] += 1
+        elif kind == R.EXPENSE:
+            cell["money"]["Expense"] += val
+            cell["money_rows"]["Expense"] += 1
+        elif kind == R.TRANSFER:
+            cell["transfers"] += 1
+            cell["movement"] += abs(val)
+        elif kind == R.BALANCE:
+            cell["balance_count"] += 1
+            cell["balance"] = val
     return by_dim
 
 
@@ -184,6 +177,12 @@ def line_for(dim: str, cell: dict, prev: dict) -> str:
             parts.append(f"{stream} {total:,.0f} over {rows_n} row{'s' if rows_n != 1 else ''}")
         if parts:
             bits.append(" · ".join(parts))
+    if cell.get("transfers"):
+        bits.append(f"moved between accounts {cell['movement']:,.0f} over "
+                    f"{cell['transfers']} rows, one leg each, never a net")
+    if cell.get("balance") is not None:
+        bits.append(f"balance {cell['balance']:,.0f} (latest of {cell.get('balance_count', 0)} "
+                    f"snapshots)")
     if cell["streams"]:
         top = ", ".join(f"{s} ×{n}" for s, n in cell["streams"].most_common(3))
         bits.append(top)
@@ -218,7 +217,15 @@ def _delete(block_id: str) -> None:
     L.request("DELETE", f"/v1/blocks/{block_id}")
 
 
-def _append_paragraph(page_id: str, text: str, after: str | None) -> None:
+def _append_paragraph(page_id: str, text: str, after: str | None) -> str:
+    """Write one paragraph after `after`, and return the new block's id.
+
+    The id matters: Notion's `after` anchor places the new block directly after the
+    block it names, so writing six lines all with the same anchor (the heading) puts
+    each one ABOVE the one before it — the section renders in reverse, which is what
+    the live W37 page did until this was fixed. Chaining the anchor gives the order
+    that was written.
+    """
     body = {"children": [{
         "object": "block",
         "type": "paragraph",
@@ -226,7 +233,9 @@ def _append_paragraph(page_id: str, text: str, after: str | None) -> None:
     }]}
     if after:
         body["after"] = after
-    L.patch(f"/v1/blocks/{page_id}/children", body)
+    resp = L.patch(f"/v1/blocks/{page_id}/children", body)
+    children = (resp or {}).get("results") or []
+    return children[0].get("id") if children else (after or "")
 
 
 def replace_section(page_id: str, lines: list) -> tuple[int, int]:
@@ -257,10 +266,13 @@ def replace_section(page_id: str, lines: list) -> tuple[int, int]:
                 break
             _delete(b["id"])
             deleted += 1
-    after = blocks[start]["id"]
-    _append_paragraph(page_id, ROLLUP_NOTE, after)
+    # The anchor chains: each block goes after the one before it, so the section
+    # reads in the order it was written. The note closes the section, where it has
+    # always been read.
+    cursor = blocks[start]["id"]
     for line in lines:
-        _append_paragraph(page_id, line.strip(), after)
+        cursor = _append_paragraph(page_id, line.strip(), cursor)
+    cursor = _append_paragraph(page_id, ROLLUP_NOTE, cursor)
     return deleted, len(lines) + 1
 
 
@@ -288,8 +300,9 @@ def main() -> int:
     print(f"  rows this week: {len(rows)}   last week: {len(prev_rows)}")
 
     names = stream_names()
-    by_dim = rollup(rows, names)
-    prev_dim = rollup(prev_rows, names)
+    classes = R.stream_classes(list(L.query_data_source(L.DS["Streams"], page_size=100)))
+    by_dim = rollup(rows, names, classes)
+    prev_dim = rollup(prev_rows, names, classes)
 
     lines = []
     for dim in DIMENSIONS:

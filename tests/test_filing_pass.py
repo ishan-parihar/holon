@@ -56,10 +56,14 @@ def row(name, day, dim="body", status="Captured", access="", value=None, stream=
 
 
 NAMES = {"s-Reels": "Reels", "s-Sleep": "Sleep", "s-Income": "Income"}
+# The Streams table declares what each money stream's number IS. The tools read that
+# declaration; they do not carry a second list of stream names.
+CLASSES = {"s-Income": "income", "s-Expense": "expense", "s-Transfer": "transfer",
+           "s-Balance": "balance"}
 
 
 def plan(rows, key="2026-W37"):
-    return F.plan_week(rows, key, dt.date(2026, 9, 7), dt.date(2026, 9, 13), NAMES)
+    return F.plan_week(rows, key, dt.date(2026, 9, 7), dt.date(2026, 9, 13), NAMES, CLASSES)
 
 
 class TestWhatGetsFiled(unittest.TestCase):
@@ -110,16 +114,17 @@ class TestWhatGetsFiled(unittest.TestCase):
 class TestTheCanonicalLine(unittest.TestCase):
     def test_it_carries_the_dimension_and_the_numbers(self):
         line = F.canonical_line("body", 12, 13, Counter({"Reels": 4, "Sleep": 3}),
-                                 {"Income": 1000.0}, {"Income": 2})
+                                 {"income": 1000.0, "expense": -50.0, "transfers": 0,
+                                  "movement": 0.0, "balance": None, "balance_count": 0})
         self.assertIn("dimension=body", line)
         self.assertIn("entries=12", line)
         self.assertIn("prior=13", line)
         self.assertIn("streams=Reels×4,Sleep×3", line)
-        self.assertIn("money=Income=1000@2", line)
+        self.assertIn("money=in=1000 out=50", line)
 
     def test_it_never_carries_the_direction(self):
         """The operator's judgement lives in the property, and nowhere else."""
-        line = F.canonical_line("body", 12, 13, Counter(), {}, {})
+        line = F.canonical_line("body", 12, 13, Counter(), {})
         self.assertNotIn("direction", line)
 
     def test_there_is_no_second_parser_to_drift(self):
@@ -136,21 +141,30 @@ class TestTheCanonicalLine(unittest.TestCase):
         self.assertEqual(F.fmt(0.0), "0")
 
     def test_an_absent_prior_week_is_written_as_none_not_zero(self):
-        line = F.canonical_line("mind", 3, None, Counter(), {}, {})
+        line = F.canonical_line("mind", 3, None, Counter(), {})
         self.assertIn("prior=none", line)
 
     def test_an_absent_direction_is_not_written_at_all(self):
-        line = F.canonical_line("mind", 3, 2, Counter(), {}, {})
+        line = F.canonical_line("mind", 3, 2, Counter(), {})
         self.assertNotIn("direction", line)
 
-    def test_the_money_is_per_stream_and_never_a_net(self):
-        line = F.canonical_line("resources", 2, 2, Counter(), {"Income": 100.0, "Expense": -50.0},
-                                 {"Income": 1, "Expense": 1})
-        self.assertIn("money=Expense=-50@1,Income=100@1", line)
+    def test_the_money_is_in_and_out_and_never_a_net(self):
+        line = F.canonical_line("resources", 2, 2, Counter(),
+                                 {"income": 100.0, "expense": -50.0, "transfers": 0,
+                                  "movement": 0.0, "balance": None, "balance_count": 0})
+        self.assertIn("money=in=100 out=50", line)
         self.assertNotIn("net", line)
 
+    def test_a_movement_is_a_count_and_a_gross_never_a_net(self):
+        """Two legs of 12,000 out and 5,000 in moved 17,000 — they did not net to 7,000."""
+        line = F.canonical_line("resources", 2, 2, Counter(),
+                                 {"income": 0.0, "expense": 0.0, "transfers": 2,
+                                  "movement": 17000.0, "balance": None, "balance_count": 0})
+        self.assertIn("moved=17000@2", line)
+        self.assertNotIn("=7000", line, "the net of the two legs is not what moved")
+
     def test_a_week_with_no_money_says_none(self):
-        line = F.canonical_line("body", 2, 2, Counter(), {}, {})
+        line = F.canonical_line("body", 2, 2, Counter(), {})
         self.assertIn("money=none", line)
 
 
@@ -168,7 +182,7 @@ class TestThePassNeverJudges(unittest.TestCase):
 
     def test_the_rate_of_an_unset_direction_is_un_attested_never_zero(self):
         """The rate exists only where a direction exists."""
-        line = F.canonical_line("mind", 3, 2, Counter(), {}, {})
+        line = F.canonical_line("mind", 3, 2, Counter(), {})
         self.assertNotIn("direction", line)
         # an absent direction is not invest, not maintain, not drain: it is unattested
         self.assertNotIn("direction", ("invest", "maintain", "drain", "unclear"))

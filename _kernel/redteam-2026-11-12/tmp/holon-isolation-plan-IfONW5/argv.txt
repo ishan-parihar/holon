@@ -1,0 +1,6 @@
+--json
+--home
+/home/ishanp/Documents/github/my-projects/holon/_kernel/redteam-2026-11-12/tmp/holon-isolation-plan-IfONW5
+--json
+isolation
+plan

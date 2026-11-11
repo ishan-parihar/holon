@@ -41,6 +41,10 @@ spec.loader.exec_module(R)
 
 NAMES = {"s-Income": "Income", "s-Expense": "Expense", "s-Transfer": "Transfer",
          "s-Runway snapshot": "Runway snapshot", "s-Chores": "Chores"}
+# The Streams table declares what each money stream's number IS. The tool reads that
+# declaration; it does not carry a second list of stream names.
+CLASSES = {"s-Income": "income", "s-Expense": "expense", "s-Transfer": "transfer",
+           "s-Runway snapshot": "balance"}
 
 
 def row(name, start, end=None, access="", value=None, unit="", stream="", dim="body"):
@@ -111,24 +115,84 @@ class TestTheMoney(unittest.TestCase):
             row("Move", "2026-09-08T12:00:00.000+05:30", value=-200, unit="INR", stream="Transfer", dim="resources"),
             row("Balance", "2026-09-08T13:00:00.000+05:30", value=4200, unit="INR", stream="Runway snapshot", dim="resources"),
         ]
-        cell = R.rollup(rows, NAMES)["resources"]
+        cell = R.rollup(rows, NAMES, CLASSES)["resources"]
+        # income and expense are summed, each with its own sign
         self.assertEqual(cell["money"]["Income"], 1000)
         self.assertEqual(cell["money"]["Expense"], -500)
-        self.assertEqual(cell["money"]["Transfer"], -200)
-        self.assertEqual(cell["money"]["Runway snapshot"], 4200)
+        # a transfer is a movement: counted and measured gross, NEVER summed
+        self.assertNotIn("Transfer", cell["money"])
+        self.assertEqual(cell["transfers"], 1)
+        self.assertEqual(cell["movement"], 200)
+        # a balance is the latest snapshot, never a sum of snapshots
+        self.assertNotIn("Runway snapshot", cell["money"])
+        self.assertEqual(cell["balance"], 4200)
         # and there is no single net that adds them together
         self.assertNotIn("net", cell)
 
     def test_the_line_names_each_stream_with_its_own_total(self):
         rows = [row("Pay", "2026-09-08T10:00:00.000+05:30", value=1000, unit="INR", stream="Income", dim="resources"),
                 row("Move", "2026-09-08T12:00:00.000+05:30", value=-200, unit="INR", stream="Transfer", dim="resources")]
-        line = R.line_for("resources", R.rollup(rows, NAMES)["resources"], {})
+        line = R.line_for("resources", R.rollup(rows, NAMES, CLASSES)["resources"], {})
         self.assertIn("Income 1,000", line)
-        self.assertIn("Transfer -200", line)
+        # the movement is reported as a count and a gross, never as a signed sum
+        self.assertIn("moved between accounts 200 over 1 rows", line)
+        self.assertNotIn("Transfer -200", line)
 
     def test_a_row_without_a_value_contributes_no_money(self):
         rows = [row("Walk", "2026-09-08T10:00:00.000+05:30", stream="Chores")]
-        self.assertEqual(R.rollup(rows, NAMES)["body"]["money"], {})
+        self.assertEqual(R.rollup(rows, NAMES, CLASSES)["body"]["money"], {})
+
+
+class TestTheOrderTheOperatorReads(unittest.TestCase):
+    """The order is the thing the operator reads, and the guard checked the count."""
+
+    def test_the_lines_render_in_the_dimension_order(self):
+        """Every block was written with the SAME anchor, so each landed above the last."""
+        import types
+
+        class BlockClient:
+            """Records the blocks in the order the tool asks for them to be written."""
+
+            def __init__(self):
+                self.written = []
+                self.blocks = [{"id": "h", "type": "heading_2",
+                                "heading_2": {"rich_text": [{"plain_text": "The rollup"}]}}]
+
+            def get(self, path, **kwargs):
+                return {"results": list(self.blocks)}
+
+            def patch(self, path, body):
+                if "children" in body:
+                    for child in body["children"]:
+                        text = "".join(t.get("text", {}).get("content", "")
+                                       for t in child["paragraph"]["rich_text"])
+                        self.written.append((body.get("after"), text))
+                        self.blocks.append({"id": f"b{len(self.written)}", "type": "paragraph",
+                                            "paragraph": {"rich_text": [{"plain_text": text}]}})
+                    return {"results": [{"id": f"b{len(self.written)}"}]}
+                return {}
+
+            def delete(self, path, **kwargs):
+                return {}
+
+        client = BlockClient()
+        original = R.L
+        R.L = client
+        try:
+            lines = ["  body        12 entries", "  mind         1 entries",
+                     "  social      15 entries"]
+            R.replace_section("page", lines)
+        finally:
+            R.L = original
+        texts = [text for _, text in client.written]
+        self.assertEqual(texts, ["body        12 entries", "mind         1 entries",
+                                  "social      15 entries", R.ROLLUP_NOTE],
+                         "the section must read in the order it was written, note last")
+        # and each block is anchored after the one before it, not after the heading
+        afters = [after for after, _ in client.written]
+        self.assertEqual(afters[0], "h")
+        self.assertNotEqual(afters[1], "h",
+                            "the same anchor twice is what reversed the section")
 
 
 class TestTheStreamsThatFired(unittest.TestCase):
@@ -140,7 +204,7 @@ class TestTheStreamsThatFired(unittest.TestCase):
         a feature that read as working because the line still had a count in it.
         """
         rows = [row("Scroll", "2026-09-08T10:00:00.000+05:30", stream="Chores")]
-        line = R.line_for("body", R.rollup(rows, NAMES)["body"], {})
+        line = R.line_for("body", R.rollup(rows, NAMES, CLASSES)["body"], {})
         self.assertIn("Chores ×1", line)
 
     def test_a_row_whose_stream_is_not_in_the_lookup_names_no_stream(self):
@@ -184,7 +248,8 @@ class TestTheSection(unittest.TestCase):
         self.assertEqual(deleted, ["o1", "o2"])
         self.assertNotIn("rev", deleted)
         self.assertEqual(n_written, 2)
-        self.assertEqual(appended[-1][0], "body  12 entries")
+        self.assertEqual(appended[0][0], "body  12 entries",
+                         "the section reads in the order it was written, the note last")
 
 
 if __name__ == "__main__":

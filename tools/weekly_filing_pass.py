@@ -49,8 +49,11 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lifeos_client as L  # noqa: E402
+import lifeos_rules as R  # noqa: E402
+from lifeos_rules import num_of, rel_ids, text_of, week_bounds  # noqa: E402
 
 DIMENSIONS = ["mind", "spirit", "body", "resources", "social", "systems"]
 
@@ -74,66 +77,6 @@ IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 # ---------------------------------------------------------------------------
 # reading the workspace
 # ---------------------------------------------------------------------------
-
-def text_of(page, name) -> str:
-    prop = (page.get("properties") or {}).get(name) or {}
-    kind = prop.get("type")
-    if kind == "title":
-        return "".join(r.get("plain_text", "") for r in prop.get("title") or [])
-    if kind == "rich_text":
-        return "".join(r.get("plain_text", "") for r in prop.get("rich_text") or [])
-    if kind == "select":
-        return (prop.get("select") or {}).get("name") or ""
-    if kind == "status":
-        return (prop.get("status") or {}).get("name") or ""
-    if kind == "formula":
-        f = prop.get("formula") or {}
-        if f.get("type") == "string":
-            return f.get("string") or ""
-    return ""
-
-
-def num_of(page, name):
-    prop = (page.get("properties") or {}).get(name) or {}
-    if kind := prop.get("type"):
-        if kind == "number":
-            return prop.get("number")
-        if kind == "formula":
-            f = prop.get("formula") or {}
-            if f.get("type") == "number":
-                return f.get("number")
-    return None
-
-
-def rel_ids(page, name) -> list:
-    prop = (page.get("properties") or {}).get(name) or {}
-    if prop.get("type") == "relation":
-        return [r.get("id") for r in prop.get("relation") or []]
-    return []
-
-
-def week_bounds(iso_year: int, iso_week: int):
-    monday = dt.date.fromisocalendar(iso_year, iso_week, 1)
-    return monday, monday + dt.timedelta(days=6)
-
-
-def rows_in_week(rows, monday: dt.date, sunday: dt.date):
-    """The rows whose own start date falls in the week.
-
-    Local, always: a server-side date filter is evaluated in UTC and drops every
-    row that starts before 05:30 IST on the Monday. See the rollup's guard.
-    """
-    out = []
-    for r in rows:
-        raw = ((r.get("properties") or {}).get("Date") or {}).get("date") or {}
-        start = raw.get("start")
-        if not start:
-            continue
-        day = dt.date.fromisoformat(start[:10])
-        if monday <= day <= sunday:
-            out.append(r)
-    return out
-
 
 def stream_names() -> dict:
     return {r["id"]: text_of(r, "Name")
@@ -161,7 +104,7 @@ def fmt(n: float) -> str:
 
 
 def canonical_line(dimension: str, entries: int, prior: int | None, streams: Counter,
-                   money: dict, money_rows: Counter) -> str:
+                   money: dict | None) -> str:
     """The one line the lens can read, and the pass can recompute.
 
     Stable by construction: the same numbers always produce the same text, and the
@@ -179,11 +122,19 @@ def canonical_line(dimension: str, entries: int, prior: int | None, streams: Cou
     parts.append(f"prior={prior}" if prior is not None else "prior=none")
     mix = ",".join(f"{s}×{n}" for s, n in streams.most_common())
     parts.append(f"streams={mix}" if mix else "streams=none")
-    if money:
-        amounts = ",".join(f"{s}={fmt(money[s])}@{money_rows[s]}" for s in sorted(money))
-        parts.append(f"money={amounts}")
-    else:
-        parts.append("money=none")
+    money = money or {}
+    bits = []
+    if money.get("income"):
+        bits.append(f"in={fmt(money['income'])}")
+    if money.get("expense"):
+        bits.append(f"out={fmt(abs(money['expense']))}")
+    if money.get("transfers"):
+        # A movement is a count and a gross magnitude. Never a net: the sum of the
+        # legs is not what moved.
+        bits.append(f"moved={fmt(money['movement'])}@{money['transfers']}")
+    if money.get("balance") is not None:
+        bits.append(f"balance={fmt(money['balance'])}@{money.get('balance_count', 1)}")
+    parts.append("money=" + " ".join(bits) if bits else "money=none")
     return "; ".join(parts)
 
 
@@ -204,30 +155,29 @@ def prose_line(week_key: str, dim: str, entries: int, prior: int | None,
 # ---------------------------------------------------------------------------
 
 def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
-              names: dict) -> dict:
-    """What a week would file, without writing anything."""
-    week_rows = rows_in_week(rows, monday, sunday)
-    prior_key = f"{monday - dt.timedelta(days=7):%G-W%V}"
-    prior_rows = rows_in_week(rows, monday - dt.timedelta(days=7), monday - dt.timedelta(days=1))
+              names: dict, classes: dict | None = None) -> dict:
+    """What a week would file, without writing anything.
+
+    One week rule, shared with the rollup: the rows are selected by their own start
+    date, locally, and the same three kinds are left out — sealed, void, and
+    unassigned. The prior week is counted by the SAME rule, so the trend compares
+    like with like; it used to count every row in the prior week and only the
+    eligible rows in this one, which made a week look like a decline when the
+    difference was a sealed row.
+    """
+    classes = classes if classes is not None else {}
+    this_week = R.week_counts(rows, monday, sunday)
+    prior_week = R.week_counts(rows, monday - dt.timedelta(days=7), monday - dt.timedelta(days=1))
     prior_counts = Counter()
-    for r in prior_rows:
+    for r in prior_week["rows"]:
         prior_counts[text_of(r, "Dimension") or "unassigned"] += 1
 
     by_dim = defaultdict(list)
-    skipped = {"sealed": 0, "void": 0, "unassigned": 0}
+    skipped = this_week["counts"]
     hand_filed = 0
-    for r in week_rows:
+    for r in this_week["rows"]:
         status = text_of(r, "Status")
-        if status == "Void":
-            skipped["void"] += 1
-            continue
-        if text_of(r, "Access") == "Sealed":
-            skipped["sealed"] += 1
-            continue
         dim = text_of(r, "Dimension")
-        if not dim or dim == "unassigned":
-            skipped["unassigned"] += 1
-            continue
         # A row the operator filed by hand is the operator's: the pass may complete
         # its missing edge, but it may not unfile it later.
         was_filed = status == "Filed" and not rel_ids(r, "Distilled Into")
@@ -238,20 +188,15 @@ def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
     readings = {}
     for dim, dim_rows in sorted(by_dim.items()):
         streams = Counter()
-        money = defaultdict(float)
-        money_rows = Counter()
         access = "Private"
         for r, _ in dim_rows:
             sids = rel_ids(r, "Stream")
             stream = names.get(sids[0], "") if sids else ""
             if stream:
                 streams[stream] += 1
-            val = num_of(r, "Value")
-            if val is not None and stream:
-                money[stream] += val
-                money_rows[stream] += 1
             if text_of(r, "Access") == "Shared":
                 access = "Shared"
+        totals = R.money_totals([r for r, _ in dim_rows], classes, names)
         readings[dim] = {
             "dimension": dim,
             "rows": [r for r, _ in dim_rows],
@@ -259,14 +204,13 @@ def plan_week(rows, week_key: str, monday: dt.date, sunday: dt.date,
             "entries": len(dim_rows),
             "prior": prior_counts.get(dim) if prior_counts.get(dim) else None,
             "streams": streams,
-            "money": dict(money),
-            "money_rows": dict(money_rows),
+            "money": totals,
             "access": access,
             "key": f"syn-{week_key}-{dim}",
             "name": f"{week_key} · {dim}",
         }
     return {"week": week_key, "readings": readings, "skipped": skipped,
-            "week_rows": len(week_rows), "hand_filed": hand_filed,
+            "week_rows": this_week["counts"]["rows"], "hand_filed": hand_filed,
             "monday": monday}
 
 
@@ -313,7 +257,7 @@ def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict) ->
     leaves the rest alone.
     """
     canonical = canonical_line(reading["dimension"], reading["entries"], reading["prior"],
-                               reading["streams"], reading["money"], reading["money_rows"])
+                               reading["streams"], reading["money"])
     prose = prose_line(week_key, reading["dimension"], reading["entries"], reading["prior"],
                        reading["streams"])
     summary = f"{prose}\n{canonical}"
@@ -402,6 +346,7 @@ def main() -> int:
 
     rows = list(L.query_data_source(L.DS["Logbook"], page_size=100))
     names = stream_names()
+    classes = R.stream_classes(list(L.query_data_source(L.DS["Streams"], page_size=100)))
     areas = area_ids()
     ok = True
 
@@ -410,7 +355,7 @@ def main() -> int:
         monday, sunday = week_bounds(int(y), int(w))
         key = f"{int(y)}-W{int(w):02d}"
         print(f"\n== week {key}  {monday} .. {sunday} ==")
-        plan = plan_week(rows, key, monday, sunday, names)
+        plan = plan_week(rows, key, monday, sunday, names, classes)
         print(f"  {plan['week_rows']} rows in the week; "
               f"skipped: sealed {plan['skipped']['sealed']}, void {plan['skipped']['void']}, "
               f"no dimension {plan['skipped']['unassigned']}")
@@ -422,7 +367,7 @@ def main() -> int:
             continue
         for dim, reading in plan["readings"].items():
             canonical = canonical_line(reading["dimension"], reading["entries"], reading["prior"],
-                                       reading["streams"], reading["money"], reading["money_rows"])
+                                       reading["streams"], reading["money"])
             print(f"  {dim:11} {reading['entries']:4} entries · {reading['key']}")
             print(f"      {canonical}")
         if args.dry_run:
