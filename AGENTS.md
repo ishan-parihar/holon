@@ -162,6 +162,9 @@ commit and run it again.
 
 | Found | Defect | Guard |
 |---|---|---|
+| Credibility engine, first live run | `gh api` was called without a method, so `gh` **POSTed** every read carrying fields; `POST /search/issues` is a 404, and a 404 is indistinguishable from an unreachable surface — every criterion read UNMEASURED while the instrument looked healthy | `test_every_read_states_its_method` |
+| Credibility engine, first live run | npm answers `{"downloads": N}` — the count **is** the value — but the collector read a nested `lastMonth`, so the flagship's monthly downloads parsed as nothing and would have been reported zero | `test_a_surface_that_answers_zero_is_a_measurement_not_an_unreachable_one`, `test_unmeasured_is_never_zero` |
+| Credibility engine, first live run | the licence surface was read by guessing at filenames, so `LICENSE` (GitHub correctly reporting Apache-2.0) 404'd and a distributed repository read as unlicensed | `test_the_floor_is_licence_readme_contributing_and_genome`, `test_a_repo_missing_a_licence_fails_the_floor` |
 | Hermes, first real run | exported skills baked one instance's path into `$holon` | `test_new_check_and_export` |
 | Hermes, first real run | Hermes ignores `OPENAI_BASE_URL` and skips stall detection for local endpoints | `test_hermes_driver_reaches_custom_endpoints_and_detects_stalls` |
 | Hermes, first real run | `__pycache__` from running tests counted as an observe-stage write | `test_caches_left_by_running_tests_are_not_a_breach` |

@@ -235,6 +235,24 @@ whose inputs changed (AGENTS.md).
 
 ## 6. What is next
 
+> **2026-11-11, the credibility engine's instrument is built and its wiring is not** — the
+> architecture, the six laws and the routine table landed in
+> [`docs/architecture/the-credibility-engine.md`](architecture/the-credibility-engine.md),
+> the instrument in `tools/credibility/` (stdlib only, 19 tests green, `genome lint` 0
+> errors), and the trajectory that deploys it in
+> [`docs/design/2026-11-11-the-credibility-engine-forward-deployment.md`](design/2026-11-11-the-credibility-engine-forward-deployment.md).
+> It was **run for real against the public APIs** rather than read off its guards, which is
+> how three of its own defects were found before they could be trusted: `gh api` was called
+> without a method, so it POSTed to the search endpoint and every criterion read UNMEASURED
+> (a 404 that looks exactly like an unreachable surface — now pinned by a test); npm returns
+> `downloads` as a number rather than the nested `lastMonth` the collector expected; and the
+> licence check 404'd on `LICENSE` for a repository GitHub correctly reports as Apache-2.0,
+> because a contents lookup guesses at filenames. **Live baseline: 1 of 100 upstream PRs
+> merged, 0 external contributors on the flagship, 16 monthly package downloads, flagship at
+> 10/15 on the readiness floor.** The gap is not instrumentation — it is that no routine
+> fires yet, and the runtime is read-only from this session, so Unit 1 of the trajectory is
+> the Chair's to declare. It is the unit that buys the ability to stop remembering.
+
 > **2026-11-03, validation of the post-upgrade plan's nine gaps** — G12 (skills export) is
 > live-measured correct: 11 skills export, agent-owned at mode 664, fresh mtime, and a raw
 > diff shows only the intended `$holon` → `${HOLON:-holon}` substitution. G11's cause is

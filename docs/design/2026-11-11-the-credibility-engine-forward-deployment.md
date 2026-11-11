@@ -1,0 +1,218 @@
+---
+status: proposed
+date: 2026-11-11
+description: "The forward deployment trajectory for the credibility engine: eight units from a built instrument to a defensible application, each useful the moment it lands, with its guard and its one-line signal."
+tags: [credibility-engine, deployment, trajectory, claude-for-oss]
+closes: "the build-order list at the foot of docs/architecture/the-credibility-engine.md"
+verified-by: "the live run of tools/credibility/measure.py against the public APIs, recorded in this unit"
+---
+
+# Forward Deployment Trajectory — the credibility engine
+
+**The trap this plan has to avoid:** the engine already measures, and a working instrument
+feels like a finished system. It is not. Today it has no routines, no department, no
+guard on its own most important law, and nothing that turns its readings into the thing
+the goal asks for. A plan that stopped at "the tool works" would leave the operator with
+a very accurate way of watching a number stay at 1.
+
+So every unit below is ordered by **useful the moment it lands**, and every one names its
+guard and its one-line signal. Nothing waits on a later unit. Where a unit needs
+authority this session does not have — the runtime is read-only — the unit says so and
+names the command the Chair runs, rather than assuming it away.
+
+---
+
+## Where it actually stands (measured 2026-11-11)
+
+| Unit of the goal | Threshold | Live reading | Gap |
+|---|---|---|---|
+| `upstream_prs_merged_12mo` | 100 | **1** | 99 |
+| `external_contributors_12mo` | 20 | **0** | 20 |
+| `monthly_downloads` | 200,000 | **16** | 199,984 |
+| `dependents` | 500 | *unmeasured* (no public count exists) | — |
+| flagship readiness floor | pass | **pass** (10/15) | conduct, security, templates, good-first-issue |
+
+That is the baseline. Everything below moves one of those rows, and the plan is honest
+that the largest gap is the one solved by months of attention rather than by a commit.
+
+---
+
+## Unit 1 · the instance exists (the Chair's — days)
+
+**Change:** declare the engine in `$HOLON_HOME`, never in the distribution (law 6):
+
+```sh
+holon operation add --dept oss-growth --title credibility.measure \
+  --intent "measure every declared criterion from public APIs and write the gap report" \
+  --cron "0 6 * * 1" --lane script \
+  --command "python3 tools/credibility/measure.py --goal $HOLON_HOME/oss-growth/goal.toml --out $HOLON_HOME/exports/credibility" \
+  --task-class script --risk low
+holon operation add --dept oss-growth --title credibility.readiness  --cron "0 7 * * 1" --lane script  --command ".../measure.py --repos $(cat $HOLON_HOME/oss-growth/repos.txt)" --task-class script --risk low
+holon operation add --dept oss-growth --title credibility.upstream-hunt --cron "0 8 * * 1" --lane full   --task-class script --risk medium
+holon operation add --dept oss-growth --title credibility.funnel-triage  --cron "0 9 * * *" --lane fast  --risk low
+holon operation add --dept oss-growth --title credibility.reviewer-packet --cron "0 10 1 * *" --lane script --risk low
+```
+
+plus `[budget]` caps, because the two `full`-lane operations wake a body and every one of
+those runs spends tokens: `max_running_per_dept = 1`, `max_runs_per_dept_per_day` low for
+`oss-growth`, and `tokens_per_run`/`cost_per_run` set to the first week's measured
+invoice rather than guessed. A lane with no cap is how a weekly job becomes a daily bill.
+
+**Guard:** `holon doctor` reports no `schedule.unstaffed` and no `schedule.nowake` — an
+operation that fires into an unstaffed department is a schedule that looks live and does
+nothing.
+
+**Signal:** `holon operation list` shows six operations, and a weekly `credibility.measure`
+has fired once and written `exports/credibility/ledger.json`.
+
+**Why it is first:** until the routine runs without a human remembering, every later unit
+is a manual habit with a good README.
+
+---
+
+## Unit 2 · law 3 stops being a sentence (this session can land it — hours)
+
+**Files:** `tools/credibility/readiness.py`, `tools/credibility/measure.py`, its test, its
+README.
+
+**Change:** the distribution layer is refused before it exists only in prose today. Add a
+machine gate so the refusal is executable:
+
+- `measure.py --gate` exits **0** when every repository named for distribution passes the
+  floor, **2** otherwise, printing the failing repo and its fix list;
+- the readiness pass keeps a machine-readable verdict beside its markdown, so the
+  `credibility.distribution` operation's `--command` can be
+  `measure.py --gate --repos holon && <the poster>`, and a failing floor fails the lane
+  instead of publishing into an unwelcoming repository.
+
+**Guard:** a test that a failing floor exits 2 and a passing one exits 0, and a test that
+the exit code carries the failing repo's name — a gate that fails silently is worse than
+no gate, because it is trusted.
+
+**Signal:** `python3 tools/credibility/measure.py --gate --repos operant` prints the fix
+list and exits 2, because `operant` has no `CONTRIBUTING`.
+
+**Why it is second:** it is the only unit that turns one of the engine's six laws from
+prose into a command, and it is the one I can land without the Chair's authority.
+
+---
+
+## Unit 3 · the flagship passes the floor (mechanical — a week)
+
+**Files:** `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/`,
+`.github/PULL_REQUEST_TEMPLATE`, repository labels — in the flagship repo only.
+
+**Change:** the four missing surfaces on `holon` (10/15 → 15/15). These are files, not
+features: no code, no risk, no dependency on anyone else's schedule. The `CONTRIBUTING`
+must state the triage response window as a promise, because Unit 5's whole value is that
+the promise is kept.
+
+**Guard:** `credibility.readiness` prints `holon` at `15/15` and no other repository is
+spent on — law 4 keeps the rest at the floor.
+
+**Signal:** `--repos holon` shows `pass · 15/15 · missing —`.
+
+---
+
+## Unit 4 · the upstream engine at rate (the body — 12 months)
+
+**Change:** `credibility.upstream-hunt` runs weekly and takes its defects from the
+maintainer's own bug reports and dependencies first — the ones already filed against
+OmniRoute, claude-code-router, opencode, neovate-code and bytebot are validated,
+maintainer-confirmed defects, which is why one of them is already merged. Target
+**8–9 substantive merged PRs per month**, not merged-looking activity: the programme's
+terms say trivial or duplicative contributions "may be discounted or disregarded", so a
+PR with a test and a maintainer's agreement is the unit of work here, not a commit.
+
+**Guard:** the ledger's weekly reading of `github.prs_merged_external_12mo`, trended — a
+rate that falls below 8/month for two consecutive months is a signal to reduce scope
+elsewhere, not to lower the bar.
+
+**Signal:** `ledger.json` reports ≥ 100 on that metric, at which point the engine's
+centre of gravity is satisfied by evidence rather than by narrative.
+
+**Why it is fourth and not first:** it is the slowest unit and the only one nobody else
+can do for you, so it must start as soon as Unit 1 lets it run — but it is not a
+prerequisite for anything else here, because a working funnel on an unready repository
+converts nobody.
+
+---
+
+## Unit 5 · the funnel (after Unit 3 — days to set up, months to pay off)
+
+**Change:** `credibility.funnel-triage` daily: answer every new issue inside one working
+day, route what the maintainer will not do next week to `good first issue` with a
+reproduction, the file to change and the test that must pass. Drafts are proposed, never
+sent — a human approves, because the moment triage answers itself without review the
+funnel's promise becomes a lie.
+
+**Guard:** the daily operation's digest names every issue answered and every one routed,
+so silence is visible rather than inferable.
+
+**Signal:** the first external contributor with a merged PR on the flagship — the metric
+`external_contributors_12mo` leaves 0.
+
+---
+
+## Unit 6 · distribution, gated (after Units 2 and 3 — per real event)
+
+**Change:** `credibility.distribution` posts only on a *change* the ledger reports — a
+first release, a first external contributor, a hundredth upstream merge — once, spaced,
+platform-native, affiliation disclosed. It has no ability to post twice about the same
+fact, and no code path that increments a metric (law 2).
+
+**Guard:** Unit 2's gate is the operation's precondition; the ledger diff is its event
+source.
+
+**Signal:** the first real event posted to a platform where the repository's own README
+could absorb the attention it created.
+
+---
+
+## Unit 7 · the application, once (when any Unit-4 row is true)
+
+**Change:** submit once, through the form on the programme page, with the reviewer packet
+Unit 1 generates as the argument. The packet is the deliverable the whole engine exists
+to produce: every claim one click from its proof.
+
+**Guard:** one submission, one account, one email — the terms void concurrent and
+duplicate applications, and a re-submission while pending "may cause your subsequent
+applications to be disregarded".
+
+**Signal:** the application is submitted; and if approved, the activation link is used
+inside its 90 days and the six-month Benefit Period's expiry is recorded in the state
+owner (`docs/STATUS.md`), with a reminder no later than 30 days before it lapses.
+
+---
+
+## Unit 8 · the loop (2027-11-11 onward)
+
+**Change:** the trajectory does not end at an application. When the twelve-month window
+closes, the engine re-measures against the *then-current* criteria — the terms permit
+re-application after a Benefit Period ends — and a goal file is the only thing that
+changes. Declaring a second goal (a different programme, a different threshold) is a new
+file, not new code.
+
+**Guard:** the ledger is the contract: a criterion the collectors cannot reach is
+unmeasured, and an unmeasured criterion is never a pass.
+
+**Signal:** the operator can answer "am I eligible, and how far off am I" in one command,
+for any declared goal, without re-reading anything.
+
+---
+
+## What would make this fail
+
+| Risk | Where it bites | The mitigation that already exists |
+|---|---|---|
+| The Chair never runs Unit 1, and the runtime stays read-only | every later unit | the whole trajectory is declared as commands; the instrument still runs by hand |
+| The operator's attention is the real bottleneck | Unit 4 | the ledger trends the rate, so a fall-off is a signal to cut scope, not the bar |
+| The programme's 10,000-recipient cap closes | Unit 7 | the packet is ready before the application, so the window is the only thing that can be lost |
+| Star-count temptation under a slow first quarter | Units 3–6 | law 2, with no code path that increments a metric — nothing to reconfigure |
+| Scope creep across 52 repositories | Unit 3 | law 4: one flagship gets the funnel; the rest get the floor |
+| A reading that silently becomes wrong | every unit | unmeasured is never zero, pinned by tests |
+
+The first row is the one that matters most, and it is not a technical risk: **the
+instrument is built and the wiring is not.** Useful on its own, but it measures the
+standing of someone who is not yet doing the work that creates it. The trajectory's first
+month buys the ability to stop remembering; the other eleven buy the standing.
