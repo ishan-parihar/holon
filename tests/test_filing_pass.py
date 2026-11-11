@@ -108,38 +108,50 @@ class TestWhatGetsFiled(unittest.TestCase):
 
 
 class TestTheCanonicalLine(unittest.TestCase):
-    def test_it_round_trips(self):
+    def test_it_carries_the_dimension_and_the_numbers(self):
         line = F.canonical_line("body", 12, 13, Counter({"Reels": 4, "Sleep": 3}),
                                  {"Income": 1000.0}, {"Income": 2})
-        back = F.parse_canonical(line)
-        self.assertEqual(back["dimension"], "body")
-        self.assertEqual(back["entries"], 12)
-        self.assertEqual(back["prior"], 13)
-        self.assertEqual(back["streams"]["Reels"], 4)
-        self.assertEqual(back["money"]["Income"], 1000.0)
-        self.assertEqual(back["money_rows"]["Income"], 2)
+        self.assertIn("dimension=body", line)
+        self.assertIn("entries=12", line)
+        self.assertIn("prior=13", line)
+        self.assertIn("streams=Reels×4,Sleep×3", line)
+        self.assertIn("money=Income=1000@2", line)
+
+    def test_it_never_carries_the_direction(self):
+        """The operator's judgement lives in the property, and nowhere else."""
+        line = F.canonical_line("body", 12, 13, Counter(), {}, {})
+        self.assertNotIn("direction", line)
+
+    def test_there_is_no_second_parser_to_drift(self):
+        """A rule that lives in two places must change twice. There is one place now."""
+        source = TOOL.read_text(encoding="utf-8")
+        self.assertNotIn("def parse_canonical", source)
+
+    def test_a_large_amount_round_trips_exactly(self):
+        """`%g` wrote 1,234,567 as 1.23457e+06, and it read back 3 off."""
+        self.assertEqual(F.fmt(1234567.0), "1234567")
+        self.assertEqual(float(F.fmt(1234567.0)), 1234567.0)
+        self.assertEqual(F.fmt(30.0), "30")
+        self.assertEqual(F.fmt(12.5), "12.5")
+        self.assertEqual(F.fmt(0.0), "0")
 
     def test_an_absent_prior_week_is_written_as_none_not_zero(self):
         line = F.canonical_line("mind", 3, None, Counter(), {}, {})
         self.assertIn("prior=none", line)
-        self.assertIsNone(F.parse_canonical(line)["prior"])
 
-    def test_an_absent_direction_is_written_as_unset(self):
+    def test_an_absent_direction_is_not_written_at_all(self):
         line = F.canonical_line("mind", 3, 2, Counter(), {}, {})
-        self.assertIn("direction=unset", line)
-        self.assertEqual(F.parse_canonical(line)["direction"], "")
+        self.assertNotIn("direction", line)
 
     def test_the_money_is_per_stream_and_never_a_net(self):
         line = F.canonical_line("resources", 2, 2, Counter(), {"Income": 100.0, "Expense": -50.0},
                                  {"Income": 1, "Expense": 1})
-        back = F.parse_canonical(line)
-        self.assertEqual(back["money"], {"Income": 100.0, "Expense": -50.0})
+        self.assertIn("money=Expense=-50@1,Income=100@1", line)
         self.assertNotIn("net", line)
 
     def test_a_week_with_no_money_says_none(self):
         line = F.canonical_line("body", 2, 2, Counter(), {}, {})
         self.assertIn("money=none", line)
-        self.assertEqual(F.parse_canonical(line)["money"], {})
 
 
 class TestThePassNeverJudges(unittest.TestCase):
@@ -157,10 +169,9 @@ class TestThePassNeverJudges(unittest.TestCase):
     def test_the_rate_of_an_unset_direction_is_un_attested_never_zero(self):
         """The rate exists only where a direction exists."""
         line = F.canonical_line("mind", 3, 2, Counter(), {}, {})
-        back = F.parse_canonical(line)
-        self.assertEqual(back["direction"], "")
-        # a direction of "" is not invest, not maintain, not drain: it is unattested
-        self.assertNotIn(back["direction"], ("invest", "maintain", "drain", "unclear"))
+        self.assertNotIn("direction", line)
+        # an absent direction is not invest, not maintain, not drain: it is unattested
+        self.assertNotIn("direction", ("invest", "maintain", "drain", "unclear"))
 
 
 class TestIdempotence(unittest.TestCase):

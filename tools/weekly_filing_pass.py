@@ -149,8 +149,19 @@ def area_ids() -> dict:
 # the reading's canonical form
 # ---------------------------------------------------------------------------
 
+def fmt(n: float) -> str:
+    """A number that round-trips through the line.
+
+    `%g` writes 1,234,567 as `1.23457e+06`, and the lens reads it back as 1,234,570
+    — a silent precision loss in the one field the operator reads. Fixed-point with
+    the trailing zeros trimmed round-trips exactly for every value a week can carry.
+    """
+    text = f"{n:.2f}".rstrip("0").rstrip(".")
+    return text if text not in ("", "-") else "0"
+
+
 def canonical_line(dimension: str, entries: int, prior: int | None, streams: Counter,
-                   money: dict, money_rows: Counter, direction: str = "") -> str:
+                   money: dict, money_rows: Counter) -> str:
     """The one line the lens can read, and the pass can recompute.
 
     Stable by construction: the same numbers always produce the same text, and the
@@ -158,51 +169,22 @@ def canonical_line(dimension: str, entries: int, prior: int | None, streams: Cou
     written as its absence, never as a zero. The dimension is in the line too, so
     the lens selects a reading by what it says rather than by parsing a name or a
     key — the same discipline the rollup's section uses.
+
+    **The direction is NOT in the line.** The reading's `Direction` property carries
+    the operator's judgement, and reading it from a text copy meant the lens read a
+    value nothing ever wrote: the operator's judgement could not reach the machine
+    at all. One fact, one home, and the home the operator edits.
     """
     parts = [f"dimension={dimension}", f"entries={entries}"]
     parts.append(f"prior={prior}" if prior is not None else "prior=none")
     mix = ",".join(f"{s}×{n}" for s, n in streams.most_common())
     parts.append(f"streams={mix}" if mix else "streams=none")
     if money:
-        amounts = ",".join(f"{s}={money[s]:g}@{money_rows[s]}" for s in sorted(money))
+        amounts = ",".join(f"{s}={fmt(money[s])}@{money_rows[s]}" for s in sorted(money))
         parts.append(f"money={amounts}")
     else:
         parts.append("money=none")
-    parts.append(f"direction={direction}" if direction else "direction=unset")
     return "; ".join(parts)
-
-
-def parse_canonical(line: str) -> dict:
-    """The canonical line, parsed back. The round-trip is the guard."""
-    out: dict = {"streams": Counter(), "money": {}, "money_rows": Counter()}
-    for part in line.split(";"):
-        part = part.strip()
-        if not part:
-            continue
-        key, _, value = part.partition("=")
-        key = key.strip()
-        value = value.strip()
-        if key == "dimension":
-            out["dimension"] = value
-        elif key == "entries":
-            out["entries"] = int(value)
-        elif key == "prior":
-            out["prior"] = None if value == "none" else int(value)
-        elif key == "streams":
-            if value != "none":
-                for item in value.split(","):
-                    name, _, n = item.rpartition("×")
-                    out["streams"][name] = int(n)
-        elif key == "money":
-            if value != "none":
-                for item in value.split(","):
-                    name, _, rest = item.partition("=")
-                    amount, _, n = rest.partition("@")
-                    out["money"][name] = float(amount)
-                    out["money_rows"][name] = int(n)
-        elif key == "direction":
-            out["direction"] = "" if value == "unset" else value
-    return out
 
 
 def prose_line(week_key: str, dim: str, entries: int, prior: int | None,
