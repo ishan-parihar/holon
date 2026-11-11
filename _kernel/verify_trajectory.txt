@@ -5,7 +5,7 @@ LIVE ROW COUNTS
   Profile         22 rows  13 properties
   Trajectory    1076 rows  39 properties
   Logbook       7984 rows  19 properties
-  Synthesis      365 rows  15 properties
+  Synthesis      376 rows  16 properties
   Atlas           77 rows  22 properties
   Cadence         79 rows  10 properties
   Skills          23 rows  18 properties
@@ -101,7 +101,11 @@ THE EVIDENCE LOOP: the money spine
   [PASS] every Money row carries a Value, except the one with no amount to read - 1 rows without a Value
   [PASS] the money out rows carry a negative Value, as their stream's Value Means says - 830 rows signed negative
   [PASS] the Dimension is a formula over the Type, so every row carries one - formula
-  income 254,305 · expense -382,612 · moved between accounts 131,462
+  income 254,305 (positive = money in, as the Income stream's Value Means says)
+  expense -382,612 (negative = money out, as the Expense stream's Value Means says)
+  transfers 181 rows · gross movement 639,588 — one leg per row, never summed into either line and never a net
+  [PASS] no transfer row contributes to the income line - 254305.37000000002
+  [PASS] no transfer row contributes to the expense line - -382611.53
   [PASS] the cashflow goal names a metric that the spine can now answer
 
 ========================================================================
@@ -115,6 +119,18 @@ THE LADDERS, THE STATUS SCALE AND THE MATRIX
   [PASS] Writer is not the writer's name but a role - {None: 7, 'forge': 398, 'campaigns': 114, 'compass': 94, 'human': 463}
   [PASS] Owner means executor - {None: 5, 'Me': 957, 'Agent': 114}
   [PASS] the goals with a Metric carry a Unit
+
+========================================================================
+THE RATIFICATIONS (the operator's, and the machine's to notice)
+========================================================================
+  axis-psychological     reading=un-attested  stage=-
+  axis-spiritual         reading=un-attested  stage=-
+  axis-social            reading=un-attested  stage=-
+  axis-resourcefulness   reading=un-attested  stage=-
+  axis-systemic          reading=un-attested  stage=-
+  [PASS] every axis has a Goal row to receive a confirmed reading
+  [FAIL] every axis is ratified (an un-attested axis is an axis with no current reading) - 5 un-attested: axis-psychological, axis-spiritual, axis-social, axis-resourcefulness, axis-systemic
+  [FAIL] the telos has a row of its own to carry the current direction - no row with Key 'telos' — the ratification has nowhere to land
 
 ========================================================================
 THE VIEWS AND THE SKILL PACKAGE

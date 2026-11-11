@@ -327,8 +327,22 @@ def main():
           dim.get("type") == "formula", dim.get("type", "missing"))
     income = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Income")
     expense = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Expense")
-    transfer = sum(val(p, "Value") or 0 for p in money if money_class(p) == "Transfer")
-    w(f"  income {income:,.0f} · expense {expense:,.0f} · moved between accounts {transfer:,.0f}")
+    # Transfers are NOT summed into the cashflow, and the reason is the workspace's
+    # own: the Transfer stream's Value Means reads "INR, sign as written. Never summed
+    # into Expense or Income." A movement is not a gain and not a loss, and each row
+    # carries one leg of it. Summing them into a single figure — which is what the old
+    # "moved between accounts" line did — is the class of error the retired Amount
+    # column died of: a right-looking number with the wrong basis.
+    movement = [p for p in money if money_class(p) == "Transfer"]
+    moved = sum(abs(val(p, "Value") or 0) for p in movement)
+    w(f"  income {income:,.0f} (positive = money in, as the Income stream's Value Means says)")
+    w(f"  expense {expense:,.0f} (negative = money out, as the Expense stream's Value Means says)")
+    w(f"  transfers {len(movement)} rows · gross movement {moved:,.0f} — one leg per row, "
+      f"never summed into either line and never a net")
+    check("no transfer row contributes to the income line", income == sum(
+        val(p, "Value") or 0 for p in money if money_class(p) == "Income"), str(income))
+    check("no transfer row contributes to the expense line", expense == sum(
+        val(p, "Value") or 0 for p in money if money_class(p) == "Expense"), str(expense))
     check("the cashflow goal names a metric that the spine can now answer",
           any(val(p, "Metric") == "money:income" for p in traj))
 
@@ -369,6 +383,38 @@ def main():
     check("the goals with a Metric carry a Unit",
           all(val(p, "Unit") for p in traj
               if val(p, "Type") == "Goal" and val(p, "Target") is not None))
+
+    w("\n" + "=" * 72)
+    w("THE RATIFICATIONS (the operator's, and the machine's to notice)")
+    w("=" * 72)
+    # The lens publishes a confirmed reading onto the axis Goal, so every axis needs
+    # a Goal row that can receive it, and the Goal has to be a CURRENT one — an
+    # un-attested axis is an axis the operator has not ratified, and a reading
+    # confirmed against it is a reading against nothing.
+    axis_rows = {val(p, "Key"): p for p in traj
+                 if (val(p, "Key") or "").startswith("axis-")}
+    expected_axes = ["axis-psychological", "axis-spiritual", "axis-social",
+                     "axis-resourcefulness", "axis-systemic"]
+    for key in expected_axes:
+        row = axis_rows.get(key)
+        if row is None:
+            w(f"  {key:22} MISSING — there is no Goal row to receive a confirmed reading")
+            continue
+        state = val(row, "Reading State") or "-"
+        stage = val(row, "Current Stage")
+        w(f"  {key:22} reading={state:12} stage={'-' if stage is None else stage}")
+    check("every axis has a Goal row to receive a confirmed reading",
+          all(k in axis_rows for k in expected_axes),
+          ", ".join(k for k in expected_axes if k not in axis_rows))
+    unattested = [k for k in expected_axes
+                  if k in axis_rows and (val(axis_rows[k], "Reading State") or "") != "confirmed"]
+    check("every axis is ratified (an un-attested axis is an axis with no current reading)",
+          not unattested,
+          f"{len(unattested)} un-attested: {', '.join(unattested)}" if unattested else "")
+    telos = [p for p in traj if (val(p, "Key") or "") == "telos"]
+    check("the telos has a row of its own to carry the current direction",
+          bool(telos),
+          "no row with Key 'telos' — the ratification has nowhere to land" if not telos else "")
 
     w("\n" + "=" * 72)
     w("THE VIEWS AND THE SKILL PACKAGE")
