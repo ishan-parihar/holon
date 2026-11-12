@@ -21,7 +21,7 @@ from holon import cli
 FAMILY_ORDER = [
     ("getting started", "org", "hr", "emp", "intake", "whoami", "chair-channels", "drivers"),
     ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
-     "post-execute", "audit"),
+     "dispatches", "post-execute", "audit"),
     ("a system (department)", "dept", "venture", "bylaws", "scope", "smoke"),
     # the capability registry: what this organization can do, searchable and sortable. It sits
     # beside `bylaws` because a unit manifest IS the registry, and these are its readers.

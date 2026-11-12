@@ -926,6 +926,25 @@ def cmd_dispatch(args, k):
     _out(args, out, f"{out.get('stage')} run done; work {w.get('id')} -> {w.get('status')}")
 
 
+@command("dispatches", "any", "the dispatch ledger: what every dispatch did, and why it refused",
+         arg("--limit", type=int, default=20, help="how many rows (default 20)"),
+         arg("--dept", help="only this department"), mutates=False)
+def cmd_dispatch_list(args, k):
+    # The read side of the ledger the heartbeat writes. Before it, the outcome of a dispatch
+    # was a line in `execution/runtime/dispatch.log` with no consumer: the clock ticked, the
+    # schedules read live, the doctor was silent, and 246 silent crashes in an hour appeared
+    # nowhere. This is the surface a person (or a harness, through MCP) asks.
+    #
+    # It is `dispatches` and not `dispatch list`: the registry's families are either one
+    # word or two, never both (`holon dispatch` already claims the first), and argparse
+    # refuses a parser that answers to both names.
+    rs = k.dispatches(limit=args.limit, dept=args.dept)
+    _out(args, rs, "\n".join(
+        f"{r['spawned_at'][:19]}  {r['dept'] or '?':<16} {r['employee'] or '?':<12} "
+        f"{r['stage'] or '?':<9} {r['outcome']:<10} {r['why'] or ''}" for r in rs)
+        or "no dispatch has been recorded yet")
+
+
 @command("tick", "kernel", "self-healing sweep, feedback-loop triggers, due schedules (call from any timer)",
          arg("--foreground", action="store_true"))
 def cmd_tick(args, k):

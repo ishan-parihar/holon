@@ -2519,6 +2519,33 @@ class Kernel:
             raise TransitionError(f"run {run_id} is '{run['status']}' (nothing to finish)")
         return self.submit(run_id, None, exit_code)
 
+    def dispatches(self, limit: int = 20, dept: str | None = None) -> list[dict]:
+        """The dispatch ledger, read: what every dispatch did, and why it refused.
+
+        The OUTCOME of a dispatch is a row, written by the heartbeat before it spawns the
+        child -- because the child may die before it can write anything. This is the read
+        side of that, and it is the answer to the question the instance could not answer
+        before: *what are the agents doing, and why are they not doing more?*
+
+        Measured live 2026-11-12, an hour after the ledger existed: 3 dispatches and 129
+        refusals, every refusal saying the same thing -- "the work it could claim is
+        backing off after repeated failures". Nothing on any surface had said that.
+        """
+        out: list[dict] = []
+        for r in self.wconn.execute(
+                "SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why, run_id "
+                "FROM dispatches ORDER BY spawned_at DESC LIMIT ?", (int(limit) * 6,)).fetchall():
+            d = dict(r)
+            emp = self.org.employee(d["employee_id"]) if d["employee_id"] else {}
+            d["employee"] = emp.get("name")
+            d["dept"] = emp.get("dept")
+            if dept and d["dept"] != dept:
+                continue
+            out.append(d)
+            if len(out) >= int(limit):
+                break
+        return out
+
     def _refusal_reason(self, emp: dict, employee_id: str) -> str:
         """WHY a dispatch found nothing -- in words, naming the cause.
 
