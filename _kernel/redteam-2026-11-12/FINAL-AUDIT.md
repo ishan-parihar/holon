@@ -94,37 +94,37 @@ Twenty mutations, twenty kills. The guards are guards.
 
 ### Must fix
 
-**1. A detached child still outlives its run.**
+**1. A detached child still outlives its run — LABELLED, NOT FIXED.**
 *What this is:* `setsid … &` detaches from the process group, so the kernel's kill (which is by
 process group) does not reach it.
 *Problem:* a script that spawns a detached child leaves it running after the work closed `done` —
 measured, 25 s later. It is the same class as the cancel defect, one level down.
-*Fix:* kill the child's own process group too (`os.killpg` on the child's pgid), or run the
-command in a cgroup. The smallest honest version: name the detached case in the guard and in
-BYLAWS, so the rule says what it does and does not cover.
+*Fix:* the rule now says what it does and does not cover: BYLAWS names the detached case, and the
+guard pins it. The KILL is still the fix, and it is not done — the child needs its own process
+group killed (`os.killpg` on the child's pgid), or the command needs a cgroup.
 *If we skip it:* the script lane's "unattended" becomes "unattended and occasionally immortal",
 and an operator reading "the command ran" cannot know what it left behind.
 
-**2. The write measurement is bounded, and its bound is not in the record.**
-*What this is:* a script's writes are now measured from the filesystem — the first time anything
-looked at what a command actually did.
-*Problem:* the scan is capped at 5,000 entries and 4 levels deep, and when it hits the cap the
-result says nothing about the paths it did not see. The summary says "the command exited 0" and
-the record carries a list of writes that may be partial.
-*Fix:* say so. One line in the summary — "the write scan reached its cap; the list is partial" —
-and the same in the guard.
-*If we skip it:* a partial measurement reads as a complete one, which is the exact defect class
-this repo's audit standard is about.
+**2. The write measurement is bounded, and its bound is now in the record — CLOSED.**
+*What this is:* a script's writes are measured from the filesystem — the first time anything
+looked at what a command actually did. The scan is capped at 5,000 entries and 4 levels deep,
+because the token-less lane's promise is that it is cheap.
+*Problem:* when the cap was hit the result said nothing about the paths it did not see — the
+summary said "the command exited 0" and the record carried a list of writes that was partial.
+*Fix:* DONE. A capped scan says so in the summary, where the reader of the result actually reads,
+and the guard forces the cap and demands the word.
+*If we skip it:* — it is closed.
 
-**3. `price_script` still does six jobs in one function.**
+**3. `price_script` did six jobs in one function — CLOSED.**
 *What this is:* the price of a command — the outside-reach witness, the decision model, the
-shell's vocabulary, the reach, the pilot rule, the grade floor — is one 64-line function.
+shell's vocabulary, the reach, the pilot rule, the grade floor — was one function, and the one
+FOUR routes call.
 *Problem:* a rule that must change with the others lives with the rules it must not change with,
-and the sixth job (the grade floor) is not a witness at all.
-*Fix:* split it into `_witnesses(command)` (returns reasons) and `_floor(...)` (returns the
-grade). Two functions, one seam, both testable alone.
-*If we skip it:* the next witness is added inside the price, and the price is the one function
-four routes call — the worst place to make a mistake.
+and the grade floor is not a witness at all.
+*Fix:* DONE. The grade plan prices the WORK; `_script_witnesses` prices the COMMAND, and can be
+asked on its own. Two guards: the seam exists and answers, and the reasons still come out in the
+same order (the order is what an approver reads).
+*If we skip it:* — it is closed.
 
 ### Should fix
 
