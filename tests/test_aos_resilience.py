@@ -303,10 +303,30 @@ class TheAOSAwnsItsLiveness(KernelCase):
     """
 
     def test_the_doctor_asks_whether_the_aos_is_up(self):
+        """The question is asked, and the answer names the part that is down.
+
+        A stale clock stamp is the simplest way to make the AOS half-up: the tick stopped
+        and everything else is still there. The finding must say so.
+        """
+        clock = self.home.root / ".clock"
+        clock.mkdir(parents=True, exist_ok=True)
+        (clock / "last_tick").write_text("1")   # 1970: the clock has been stopped for ever
         found = [f for f in doctor.run(self.k) if f["check"] == "aos.up"]
         self.assertTrue(found, "the doctor must ask the whole question")
         self.assertEqual(found[0]["severity"], "error",
                          "a half-up AOS must reach the Chair, not sit in a warning list")
+        self.assertIn("clock", found[0]["message"].lower(),
+                      f"the finding names the part that is down: {found[0]['message']}")
+
+    def test_a_fresh_instance_is_not_a_broken_aos(self):
+        """An instance that has never ticked has no clock stamp -- and that is not a fault.
+
+        This check failed its own guard on the first run: it called a fresh test instance's
+        missing stamp a dead clock, and the healthy-instance test caught it. The same rule
+        `heartbeat.stale` follows: only a stamp that EXISTS and is old says the clock stopped.
+        """
+        found = [f for f in doctor.run(self.k) if f["check"] == "aos.up"]
+        self.assertFalse(found, f"an instance that has never run is not a broken AOS: {found}")
 
     def test_an_empty_board_is_not_a_fault(self):
         """An empty board is not a broken AOS, and a check that called it one would be the next

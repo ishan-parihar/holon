@@ -67,7 +67,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon run show` <run_id> | any | a run and its stage |
 | `holon run-script` <stage_id> | kernel | run a ready script-lane stage (the heartbeat spawns this) |
 | `holon verify` `--note` <task_id> <verdict> | chair | verify a result yourself |
-| `holon dispatch` `--as` `--stage` `--task` `--schedule` `--prepare` `--runs-as-agent-user` | kernel | claim a stage for an employee and run its harness driver |
+| `holon dispatch` `--as` `--stage` `--task` `--schedule` `--dispatch-id` `--prepare` `--runs-as-agent-user` | kernel | claim a stage for an employee and run its harness driver |
 | `holon post-execute` <work_id> | kernel | run a handed-in result's machine checks and rubric judge (the heartbeat spawns this) |
 | `holon audit attest` `--note` | chair | sign, with the Chair key, that the chain's break at seq N has been seen and the rows that follow are accepted (G2): the honest act for a chain that cannot be healed, recorded as a hash-chained event so it cannot be denied later |
 | `holon audit judge` `--note` <ref> <verdict> | chair | re-judge a sampled approval |

@@ -171,17 +171,23 @@ def _aos_up(k, add, parts: dict, work: dict) -> None:
     from datetime import datetime as _dt
     down = []
     stamp = k.home.root / ".clock" / "last_tick"
-    clock_ok = False
-    try:
-        age_min = (time.time() - int(stamp.read_text().strip())) / 60
-        clock_ok = age_min <= 6
-    except (OSError, ValueError):
-        clock_ok = False
-    if not clock_ok:
-        down.append("the clock is not ticking (see heartbeat.stale)")
-    if not parts.get("runner"):
+    # AN ABSENT STAMP IS NOT A DEAD CLOCK. The same rule `heartbeat.stale` follows: an instance
+    # that has never ticked has no stamp, and that is not a fault -- it is an instance that has
+    # not started. Only a stamp that EXISTS and is old says the clock stopped. (This check
+    # failed its own guard on the first run: it called a fresh test instance's missing stamp a
+    # dead clock, and the healthy-instance test caught it.)
+    clock_ok = True
+    if stamp.exists():
+        try:
+            age_min = (time.time() - int(stamp.read_text().strip())) / 60
+            clock_ok = age_min <= 6
+        except (OSError, ValueError):
+            clock_ok = False
+        if not clock_ok:
+            down.append("the clock is not ticking (see heartbeat.stale)")
+    if not parts.get("runner") and k.isolation:
         down.append("the runner does not answer (see isolation.runner)")
-    if not parts.get("broker"):
+    if not parts.get("broker") and k.isolation:
         down.append("the broker does not answer (see isolation.broker)")
     waiting = k.wconn.execute(
         "SELECT count(*) FROM tasks WHERE status='ready' AND stage IS NOT NULL").fetchone()[0]
