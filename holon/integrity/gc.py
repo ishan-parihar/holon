@@ -13,6 +13,19 @@ from pathlib import Path
 
 KEEP_ALWAYS = ("result.json", "trajectory.json")   # the gold standard and the judge read these
 
+# **THE RETENTION WINDOW CANNOT BE SHORTER THAN THE CHECK THAT READS THE ROWS.** The doctor's
+# liveness check reads the dispatch ledger's last two hours ("3 dispatch(es) crashed in the
+# last 2 hours"), and `aos.up` reads the last dispatch that claimed a run. A window shorter
+# than that deletes the evidence before the check has had a chance to look at it -- the same
+# class of defect as the thirteen days of incomplete backups: a guard that reads a file
+# nobody kept.
+#
+# One day is the floor, not two hours: a window measured in hours invites an operator to set
+# it to three, and the crash check would then find nothing to say about a crash that
+# happened.
+DISPATCH_LIVENESS_HOURS = 2
+DISPATCH_MIN_WINDOW_DAYS = 1
+
 
 def _iso(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -22,8 +35,10 @@ def plan(k) -> dict:
     """What gc would delete, and the state of the backups it requires before it will."""
     r = k.config.get("retention", {})
     runs_days, msgs_days = int(r.get("runs_days", 0)), int(r.get("messages_days", 0))
+    disp_days = int(r.get("dispatches_days", 0))
     now = datetime.now(timezone.utc)
-    out: dict = {"runs_days": runs_days, "messages_days": msgs_days, "run_dirs": [], "messages": 0}
+    out: dict = {"runs_days": runs_days, "messages_days": msgs_days, "dispatches_days": disp_days,
+                 "run_dirs": [], "messages": 0, "dispatches": 0}
     backup_to = Path(k.config["healing"]["backup_to"] or str(k.home.root / "backups")).expanduser()
     backups = sorted(backup_to.glob("holon-backup-*")) if backup_to.is_dir() else []
     newest = backups[-1] if backups else None
@@ -70,6 +85,22 @@ def plan(k) -> dict:
         out["messages"] = k.wconn.execute(
             "SELECT count(*) FROM messages WHERE ts < ?",
             (_iso(now - timedelta(days=msgs_days)),)).fetchone()[0]
+    # The dispatch ledger grows without bound: every wake writes a row, and the live instance
+    # measured 440 rows in two and a half hours -- about 1.5M a year on the one machine whose
+    # job is to hold the organisation's history. It is also the table that answers "what are
+    # the agents doing", so it is the LAST thing that should be collected and the FIRST thing
+    # that should be readable.
+    if disp_days > 0:
+        if disp_days < DISPATCH_MIN_WINDOW_DAYS:
+            out["dispatches_error"] = (
+                f"a window of {disp_days} day(s) is shorter than the doctor's "
+                f"{DISPATCH_LIVENESS_HOURS}-hour crash window: it would delete the rows the "
+                f"liveness check reads before the check has had a chance to look at them. "
+                f"The floor is {DISPATCH_MIN_WINDOW_DAYS} day.")
+        else:
+            out["dispatches"] = k.wconn.execute(
+                "SELECT count(*) FROM dispatches WHERE spawned_at < ?",
+                (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
     return out
 
 
@@ -101,10 +132,20 @@ def apply(k, p: dict, force: bool = False) -> dict:
         cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["messages_days"]))
         cur = k.wconn.execute("DELETE FROM messages WHERE ts < ?", (cutoff,))
         msgs = cur.rowcount
+    disp = 0
+    if p.get("dispatches_error"):
+        # A window that would delete the liveness check's own evidence is refused, not
+        # applied with a warning: the operator's number is wrong, and a collection that
+        # deletes the evidence of a fault is how thirteen days of missing backups happened.
+        raise ValueError(p["dispatches_error"])
+    if p.get("dispatches_days", 0) > 0 and p.get("dispatches"):
+        cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["dispatches_days"]))
+        cur = k.wconn.execute("DELETE FROM dispatches WHERE spawned_at < ?", (cutoff,))
+        disp = cur.rowcount
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
                               int(k.config.get("retention", {}).get("backup_keep", 3)))
     return {"run_dirs_removed": removed, "run_dirs_trimmed_to_kept_files": kept,
-            "messages_deleted": msgs,
+            "messages_deleted": msgs, "dispatches_deleted": disp,
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

@@ -618,6 +618,27 @@ def reach(k) -> dict:
         reads |= {Path(p).expanduser() for p in (d.reads or [])}
         exe = d.command.split()[0] if d.command.split() else ""
         found = shutil.which(exe) if exe else None
+        if not found and exe.startswith("/") and (Path(exe).exists() or Path(exe).is_symlink()):
+            # **AN UNRESOLVED ABSOLUTE PATH IS STILL A TREE THE BODY WILL WALK.**
+            #
+            # `shutil.which(<launcher>)` answers only whether the file is
+            # executable RIGHT NOW, and that is not a fact that holds for ever: a driver's
+            # installer updates a version store by swapping a `current` symlink, and for a
+            # moment the chain's tail is not there. When that happened, the driver arm skipped
+            # the tree entirely, and the deny sweep -- which fences every sibling the reach does
+            # not name -- FENCED the whole install. Measured live 2026-11-13: the agent lost
+            # its traversal of the driver's tree and the doctor reported two `isolation.reach`
+            # errors, with no cause named anywhere, more than once.
+            #
+            # The tree the chain walks through is resolved WITHOUT strictness and named as
+            # traversal, whether or not the file is executable at this instant: a grant of `x`
+            # on a directory is not access, it is the ability to walk, and the sweep's fence is
+            # the thing that costs the department its body. When the binary resolves again the
+            # full grant comes back on its own.
+            found = str(Path(exe).resolve())
+            readonly_chain_only = True
+        else:
+            readonly_chain_only = False
         if found:
             # The harness's reach is the tree its command resolves into, not the one path
             # `shutil.which` returns. A launcher is a file that execs siblings from its own

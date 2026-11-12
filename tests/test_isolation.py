@@ -1175,6 +1175,57 @@ class Setup(KernelCase):
         self.assertNotIn(str(d / "result.json"), granted,
                          "the result stays the agent's own file, not a granted read")
 
+    def test_a_driver_whose_binary_is_not_executable_still_keeps_its_tree(self):
+        """A body that cannot start is a body that cannot start; the boundary must not make it worse.
+
+        Measured live 2026-11-13: the jcode driver's tree kept losing the agent's traversal.
+        The driver is a `~/.local/bin` symlink into a version store's `current` directory, and
+        `shutil.which()` answers only whether the file is executable RIGHT NOW. When a driver's
+        installer swapped that symlink, the whole tree dropped out of the reach -- and the deny
+        sweep, which fences every sibling the reach does not name, FENCED the install. The
+        doctor reported two `isolation.reach` errors with no cause named anywhere, more than
+        once.
+
+        The fix: an absolute path that does not resolve to an executable file is still a tree
+        the body will walk, so its chain is named for traversal whether or not the file is
+        executable at this instant. A grant of `x` on a directory is not access; the sweep's
+        fence is what costs the department its body.
+        """
+        import os as _os
+        import shutil as _shutil
+        launcher = Path(self.home.root) / "fakebin" / "agent"
+        store = Path(self.home.root) / ".store" / "versions" / "1.0"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "agent").write_text("#!/bin/sh\n")
+        (store / "agent").chmod(0o755)
+        current = Path(self.home.root) / ".store" / "current"
+        if current.exists() or current.is_symlink():
+            current.unlink()
+        _os.symlink(str(store / "agent"), str(current))
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        _os.symlink(str(current), str(launcher))
+        # the launcher is NOT executable right now: `which()` will not find it
+        launcher.chmod(0o644)
+        self.assertIsNone(_shutil.which(str(launcher)),
+                          "the precondition: the binary does not resolve as executable")
+        # and the instance declares a driver that runs it
+        self.home.drivers_dir.mkdir(parents=True, exist_ok=True)
+        (self.home.drivers_dir / "store-driver.toml").write_text(
+            f'name = "store-driver"\ncommand = "{launcher} run"\ntimeout_s = 60\n')
+        k2 = Kernel(self.home)
+        try:
+            chains = {str(p) for p in isolation.setup_plan(k2)["chains"]}
+            self.assertIn(str(store), chains,
+                          "the version directory the chain walks through stays named")
+            self.assertIn(str(store.parent), chains,
+                          "and so does its parent: the fence works on siblings, and the tree's "
+                          "root is a sibling of everything else in the home")
+            # (on the live instance the home sits UNDER the kernel user's home, so the whole
+            # chain up to it is named too -- measured there: /home/ishanp/.jcode and
+            # /home/ishanp/.jcode/builds are both in the plan's chains)
+        finally:
+            k2.close()
+
     def test_skill_names_cannot_climb_out_of_the_library(self):
         from holon.capabilities.skills import SkillError
         with self.assertRaises(SkillError):
