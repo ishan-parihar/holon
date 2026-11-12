@@ -12,14 +12,18 @@ narrowest layer that fixes the problem, so other departments are not affected.
    Repetition is the exception: the change is a command, not a file (step 4).
 3. The check: watch the next runs that use it; if the metric did not move, propose a revert.
 4. **Automate.** When the signal is *repetition* — the same job done again and again, or one the
-   department keeps re-deriving — the change is a COMMAND, not a skill: name it in a retro action,
-   so it becomes work. `$holon task script "<title>" --intent "<what it does>" --command "<cmd>"
-   --dept <slug>` (the department's own, one run) or `$holon operation add "<title>" --intent
-   "<what each firing does>" --dept <slug> --command "<cmd>"` (chair, recurring);
-   `$holon bylaws draft <slug> --charter "<what it is for>" --service "<what it runs>" --command
-   "<cmd>"` (employee) then `$holon bylaws promote <slug>` (chair) for a capability several
-   departments should share. A body's
-   repeated work becomes a command: the token-less path is the default, a body the exception.
+   department keeps re-deriving — the change is a COMMAND, not a skill. Name it in a retro action,
+   the way `briefs/retro.md` shows: `"lane": "script"` with its `"command"` for one run, or
+   `"cron"` with its `"command"` for a repeating job. The kernel creates it, prices it, and seats
+   it with the approver its grade names. **You do not run it**: the retro stage is observe
+   posture, and its fence is 31 POSIX read tools with no `holon` in it — saying it in your result
+   is the whole of your part. The kernel's two routes are `holon task script` (a department's own,
+   one run) and `holon operation add` (the Chair's, recurring); name the ACTION and the kernel
+   files it through the right one. A capability several departments should share is a unit:
+   `holon bylaws draft` proposes it and `holon bylaws promote` (the Chair's) lands it, so name
+   that as an action too and the executor runs the draft. A body's repeated work becomes a
+   command: `script` runs it with no body and no tokens. Every stage's brief states the rule and
+   the measured price in full.
 
 Changes that widen authority, or alter a bylaws profile used by every department, go to the
 approver the autonomy policy names: the Chair by default.
