@@ -639,6 +639,24 @@ def reach(k) -> dict:
             "runs": k.home.runs_dir.resolve()}
 
 
+
+def _under_dept_root(p: Path, dept_roots: set) -> bool:
+    """Is this tree inside a DEPARTMENT'S OWN pool? (the pool is shared work; the agent's
+    scratch is not)"""
+    try:
+        resolved = p.resolve()
+    except OSError:
+        resolved = p
+    for r in dept_roots:
+        try:
+            rr = Path(r).resolve()
+        except OSError:
+            rr = Path(r)
+        if resolved == rr or rr in resolved.parents:
+            return True
+    return False
+
+
 def setup_plan(k) -> dict:
     """The one-time setup: a script for root (the agent user and its runner service) and the ACLs the
     kernel's user applies (`holon isolation apply`). Inside the kernel user's home, which agents must
@@ -678,6 +696,14 @@ def setup_plan(k) -> dict:
     me = pwd.getpwuid(os.getuid())
     top = Path(me.pw_dir).resolve()
     r = reach(k)
+    # a department's OWN pool: the trees its scope names. The operator writes in these; the
+    # agent's scratch (the runs dir, a harness home) it only reads.
+    dept_roots: set = set()
+    try:
+        for d in k.org.depts():
+            dept_roots |= {Path(x) for x in (k.scope(d["slug"]).get("roots") or [])}
+    except Exception:
+        pass
     # ONE PATH, ONE GRANT — the strongest mode wins.
     #
     # Measured live 2026-11-12, on the instance this department was built for: every
@@ -771,7 +797,25 @@ def setup_plan(k) -> dict:
                 # organization exists nowhere else. A DEFAULT acl is the only grant that reaches
                 # the files the agent creates later (an access acl on the directory does not), so
                 # the plan carries one for the kernel's own user, on every tree the agent writes.
-                acl.append(["setfacl", "-R", "-d", "-m", f"u:{me.pw_name}:rX", str(p)])
+                #
+                # READ is the minimum, and on a DEPARTMENT'S OWN POOL it is not enough.
+                # Measured live 2026-11-12: the credibility engine's exports are the agent's
+                # deliverable — the operation writes them as the agent user — and the operator
+                # re-running the engine by hand could not overwrite them, because the files
+                # carried `user:<owner>:r-x` and POSIX gives a named-user entry no authority
+                # over the owning-user one. The plan's own fallback ("the instrument still runs
+                # by hand") failed on its own output. The same fix the 2026-11-06 measurement
+                # wanted — a DEFAULT acl for the owner — is applied here as `rwx`, because a
+                # department's pool is SHARED WORK: the operator's own deliverable, not the
+                # agent's private scratch.
+                #
+                # The agent's OWN scratch (the runs directory, a harness home) stays `rX`: that
+                # is the agent's working state, and the operator reads it, never corrupts it.
+                owner_mode = "rwx" if _under_dept_root(p, dept_roots) else "rX"
+                acl.append(["setfacl", "-R", "-d", "-m", f"u:{me.pw_name}:{owner_mode}", str(p)])
+                if owner_mode == "rwx":
+                    # and the files ALREADY there: the access grant, not only the default one
+                    acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:rwx", str(p)])
         else:
             acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
     runner_addr = (iso or {}).get("runner") or f"@holon-runner-{k.auth.instance_id}"

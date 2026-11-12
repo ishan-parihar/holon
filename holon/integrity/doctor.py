@@ -559,7 +559,15 @@ def run(k) -> list[dict]:
             if not wakes:
                 continue
             dead = wakes[0]
-            why = (f"its wake schedule {dead[0]} names the {dead[1]} stage, which its current "
+            # DISABLED FIRST. Measured 2026-11-12 on the live instance: three employees' wake
+            # schedules were disabled and named a stage their roles still perform, and the
+            # finding told the reader the stage was wrong — so the fix it named (change the
+            # stage) was beside the point, and the one command that worked (`schedule enable`)
+            # was not the one it offered. A wrong reason is worse than no reason: it sends the
+            # reader to the wrong half of the code. The stage-mismatch arm is reached only when
+            # the schedule is ENABLED and its stage has drifted from the employee's roles.
+            why = (f"its wake schedule {dead[0]} is disabled" if not dead[3] else
+                   f"its wake schedule {dead[0]} names the {dead[1]} stage, which its current "
                    f"roles ({', '.join(roles) or 'none'}) no longer perform" if dead[1] else
                    f"its wake schedule {dead[0]} is disabled")
             add("error", "schedule.nowake",

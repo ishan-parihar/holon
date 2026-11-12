@@ -87,12 +87,27 @@ class RepoReadiness:
 
 
 def _path_exists(gh: GitHubCollector, repo: str, path: str) -> bool:
-    status, _ = gh.t.get_json(f"/repos/{gh.owner}/{repo}/contents/{path}")
-    if status == 200:
-        return True
-    # GitHub answers a *file* request for a missing path with 404, and a directory
-    # request for a missing path with 404 too — but `ISSUE_TEMPLATE` is a directory and
-    # its absence must not read as a defect in the transport.
+    """Does this repository carry this path?
+
+    **A conventional name must not read as absent.** GitHub's own convention for a pull
+    request template is `.github/PULL_REQUEST_TEMPLATE.md`; the surface list names the
+    bare `.github/PULL_REQUEST_TEMPLATE`, because that is also the directory form. Asking
+    the API for the bare path alone therefore reported a correctly-configured repository
+    as missing — measured 2026-11-12 on the flagship: 14/15 with every file present, and
+    `pr_template` the only gap, because the file was named the way GitHub documents it.
+
+    So the variants are tried, in order, and the first hit wins: the path as given, then
+    the common extensions. The `license` surface already does exactly this for `LICENSE`
+    and `LICENSE.md`; this makes the rule uniform rather than a special case.
+
+    GitHub answers a *file* request for a missing path with 404, and a directory request
+    for a missing path with 404 too — but `ISSUE_TEMPLATE` is a directory and its absence
+    must not read as a defect in the transport.
+    """
+    for candidate in (path, f"{path}.md", f"{path}.yml", f"{path}.yaml"):
+        status, _ = gh.t.get_json(f"/repos/{gh.owner}/{repo}/contents/{candidate}")
+        if status == 200:
+            return True
     return False
 
 

@@ -560,6 +560,38 @@ class Lint(KernelCase):
 
 
 
+class DoctorDisarmedBody(KernelCase):
+    """A disabled wake schedule was reported as a stage mismatch.
+
+    Measured 2026-11-12: three employees' wake schedules were disabled and named a
+    stage their roles still perform, and the finding told the reader the stage was
+    wrong — so the fix it named was beside the point and the one command that worked
+    (`schedule enable`) was not the one it offered. A wrong reason is worse than no
+    reason: it sends the reader to the wrong half of the code."""
+
+    def test_a_disabled_wake_is_named_as_disabled(self):
+        from holon.integrity import doctor as doctor_mod
+        k, org = self.k, self.k.org
+        org.create_dept("growth", "Growth", "Grow things")
+        emp = org.hire(name="Nina", title="Operator", dept="growth",
+                      job_description="JD", slot="maker", driver="fake", reason="r",
+                      status="active")["id"]
+        sid = k.schedules.add("wake", "*/15 * * * *", employee_id=emp, stage="execute")
+        # ... and it is DISABLED: that is the state the live instance was in, and the
+        # schedule's stage is one the employee still performs
+        k.schedules.set_enabled(sid["id"], False)
+        # A second, ARMED body — because with only one employee the instance-level finding
+        # ("no employee has a live wake schedule") fires instead, and the per-body one,
+        # which is the finding that names the schedule, is not reached.
+        armed = org.hire(name="Omar", title="Operator", dept="growth", job_description="JD",
+                         slot="checker", driver="fake", reason="r", status="active")["id"]
+        k.schedules.add("wake", "*/15 * * * *", employee_id=armed, stage="verify")
+        found = [f for f in doctor_mod.run(k) if f.get("check") == "schedule.nowake"
+                and emp in f["message"]]
+        self.assertTrue(found, "the finding reaches the body")
+        self.assertIn("disabled", found[0]["message"].lower(), found[0]["message"])
+        self.assertNotIn("no longer perform", found[0]["message"], found[0]["message"])
+
 class Doctor(KernelCase):
     def test_a_cold_started_instance_is_not_reported_as_a_stale_checkout(self):
         """A fresh, perfectly healthy cold start reported `code.root` on itself.

@@ -353,6 +353,8 @@ def emit(k) -> Path:
             lines.append(f"- **{u['slug']}:{s['service']}** — `{s['command']}`"
                          f" (accepts: {s['accepts'] or '?'}; returns: {s['returns'] or '?'}"
                          + (f"; effect {s['effect']}" if s["effect"] else "")
+                         + (f"; {s['kind']}/{s['function']}/{s['utility']}"
+                            if (s["kind"] or s["function"] or s["utility"]) else "")
                          + (f"; prefer: {s['note']}" if s["note"] else "")
                          + (f"; health `{s['health']}`" if s["health"] else "") + ")")
         lines.append("")
