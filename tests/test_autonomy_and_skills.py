@@ -184,6 +184,48 @@ class Vocabulary(unittest.TestCase):
             target = lib / rel if rel.startswith("holon-") else lib / "holon-system-design" / rel
             self.assertTrue(target.exists(), f"{index.name} names {rel}, which does not resolve")
 
+    def test_every_pointer_the_vocabulary_index_names_carries_its_topic(self):
+        """A pointer that resolves is not the same as a pointer that is TRUE.
+
+        The index sent "Units and pooling" to `holon-operator/SKILL.md`, which resolved — and
+        carried no unit content at all. A path check cannot see that: the file exists. The
+        index's promise is "this is where you read this topic", so every file it names must
+        actually carry the topic.
+        """
+        repo = Path(__file__).resolve().parents[1]
+        lib = repo / "holon" / "skills"
+        index = lib / "holon-system-design" / "references" / "vocabulary.md"
+        stop = {"the", "and", "for", "with", "that", "this", "from", "what", "which", "when",
+                "its", "are", "was", "one", "own", "per", "a", "an", "of", "to", "in", "on"}
+
+        def resolve(rel):
+            if rel.startswith("holon-"):
+                return lib / rel
+            if rel.startswith("docs/"):
+                return repo / rel
+            return lib / "holon-system-design" / rel
+
+        checked = 0
+        for line in index.read_text().splitlines():
+            if not line.startswith("| ") or line.startswith("| Topic") or line.startswith("|---"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 3:
+                continue
+            topic, where = cells[0], cells[1]
+            words = [w.lower() for w in re.findall(r"[A-Za-z]+", topic)
+                     if len(w) >= 4 and w.lower() not in stop]
+            for rel in re.findall(r"`([A-Za-z][A-Za-z0-9_./-]*\.md)`", where):
+                target = resolve(rel)
+                text = rel.lower().replace("/", " ").replace(".md", " ")
+                if target.exists():
+                    text += " " + target.read_text().lower()
+                checked += 1
+                self.assertTrue(any(w.rstrip("s") in text for w in words),
+                                f"{index.name} points {rel} at '{topic}', and that file carries no "
+                                f"such content: it is a pointer that resolves and says nothing")
+        self.assertTrue(checked, "the index has rows to check")
+
     def test_a_design_skill_cites_only_references_it_carries(self):
         lib = Path(__file__).resolve().parents[1] / "holon" / "skills"
         skill = lib / "holon-system-design"

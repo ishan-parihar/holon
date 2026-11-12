@@ -22,9 +22,10 @@ keeps the library's list honest.
 | Healing (an unhealthy department) | `holon-steward/references/healing.md` | a department's rates breach a bound |
 | Retro | `holon-steward/references/retro.md` | the department's retrospective |
 | The organization of systems (add, remove, reshape) | `holon-operator/references/moves.md` | the question is which systems should exist |
+| Automating a job (a script, an operation, a unit) | `holon-operator/references/moves.md` (the `automate` section); `docs/BYLAWS.md` §10 | a department keeps doing the same job, and a body should not |
 | Reach (what an agent may touch) | `holon-employee/SKILL.md`, `holon-operator/SKILL.md`; `docs/BYLAWS.md` §4 | fencing a department, or debugging a refusal |
 | Routines (recurring work) | `holon-operator/SKILL.md`; `docs/BYLAWS.md` §9 | a department owns a recurring job |
-| Units and pooling (a shared capability) | `holon-operator/SKILL.md`; `docs/BYLAWS.md` §14 | several departments need one service |
+| Units and pooling (a shared capability) | `holon-operator/references/moves.md` (the `automate` section); `docs/BYLAWS.md` §14 | several departments need one service |
 | Autonomy (a department's earned latitude) | `docs/BYLAWS.md` §5 | raising or lowering a department's autonomy |
 
 The commands that bind a design live in one place each: `$holon dept create`, `$holon dept profiles`,
