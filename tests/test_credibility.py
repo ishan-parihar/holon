@@ -226,6 +226,38 @@ class TestScaleResilience(unittest.TestCase):
         self.assertIsNone(t.token)
 
 
+class TestReadinessSurfaces(unittest.TestCase):
+    """The readiness floor asks the API for a PATH. A wrong path is a repo that is
+    correctly configured and reported missing — measured 2026-11-12 on the flagship:
+    14/15 with every file present, `pr_template` the only gap, because the file was
+    named `.github/PULL_REQUEST_TEMPLATE.md` the way GitHub documents it while the
+    surface list names the bare `.github/PULL_REQUEST_TEMPLATE`."""
+
+    class _Resp:
+        def __init__(self, codes): self.codes = codes
+        def get_json(self, path): return (self.codes.pop(0) if self.codes else 404), {}
+
+    def test_a_conventional_extension_matches(self):
+        from readiness import _path_exists
+
+        class Gh:
+            owner = "ishan-parihar"
+            def __init__(self): self.t = self
+            def get_json(self, path): return (200 if "PULL_REQUEST_TEMPLATE.md" in path else 404), {}
+
+        self.assertTrue(_path_exists(Gh(), "a-repo", ".github/PULL_REQUEST_TEMPLATE"))
+        self.assertFalse(_path_exists(Gh(), "a-repo", ".github/ISSUE_TEMPLATE"))
+
+    def test_the_bare_path_matches_too(self):
+        from readiness import _path_exists
+
+        class Gh:
+            owner = "ishan-parihar"
+            def __init__(self): self.t = self
+            def get_json(self, path): return (200 if path.endswith("ISSUE_TEMPLATE") else 404), {}
+
+        self.assertTrue(_path_exists(Gh(), "a-repo", ".github/ISSUE_TEMPLATE"))
+
 class TestMeasured(unittest.TestCase):
     def setUp(self):
         self.gh = _gh(search={
