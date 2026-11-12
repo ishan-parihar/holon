@@ -66,7 +66,15 @@ DEFAULT_CONFIG = {
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
-                "rubric_agreement_min": 0.8},
+                "rubric_agreement_min": 0.8,
+                # The token economy, bounded. `agent_share_max` is the share of a department's work
+                # that wakes a body; the cheapest lane is the default, so a high share means the
+                # department is paying for judgment it could have scripted. `cost_per_verified_result_max`
+                # is the same fact in money. `repeat_count_max` is how many times the department did
+                # its single most frequent body-waking kind of job: that repetition is the signal
+                # that the job is a command, not a judgement. Each is paired with its counter-metric,
+                # so a department cannot pass by degrading quality.
+                "agent_share_max": 0.95, "cost_per_verified_result_max": 1.0, "repeat_count_max": 30},
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
@@ -3292,7 +3300,12 @@ class Kernel:
                                        "AND status='open'", (d["id"],)).fetchone()
             due = last is None or last < (datetime.now(timezone.utc) - timedelta(days=int(c["dept_retro_days"]))
                                           ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            if open_ or not (due or len(props) >= 5):
+            # A breach MAKES the retro due. It used to bypass only the proposals gate, so after the
+            # first retro a 100% rejection rate produced no second one for up to `dept_retro_days`
+            # — the sensor was computed every two minutes and acted on never. The guard that covers
+            # this (`test_a_rate_past_its_bound_makes_a_department_retro_due`) never had a prior
+            # retro in its fixture, so `last is None → due=True` masked it.
+            if open_ or not (due or len(props) >= 5 or breaches):
                 continue
             with write_txn(self.wconn):
                 w = self.work._add_work(f"Department retro: {d['slug']} {now()[:10]}",
@@ -3347,6 +3360,13 @@ class Kernel:
                    "e.note LIKE 'rubric pass%' AND {where}")
         lanes = {r[0]: r[1] for r in self.wconn.execute(
             f"SELECT t.lane, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} GROUP BY t.lane", args)}
+        # The most frequent body-waking kind of job, and how many times it was done. A rate would
+        # be wrong here: "results per body" reads a small team as repetitive and a big one as
+        # varied, when the question is whether the SAME KIND of job keeps coming back.
+        top_class = self.wconn.execute(
+            f"SELECT t.task_class, count(*) c FROM tasks t WHERE t.stage IS NULL AND t.lane IN ('fast','full') "
+            f"AND {where} GROUP BY t.task_class ORDER BY c DESC LIMIT 1", args).fetchone()
+        woken = lanes.get("fast", 0) + lanes.get("full", 0)
         cycle = {r[0]: round(r[1], 2) for r in self.wconn.execute(
             "SELECT t.stage, avg((julianday(r.ended_at)-julianday(r.started_at))*24) FROM runs r JOIN tasks t "
             f"ON t.id=r.task_id WHERE r.status='succeeded' AND {where} GROUP BY t.stage", args) if r[1] is not None}
@@ -3372,9 +3392,20 @@ class Kernel:
             "backlog": {"ready_stages": backlog[0], "oldest_age_h": backlog_age_h},
             "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "counter": "first_pass_rate"},
             "cost_per_verified_result": {"value": ratio(cost[0] or 0, verified), "tokens": cost[1] or 0,
-                                         "counter": "verify_pass_rate"},
+                                         "n": verified, "counter": "verify_pass_rate"},
             # of results the rubric judge passed that a verifier also checked, the share the verifier passed
             "rubric_agreement": {"value": ratio(judged[1] or 0, judged[0]), "n": judged[0],
                                  "counter": "verify_pass_rate"},
             "work_by_lane": lanes,
+            # The token economy, measured. `agent_share` is the share of the department's work that
+            # woke a body: the cheapest lane is the default, so a high share means the department
+            # is paying for judgment a command could have supplied. `repeat_count` is how many
+            # times the department did its single most frequent body-waking kind of job — that
+            # repetition is the signal that the job is a command, not a judgement. Both are paired
+            # with `first_pass_rate`, so a department cannot pass by degrading quality.
+            "agent_share": {"value": ratio(woken, sum(lanes.values())),
+                            "n": sum(lanes.values()), "counter": "first_pass_rate"},
+            "repeat_count": {"value": top_class["c"] if top_class else 0, "n": woken,
+                             "task_class": top_class["task_class"] if top_class else None,
+                             "counter": "first_pass_rate"},
         }

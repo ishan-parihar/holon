@@ -154,6 +154,9 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[cadence]` | `dept_retro_min_proposals` | 1 | proposals needed before a department retro is due |
 | `[metrics]` | `min_samples` | 5 | samples a rate needs before its bound counts |
 | `[metrics]` | `verify_pass_rate_min`, `rework_rate_max`, `rejection_rate_max` | 0.5 each | a rate past its bound makes the department retro due (every `dept_retro_days`) without proposals, and the retro is told which; `_min = 0` / `_max = 1` turns a bound off |
+| `[metrics]` | `agent_share_max` | 0.95 | the share of a department's work that **woke a body**. The cheapest lane is the default, so a high share means the department is paying for judgment a command could have supplied. Past the bound, the department retro is due and is told the number |
+| `[metrics]` | `cost_per_verified_result_max` | 1.0 | the cost of one verified result. The same fact as `agent_share`, in money |
+| `[metrics]` | `repeat_count_max` | 30 | how many times the department did its **single most frequent body-waking kind of job**. That repetition is the signal that the job is a command, not a judgement — the retro it opens is told the task class, so the steward can draft it (`holon bylaws draft`) |
 | `[cadence]` | `probation_days` | 14 | days before a new hire's confirmation goes to their head |
 | `[budget]` | `max_running_per_dept` | 0 (no cap) | runs a department may have in flight; `[budget.dept.<slug>]` overrides |
 | `[notify]` | `command` | "" (off) | run on each heartbeat that finds something new for the Chair; `{message}` is the text (an adapter fills this in, e.g. a chat CLI) |
