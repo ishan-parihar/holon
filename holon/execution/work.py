@@ -79,6 +79,17 @@ class Rules:
         """
         raise RuntimeError("a script work must be priced by the kernel")
 
+    def script_action_prices(self, work: dict, actions: list[dict],
+                             actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        """The price AND the seat for each of `work`'s actions that asks for a COMMAND, by index.
+
+        The kernel owns this, and it must happen OUTSIDE the caller's transaction: the price may
+        consult the decision model, and the model's own failure path opens a nested transaction —
+        so asking inside `submit_retro`'s `BEGIN IMMEDIATE` destroyed the whole retro. See the note
+        at the call site, and the same note at `decide`'s, which is the first copy of this defect.
+        """
+        raise RuntimeError("a script action must be priced by the kernel")
+
     def first_stage(self, work: dict) -> str:
         return "plan"
 
@@ -918,15 +929,47 @@ class Work:
         """A retro's actions become new work in the department: changes to playbooks, skills, staffing or
         the bylaws go through the same pipeline as any other work."""
         created, operations = [], []
+        actions = list(env.get("actions") or [])
+        # A body says "this repeated job should be a command" and THIS is where it becomes one — the
+        # terminal step of the loop the whole discipline exists to close. The price and the seat are
+        # computed BEFORE the transaction opens: the kernel's price may consult the decision model,
+        # and the model's own failure path opens a nested transaction on this same connection, which
+        # SQLite refuses. Measured, with the ask inside the transaction: the raise rolled the whole
+        # retro back, the work stayed `open`, the stage stayed `claimed`, and nothing was created.
+        # The body obeyed the brief and lost its work. Same defect `decide` already had on the
+        # decompose route; this is its second copy.
+        run_now, node_now = self.get_run(run_id), self.get(self.get_run(run_id)["task_id"])
+        work_now, actor_now = self.get(node_now["parent_id"]), (
+            f"emp:{run_now['employee_id']}" if run_now["employee_id"] else None)
+        prices = (self.rules.script_action_prices(work_now, actions, actor_now)
+                  if any(p.get("lane") == "script" and not p.get("cron")
+                         and (p.get("command") or "").strip() for p in actions) else {})
         with write_txn(self.conn):
             run, node, work, actor = self._begin_submit(run_id, "retro", exit_code)
             objective = work["task_class"] == "objective"
             self._output(node["id"], run_id, "retro", env, env.get("summary"))
             self._set(node["id"], "done", "retro done", actor, outcome="done")
-            for p in env.get("actions") or []:
+            for i, p in enumerate(actions):
                 if p.get("cron"):  # a new operation: a proposal for its approver (a retro approves nothing)
                     operations.append({**p, "dept": p.get("dept") or work["dept_id"],
                                      "objective_id": work["id"] if objective else work["objective_id"]})
+                    continue
+                if p.get("lane") == "script" and (p.get("command") or "").strip():
+                    if i not in prices:   # the price was dropped between the two reads: refuse
+                        raise TransitionError(f"action {i} asks for a command and was not priced: "
+                                              "the retro cannot create it, and the rest of the retro "
+                                              "stands")
+                    grade, reasons, approver = prices[i]
+                    child = self._script_work(
+                        title=p["title"], intent=p["intent"], command=p["command"],
+                        grade=grade, reasons=reasons, approver=approver,
+                        dept=p.get("dept") or work["dept_id"], workdir=p.get("workdir"),
+                        task_class=p.get("task_class") or "improvement",
+                        risk=p.get("risk", "normal"), acceptance=p.get("acceptance"),
+                        assignee=p.get("assignee"), priority=p.get("priority", 3),
+                        source="audit", requested_by=actor, parent_id=work["id"] if objective else None,
+                        writes=list(p.get("writes") or []))
+                    created.append(child["id"])
                     continue
                 created.append(self._add_work(
                     p["title"], p["intent"], acceptance=p.get("acceptance"), dept=p.get("dept") or work["dept_id"],

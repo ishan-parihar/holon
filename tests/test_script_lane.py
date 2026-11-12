@@ -673,3 +673,73 @@ class DoctorDoesNotCallAScriptWorkUnstaffed(ScriptWorkCase):
         self.assertEqual(unstaffed, [],
                          f"doctor reported a script work as unstaffed: {unstaffed} — and an "
                          f"unstaffed error opens an incident, which is a body-waking work")
+
+
+class ARetroMayNameACommand(ScriptWorkCase):
+    """The terminal step of the loop: a body says "this repeated job should be a command" and THIS
+    is where it becomes one. `submit_retro` read `cron` and `lane` but never `command`, so the
+    action fell to `_add_work`, which raises inside the retro's transaction — measured, the whole
+    retro rolled back, the work stayed `open`, the stage stayed `claimed`, and the body lost its
+    work for obeying the brief.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.steward = self.k.org.hire(name="Ed", title="Steward", dept="eng",
+                                       job_description=JD, roles=["steward"], driver="fake",
+                                       reason="capacity", status="active")["id"]
+
+    def _retro_run(self, **kw):
+        eng = self.k.org.dept("eng")["id"]
+        w = self.k.work.add_work("Department retro: the week", "retro the week", dept=eng,
+                                 source="chair", requested_by="chair", task_class="retro", **kw)
+        self.k.work.add_retro(w["id"], "a proposal arrived")
+        c = self.k.claim("retro", self.steward)
+        self.assertIsNotNone(c, "the retro stage should be claimable by the steward")
+        return c
+
+    def test_an_action_that_names_a_command_becomes_a_script_work(self):
+        run = self._retro_run().run
+        out = self.k.work.submit_retro(run["id"], {
+            "actions": [{"title": "The nightly scan", "intent": "count the inbox lines",
+                         "lane": "script", "command": "wc -l < in.txt"}],
+            "summary": "the scan is deterministic: make it a command"}, 0)
+        self.assertEqual(len(out["created"]), 1, f"the action created no work: {out}")
+        child = self.k.work.get(out["created"][0])
+        self.assertEqual(child["lane"], "script", "the retro's command did not land in the script lane")
+        self.assertTrue(self.k.work.pending_approval(child["id"]),
+                        "a command runs only on a person's word")
+
+    def test_the_price_is_asked_outside_the_retros_transaction(self):
+        """The retro is ONE transaction, and it opens with the write lock held. The kernel's price
+        for a command may consult the decision model, whose own failure path opens a nested
+        transaction on the same connection — which SQLite refuses. So asking INSIDE the retro's
+        transaction destroyed the whole retro: measured, the work stayed `open`, the stage stayed
+        `claimed`, and nothing was created. The price is asked BEFORE the transaction opens."""
+        seen = {}
+        real = self.k.work.rules.script_action_prices
+
+        def probe(work, actions, actor):
+            seen["locked"] = self.k.wconn.in_transaction
+            return real(work, actions, actor)
+
+        self.k.work.rules.script_action_prices = probe
+        run = self._retro_run().run
+        out = self.k.work.submit_retro(run["id"], {
+            "actions": [{"title": "The nightly scan", "intent": "count the inbox lines",
+                         "lane": "script", "command": "wc -l < in.txt"}],
+            "summary": "make it a command"}, 0)
+        self.assertFalse(seen.get("locked", False),
+                         "the price was asked INSIDE the retro's write transaction")
+        self.assertEqual(len(out["created"]), 1, "the action created no work")
+
+    def test_the_retro_itself_is_not_destroyed_by_the_action(self):
+        run = self._retro_run().run
+        out = self.k.work.submit_retro(run["id"], {
+            "actions": [{"title": "The nightly scan", "intent": "count the inbox lines",
+                         "lane": "script", "command": "wc -l < in.txt"}],
+            "summary": "make it a command"}, 0)
+        self.assertEqual(len(out["created"]), 1, "the action created no work")
+        node = self.k.work.get(run["task_id"])
+        self.assertEqual(node["status"], "done", "the retro's stage did not close")
+        self.assertIsNotNone(self.k.work.output(node["id"]), "the retro's result was lost")
