@@ -885,6 +885,7 @@ def cmd_verify(args, k):
 
 @command("dispatch", "kernel", "claim a stage for an employee and run its harness driver", AS,
          arg("--stage", choices=list(vocab.STAGES)), arg("--task"), arg("--schedule", help=argparse.SUPPRESS),
+         arg("--dispatch-id", help=argparse.SUPPRESS),
          arg("--prepare", action="store_true", help="claim and write the brief, policy.json and the run "
              "token, and print them as JSON without running the body (an external supervisor runs it; "
              "CONTRACT §12)"),
@@ -904,8 +905,15 @@ def cmd_dispatch(args, k):
         _out(args, {"prepared": out}, f"{out['stage']} prepared: run {out['run']} (finish with `holon run finish`)")
         return
     try:
-        out = k.dispatch(args.as_, args.stage, args.task)
-    except Exception:
+        out = k.dispatch(args.as_, args.stage, args.task, dispatch_id=args.dispatch_id)
+    except Exception as e:
+        # A DISPATCH THAT DIED IS A ROW, not a traceback in a log nobody reads. Measured live
+        # 2026-11-12: a dispatch died 246 times in an hour with every guard green -- the clock
+        # ticked, every schedule read live, the doctor was silent, and the only evidence was a
+        # line in `execution/runtime/dispatch.log`, which had no consumer at all. The heartbeat
+        # writes the dispatch before it spawns this child, so the row already exists: this is
+        # where it learns how it ended.
+        k.record_dispatch(args.dispatch_id, "crashed", f"{type(e).__name__}: {e}")
         if args.schedule:
             k.schedules.record_outcome(args.schedule, False)
         raise
@@ -1772,8 +1780,12 @@ def cmd_metrics(args, k):
                  f"{m['backlog']['oldest_age_h'] or '-'}h")
     if m.get("budget"):
         b = m["budget"]
+        # Two numbers, because they are two ceilings: attempts (the runaway bound) and results
+        # (the budget of work delivered). Printing only one of them made the dashboard read as
+        # "the department is busy" when it had produced nothing at all.
         lines.append(f"  budget                     running {b['running']}/{b['max_running_per_dept'] or '∞'}, "
-                     f"last 24h {b['runs_last_24h']}/{b['max_runs_per_dept_per_day'] or '∞'}")
+                     f"last 24h {b['results_last_24h']}/{b['max_results_per_dept_per_day'] or b['max_runs_per_dept_per_day'] or '∞'} "
+                     f"results, {b['runs_last_24h']}/{b['max_runs_per_dept_per_day'] or '∞'} started")
     lines.append("  cycle time (h) by stage    " + (", ".join(f"{s}={h}" for s, h in m["cycle_time_h_by_stage"].items())
                                                     or "-"))
     _out(args, m, "\n".join(lines))

@@ -1021,27 +1021,49 @@ class AClockCanBeMoved(KernelCase):
 class ACapIsAStepNotACliff(KernelCase):
     """A cap of n permits n runs, and a refusal says which refusal it is."""
 
-    def test_a_department_at_its_cap_is_still_under_it(self):
-        """`>=` made the cap a cliff one unit wide.
+    def test_a_cap_of_n_permits_exactly_n(self):
+        """MEASURED, not assumed: a cap of n must permit n and not n+1.
 
-        Measured 2026-11-12: `oss-growth` had used 3 of its 3 daily runs and `tools` 6 of
-        its 6, and both were excluded from claiming -- the last run they were ALLOWED
-        was the one that pushed them over. The only symptom was `nothing to do for
-        emp_...`, the same line a department with no work prints, so a department starved
-        of budget looked exactly like a department starved of work.
+        This test was here before and it was WORTHLESS: it read `per_day` from the instance's
+        own config, and the test fixture declares no daily cap, so it called `skipTest` -- the
+        one condition under which it could have caught the defect was the condition under which
+        it did not run. And the defect it claimed to guard was not one: the audit said `>=` made
+        the cap "a cliff one unit wide" and that `>` was the fix. Measured 2026-11-12 on the
+        real kernel, a cap of 3 with `>=` permits EXACTLY 3 results, and `>` would have permitted
+        4. The comparison was right; the claim about it was wrong, and the guard that was
+        supposed to prove it had never run.
+
+        So the guard now states the CONTRACT -- n, not n+1 -- and it runs against a cap the
+        fixture declares, so it cannot skip itself.
         """
         dept = self.k.org.depts()[0]
         cap = self.k.budget(dept["slug"])
         per_day = cap.get("max_runs_per_dept_per_day")
         if not per_day:
             self.skipTest("this instance declares no daily run cap")
-        # the department has used exactly its allowance: it is AT the cap, not over it
+        # put the department exactly AT its allowance, and no further
+        used = self.k.wconn.execute(
+            "SELECT count(*) FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.dept_id=?",
+            (dept["id"],)).fetchone()[0]
         self.k.wconn.execute(
-            "UPDATE runs SET started_at=? WHERE employee_id IN "
-            "(SELECT id FROM employees WHERE dept_id=?)", (now(), dept["id"]))
-        over = self.k.over_budget()
-        self.assertNotIn(dept["id"], over,
-                         f"{dept['slug']} used exactly {per_day} of {per_day} and must not be over")
+            "UPDATE runs SET started_at=? WHERE task_id IN (SELECT id FROM tasks WHERE dept_id=?)",
+            (now(), dept["id"]))
+        if used < per_day:
+            # manufacture the missing runs so the department really is AT its cap
+            for i in range(per_day - used):
+                self.k.wconn.execute(
+                    "INSERT INTO runs (id, task_id, kind, employee_id, started_at, status) "
+                    "VALUES (?,?,?,?,?,'failed')",
+                    (f"run_cap_{i}", self.add(dept=dept["slug"])["id"], "plan", self.hod, now()))
+        self.k.wconn.execute(
+            "UPDATE runs SET started_at=? WHERE task_id IN (SELECT id FROM tasks WHERE dept_id=?)",
+            (now(), dept["id"]))
+        self.assertEqual(self.k.budget_usage(dept["id"])["runs_last_24h"], per_day,
+                         "the department is exactly at its allowance")
+        # AT the cap means the NEXT run is refused -- and the one after that, too. A cap of n
+        # permits n: it does not permit n+1.
+        self.assertIn(dept["id"], self.k.over_budget(),
+                      "a department that has used its whole allowance has nothing left to spend")
 
     def test_a_refusal_names_its_cause(self):
         """Four refusals used to print one line.

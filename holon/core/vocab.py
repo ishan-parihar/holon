@@ -135,6 +135,17 @@ FAILURE_CLASSES = (
     "unknown",               # the log does not say
 )
 
+# How a DISPATCH ended. A dispatch is the heartbeat's child process: it is spawned, it does the
+# claiming, and it reports what happened. The four words are the whole vocabulary, because the
+# question the AOS could not answer before 2026-11-12 was exactly this one -- "did the work
+# happen, and if not, why not?" -- and the answer lived in a log file with no consumer.
+#
+#   dispatched     -- it claimed work and ran it.
+#   refused        -- it did not claim work, and it says why (over budget, backing off, ...).
+#   crashed        -- it died. The traceback is in the dispatch log; the row says it happened.
+#   spawn_failed   -- it never started: the heartbeat could not even launch it.
+DISPATCH_OUTCOMES = ("dispatched", "refused", "crashed", "spawn_failed")
+
 # ── people and authority ─────────────────────────────────────────────────
 EMPLOYEE_STATUSES = ("probation", "active", "paused", "retired")
 CHAIR = "chair"
