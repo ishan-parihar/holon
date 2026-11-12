@@ -1513,6 +1513,20 @@ class Kernel:
                            f"a relative path is outside the reach too: floor G3")
         return bool(reasons), reasons
 
+    def _pilot_floor(self, outside: bool, slug: str | None, floor: int, reasons: list[str]) -> int:
+        """In a pilot department, OUTSIDE-REACH is the Chair's call, job by job (G4).
+
+        ONE rule, both routes. The one-off route had its own copy and it was UNCONDITIONAL, so a
+        harmless command in a pilot department was priced G4 there and G2 by the recurring one —
+        measured, the same command, one department, one pilot flag, two prices. The condition is
+        the same on both sides: outside-reach, and a pilot department.
+        """
+        pilot = self.config.get("pilot", {}).get("depts") or []
+        if outside and pilot and slug in pilot:
+            reasons.append(f"pilot department '{slug}': outside-reach is the Chair's call (G4)")
+            return max(floor, 4)
+        return floor
+
     def price_script(self, *, title: str, intent: str, command: str, dept_id: str, dept_slug: str | None,
                      task_class: str | None = None, risk: str = "normal", writes: list[str] | None = None,
                      workdir: str | None = None) -> tuple[int, list[str]]:
@@ -1549,10 +1563,7 @@ class Kernel:
         if outside:
             floor = max(floor, 3)
             reasons.extend(why)
-        pilot = self.config.get("pilot", {}).get("depts") or []
-        if pilot and slug in pilot:
-            floor = max(floor, 4)
-            reasons.append(f"pilot department '{slug}': outside-reach is the Chair's call (G4)")
+        floor = self._pilot_floor(outside, slug, floor, reasons)
         if not workdir:
             reasons.append("no workdir: the script runs in its run directory, so anything it writes "
                            "is gone when the run ends — name one with --workdir if it must persist")
@@ -1758,10 +1769,7 @@ class Kernel:
             unjudged = False
         floor = max(2, grading.RISK_FLOOR.get(risk, 1), 3 if external else 0)
         reasons = ["an operation runs unattended on a schedule: floor G2"]
-        pilot = self.config.get("pilot", {}).get("depts") or []
-        if external and pilot and dept in pilot:
-            floor = max(floor, 4)   # I5: in a pilot department the Chair approves outside-reach, job by job
-            reasons.append(f"pilot department '{dept}': outside-reach is the Chair's call (G4)")
+        floor = self._pilot_floor(external, dept, floor, reasons)
         if external:
             if cls.get("external_p") is not None:
                 reasons.append(f"the classifier judges it reaches outside the organization "
@@ -2347,9 +2355,17 @@ class Kernel:
                 *((c.get("class") or {}).get(work.get("task_class") or "", {}).get("commands", []))]
 
     def _check_env(self) -> dict:
-        """The kernel's environment for a command it runs itself: no Chair, employee or run credential."""
-        env = {k: v for k, v in os.environ.items() if k not in ("HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_TOKEN")}
-        return {**env, "HOLON_HOME": str(self.home.root)}
+        """The kernel's environment for a command it runs itself: an ALLOWLIST, not a denylist.
+
+        It used to be the whole environment minus three credential names. Measured 2026-11-12 on
+        a script-lane command: the command saw HOLON_CHAIR_KEY_FILE, AWS_SECRET_ACCESS_KEY and a
+        provider API key, read the Chair key out of the first, read work.db and memory.db, and a
+        fragment of the Chair key landed IN THE WORK'S OWN OUTPUT — which the heartbeat writes
+        into the database and into a report nobody reads. The script lane runs unattended, so the
+        token-less lane was the most privileged path in the kernel: it carried more than any body
+        gets. A body gets an allowlist (`kernel_env`); a command the kernel runs gets the same one.
+        """
+        return {**kernel_env(self.home), "HOLON_HOME": str(self.home.root)}
 
     def run_checks(self, work: dict) -> list[dict]:
         """Run the work's checks in its workdir. Every result is posted on the work (the verifier reads it

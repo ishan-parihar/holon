@@ -38,6 +38,11 @@ LANES = ("script", "fast", "full")
 # revenue operation is mostly cheap decisions with one expensive part.
 #
 # Measured on the live instance, 2026-10-31: an agent run spends ~173K input tokens, and the
+# The measurement itself, named, so the brief and the price agree. It used to be a literal in three
+# files (grading's reason string, the brief's text, BYLAWS) with no guard that they matched, and the
+# brief is the one a body reads: the grade could say one number and the brief another.
+BODY_RUN_INPUT_TOKENS = "~173K input tokens"
+BODY_RUN_MEASURED_ON = "2026-10-31"
 # importable revenue operations declare 37.4 agent fires a day (~13M tokens/day) against 5
 # script-only operations that cost nothing. A `branch_one` is the construct that closes that gap:
 # run the free script first, and wake a body only on the days the script came back empty.

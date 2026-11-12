@@ -270,7 +270,12 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                 if rest > 0:
                     lines.append(f"+{rest} older (`$holon msg inbox`)")
                 b.add(f"Messages waiting for you ({len(waiting)} unread)", "\n".join(lines))
-                work.ack([m["id"] for m in waiting])
+                # A proposal is not a message to be read and done with: it is an OPEN ITEM the
+                # department's retro counts, and the retro acks it when it completes. Acking it
+                # here let an unrelated dispatch in the same department eat it — measured, the
+                # department's retro then never opened, because the trigger's count was already
+                # zero by the time it ran.
+                work.ack([m["id"] for m in waiting if m["kind"] != "proposal"])
 
     # 1. the work itself
     meta = [f"- work: {task_id} ({task['status']})", f"- this stage: {stage} `{node_id}`",
