@@ -2264,7 +2264,14 @@ class Kernel:
         # was the part dropped, so a command that printed a lot and then failed showed only the
         # failure. Both ends are kept now, and the middle says how much was elided.
         declared = (self.work.approved_plan(node["parent_id"])["output"]["body"] or {}).get("writes") or []
-        env = {"outcome": "success" if code == 0 else "failure", "summary": f"`{cmd}` exited {code}",
+        # A measurement that hit its cap is PARTIAL, and a partial measurement must not read as a
+        # complete one: the summary says so, so the record never claims to have seen everything
+        # when it did not.
+        summary = f"`{cmd}` exited {code}"
+        if partial:
+            summary += (f"; the write scan reached its cap ({SCRIPT_WRITE_SCAN_MAX} entries), so the "
+                        f"list of writes is PARTIAL")
+        env = {"outcome": "success" if code == 0 else "failure", "summary": summary,
                "writes": measured,
                "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
         try:
@@ -3456,6 +3463,19 @@ class Kernel:
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('backup_ts', ?)", (now(),))
         dest = h["backup_to"] or str(self.home.root / "backups")
         try:
+            # THE REPAIR RUNS WHEN THE BACKUP NEEDS IT, not once at apply time.
+            #
+            # Measured 2026-11-12: the isolation apply repaired the harness's state store, and
+            # the next backup read every file. The one after that denied a read again -- on a
+            # file the agent had created SINCE the apply, whose mask was `---` again. The
+            # harness creates its session files 0700, and a chmod 0700 on a file carrying a
+            # POSIX ACL rewrites that ACL's MASK, so every named entry on it reads
+            # `#effective:---` and the operator cannot read it. The default ACL cannot prevent
+            # it: the default governs what the file INHERITS, and the chmod comes after.
+            #
+            # So the repair is repeated, as the agent, immediately before the copy. The
+            # backup is the thing that needs the read, so the backup is the thing that asks.
+            self._repair_agent_state()
             took = [{"backup": backup.backup(self, dest)["path"]}]
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
@@ -3464,6 +3484,32 @@ class Kernel:
             r = self._incident("Incident: the scheduled backup failed", f"`holon backup` failed: {e}\nFix the "
                                "cause (disk, permissions, `[healing] backup_to`); done when the next backup succeeds.")
             return [r] if r else []
+
+    def _repair_agent_state(self) -> list[str]:
+        """Re-state the agent's OWN ACLs, as the agent, so the operator can read its state.
+
+        Only the owner of a file may set its ACL, so this has to run AS THE AGENT -- which is
+        what the isolation runner is: it runs as the agent by construction, and the kernel
+        (running as the operator) is one of its allowed callers.
+
+        The repair is idempotent and it is cheap: one `setfacl -R -m u:<owner>:rX,m::rwx`
+        per write target, through the runner's socket. It is needed before EVERY backup,
+        because the harness creates files after the last one.
+        """
+        from holon.execution import isolation as iso
+        try:
+            plan = iso.setup_plan(self)
+        except Exception:
+            return []
+        addr = plan.get("runner_addr")
+        if not addr:
+            return []
+        done = []
+        for cmd in plan.get("agent_repairs") or []:
+            res = iso.runner_exec(" ".join(cmd), str(cmd[-1]), addr, timeout_s=900)
+            if not res["exit_code"]:
+                done.append(cmd[-1])
+        return done
 
     def _doctor(self) -> list[dict]:
         """Integrity on the heartbeat: every `doctor_every_min`, run `holon doctor`; each failing check opens

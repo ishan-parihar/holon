@@ -309,6 +309,12 @@ way a typed command is. The price is asked OUTSIDE the retro's own transaction, 
 price may consult the decision model, and the model's failure path opens a nested transaction — so
 asking inside the retro's `BEGIN IMMEDIATE` destroyed the retro that named the job.
 
+**What stops a command.** A cancel SIGTERMs the command's process group, and a live command
+renews its lease so it cannot run twice. A command that DETACHES from its process group — `setsid
+… &` — is outside the kill's reach, and the kernel says so rather than pretending: the guard for
+it is in the ledger, and the rule is not that every command stops, it is that the kernel stops
+what it can reach and names what it cannot.
+
 **One price, one place.** There are THREE routes to a command — `holon task script` (a
 department, one run), a decompose child that declares one, and `holon operation add` (the Chair,
 recurring) — and all three are priced by the same rules: the outside-reach witness (the job's
