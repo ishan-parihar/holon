@@ -95,11 +95,12 @@ be safe. A move performed without these is a preference with a command on it.
 ## automate
 
 - **The job, not the rule, is what gets automated.** A repeated job becomes a command:
-  `$holon task script <title> --command <cmd> …` for one run, `$holon operation add --command
-  <cmd> …` for a recurring one. The kernel is the worker and no body is woken, so the job costs
+  `$holon task script "<title>" --intent "<what it does>" --command "<cmd>" --dept <slug>` for one
+  run, `$holon operation add "<title>" --intent "<what each firing does>" --dept <slug> --command
+  "<cmd>"` for a recurring one. The kernel is the worker and no body is woken, so the job costs
   nothing per firing. A job that still needs judgment stays a body, and says why with `--why`.
 - **A capability several departments keep running is a unit, not a copy.** `$holon bylaws draft
-  <slug> --charter … --service … --command …` proposes it; it lands in `bylaws/drafts/` and seeds
+  <slug> --charter "<what it is for>" --service "<what it runs>" --command "<cmd>"` proposes it; it lands in `bylaws/drafts/` and seeds
   nothing until `$holon bylaws promote <slug>` (Chair) and `$holon bylaws sync` loads it. The draft
   is the employee's; the promotion is the Chair's.
 - **Its lane is priced, and its staffing follows from it.** The classifier picks the cheapest lane

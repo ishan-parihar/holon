@@ -83,6 +83,14 @@ def _docs() -> list[Path]:
     return out
 
 
+# The agent-facing text that is neither a skill file nor a doc: the kernel's own brief builder.
+# Its strings land in every body's brief at every stage, so a misspelled or unrunnable command in
+# it has the highest reach of any text in the distribution — and no corpus read it. Measured:
+# mutating three command names in briefs.py left `lint --strict` at 0 errors and the whole guard
+# suite green, because the packs walked skills and docs and never Python.
+AGENT_TEXT = [DIST / "holon/execution/briefs.py"]
+
+
 def _skill_files(k) -> list[tuple[str, str, Path]]:
     """(skill, file, path) for every resolved file of every skill, stdlib and instance layers."""
     out = []
@@ -244,12 +252,17 @@ def _cli_refs(text: str, where: str, f: Findings) -> None:
             f.add("error", "ref.cli", where, f"`holon {' '.join(words)}` is not a command")
             continue
         opts = {o for a, _ in cmds[key].args for o in a if o.startswith("-")} | {"--json", "--home", "--token"}
-        for o in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", m.group(3)):
+        printed = re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", m.group(3))
+        for o in printed:
             if o not in opts:
                 f.add("error", "ref.cli", where, f"`holon {' '.join(key)}` has no option {o}")
 
 
+
 def pack_ref(k, f: Findings) -> None:
+    for path in AGENT_TEXT:
+        if path.exists():
+            _cli_refs(path.read_text(), _rel(path), f)
     for name, file, path in _skill_files(k):
         text = path.read_text()
         _cli_refs(text, f"skill {name}/{file}", f)

@@ -56,18 +56,59 @@ class TheRuleIsInTheSkills(KernelCase):
         """A skill is a message an agent acts on, and this repo records that a message naming a
         command that does not work is its own defect class.
 
-        Measured across the whole library today: zero unknown commands. This guard keeps it that
-        way — it is the one that would have caught a skill naming a command before it shipped.
+        This uses lint's OWN rule (`ref.cli`), which is stronger than a second implementation of
+        it: it reads the longest command path the registry holds (three words), it checks the
+        OPTIONS against the command, and it catches a mention with or without the `$`. A first
+        version of this guard re-implemented a weaker subset — unknown group only — so a
+        misspelled subcommand, a misspelled flag and a three-word path all passed it.
         """
-        paths = [c.path for c in REGISTRY]
-        known = {" ".join(p) for p in paths}
-        first = {p[0] for p in paths}
-        unknown = []
+        from holon.integrity.lint import _cli_refs, _skill_files
+        from holon.integrity.lint import Findings
+
+        class F:
+            def __init__(self):
+                self.rows = []
+
+            def add(self, level, code, where, msg):
+                self.rows.append(f"{code} {where}: {msg}")
+
+        findings = F()
+        for name, file, path in _skill_files(self.k):
+            _cli_refs(path.read_text(), f"skill {name}/{file}", findings)
+        self.assertFalse(findings.rows,
+                         "a skill names a command that does not work: " + " | ".join(findings.rows))
+
+    def test_every_command_form_a_skill_prints_can_actually_run(self):
+        """A printed FORM is a claim about how to run a command. If it shows an option but omits
+        a REQUIRED one, the form cannot run — and this repo records that as its own defect class:
+        "a message that names the fix must name the fix that works".
+
+        Measured before the fix: all three of the operator's automate commands were printed
+        without their required arguments, so `holon task script --command "echo hi"` failed with
+        "the following arguments are required: title, --intent, --dept" — in all three places
+        the command appears.
+        """
+        cmds = {c.path: c for c in REGISTRY}
+        # The three commands this change introduced. The check is scoped to them because argparse's
+        # required-ness does not know about ALTERNATIVE forms: `hr hire` declares `--dept` required
+        # but also accepts `--slot`, so a general "required option" rule would call a correct
+        # `--slot` form unrunnable. These three have one way to be written.
+        automate = [("task", "script"), ("operation", "add"), ("bylaws", "draft")]
+        bad = []
         for f in sorted(SKILLS.rglob("*.md")):
-            text = re.sub(r"\s+", " ", f.read_text())
-            for m in re.finditer(r"\$holon ([a-z][a-z-]*(?: [a-z][a-z-]*)?)", text):
-                words = m.group(1).split(" ")
-                if " ".join(words) in known or words[0] in first:
+            for m in re.finditer(r"`(?:\$holon|holon) ([a-z][a-z-]*(?: [a-z][a-z-]*)?)([^`]*)`", f.read_text()):
+                words = m.group(1).split()
+                key = next((tuple(words[:n]) for n in (3, 2, 1) if tuple(words[:n]) in cmds), None)
+                if key is None or key not in automate:
                     continue
-                unknown.append(f"{f}: $holon {m.group(1)}")
-        self.assertEqual(unknown, [], "a skill names a command that does not exist: " + "; ".join(unknown))
+                printed = set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", m.group(2)))
+                # A bare command NAME is not a form: "`holon task script`" says the command exists,
+                # not how to run it. A form shows an option or a `<placeholder>`, and it must then
+                # carry every required option of that command.
+                if not printed and not re.search(r"<[^>]+>", m.group(2)):
+                    continue
+                required = [o for a, kw in cmds[key].args if kw.get("required") for o in a if o.startswith("-")]
+                missing = [o for o in required if o not in printed]
+                if missing:
+                    bad.append(f"{f.name}: `holon {' '.join(key)}` is printed without {missing}")
+        self.assertFalse(bad, "a skill prints a command form that cannot run: " + " | ".join(bad))
