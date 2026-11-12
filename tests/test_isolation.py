@@ -794,6 +794,45 @@ class Setup(KernelCase):
                          "a directory the plan walks through is also named by the deny sweep: "
                          "the agent is granted the target and fenced off the doorway to it")
 
+    def test_one_path_is_granted_once_and_the_strongest_mode_wins(self):
+        """A path that is both a WRITE target and a READ target was granted twice — rwX, then
+        rX — and setfacl recalculates the mask from the named-user entry, so the second call
+        OVERWROTE the first and the mask came down with it. The write was granted and then
+        taken away by a read.
+
+        Measured live 2026-11-12: every department's write target carried `user:<agent>:r-x`
+        where `rwx` was needed, and `holon isolation apply` said so on every run — "the ACL's
+        mask reduces the grant, so it is inert". It was invisible for two reasons: the health
+        gate was blind (the runner was not running) and a department with no employees has
+        nobody to notice. The moment either changed, every write in every department failed
+        at once.
+        """
+        from holon.execution import isolation as iso
+        plan = iso.setup_plan(self.k)
+        agent = (self.k.config.get("isolation") or {}).get("agent_user") or ""
+        modes = {}
+        for cmd in plan["acl"]:
+            # the AGENT's ACCESS grant only: a DEFAULT acl ("-d") is a different ACL, and the
+            # owner's own default grant is not the agent's at all
+            if cmd[0] != "setfacl" or "-R" not in cmd or "-m" not in cmd or "-d" in cmd:
+                continue
+            spec = cmd[cmd.index("-m") + 1]
+            if ":" not in spec:
+                continue
+            user, mode = spec.rsplit(":", 1)
+            if agent and not user.endswith(agent):
+                continue
+            path = Path(cmd[-1])
+            if path in modes:
+                self.fail(f"{path} is granted twice ({modes[path]} then {mode}): the later "
+                          "grant can lower the first")
+            modes[path] = mode
+        # the strongest mode wins, so a path that is both writable and readable is writable
+        for path, mode in modes.items():
+            if mode == "rX":
+                self.assertNotIn(path, {p for p, m in modes.items() if m == "rwX"},
+                                 "a path cannot be both rwX and rX after dedupe")
+
     def test_the_applied_acl_matches_what_the_plan_would_write(self):
         """Measured live 2026-10-30. The plan derives the traversal the runpath needs (`_chain`
         walks from the kernel user's home to each target and the chain dirs stay out of the

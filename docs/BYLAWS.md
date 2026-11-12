@@ -592,6 +592,25 @@ entitled brief, including department-less work (C-G4). `holon bylaws sync` publi
 this as read API v4 (`api_units` gains `owner`; `api_services` gains the contract; the new
 `api_pool` view lists the pool edges — `"*"` among them — for a runtime to index, R-04).
 
+**Completeness: a capability nobody declared.** Every rule above asks whether a
+DECLARATION is correct — does its route resolve, does its pool name a real department,
+does a consumer find the service it names. None asks whether a capability that EXISTS is
+DECLARED, so a registry can be perfectly consistent and almost empty, and an agent that
+needs a tool the organization already owns is told nothing and writes its own. Measured
+2026-11-12 on the live instance: **one** unit and **two** services, against a machine
+carrying fourteen working interaction surfaces and eighty-seven scripts in the
+distribution's own `tools/` — installed, reachable, and invisible.
+
+The completeness check closes it. `[capability] roots` names the operator's first-party
+capability trees — the directories that hold the utilities this organization owns — and
+lint reports every executable in them that no unit offers (`capability.undeclared`). Two
+shapes count, and only two, because a check that cries wolf over a hundred virtualenv
+helpers is a check nobody reads: an executable in a root's own `bin/`, and a PATH symlink
+whose target lies under a root. The roots are the operator's choice and the key defaults
+to empty — a kernel cannot know which trees are first-party on a machine it has never
+seen. `holon lint` names the offending binary; `tools/capability_health.py` asks the
+same question on the fleet's smoke interval.
+
 **Pooling** (`pool_of = ["<dept>"]`) grants three things and nothing else: the unit's charter
 and services render in that department's briefs (presence — at every stage that can use them:
 plan, research, shape, execute, verify), its `roots` join the department's reach as **reads only**

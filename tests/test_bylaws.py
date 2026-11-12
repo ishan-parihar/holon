@@ -400,6 +400,65 @@ class Bylaws(KernelCase):
         self.assertEqual([f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "bylaws.command"], [],
                          "a command AND a health probe whose first token is an existing path resolve")
 
+    def test_a_capability_installed_but_never_declared_is_found(self):
+        """The gap the completeness check closes.
+
+        Every other bylaw rule asks whether a DECLARATION is correct. None asked whether a
+        capability that EXISTS is declared — so the registry could be perfectly consistent and
+        almost empty, and an agent that needed an existing tool was told nothing and wrote its
+        own. Measured 2026-11-12 on the live instance: one unit and two services against a
+        machine carrying fourteen working interaction surfaces.
+
+        Two shapes count as a capability, because a check that cries wolf over a hundred venv
+        helpers is a check nobody reads: an executable in the root's own `bin/`, and a PATH
+        symlink whose target lies under the root (what the operator published).
+        """
+        import os
+        root = self.tmp / "first-party"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        rogue = root / "bin" / "rogue-tool"
+        rogue.write_text("#!/bin/sh\necho ok\n")
+        os.chmod(rogue, 0o755)
+        # a file that is not executable is not yet a capability
+        (root / "bin" / "notes.md").write_text("not a tool")
+        self.configure(f'[capability]\nroots = ["{root}"]\n')
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertTrue(any("rogue-tool" in f["where"] for f in found), found)
+        self.assertTrue(all(f["severity"] == "warning" for f in found), found)
+        # declaring it makes it found no more
+        (self.home.bylaws_units_dir / "vault.toml").write_text(
+            (VAULT % self.tmp).replace('command = "kosmos query"', 'command = "rogue-tool --run"'))
+        self._sync()
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertEqual(found, [], "a declared capability is not an undeclared one")
+
+    def test_a_published_symlink_into_a_capability_root_is_found(self):
+        """The shape the operator actually creates: a symlink on PATH into a first-party tree."""
+        import os
+        root = self.tmp / "first-party"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        real = root / "bin" / "published-tool"
+        real.write_text("#!/bin/sh\necho ok\n")
+        os.chmod(real, 0o755)
+        link = Path.home() / ".local" / "bin" / "published-tool-test-only"
+        try:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("this machine will not let the test create a PATH symlink")
+        try:
+            self.configure(f'[capability]\nroots = ["{root}"]\n')
+            found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+            self.assertTrue(any("published-tool-test-only" in f["where"] for f in found), found)
+        finally:
+            link.unlink(missing_ok=True)
+
+    def test_the_completeness_check_is_off_when_no_root_is_declared(self):
+        """The default: a kernel that cannot know which trees are first-party must not guess."""
+        self.configure("")
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertEqual(found, [], "no [capability] roots means no scan")
+
     def test_a_read_route_may_not_name_the_whole_mutation_surface(self):
         """Fix 5 of the capability-layer plan. `effect` declared a read while the command was
         the whole binary, and `effect` was read in exactly one behavioral place in the tree

@@ -678,7 +678,34 @@ def setup_plan(k) -> dict:
     me = pwd.getpwuid(os.getuid())
     top = Path(me.pw_dir).resolve()
     r = reach(k)
-    targets = [(p, "rwX") for p in r["writes"]] + [(p, "rX") for p in r["reads"]] + [(r["runs"], "x")]
+    # ONE PATH, ONE GRANT — the strongest mode wins.
+    #
+    # Measured live 2026-11-12, on the instance this department was built for: every
+    # department's WRITE target carried `user:<agent>:r-x` where `rwx` was needed, and the
+    # kernel said so on every apply — "the ACL's mask reduces the grant, so it is inert".
+    # The cause is here: a directory that is both a department's writable root and a pooled
+    # unit's READ root appeared TWICE in this list, as `rwX` and then as `rX`. setfacl
+    # recalculates the mask from the named-user entry, so the second call OVERWROTE the
+    # entry the first one wrote and the mask came down with it. The write was granted and
+    # then taken away by a read.
+    #
+    # It was invisible for two reasons, which is what makes it a defect and not an
+    # inconvenience: the health-gate layer was blind because the isolation runner was not
+    # running, and a department with no employees has nobody to notice it. The moment
+    # either changed, every write in every department failed at once.
+    #
+    # Deduplicating by resolved path and keeping the strongest mode is the whole fix:
+    # `rwX` grants everything `rX` does and more, so the later `rX` for the same path is a
+    # REGRESSION, not a second grant.
+    _STRONGEST = {"x": 0, "r": 1, "rX": 2, "rwX": 3}
+    _by_path: dict[Path, str] = {}
+    for p, mode in ([(p, "rwX") for p in r["writes"]] + [(p, "rX") for p in r["reads"]]
+                    + [(r["runs"], "x")]):
+        key = Path(p).resolve() if not Path(p).is_absolute() else Path(p)
+        key = key if key.is_absolute() else Path(p)
+        if key not in _by_path or _STRONGEST[mode] > _STRONGEST[_by_path[key]]:
+            _by_path[key] = mode
+    targets = sorted(_by_path.items())
     chains: set[Path] = set()
     for p, _ in targets:
         if p.is_relative_to(top):

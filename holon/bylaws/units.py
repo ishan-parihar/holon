@@ -436,3 +436,118 @@ def promote(k, slug: str, principal: str) -> Path:
         raise ValueError("; ".join(problems))
     f.unlink()
     return staged
+
+
+def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
+    """Executables the organization OWNS that no unit declares.
+
+    **The gap this closes.** Every check the registry had was about a declaration's
+    correctness: `bylaws.command` asks whether a declared route resolves, `bylaws.fence`
+    whether a pooling department has a fence, `bind.service` whether a consumed ref is
+    offered. None of them asks whether a capability that EXISTS is DECLARED — so a
+    registry can be perfectly consistent and 90% empty, and an agent that needs a tool
+    the organization already owns is told nothing and writes its own.
+
+    Measured 2026-11-12 on the live instance: one unit and two services, against a
+    machine carrying fourteen working interaction surfaces and eight-seven scripts in
+    the distribution's own `tools/`. The tools were installed and reachable; they were
+    simply not in the registry, because nothing in the registry could notice absence.
+
+    **What counts as a capability.** Two shapes, and only two, because a check that
+    cries wolf over a hundred venv helpers is a check nobody reads:
+
+    * a **symlink on PATH whose target lies under a declared root** — the operator
+      chose to put this on PATH, which is exactly the choice that makes it something an
+      agent would reach for; and
+    * an **executable in a declared root's own `bin/` directory** — the conventional
+      entry-point directory, where a repository puts the commands it means to publish.
+
+    A file inside a virtualenv's `lib/`, a `__pycache__`, a `node_modules`, a
+    non-executable, and a third-party binary the operator did not link into a
+    first-party tree are all **not** capabilities. The check looks at what is REACHABLE
+    and OWNED, because that is what the registry is for.
+
+    The declared set is the basename of every service's command: a unit that names
+    `/opt/bin/tool` declares `tool`, because that is the name a body reads and the name
+    a symlink carries. A command that names the binary after a subcommand
+    (`switchpost mcp-call`) declares the binary too.
+    """
+    if not roots:
+        return []
+    declared: set[str] = set()
+    declared_real: set[str] = set()
+    try:
+        manifests, _ = load(home)
+    except Exception:
+        manifests = {}
+    for u in manifests.values():
+        for s in u.get("services", []):
+            raw = (s.get("command") or "").strip()
+            if not raw:
+                continue
+            token = raw.split()[0]
+            declared.add(Path(token).name)
+            declared.add(token)
+            # A binary is one binary however it is named: `cloakctl` and `cloakctl-mcp` are
+            # two symlinks to one executable, and a declaration of either must cover both.
+            # Comparing names alone reported the same executable twice — once as undeclared
+            # under each of its names — which is the check crying wolf about one tool.
+            resolved = resolve_token(token)
+            if resolved:
+                try:
+                    declared_real.add(str(Path(resolved).resolve()))
+                except OSError:
+                    pass
+    bases: list[Path] = []
+    for root in roots:
+        b = Path(root).expanduser()
+        try:
+            b = b.resolve()
+        except OSError:
+            continue
+        if b.is_dir():
+            bases.append(b)
+    if not bases:
+        return []
+    path_dirs = [Path.home() / ".local" / "bin", Path.home() / "bin",
+                 Path("/usr/local/bin"), Path("/usr/bin")]
+    out: list[dict] = []
+    seen: set[str] = set()
+    for base in bases:
+        # (1) a published `bin/` directory inside the root
+        bindir = base / "bin"
+        if bindir.is_dir():
+            for entry in sorted(bindir.iterdir()):
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                if not os.access(entry, os.X_OK) or entry.name in declared:
+                    continue
+                if entry.name in seen:
+                    continue
+                seen.add(entry.name)
+                out.append({"name": entry.name, "path": str(entry), "root": str(base)})
+        # (2) a PATH symlink INTO the root — what the operator published
+        for d in path_dirs:
+            if not d.is_dir():
+                continue
+            try:
+                entries = sorted(d.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_symlink():
+                    continue
+                try:
+                    real = entry.resolve()
+                except OSError:
+                    continue
+                if not any(str(real).startswith(str(b) + os.sep) for b in bases):
+                    continue
+                name = entry.name
+                if name in declared or name in seen or real.name in declared:
+                    continue
+                if str(real) in declared_real:
+                    continue
+                seen.add(name)
+                out.append({"name": name, "path": str(entry), "root": str(base)})
+    return out

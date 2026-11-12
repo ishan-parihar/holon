@@ -620,6 +620,20 @@ def pack_bylaws(k, f: Findings) -> None:
               "department that pools this unit would be offered a route it cannot run (Fix 3 of "
               "docs/design/2026-10-24-capability-layer-hardening-plan.md grants the binary's "
               "directory; install it, or declare the resolved path)")
+    # The other direction: a capability that EXISTS and no unit declares. Every other bylaw check
+    # asks whether a DECLARATION is correct — does its route resolve, does its pool name a real
+    # department, does a consumer find the service it names. None of them asks whether a tool the
+    # organization already owns is DECLARED, so a registry can be perfectly consistent and almost
+    # empty, and an agent that needs an existing tool is told nothing and writes its own.
+    # Measured 2026-11-12 on the live instance: one unit, two services, against a machine
+    # carrying fourteen working interaction surfaces — installed, reachable, and invisible.
+    # A warning, because absence is not breakage: the tool works, nobody is offered a dead route.
+    # But it is the finding that turns "we should declare that" from a memory into a fact.
+    for cap in units_mod.undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or []):
+        f.add("warning", "capability.undeclared", cap["name"],
+              f"an executable in the declared capability root '{cap['root']}' that no unit offers — "
+              "an agent that needs this route is told nothing and will write its own (declare it as "
+              "a unit service, or remove it from the root)")
     # A manifest outside the manifest directory is invisible to the kernel: the next sync would
     # empty the units tables with no error. Catch it statically, before the sync runs.
     for orphan in units_mod.orphan_manifests(k.home):

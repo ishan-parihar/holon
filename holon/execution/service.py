@@ -78,6 +78,12 @@ DEFAULT_CONFIG = {
     "chair": {"channels": []},       # '<platform>:<user id>' refs whose channel messages are the Chair's (H8)
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": []},
+    # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the
+    # utilities this organization owns. lint scans them for an executable that no unit declares —
+    # an installed capability nobody declared is invisible to every body, which is how an agent
+    # comes to reinvent a tool that already exists. Empty = the check is off (the default, because
+    # a kernel cannot know which trees are first-party on a machine it has never seen)
+    "capability": {"roots": []},
     # machine checks the kernel runs in the workdir after every execute, before any verifier;
     # [checks.dept.<slug>] and [checks.class.<task_class>] add their own
     "checks": {"commands": [], "timeout_s": 600},
