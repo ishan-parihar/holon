@@ -110,6 +110,23 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
 
 
 def backup(k, dest: str, with_runs: bool = False) -> dict:
+    """A consistent copy of the instance.
+
+    FIRST: the agent re-states its OWN ACLs, as the agent. Only the owner of a file may set
+    its ACL, and the harness creates its session files 0700 — a chmod 0700 on a file carrying
+    a POSIX ACL rewrites that ACL's MASK, so every named entry on it reads `#effective:---`
+    and the operator cannot read it. Measured 2026-11-12: the isolation apply repaired the
+    state store, the next backup read every file, and the one after that denied a read again
+    — on a file the agent had created since, whose mask was `---` again. The default ACL
+    cannot prevent it: the default governs what the file INHERITS, and the chmod comes
+    after.
+
+    So the repair happens here, immediately before the copy, on every path that backs up.
+    The backup is the thing that needs the read, so the backup is the thing that asks.
+    """
+    repair = getattr(k, "_repair_agent_state", None)
+    if callable(repair):
+        repair()
     root = Path(dest).expanduser().resolve()
     stamp = now()[:19].replace(":", "").replace("-", "")
     out, n = root / f"holon-backup-{stamp}", 0
