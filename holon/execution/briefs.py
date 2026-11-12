@@ -62,7 +62,6 @@ LANES = ("**Cheapest lane first, and the cheapest one has to be ASKED for.** **s
          "two to six. Work starts in `full`, because the kernel will not guess that a piece of work "
          f"is deterministic. **One body run costs a measured {vocab.BODY_RUN_INPUT_TOKENS}** "
          f"(live instance, {vocab.BODY_RUN_MEASURED_ON}).\n\n"
-         "2026-10-31).\n\n"
          "So: if this job can be a command, say so — name it in your result (`proposals`), or name "
          "the kind of job the department keeps repeating. A body's repeated work becomes a command: "
          "the department's operator drafts it, an approver reads the command before it runs, and "
