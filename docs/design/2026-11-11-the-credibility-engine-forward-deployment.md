@@ -5,7 +5,7 @@ partial-supersession: "Units 1 and 2 landed 2026-11-12 (the department exists, i
 description: "The forward deployment trajectory for the credibility engine: eight units from a built instrument to a defensible application, each useful the moment it lands, with its guard and its one-line signal."
 tags: [credibility-engine, deployment, trajectory, claude-for-oss]
 closes: "the build-order list at the foot of docs/architecture/the-credibility-engine.md"
-verified-by: "the live run of tools/credibility/measure.py against the public APIs, and the pool's docs/2026-11-12-red-team-report.md for the 2026-11-12 foundation"
+verified-by: "the live run of $HOLON_HOME/oss-growth/scripts/measure.py against the public APIs, and the pool's docs/2026-11-12-red-team-report.md for the 2026-11-12 foundation"
 ---
 
 > **2026-11-12 (later) — Units 1, 3, 5 and 6 have landed; 7 is drafted and gated; 4 and 8
@@ -94,6 +94,8 @@ that the largest gap is the one solved by months of attention rather than by a c
 
 ---
 
+> **The clock is UTC, and every cron in this plan is a clock time, not a wall-clock time.** The schedule help says `5-field cron, UTC` and means it. Measured 2026-11-12: the daily triage written as `0 9 * * *` for "nine in the morning" fires at **14:30 IST**, and nothing in this table said so. So the plan now names the UTC hour wherever the hour matters, and the IST hour beside it — a routine that runs at a time nobody chose is a routine nobody will answer for.
+
 ## Unit 1 · the instance exists (the Chair's — days)
 
 **Change:** declare the engine in `$HOLON_HOME`, never in the distribution (law 6):
@@ -101,13 +103,13 @@ that the largest gap is the one solved by months of attention rather than by a c
 ```sh
 holon operation add --dept oss-growth --title credibility.measure \
   --intent "measure every declared criterion from public APIs and write the gap report" \
-  --cron "0 6 * * 1" --lane script \
-  --command "python3 tools/credibility/measure.py --goal $HOLON_HOME/oss-growth/goal.toml --out $HOLON_HOME/exports/credibility" \
+  --cron "30 0 * * 1" --lane script \
+  --command "python3 $HOLON_HOME/oss-growth/scripts/measure.py --goal $HOLON_HOME/oss-growth/goal.toml --out $HOLON_HOME/exports" \
   --task-class script --risk low
-holon operation add --dept oss-growth --title credibility.readiness  --cron "0 7 * * 1" --lane script  --command ".../measure.py --repos $(cat $HOLON_HOME/oss-growth/repos.txt)" --task-class script --risk low
+holon operation add --dept oss-growth --title credibility.readiness  --cron "30 1 * * 1" --lane script  --command ".../measure.py --repos $(cat $HOLON_HOME/oss-growth/repos.txt)" --task-class script --risk low
 holon operation add --dept oss-growth --title credibility.upstream-hunt --cron "0 8 * * 1" --lane full   --task-class script --risk medium
-holon operation add --dept oss-growth --title credibility.funnel-triage  --cron "0 9 * * *" --lane fast  --risk low
-holon operation add --dept oss-growth --title credibility.reviewer-packet --cron "0 10 1 * *" --lane script --risk low
+holon operation add --dept oss-growth --title credibility.funnel-triage  --cron "30 3 * * *" --lane fast  --risk low
+holon operation add --dept oss-growth --title credibility.reviewer-packet --cron "30 4 1 * *" --lane script --risk low
 ```
 
 plus `[budget]` caps, because the two `full`-lane operations wake a body and every one of
@@ -119,8 +121,15 @@ invoice rather than guessed. A lane with no cap is how a weekly job becomes a da
 operation that fires into an unstaffed department is a schedule that looks live and does
 nothing.
 
-**Signal:** `holon operation list` shows six operations, and a weekly `credibility.measure`
-has fired once and written `exports/credibility/ledger.json`.
+**Signal:** `holon operation list` shows the seven operations, and a `credibility.measure`
+has fired once and written `exports/ledger.json`.
+
+**OBSERVED 2026-11-12.** The measure ran and wrote `exports/ledger.json`,
+`exports/gap-report.md`, `exports/readiness.md` and `exports/readiness.json` at 16:37 IST, and
+the gate reported `GATE: PASS — 3 of 3 repositories meet the floor`. Two corrections to this
+plan came out of it: the crons are UTC, so every one of them is written here as the UTC hour
+that lands on the local hour the plan intended (`30 3 * * *` is 09:00 IST, not `0 9 * * *`),
+and the engine writes to `exports/`, not `exports/credibility/`.
 
 **Why it is first:** until the routine runs without a human remembering, every later unit
 is a manual habit with a good README.
@@ -129,7 +138,7 @@ is a manual habit with a good README.
 
 ## Unit 2 · law 3 stops being a sentence (this session can land it — hours)
 
-**Files:** `tools/credibility/readiness.py`, `tools/credibility/measure.py`, its test, its
+**Files:** `tools/credibility/readiness.py`, `$HOLON_HOME/oss-growth/scripts/measure.py`, its test, its
 README.
 
 **Change:** the distribution layer is refused before it exists only in prose today. Add a
@@ -146,7 +155,7 @@ machine gate so the refusal is executable:
 the exit code carries the failing repo's name — a gate that fails silently is worse than
 no gate, because it is trusted.
 
-**Signal:** `python3 tools/credibility/measure.py --gate --repos operant` prints the fix
+**Signal:** `python3 $HOLON_HOME/oss-growth/scripts/measure.py --gate --repos operant` prints the fix
 list and exits 2, because `operant` has no `CONTRIBUTING`.
 
 **Why it is second:** it is the only unit that turns one of the engine's six laws from
