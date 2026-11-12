@@ -2147,7 +2147,17 @@ def cmd_restore(args, k):
     if not args.force:
         raise ValueError("restore replaces this instance's state; pass --force (take a backup first)")
     out = backup.restore(k, args.path)
-    _out(args, out, f"restored from {out['restored_from']}; run `holon doctor`")
+    # The manifest records whether every tree was carried. A restore of a backup that COULD
+    # NOT carry one is a success for what it did and a warning about what it did not: the tree
+    # that failed keeps its live copy, and the instance is a mix of two timelines unless the
+    # operator is told which one it is not holding.
+    if out.get("partial"):
+        names = "; ".join(f"{f['tree']} ({f['error'][:60]})" for f in out["failures"])
+        _out(args, out, f"restored from {out['restored_from']} -- PARTIAL: the backup could not "
+                        f"carry {names}, so that tree kept its live copy and is NOT from this "
+                        f"backup. Run `holon doctor`")
+    else:
+        _out(args, out, f"restored from {out['restored_from']}; run `holon doctor`")
 
 
 @command("adapter test", "chair", "run the harness conformance suite against a driver, or the "
