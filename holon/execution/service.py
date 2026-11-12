@@ -50,6 +50,24 @@ from holon.execution.work import CHECKING, HELD, Claimant, Rules, TransitionErro
 # is the real bound "no rejections allowed" — not "no bound at all". See BYLAWS §6.
 METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
 
+# How much of a command's own output the work record keeps. A command's output IS its result, and
+# the old tail-only 8000 characters threw away the beginning (what the command was doing) and left
+# the rest only in a log file the collector deletes.
+SCRIPT_OUTPUT_CHARS = 262_144
+
+
+def _keep_both_ends(text: str, limit: int) -> str:
+    """The head and the tail of `text`, with the elided middle named.
+
+    The tail carries a command's error; the head carries what it was doing. Dropping one of them
+    is how a result stops being evidence.
+    """
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    dropped = len(text) - limit
+    return f"{text[:half]}\n... [{dropped} characters elided] ...\n{text[-half:]}"
+
 DEFAULT_CONFIG = {
     "context": {"budget_chars": DEFAULT_BUDGET_CHARS, "recall_floor_chars": 3600, "unread_cap": 3},
     "planner": {"enforce_read_only": True, "trust_harness_read_only": False, "guard_ignore": []},
@@ -2109,8 +2127,13 @@ class Kernel:
                                   int(self.config["lanes"]["script_timeout_s"]))
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
+        # The result a person reads later is the command's OWN output, and it used to be the last
+        # 8000 characters of it — the rest lived only in driver.log, which the collector deletes.
+        # Measured: 8,007 of 12,137 characters kept, and the beginning (what the command was doing)
+        # was the part dropped, so a command that printed a lot and then failed showed only the
+        # failure. Both ends are kept now, and the middle says how much was elided.
         env = {"outcome": "success" if code == 0 else "failure", "summary": f"`{cmd}` exited {code}",
-               "documentation": f"```\n{output[-8000:].strip() or '(no output)'}\n```"}
+               "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
         return self.submit(run["id"], env, code)
 
     def route_dept(self, title: str, intent: str) -> dict:
