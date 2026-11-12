@@ -449,6 +449,20 @@ def reach(k) -> dict:
         if (tree / "holon" / "__init__.py").exists():
             distro.add(tree)
     reads = {Path(r).expanduser() for r in c.get("reads") or []} | distro
+    # **THE RUNNER'S OWN ADDRESS IS A READ.** The unit runs AS THE AGENT, and it reads the
+    # address it serves from `$HOLON_HOME/isolation/runner-address` at start. Nothing named
+    # that file in the reach, so the deny sweep — which fences every sibling the reach does
+    # not name — fenced it, and the agent's own unit could not start: measured live
+    # 2026-11-13, the root script installed a unit that crash-looped 16 times with "no
+    # address for <home>" while every guard read green, because the file exists, is 644,
+    # and the directory holding it carries a NAMED deny for the agent — and a named entry is
+    # checked before `other::`, so the 755 mode bought nothing.
+    #
+    # The fix is the same rule as every other grant: the boundary's own bookkeeping must
+    # name what its own machinery reads. The file is the path; its directory joins the chain
+    # (`_chain`), which gets traversal and is exempt from the sweep, because a file the agent
+    # reads is worthless if it cannot walk to it.
+    reads.add(k.home.root / "isolation" / "runner-address")
     # The knowledge bases are read-only to an agent: the kernel is their writer (one verb, one
     # commit, one seat), so the tree is granted as a read, never as a grant. Without this the
     # agent user cannot read the KB it is bound to — `holon kb run` still works, because the
@@ -923,7 +937,20 @@ id -u {agent} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/
 # the name it created instead — into `$HOLON_HOME/isolation/agent-user`, chowned to the kernel user,
 # and `Kernel.isolation` adopts the record when the config is silent (the config always wins, and a
 # record naming no account is refused).
-install -d -o {me.pw_name} -g {me.pw_name} {k.home.root}/isolation
+install -d -o {me.pw_name} -g {me.pw_name} -m 0755 {k.home.root}/isolation
+# **THE AGENT MUST BE ABLE TO READ WHAT ITS OWN UNIT READS.** The unit runs AS the agent
+# and reads the address from here at start. `$HOLON_HOME` is a CHAIN directory in the
+# isolation plan, and a chain directory carries a DEFAULT deny for the agent -- so this
+# directory, created here, inherits `u:<agent>:---`, and a NAMED entry is checked before
+# `other::`, so the 755 mode buys nothing and the agent cannot walk into the directory at
+# all. Measured live 2026-11-13: the install produced a unit that could not start -- 16
+# restarts, "no address for <home>", every guard green -- and the fix was one line in the
+# script that writes the file.
+#
+# `setfacl -x` removes the inherited named entry; `|| true` because the entry may already
+# be gone, and the script runs with `set -e`.
+setfacl -x u:{agent} {k.home.root}/isolation 2>/dev/null || true
+chmod 0755 {k.home.root}/isolation
 printf '%s\\n' {agent} > {k.home.root}/isolation/agent-user
 chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/agent-user
 chmod 600 {k.home.root}/isolation/agent-user
@@ -934,6 +961,10 @@ chmod 600 {k.home.root}/isolation/agent-user
 # mask, which is the trap that made the backup read 190 files it could not read.
 printf '%s\\n' '{runner_addr}' > {k.home.root}/isolation/runner-address
 chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/runner-address
+chmod 644 {k.home.root}/isolation/runner-address
+# and the same for the file itself: an inherited named deny on a 644 file denies the agent a
+# file it is told to read, which is the whole failure this guard is about
+setfacl -x u:{agent} {k.home.root}/isolation/runner-address 2>/dev/null || true
 chmod 644 {k.home.root}/isolation/runner-address
 # A RETIRED INSTANCE'S UNIT MUST NEVER STAY ENABLED. There is one unit now; any other
 # `holon-runner*.service` on this machine belongs to an instance that is no longer this

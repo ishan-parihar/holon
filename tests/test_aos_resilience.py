@@ -255,6 +255,44 @@ class TheAOSHasOneRunner(KernelCase):
         self.assertIn("Environment=HOLON_HOME=", script,
                       "the unit must name the home whose address it serves")
 
+    def test_the_agent_can_read_the_address_its_own_unit_reads(self):
+        """The runner runs AS THE AGENT, so the address file is a READ the agent must have.
+
+        Measured live 2026-11-13: the root script installed a unit that could not start. The
+        address file existed, it was 644, the directory was 755, and the agent still could not
+        walk in — because `$HOLON_HOME` is a chain directory, a chain directory carries a
+        DEFAULT deny for the agent, the new directory inherited a NAMED `u:<agent>:---`, and a
+        named entry is checked before `other::`. Sixteen restarts, every guard green.
+
+        Two halves, and both are required: the REACH names the file (so the plan grants it and
+        the deny sweep does not fence it), and the ROOT SCRIPT clears the inherited entry (so
+        the unit starts on its first attempt, before any apply has run).
+
+        The reach keeps only paths that EXIST, so the file has to be there — which is why the
+        root script writes it before the apply runs, and why the root script's own grant
+        matters for the window in between.
+        """
+        (self.home.root / "isolation").mkdir(parents=True, exist_ok=True)
+        (self.home.root / "isolation" / "runner-address").write_text("@holon-runner-test\n")
+        plan = isolation.setup_plan(self.k)
+        reads = {str(p) for p in plan["reads"]}
+        self.assertIn(str(self.home.root / "isolation" / "runner-address"), reads,
+                      "the agent's own unit reads this file, so the boundary must name it")
+        self.assertIn(str(self.home.root / "isolation"), set(plan["chains"]),
+                      "and it must be able to WALK to it: a file the agent cannot reach through "
+                      "its directory is a file it cannot read")
+        # and the root script clears the inherited named deny on BOTH, because the file is
+        # written by root and the unit starts before any ACL apply has run
+        script = plan["root_script"]
+        agent = plan["agent_user"]
+        home = self.home.root
+        self.assertIn(f"setfacl -x u:{agent} {home}/isolation", script,
+                      "the inherited named deny is removed from the directory")
+        self.assertIn(f"setfacl -x u:{agent} {home}/isolation/runner-address", script,
+                      "and from the file")
+        self.assertIn(f"chmod 0755 {home}/isolation", script)
+        self.assertIn(f"chmod 644 {home}/isolation/runner-address", script)
+
     def test_the_root_script_records_the_address_it_serves(self):
         """The address the kernel asks for and the address the runner serves are one fact.
 
