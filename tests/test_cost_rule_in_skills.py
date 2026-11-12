@@ -19,7 +19,9 @@ from pathlib import Path
 from holon.cli import REGISTRY
 from tests.helpers import KernelCase
 
-SKILLS = Path("holon/skills")
+# The tree under test, named absolutely: a cwd-relative path reads nothing when the guard runs
+# from anywhere else (tests/test_no_fixture_in_the_repo.py).
+SKILLS = Path(__file__).resolve().parents[1] / "holon/skills"
 
 
 class TheRuleIsInTheSkills(KernelCase):
