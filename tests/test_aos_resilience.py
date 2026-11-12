@@ -542,6 +542,34 @@ class TheBackupIsACopyAndNotAnIntention(KernelCase):
                          "the organisation's only copy being stale must reach the Chair")
         self.assertIn("20260101", found[0]["message"], "and it names the copy it is reading")
 
+    def test_the_doctor_asks_about_the_last_complete_copy_not_the_last_manifest(self):
+        """The age is the age of the newest COMPLETE copy, not of the newest manifest.
+
+        Measured 2026-11-13: the check read `latest[-1]` -- the newest directory that carries
+        a manifest, complete or not. Under the new backup code a failed tree still writes a
+        manifest, so an instance whose daily backup partially fails for thirteen days has a
+        fresh `latest[-1]` every single day -- and the thirteen-day detector never fires: the
+        exact failure mode this check exists for, running under the code that was supposed to
+        end it.
+        """
+        dest = self.home.root / "backups"
+        old = dest / "holon-backup-20260101T000000"
+        old.mkdir(parents=True)
+        (old / "manifest.json").write_text(json.dumps({
+            "instance_id": "x", "created_at": "2026-01-01T00:00:00.000000Z", "trees": [],
+            "files": {}, "complete": True, "failures": []}))
+        new = dest / "holon-backup-20260113T000000"
+        new.mkdir(parents=True)
+        (new / "manifest.json").write_text(json.dumps({
+            "instance_id": "x", "created_at": now(), "trees": [],
+            "files": {}, "complete": False,
+            "failures": [{"tree": "departments/career-pipeline", "error": "dangling symlink"}]}))
+        self.k.config["healing"]["backup_to"] = str(dest)
+        self.k.config["healing"]["backup_every_h"] = 24
+        found = [f for f in doctor.run(self.k) if f["check"] == "backup.stale"]
+        self.assertTrue(found, "the last COMPLETE copy is old -- that is the fact that matters")
+        self.assertIn("20260101", found[0]["message"], "and it names the copy it is reading")
+
     def test_a_fresh_complete_copy_is_not_stale(self):
         """The other half: a copy taken this minute is not a finding."""
         dest = self.home.root / "backups"

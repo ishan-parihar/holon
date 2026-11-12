@@ -613,7 +613,16 @@ def run(k) -> list[dict]:
     # its age is the age of the organisation's last real copy.
     if latest:
         try:
-            _made = json.loads((latest[-1] / "manifest.json").read_text()).get("created_at") or ""
+            # The age is the age of the newest **COMPLETE** copy, not of the newest directory
+            # that carries a manifest. Under the new backup code a failed tree still writes a
+            # manifest, so an instance whose daily backup partially fails for thirteen days
+            # has a fresh `latest[-1]` every single day -- and this check, reading it, would
+            # never fire: the exact thirteen-day failure mode the check exists for, running
+            # under the code that was supposed to end it.
+            _complete = [d for d in latest
+                         if json.loads((d / "manifest.json").read_text()).get("complete", True)]
+            _newest = _complete[-1] if _complete else None
+            _made = (json.loads((_newest / "manifest.json").read_text()).get("created_at") or "") if _newest else ""
             # `fromisoformat`, not `strptime`: the stamp ends in a `Z`, and a slice-and-format
             # pair gets the trailing character wrong and raises -- which the handler below
             # would have swallowed, leaving this check silent on exactly the state it exists
@@ -621,9 +630,9 @@ def run(k) -> list[dict]:
             _age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(
                 _made.replace("Z", "+00:00"))).total_seconds() / 3600
             _every = float((k.config.get("healing", {}) or {}).get("backup_every_h") or 0)
-            if _every and _age_h > _every * 1.5 + 6:
+            if _newest and _every and _age_h > _every * 1.5 + 6:
                 add("error", "backup.stale",
-                    f"the last COMPLETE backup ({latest[-1].name}) is {int(_age_h)} hours old, and the backup "
+                    f"the last COMPLETE backup ({_newest.name}) is {int(_age_h)} hours old, and the backup "
                     f"is due every {int(_every)} hours: the organisation exists nowhere else, and its only copy "
                     "is stale. `settings.backup_ts` records the last ATTEMPT, not the last copy, so it does not "
                     "say this")
