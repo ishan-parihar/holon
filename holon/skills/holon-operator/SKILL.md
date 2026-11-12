@@ -13,6 +13,9 @@ it is made of, what connects the parts, and what happens when one outgrows its s
 arrives able to do work and unable to change the system that does the work, so the operator's
 reflexes have to be written down to survive them.
 
+**The long form.** No role is named operator, so no run exports it: the `holon-head` and
+`holon-steward` skills carry the moves; this copy carries the commands behind them.
+
 **`holon-system-design` designs and staffs one system; this one manages the organization of them.**
 Use that skill when you know which department you are changing; read on when the question is which
 departments should exist.

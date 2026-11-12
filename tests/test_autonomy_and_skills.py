@@ -330,6 +330,43 @@ class Skills(KernelCase):
         self.assertNotIn("holon-operator", exported,
                          "no role is named operator: the export follows the mine rule, not the roles tag")
 
+    def test_the_operators_moves_reach_the_roles_the_export_names(self):
+        """`holon-operator` was never exported, so the one skill that said how to change the
+        system's shape reached nobody — and not by `skill show` either, because an observer's
+        fence is 31 POSIX read tools with no `holon` in it. Measured before the fix: a head's
+        exported skills named no move at all, and the move table existed only in a file no run
+        carried.
+
+        The move material now travels in the two skills the export DOES produce for those roles
+        (`holon-head`, `holon-steward`), and `holon-operator` is the reference copy for whoever
+        lands the change. This guard reads the EXPORTED copy, not the library: a merge into a
+        skill the export never produces would leave the defect exactly where it was.
+        """
+        self.add(dept="eng")
+        c = self.k.claim("plan", self.hod)
+        head = (c.brief_dir / "skills" / "holon-head" / "SKILL.md").read_text()
+        for move in ("add", "remove", "refactor", "expand", "condense", "heal", "evolve", "automate"):
+            self.assertIn(f"**{move}**", head, f"the head's exported skill names no {move} move")
+        self.assertIn("repeated work becomes a command", head,
+                      "the head's exported skill does not carry the rule")
+        self.assertIn("holon-operator", head,
+                      "the head's exported skill does not point at the operator's long form")
+
+        steward = self.k.org.hire(name="Ed", title="Steward", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="capacity",
+                                  status="active")["id"]
+        w = self.k.work.add_work("Department retro: the week", "retro the week",
+                                 dept=self.k.org.dept("eng")["id"], source="chair",
+                                 requested_by="chair", task_class="retro")
+        self.k.work.add_retro(w["id"], "a proposal arrived")
+        retro = self.k.claim("retro", steward)
+        self.assertIsNotNone(retro, "the retro stage should be claimable by the steward")
+        stew = (retro.brief_dir / "skills" / "holon-steward" / "SKILL.md").read_text()
+        for move in ("evolve", "automate", "heal"):
+            self.assertIn(f"**{move}**", stew, f"the steward's exported skill names no {move} move")
+        self.assertIn("repeated work becomes a command", stew,
+                      "the steward's exported skill does not carry the rule")
+
     def test_the_stage_role_skill_is_never_filtered_out(self):
         """Whatever the roles, the brief's own role skill must survive the filter: a verifier's
         verify brief renders holon-verifier, and a filter that ate the brief's own skill would be
