@@ -131,10 +131,12 @@ def sync(k) -> dict:
                              u.get("owner"), now()))
             for s in u["services"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_services (slug, service, command, accepts,"
-                                " returns, effect, args, output, note, health) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                " returns, effect, args, output, note, health, kind, function, utility)"
+                                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (slug, s["id"], s.get("command"), s.get("accepts"), s.get("returns"),
-                                 s.get("effect"), s.get("args"), s.get("output"),
-                                 s.get("note"), s.get("health")))
+                                  s.get("effect"), s.get("args"), s.get("output"),
+                                  s.get("note"), s.get("health"),
+                                  s.get("kind"), s.get("function"), s.get("utility")))
             for d in u["pool_of"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_edges VALUES (?,?,?)", (slug, "pool", d))
             for c in u["consumed"]:
@@ -410,6 +412,30 @@ def draft(k, slug: str, charter: str, service: str, command: str, accepts: str =
     d = drafts_dir(k.home)
     d.mkdir(parents=True, exist_ok=True)
     out = d / f"{slug}.toml"
+    # A DRAFT MERGES; it never overwrites. Measured 2026-11-12: a department that declared
+    # its second capability under the same slug lost the first, because the draft body was
+    # written fresh every time — and the registry's whole promise is that an item keeps its
+    # entry. The manifest is the record; adding a service to it is an edit, not a rewrite.
+    existing = ""
+    if out.exists():
+        try:
+            existing = out.read_text(encoding="utf-8")
+        except OSError:
+            existing = ""
+    if existing.strip():
+        import tomllib as _tomllib
+        try:
+            prior = _tomllib.loads(existing)
+        except Exception as exc:
+            raise ValueError(f"the draft {out.name} does not parse, so a new service cannot be "
+                             f"added to it: {exc}") from exc
+        if any(s.get("id") == service for s in prior.get("services", [])):
+            raise ValueError(f"the draft {out.name} already declares a service {service!r}")
+        # keep the prior manifest's header AND its services, then append the new one
+        head, _, prior = existing.partition("[[services]]")
+        out.write_text(head.rstrip("\n") + "\n\n[[services]]" + prior.rstrip("\n")
+                       + "\n\n" + "\n".join(body[body.index("[[services]]"):]).strip() + "\n")
+        return out
     out.write_text("\n".join(body) + "\n")
     return out
 
@@ -438,7 +464,7 @@ def promote(k, slug: str, principal: str) -> Path:
     return staged
 
 
-def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
+def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | None = None) -> list[dict]:
     """Executables the organization OWNS that no unit declares.
 
     **The gap this closes.** Every check the registry had was about a declaration's
@@ -471,8 +497,22 @@ def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
     `/opt/bin/tool` declares `tool`, because that is the name a body reads and the name
     a symlink carries. A command that names the binary after a subcommand
     (`switchpost mcp-call`) declares the binary too.
+
+    **A DEPARTMENT'S OWN SCRIPTS.** The two shapes above only see what the operator
+    PUBLISHED. A department that writes a script into its own pool and runs it from a
+    protocol has published nothing, so it was invisible — and the invisible ones are
+    exactly the ones that matter, because a script nobody declared is the one a body
+    cannot find. Measured 2026-11-12 on the live instance: **46 executable entry points
+    across five departments' own pools, with no registry entry** — 30 in pioneer, 9 in
+    career-pipeline, 5 in architectural-leads, 4 in oss-growth, 2 in freelance-agency.
+
+    So `dept_roots` (the path, the department) adds the third shape: an **executable in a
+    department's own entry-point directory** — `bin`, `scripts`, `cron-jobs`, `jobs`,
+    `automations` — which is where a department puts the things it runs. A file that is
+    not executable is not a capability: a library module a script imports is not something
+    a body invokes, and calling it one would bury the finding in noise.
     """
-    if not roots:
+    if not roots and not dept_roots:
         return []
     declared: set[str] = set()
     declared_real: set[str] = set()
@@ -499,7 +539,7 @@ def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
                 except OSError:
                     pass
     bases: list[Path] = []
-    for root in roots:
+    for root in roots or []:
         b = Path(root).expanduser()
         try:
             b = b.resolve()
@@ -507,7 +547,7 @@ def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
             continue
         if b.is_dir():
             bases.append(b)
-    if not bases:
+    if not bases and not dept_roots:
         return []
     path_dirs = [Path.home() / ".local" / "bin", Path.home() / "bin",
                  Path("/usr/local/bin"), Path("/usr/bin")]
@@ -550,4 +590,153 @@ def undeclared_capabilities(home, roots: list[str]) -> list[dict]:
                     continue
                 seen.add(name)
                 out.append({"name": name, "path": str(entry), "root": str(base)})
+    # (3) a DEPARTMENT'S OWN entry point — what it wrote and runs, published to nobody
+    for path, dept in (dept_roots or []):
+        base = Path(path).expanduser()
+        if not base.is_dir():
+            continue
+        for sub in base.rglob("*"):
+            if not sub.is_dir() or sub.name not in _ENTRY_DIRS:
+                continue
+            if any(x in sub.parts for x in ("__pycache__", "node_modules", ".git", ".venv",
+                                            "site-packages", "target", "vendor")):
+                continue
+            for entry in sorted(sub.iterdir()):
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                if not os.access(entry, os.X_OK):
+                    continue
+                # A TEST is not a route. `test_x.py`, `x_test.py` and `conftest.py` are the
+                # suite's own machinery: nothing a body invokes, and counting them would bury
+                # the finding in the noise of a department that keeps a test next to its script.
+                if entry.name == "__init__.py" or entry.name == "conftest.py":
+                    continue
+                if entry.name.startswith("test_") or entry.stem.endswith("_test"):
+                    continue
+                name = entry.name
+                if name in declared or name in seen:
+                    continue
+                seen.add(name)
+                out.append({"name": name, "path": str(entry), "root": str(base),
+                            "dept": dept, "shape": "department"})
     return out
+
+
+# ── the registry, queryable (the dimension an agentic loop sorts on) ──────────
+#
+# Before these three functions the registry answered "what exists" and nothing else. A body
+# that needed a route to publish had to read every `note` as prose, because the only fields a
+# service carried were a command, an effect and a free-text note. Measured 2026-11-12: the
+# live instance carried 38 declared services and 175 undeclared entry points across 70 trees,
+# with no dimension to sort either set by — so "which route publishes, and which do I prefer?"
+# was answerable only by a human reading the whole registry.
+#
+# `query` is the search: filter by kind, function, utility, owner, unit, effect, the department
+# that may use it, or free text over the note; sort by any column. `one` is the show. `doctor`
+# is the check that runs on a fleet interval rather than only at audit time.
+#
+# `architecture` is DERIVED, never stored: a capability in a `surface` unit is surface-layer,
+# in an `external` unit is external, otherwise pool-layer. A stored architecture field would
+# be a second source of truth for a fact the unit's category already owns — the drift class
+# `bind.term` exists to prevent.
+
+# where a department puts the things it RUNS (its own entry points)
+_ENTRY_DIRS = ("bin", "scripts", "cron-jobs", "jobs", "automations")
+
+_ARCHITECTURE = {"surface": "surface", "external": "external"}
+
+
+def _architecture(category: str) -> str:
+    return _ARCHITECTURE.get(category or "", "pool")
+
+
+def query(k, kind: str = "", function: str = "", utility: str = "", unit: str = "",
+          owner: str = "", effect: str = "", dept: str = "", text: str = "",
+          sort: str = "function") -> list[dict]:
+    """Search the registry. Every filter is an exact match except `text`, which is a substring
+    over the note and the charter — the human's question turned into a filter."""
+    where, params = ["1=1"], []
+    for col, val in (("kind", kind), ("function", function), ("utility", utility),
+                     ("u.slug", unit), ("u.owner", owner), ("effect", effect)):
+        if val:
+            where.append(f"{col}=?")
+            params.append(val)
+    if dept:
+        # "*" is an org-wide surface: every department may use it
+        where.append("(e.other=? OR e.other='*')")
+        params.append(dept)
+    if text:
+        where.append("(s.note LIKE ? OR u.charter LIKE ? OR s.command LIKE ?)")
+        params.extend([f"%{text}%"] * 3)
+    order = {"function": "s.function, s.kind, u.slug", "kind": "s.kind, s.function, u.slug",
+             "utility": "s.utility, s.function, u.slug", "unit": "u.slug, s.function, s.kind",
+             "owner": "u.owner, s.function, u.slug", "command": "s.command, u.slug, s.function",
+             "service": "s.service, u.slug, s.function"}.get(sort, "s.function, s.kind, u.slug")
+    rows = k.wconn.execute(
+        f"SELECT u.slug unit, u.category, u.charter, u.owner, s.*,"
+        f" (SELECT group_concat(DISTINCT e2.other) FROM unit_edges e2"
+        f"   WHERE e2.slug=u.slug AND e2.kind='pool') pooled_to"
+        f" FROM unit_services s JOIN units u ON u.slug=s.slug"
+        f" LEFT JOIN unit_edges e ON e.slug=u.slug AND e.kind='pool'"
+        f" WHERE {' AND '.join(where)} GROUP BY u.slug, s.service ORDER BY {order}",
+        params).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["architecture"] = _architecture(d.get("category"))
+        d.pop("category", None)
+        out.append(d)
+    return out
+
+
+def one(k, cid: str) -> dict | None:
+    """one capability in full: `<unit>:<service>`, or by a command whose basename is unique."""
+    if ":" in cid:
+        unit, service = cid.split(":", 1)
+    else:
+        found = [r for r in query(k, unit=cid) if Path(r["command"].split()[0]).name == cid]
+        if len(found) == 1:
+            return found[0]
+        found = [r for r in query(k) if r["service"] == cid]
+        if len(found) == 1:
+            return found[0]
+        return None
+    rows = query(k, unit=unit)
+    for r in rows:
+        if r["service"] == service:
+            return r
+    return None
+
+
+def doctor(k) -> dict:
+    """The capability layer's integrity, as one answer: what resolves, what has a closed fence,
+    and — the direction every other check misses — what exists and nothing declares.
+
+    `capability_problems` is lint's `bylaws.command` and `capability.undeclared`; `fence_problems`
+    is lint's `bylaws.fence`. Both live in lint, and this is the same questions asked by a
+    command a fleet runs, rather than only by an operator who remembered to ask.
+    """
+    problems: list[dict] = []
+    for p in command_problems(k.home):
+        problems.append({"kind": "route.dead", "where": f"{p['slug']}:{p['service']}",
+                         "message": f"its declared {p['key']} '{p['token']}' resolves to nothing "
+                                    "here — every department pooling this unit is offered a route it cannot run"})
+    dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
+                    for r in (k.scope(d["slug"]).get("roots") or [])]
+    for cap in undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                       dept_roots):
+        problems.append({"kind": "cap.undeclared", "where": cap["name"],
+                         "message": (f"{cap.get('dept')} writes it and runs it, and no unit offers it"
+                                     if cap.get("dept") else
+                                     f"an executable in the declared capability root '{cap['root']}' "
+                                     "that no unit offers")
+                                    + " — an agent needing this route is told nothing"})
+    known = {d["slug"] for d in k.org.depts()}
+    for slug, u in load(k.home)[0].items():
+        for d in u["pool_of"]:
+            if d in known and not k.scope(d).get("commands") and not k.scope(d).get("act_commands"):
+                problems.append({"kind": "fence.open", "where": f"dept:{d}",
+                                 "message": f"pools {slug} but lists no [scope] commands — an empty "
+                                            "commands list means ungoverned"})
+    return {"declared": k.wconn.execute("SELECT COUNT(*) FROM unit_services").fetchone()[0],
+            "problems": problems}

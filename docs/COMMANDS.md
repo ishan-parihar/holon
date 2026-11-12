@@ -50,6 +50,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon task list` `--status` `--project` `--dept` `--assignee` `--stage` `--stages` `--limit` | any | work nodes (or stages with --stages) |
 | `holon task replan` `--note` <task_id> | chair | queue a fresh plan stage |
 | `holon task retry` <task_id> | chair | give failed work another execution attempt |
+| `holon task script` `--intent` `--command` `--dept` `--workdir` `--task-class` `--risk` `--acceptance` `--write` <title> | employee | a one-off script work: the kernel runs the command, with no body and no tokens; the approver its grade names must approve it before it runs |
 | `holon task show` <task_id> | any | one work node: its pipeline, outputs, children and conversation |
 | `holon task supersede` `--note` <task_id> | chair | withdraw a finished result whose record no longer resolves (the remedy doctor's artifacts.dangling names: the work's history stays, its standing changes, its artifact pins are retired) |
 | `holon task tree` <task_id> | any | the holarchy under a work node |
@@ -94,6 +95,14 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon bylaws sync` | chair | regenerate the units tables from $HOLON_HOME/bylaws/units/*.toml (the only writer; refuses on a manifest that does not parse) |
 | `holon scope` `--dept` | any | what each department's employees may reach beyond their work's workdir ([scope]) |
 | `holon smoke` `--dept` `--cached` | chair | run the smoke checks: the infrastructure each department runs on ([smoke]); a critical failure blocks that department's agents |
+
+## capabilities
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon capability doctor` | any | the capability layer's integrity check: every declared route that resolves, every pooled unit with a closed fence, and every first-party capability that nothing declares (the same finding lint reports, as a command a fleet can run) |
+| `holon capability list` `--kind` `--function` `--utility` `--unit` `--owner` `--effect` `--dept` `--text` `--sort` | any | search the capability registry: every route this organization owns, by kind, function, utility, owner, unit or free text. The dimension an agentic loop sorts on (holon capability list --function publish --utility core) |
+| `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
 
 ## knowledge
 

@@ -1966,6 +1966,69 @@ def cmd_bylaws_promote(args, k):
     _out(args, {"unit": str(p)}, f"promoted {args.slug} -> {p}\n  `holon bylaws sync` to load it")
 
 
+@command("capability list", "any", "search the capability registry: every route this organization "
+         "owns, by kind, function, utility, owner, unit or free text. The dimension an agentic "
+         "loop sorts on (holon capability list --function publish --utility core)",
+         arg("--kind"), arg("--function"), arg("--utility"), arg("--unit"), arg("--owner"),
+         arg("--effect"), arg("--dept"), arg("--text"), arg("--sort", default="function"),
+         mutates=False)
+def cmd_capability_list(args, k):
+    """The registry, queryable. Before this command the only ways to ask "what can I use to X?"
+    were to read bylaws/registry.md as prose or to query the SQL views by hand — so an agent
+    had to know the registry existed, and a human had to read every note to sort anything."""
+    from holon.bylaws import units
+    rows = units.query(k, kind=args.kind, function=args.function, utility=args.utility,
+                       unit=args.unit, owner=args.owner, effect=args.effect, dept=args.dept,
+                       text=args.text, sort=args.sort)
+    if args.json:
+        _out(args, rows)
+        return
+    if not rows:
+        print("no capability matches that filter")
+        return
+    print(f"{'UNIT':<14} {'SERVICE':<26} {'KIND':<11} {'FUNCTION':<14} {'UTILITY':<11} COMMAND")
+    for r in rows:
+        print(f"{r['unit']:<14} {r['service']:<26} {(r['kind'] or '-'):<11} "
+              f"{(r['function'] or '-'):<14} {(r['utility'] or '-'):<11} {r['command']}")
+    print(f"\n{len(rows)} capability(ies). `holon capability show <unit>:<service>` for one in full.")
+
+
+@command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "
+         "and the note that says which to prefer", arg("id"))
+def cmd_capability_show(args, k):
+    from holon.bylaws import units
+    r = units.one(k, args.id)
+    if r is None:
+        raise ValueError(f"no such capability: {args.id!r} (holon capability list to see them)")
+    if args.json:
+        _out(args, r)
+        return
+    for key in ("unit", "service", "kind", "function", "utility", "architecture", "command", "args",
+                "accepts", "returns", "effect", "output", "note", "health", "owner", "pooled_to",
+                "charter", "roots"):
+        v = r.get(key)
+        if v in (None, "", [], ()):
+            continue
+        if isinstance(v, list):
+            v = ", ".join(str(x) for x in v)
+        print(f"{key}: {v}")
+
+
+@command("capability doctor", "any", "the capability layer's integrity check: every declared route "
+         "that resolves, every pooled unit with a closed fence, and every first-party capability "
+         "that nothing declares (the same finding lint reports, as a command a fleet can run)")
+def cmd_capability_doctor(args, k):
+    from holon.bylaws import units
+    out = units.doctor(k)
+    if args.json:
+        _out(args, out)
+        raise SystemExit(1 if out["problems"] else 0)
+    for p in out["problems"]:
+        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
+    print(f"\n{out['declared']} declared capability(ies); {len(out['problems'])} problem(s)")
+    raise SystemExit(1 if out["problems"] else 0)
+
+
 @command("restore", "chair", "restore a backup into this instance (verifies its checksums first)", arg("path", path=True),
          arg("--force", action="store_true", help="required: the instance's current state is replaced"),
          arg("--verify-only", action="store_true"))
