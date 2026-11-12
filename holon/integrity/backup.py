@@ -207,17 +207,23 @@ def verify(src: str) -> dict:
 
 
 def restore(k, src: str) -> dict:
-    """Restore into the open instance. Databases are restored online into the live connections."""
+    """Restore into the open instance. The TREES come first, the DATABASES last.
+
+    The order is the fix, not a detail. A tree copy can raise -- and the tree this instance
+    actually owns is the one that raises, because a backup now carries pooled symlinks AS
+    symlinks (see `backup` above) and a restore that FOLLOWED them would have to resolve
+    every one. Measured 2026-11-13, on a backup the new backup code produces: a dangling
+    pooled link raised `shutil.Error` in the tree copy, AFTER `source.backup(conn)` had
+    already replaced work.db and memory.db -- so the instance ended a mix of the backup's
+    databases and the live trees, the work made since that backup was gone, and the raise
+    itself said nothing about the databases. The copies are ordered so the destructive one
+    is last: a tree that cannot be carried leaves the instance as it was, and the operator
+    decides what to do.
+    """
     src_p = Path(src).expanduser().resolve()
     check = verify(src)
     if check["corrupt"]:
         raise ValueError(f"backup is corrupt: {check['corrupt'][:5]}")
-    for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
-        source = sqlite3.connect(src_p / name)
-        source.backup(conn)
-        source.close()
-    if (src_p / "holon.toml").exists():
-        shutil.copy2(src_p / "holon.toml", k.home.config_file)
     # parents before children: a restore that handled `operations` before `operations/disk-usage`
     # would wipe the child it had just restored.
     trees = sorted(set((check["manifest"].get("trees") or list(TREES)) + ["execution/runtime/runs"]),
@@ -228,10 +234,23 @@ def restore(k, src: str) -> dict:
             if dst.exists():
                 # Keep what the backup does not carry: a body binary the installer owns is deliberately
                 # absent, so a plain replace would leave a department whose harness cannot start.
+                # A LINK is replaced too: `copytree` refuses to overwrite an existing link with
+                # the copy's own ("File exists"), so a dangling pooled link in the instance --
+                # which `is_file()` does not see, because it does not resolve -- has to be
+                # unlinked for the tree to land at all.
                 keep = {p for p in dst.rglob("*") if p.name in SKIP_FILES and p.is_file()}
-                others = [p for p in dst.rglob("*") if p.is_file() and p not in keep]
+                others = [p for p in dst.rglob("*")
+                          if (p.is_file() or p.is_symlink()) and p not in keep]
                 for p in others:
                     p.unlink()
+            # A link is a link (the backup's own rule, the same words): a pooled link is a fact
+            # about the SOURCE tree, so a restore carries it as a link and resolves nothing.
             shutil.copytree(src_p / t, dst, ignore=shutil.ignore_patterns(*SKIP_FILES),
-                            dirs_exist_ok=True)
+                            dirs_exist_ok=True, symlinks=True)
+    for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
+        source = sqlite3.connect(src_p / name)
+        source.backup(conn)
+        source.close()
+    if (src_p / "holon.toml").exists():
+        shutil.copy2(src_p / "holon.toml", k.home.config_file)
     return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"]}
