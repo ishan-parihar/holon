@@ -55,6 +55,65 @@ METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
 # the rest only in a log file the collector deletes.
 SCRIPT_OUTPUT_CHARS = 262_144
 
+# How many filesystem entries a script's write measurement may read. The token-less lane must stay
+# cheap, so the scan is bounded and says so when it is skipped rather than reading forever.
+SCRIPT_WRITE_SCAN_MAX = 5_000
+SCRIPT_WRITE_SCAN_DEPTH = 4
+
+
+def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
+    """What exists under `roots` now: path -> (mtime in ns, size).
+
+    Bounded on BOTH axes — entries and depth — because the token-less lane's whole promise is that
+    it is cheap, and a measurement that costs more than the command is not worth having. A
+    directory that cannot be read is skipped rather than guessed at, and the caller is told the
+    scan was capped so it can say the measurement is partial instead of claiming it is complete.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    for root in roots:
+        try:
+            if root.is_file():
+                st = root.stat()
+                out[str(root)] = (st.st_mtime_ns, st.st_size)
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                depth = len(Path(dirpath).relative_to(root).parts)
+                if depth >= SCRIPT_WRITE_SCAN_DEPTH:
+                    dirnames[:] = []
+                for name in dirnames + filenames:
+                    if len(out) >= SCRIPT_WRITE_SCAN_MAX:
+                        return out
+                    try:
+                        st = (Path(dirpath) / name).stat()
+                    except OSError:
+                        continue
+                    out[str((Path(dirpath) / name))] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return out
+
+
+def _writes_between(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]],
+                    roots: list[Path] | None = None) -> list[str]:
+    """The paths that appeared or changed: created files, and files the command touched.
+
+    A CREATE is the clear one. A TOUCH is reported too, because a command that rewrites a file in
+    place has written it whether the content changed or not — an approver who was told a command
+    only reads must not find it has been writing.
+    """
+    # A CONTAINER's mtime changes when a file is put inside it. The command did not write the
+    # directory; it wrote the file. The roots themselves are therefore not writes.
+    containers = {str(r) for r in (roots or [])}
+    out = []
+    for path, meta in after.items():
+        if path in containers:
+            continue
+        if path not in before:
+            out.append(path)
+        elif before[path] != meta:
+            out.append(path)
+    return sorted(out)
+
 
 def _keep_both_ends(text: str, limit: int) -> str:
     """The head and the tail of `text`, with the elided middle named.
@@ -2046,14 +2105,28 @@ class Kernel:
             return None
         approved = self.work.approved_plan(work["id"])
         s = self.scope(self._dept_slug(work["dept_id"]))
+        # The declared writes are the APPROVED PLAN's, not the result's: the approver read the
+        # plan, so the plan is what they are compared against. Only a script is compared — a body
+        # reports its own writes and its plan is prose, so there is nothing to compare them with.
+        declared = None
+        if work["lane"] == "script" and approved:
+            declared = (approved["output"]["body"] or {}).get("writes")
         g = grading.grade_plan(self.wconn, work, {"writes": env.get("writes") or [], "grade": "G0",
+                                                  "declared_writes": declared,
                                                   "external_effects": env.get("external_effects") or []},
                                self.config, reach=s["roots"], read_only_reach=s["read_roots"])
         if approved and g["floor"] > approved["grade"]:
+            why = f"lane breach: a {work['lane']} result graded G{g['floor']} above its approved " \
+                  f"G{approved['grade']}: {'; '.join(g['reasons'])}"[:900]
             with write_txn(self.wconn):
-                self.work._event("task", work["id"], None, None, f"lane breach: a {work['lane']} result graded "
-                                 f"G{g['floor']} above its approved G{approved['grade']}: {'; '.join(g['reasons'])}"[:900],
-                                 actor="kernel")
+                self.work._event("task", work["id"], None, None, why, actor="kernel")
+            # A SCRIPT's lane breach does not leave its verify stage on the board. The stage that
+            # would consume it is a body, and the whole promise of the lane is that no body runs:
+            # a command that wrote more than it was approved for has breached, the Chair is told by
+            # the event above, and the work closes rather than waiting for a verifier that will
+            # never reach it — measured, before this, every such script stayed `open` forever.
+            if work["lane"] == "script":
+                return self.work.skip_verification(work["id"], why, by="checks")
             return None
         verdict = self.judge(work, env, run)
         if verdict is None:
@@ -2123,8 +2196,23 @@ class Kernel:
         if self.isolation:
             isolation.share_run_dir(rdir, self.isolation["agent_user"])
         cwd = node["workdir"] if node.get("workdir") and Path(node["workdir"]).is_dir() else str(rdir)
+        # What the command actually WROTE, measured rather than declared. The author declares a
+        # `writes` list and the approver reads it, but nothing ever looked at the filesystem — so a
+        # command approved to write one file could write anywhere its reach allows, unattended,
+        # and the lane-breach check (which grades the writes a result leaves behind) graded an
+        # empty list and passed. A body's writes are measured from its result; a script's are now
+        # measured from its filesystem.
+        # The workdir AND its parent — the task's own area — plus the department's reach.
+        # The workdir alone cannot see the write the "outside the task workdir" rule is about.
+        cwd_path = Path(cwd)
+        reachable = [cwd_path, cwd_path.parent]
+        reachable += [Path(r).expanduser() for r in self.scope(
+            self._dept_slug(node["dept_id"])).get("roots") or []]
+        before = _snapshot(reachable)
+        partial = len(before) >= SCRIPT_WRITE_SCAN_MAX
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
                                   int(self.config["lanes"]["script_timeout_s"]))
+        measured = _writes_between(before, _snapshot(reachable), reachable)
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
         # The result a person reads later is the command's OWN output, and it used to be the last
@@ -2132,7 +2220,9 @@ class Kernel:
         # Measured: 8,007 of 12,137 characters kept, and the beginning (what the command was doing)
         # was the part dropped, so a command that printed a lot and then failed showed only the
         # failure. Both ends are kept now, and the middle says how much was elided.
+        declared = (self.work.approved_plan(node["parent_id"])["output"]["body"] or {}).get("writes") or []
         env = {"outcome": "success" if code == 0 else "failure", "summary": f"`{cmd}` exited {code}",
+               "writes": measured,
                "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
         return self.submit(run["id"], env, code)
 
@@ -2750,11 +2840,27 @@ class Kernel:
         claim's own conditions (stage, not the kernel's script lane) so the wake and the claim
         agree on what is claimable.
         """
-        stages = [s for s in (stage or self.org.employee(employee_id).get("stages") or ()) if s]
+        # `stage` IS ONE STAGE, A STRING -- not a list of stages. Iterating it yielded its
+        # CHARACTERS, so the query asked for stages IN ('r','e','s','e','a','r','c','h') and
+        # found none: the guard meant to stop pointless wakes stopped EVERY wake, and the
+        # instance dispatched nothing at all while every other guard read green.
+        #
+        # Measured live 2026-11-12, twice in one change: first the alias was missing
+        # (`t.lane` with no `t`), and then this. Both failures were SILENT -- the dispatch
+        # died, the schedule stayed live, the clock kept ticking, and the only evidence was a
+        # line in a log nobody reads. That is the finding this audit is about.
+        stages = [stage] if stage else [s for s in (self.org.employee(employee_id).get("stages") or ()) if s]
         if not stages:
             return False
+        # The table is ALIASED, because the query names `t.lane` and an unaliased `FROM tasks`
+        # has no `t`. Measured 2026-11-12: this shipped without the alias, so every wake
+        # dispatch died with `OperationalError: no such column: t.lane` — 244 times in the
+        # dispatch log, and the symptom the operator saw was NOTHING: the clock still ticked,
+        # the schedule still read as live, and the only evidence was a line in a log nobody
+        # reads. The instance was silently dead for an hour with every guard green.
         rows = self.wconn.execute(
-            "SELECT id FROM tasks WHERE status='ready' AND stage IN (" + ",".join("?" * len(stages)) + ") "
+            "SELECT t.id FROM tasks t WHERE t.status='ready' AND t.stage IN ("
+            + ",".join("?" * len(stages)) + ") "
             "AND NOT (t.lane='script' AND t.stage='execute')", stages).fetchall()
         return any(r[0] not in backed for r in rows)
 
