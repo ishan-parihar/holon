@@ -141,9 +141,25 @@ place where every agent pays for a file it does not need.**
 - **If we skip it:** The new liveness check teaches the operator to trust the doctor's silence.
   This is the one case where the doctor is not silent, and it is not silent about anything real.
 
+**5. A foreground tick dispatches and records nothing**
+(`holon/execution/service.py:2645`, `holon/execution/service.py:2614-2624`)
+- **What this is:** The dispatch ledger's promise is "the outcome of every dispatch is a ROW". The
+  background path honours it: `begin_dispatch` writes the row before the child is spawned. The
+  **foreground** path — `holon tick --foreground`, and the path every test takes — calls
+  `dispatch()` with no `dispatch_id`, so `record_dispatch(None, ...)` returns without writing.
+- **Problem:** Measured: a foreground dispatch that was **refused** ("no claimable work") left
+  the ledger with **0 rows, before and after**. So the ledger is empty on the path a person runs
+  by hand when the instance is stuck, `holon dispatches` shows nothing, the doctor's crash and
+  dead checks see nothing, and the AOS liveness check finds no `last_run` and so never fires —
+  it fails open rather than wrong, but it cannot fire at all.
+- **Fix:** Create the row in `dispatch()` itself when the caller did not, so the ledger's
+  completeness stops depending on which path the tick took. Three lines.
+- **If we skip it:** The newest feature's answer to "what are the agents doing?" is empty
+  exactly when a person asks it by hand.
+
 ### Should fix
 
-**5. The price the approver reads describes the wrong risk**
+**6. The price the approver reads describes the wrong risk**
 (`holon/execution/service.py:1687-1692`)
 - **What this is:** The price says: *"the script runs in its run directory, so anything it writes
   is gone when the run ends — name one with --workdir if it must persist."*
@@ -159,7 +175,7 @@ place where every agent pays for a file it does not need.**
   "kept forever, filling the disk". The repo's own class: a message that names the fix must name
   the fix that works.
 
-**6. Two surfaces answer "what does this role have?" differently**
+**7. Two surfaces answer "what does this role have?" differently**
 (`holon/execution/briefs.py:167-169`, `holon/capabilities/skills.py:102-104`,
 `holon/skills/holon-operator/SKILL.md`)
 - **What this is:** There are two mappings from a role to its skills. The skill's own frontmatter
@@ -176,7 +192,7 @@ place where every agent pays for a file it does not need.**
 - **If we skip it:** An agent is told it has the operator skill and does not have it — and the
   operator's rules live in three files, one of which reaches nobody.
 
-**7. The two routes assemble the same three witnesses separately**
+**8. The two routes assemble the same three witnesses separately**
 (`holon/execution/service.py:1695-1721` and `holon/execution/service.py:1925-1943`)
 - **What this is:** `_script_witnesses` (the one-off route) and `add_operation` (the recurring
   route) both call `_external_by_name`, `_outside_by_command` and `_pilot_floor` — but they
@@ -189,7 +205,7 @@ place where every agent pays for a file it does not need.**
 - **If we skip it:** The next rule is added to one route and the other route prices a command
   one grade lower, unattended, on a schedule.
 
-**8. A detached child still outlives the run**
+**9. A detached child still outlives the run**
 (`holon/execution/drivers.py` — the process-group kill)
 - **What this is:** `setsid … &` detaches from the process group, so the kernel's kill does not
   reach it.
@@ -203,7 +219,7 @@ place where every agent pays for a file it does not need.**
 
 ### Nice to have
 
-**9. The measurement names a directory as a write when a file is created inside it**
+**10. The measurement names a directory as a write when a file is created inside it**
 (`holon/execution/service.py` — `_writes_between`)
 - **What this is:** Creating a file changes its parent's modification time, so the parent appears
   in the measured list.
@@ -229,7 +245,7 @@ produced at. Anything with no consumer is decoration.
 | the dispatch `outcome` / `why` | the doctor's crash and dead checks; `holon dispatches` | an incident opens; the operator sees why nothing ran | per dispatch | live ✓ |
 | `dispatch.log` | the doctor names it in both its messages | the operator reads the traceback | per failed write | live ✓ |
 | the `dispatches` table's history | nobody | — | — | grows forever; only the open and recent rows are read |
-| the run directory | the gc's collector; a body's pinned artifact | the bytes are deleted | never, by default | live, but silent (finding 5) |
+| the run directory | the gc's collector; a body's pinned artifact | the bytes are deleted | never, by default | live, but silent (finding 6) |
 | `cost_per_verified_result` | `_metric_breaches`; the CLI text | a retro opens when it is out of bounds | per department, per heartbeat | live ✓ |
 | the counter-metric | the breach message | nothing — it is a label beside the number | with the breach | live as a label ✓ |
 | `agent_share_max`, `repeat_count_max` | `_metric_breaches` | a retro opens | per department, per heartbeat | live ✓, both off by default |
@@ -239,9 +255,9 @@ produced at. Anything with no consumer is decoration.
 
 ## Verdict:
 
-**Healthy in the loop, and sound in the architecture; three holes where the kernel records a
-fact and cannot act on it, and one file that costs every agent 16K tokens a session.** The
-feedback loop closes, the guards are guards, and the token-less lane is the cheapest *and* the
+**Healthy in the loop, and sound in the architecture; four holes where the kernel records a fact
+and cannot act on it, and one file that costs every agent 16K tokens a session.** The feedback
+loop closes, the guards are guards, and the token-less lane is the cheapest *and* the
 best-fenced path in the system. Fix finding 1 first — it is the cheapest and it is paid by
 everyone; fix finding 2 next — it is what makes the series' central claim true.
 
@@ -250,8 +266,9 @@ dependencies possible.**
 The measured cuts: the regression ledger leaves `AGENTS.md` (294,460 → ~11,500 bytes for every
 session's context; the lint reads it from `docs/` automatically); the recurring route's witness
 assembly collapses into the one-off route's (-12 lines); the second role→skill mapping goes when
-the export reads the frontmatter (-6). The other three fixes add a condition each — they are
-correctness, not cuts. No dependency can go: the whole kernel is stdlib-only, as its law requires.
+the export reads the frontmatter (-6). The other four fixes add a condition or three lines each
+— they are correctness, not cuts. No dependency can go: the whole kernel is stdlib-only, as its
+law requires.
 
 **Not checked:**
 - The live instance. Every measurement here is against a synthetic fixture on this machine; the
