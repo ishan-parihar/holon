@@ -2741,9 +2741,15 @@ class Kernel:
         every wake fixes nothing; the incident does."""
         n0 = int(self.config["healing"]["run_failures_for_incident"])
         out = []
+        # The unit is the JOB, not the stage. A stage that runs and fails is retried as a NEW stage
+        # (`_retry_or_fail`), so counting per stage put every failure in a bucket of one and the
+        # back-off never engaged — and with `max_attempts` at 2 and the threshold at 3, the
+        # INCIDENT never opened either. A command that fails every night ended its work `failed`
+        # and told nobody. Grouped by the work and the stage: the same job, the same stage, failing.
         for r in self.wconn.execute(
-                "SELECT r.task_id, count(*) AS n, max(r.ended_at) AS last FROM runs r JOIN tasks t ON t.id=r.task_id "
-                "WHERE r.status='failed' AND t.status='ready' GROUP BY r.task_id HAVING n>=?", (n0,)).fetchall():
+                "SELECT max(r.task_id) AS task_id, count(*) AS n, max(r.ended_at) AS last FROM runs r "
+                "JOIN tasks t ON t.id=r.task_id WHERE r.status='failed' AND t.status='ready' "
+                "GROUP BY t.parent_id, t.stage HAVING n>=?", (n0,)).fetchall():
             wait = min(timedelta(minutes=10) * 2 ** (r["n"] - n0), timedelta(days=1))
             if r["last"] and datetime.strptime(r["last"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) \
                     + wait > datetime.now(timezone.utc):
@@ -3506,10 +3512,19 @@ class Kernel:
                     out.append(r)
         # a run that ends without a valid result returns its stage to the board; a stage that keeps failing
         # means a broken harness, model or brief, which retrying alone never fixes
+        # Grouped by the JOB and the stage, for the reason `backed_off` gives: a retry is a new
+        # stage, so per-stage counts never reached the threshold and a broken command was silent.
+        # The stage must still be OPEN, or the job must have given up on it: a stage that fails is
+        # retried as a new stage, so by the time the job exhausts its attempts its stages are
+        # `failed`, not `ready` — and a command that fails every night ended its work `failed` and
+        # told nobody. A job that later SUCCEEDED is not counted: its failed stages are `failed`
+        # but its work is `done`, so the second condition does not hold.
         for r in self.wconn.execute(
-                "SELECT r.task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp FROM runs r JOIN tasks t "
-                "ON t.id=r.task_id WHERE r.status='failed' AND t.status IN ('ready','claimed') GROUP BY r.task_id "
-                "HAVING n>=?", (int(h["run_failures_for_incident"]),)).fetchall():
+                "SELECT max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp FROM runs r "
+                "JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id WHERE r.status='failed' "
+                "AND (t.status IN ('ready','claimed') OR w.status='failed') GROUP BY t.parent_id, t.stage "
+                "HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
+                (int(h["run_failures_for_incident"]),)).fetchall():
             title = f"Incident: runs keep failing on {r['task_id']}"
             if self._incident_open(title):
                 continue
