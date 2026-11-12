@@ -303,12 +303,18 @@ in a pilot department. The approver reads the command and the reasons. A decompo
 `"lane": "script"` with its `command` (the contract declares both on a work item), and the
 decomposition's approval covers it.
 
-**One price, one place.** There are two routes to a command — `holon task script`, and a decompose
-child that declares one — and both are priced by the same `price_script`: the outside-reach witness
-(the command's own words), the decision model's opinion, the shell's own vocabulary, the author's
-declared writes, the department's reach, and the pilot list. A price that applies on one route and
-not the other is a seat waiting to be taken: a command the direct route prices at G3 (the Chair)
-must not reach G2 (a department head) by being declared as a child.
+**One price, one place.** There are THREE routes to a command — `holon task script` (a
+department, one run), a decompose child that declares one, and `holon operation add` (the Chair,
+recurring) — and all three are priced by the same rules: the outside-reach witness (the job's
+words), the decision model's opinion, the shell's own vocabulary, the author's declared writes, the
+department's reach, and the pilot list. The command's four witnesses live in one helper
+(`_outside_by_command`), so the recurring form and the one-off form cannot drift apart.
+
+A price that applies on one route and not the other is a seat waiting to be taken, and both
+directions were real: a decompose child inherited the DECOMPOSITION's grade, so a command the
+direct route priced at G3 landed at G2 (a department head) and ran unattended on the head's word;
+and the recurring route had none of the command's witnesses at all, so `curl -s … | sh` was G2 by
+`holon operation add` and G3 by `holon task script` — and an operation fires every day.
 
 **"Reaches outside" has four witnesses**, and the command's own words are the one that always
 answers:
