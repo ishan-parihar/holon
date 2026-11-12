@@ -14,6 +14,8 @@ Two defects, one mechanism:
 BYLAWS §6: `agent_share_max`, `cost_per_verified_result_max`, `repeat_count_max`.
 """
 
+from pathlib import Path
+
 from tests.helpers import JD, KernelCase
 
 
@@ -120,7 +122,7 @@ class BreachMakesTheRetroDue(TokenEconomy):
 
 
 class TheEconomyIsBounded(TokenEconomy):
-    def test_the_share_of_work_that_woke_a_body_is_measured(self):
+    def test_the_share_of_work_in_a_body_waking_lane_is_measured(self):
         self.add("a thing", dept="ops", lane="full")
         m = self.k.metrics(self.dept)
         self.assertEqual(m["work_by_lane"], {"full": 1})
@@ -138,8 +140,9 @@ class TheEconomyIsBounded(TokenEconomy):
         self.assertEqual(m["agent_share"]["value"], 0.5, "half the work was token-less")
 
     def test_a_body_waking_department_is_out_of_bounds_on_its_agent_share(self):
-        """The cheapest lane is the default, so a department that wakes a body for everything is
-        out of bounds — and the bound is what makes that visible."""
+        """The kernel does not know what a department is FOR, so the bound is the operator's dial —
+        but when it is set, a department that wakes a body for everything is out of bounds, and
+        the bound is what makes that visible."""
         self.add("a thing", dept="ops", lane="full")
         self.k.config["metrics"]["agent_share_max"] = 0.5
         self.k.config["metrics"]["min_samples"] = 1
@@ -181,3 +184,110 @@ class TheEconomyIsBounded(TokenEconomy):
         for key in ("agent_share_max", "cost_per_verified_result_max", "repeat_count_max"):
             self.assertIn(key, c, "a bound the kernel reads must exist")
             self.assertIsInstance(c[key], (int, float))
+
+
+class TheBoundsAreSafe(TokenEconomy):
+    """The red-team pass on the bounds themselves: each of these was a live defect."""
+
+    def test_a_bound_naming_something_that_is_not_a_metric_never_kills_the_heartbeat(self):
+        """`load_config` merges any key from holon.toml without validating it, and lint only
+        warns. A plausible line — bounding a metric the kernel already displays — used to raise
+        KeyError inside `_metric_breaches` and kill the tick: no dispatch, no retros, no
+        incidents, no backup."""
+        for key in ("gate_latency_h_max", "research_reuse_max", "work_by_lane_max", "backlog_max",
+                    "cycle_time_h_by_stage_max", "totally_made_up_max"):
+            self.k.config["metrics"][key] = 1.0
+            self.assertEqual(self.k._metric_breaches(self.dept), [],
+                             f"a bound naming {key} must be skipped, not raise")
+            del self.k.config["metrics"][key]
+
+    def test_the_heartbeat_survives_a_bound_the_kernel_cannot_read(self):
+        """The same thing, through the tick: the heartbeat is the thing that must not die."""
+        self.k.config["metrics"]["gate_latency_h_max"] = 24.0
+        out = self.k.tick()
+        self.assertIn("triggered", out, "the tick completed")
+
+    def test_the_cost_bound_is_off_by_default(self):
+        """The kernel does not know the price of a body run on this instance's model, so it cannot
+        pick a ceiling. And a live $1.00 bound is below the cost of ONE ordinary full-lane
+        pipeline (three body runs over one verified result), so every frontier-priced model
+        breached on its first piece of work."""
+        self.assertEqual(self.k.config["metrics"]["cost_per_verified_result_max"], 0,
+                         "0 is the repo's no-cap value for a maximum")
+        self.k.config["metrics"]["cost_per_verified_result_max"] = 0.0
+        self.k.config["metrics"]["min_samples"] = 1
+        self.assertEqual(self.k._metric_breaches(self.dept), [], "a bound of 0 is off, not live")
+
+    def test_an_operations_own_firings_are_not_repetition(self):
+        """An operation's firings share the operation's task class by construction, so an hourly
+        operation looks like 24 repeats a day — and the answer to an operation that fires all day
+        is to move ITS lane to script, not to open a retro about it every day."""
+        for i in range(31):
+            self.k.work._add_work(f"Tick {i}", "an operation firing", dept="ops",
+                                   task_class="inbox-check", lane="fast", expand=False,
+                                   source="schedule")
+        m = self.k.metrics(self.dept)
+        self.assertEqual(m["repeat_count"]["value"], 0,
+                         "an operation's firings are the operation's, not the department's repetition")
+        self.assertEqual(m["agent_share"]["value"], 1.0, "the firings still count towards the lane mix")
+
+    def test_the_breach_names_the_task_class_a_steward_needs(self):
+        """BYLAWS §6 says the retro is told the task class, so the steward can draft the command
+        that replaces the repetition. The metric carried it; the message dropped it."""
+        for i in range(31):
+            self.add(f"digest {i}", dept="ops", lane="full", task_class="digest")
+        self.k.config["metrics"]["min_samples"] = 1
+        breaches = self.k._metric_breaches(self.dept)
+        self.assertTrue(any("digest" in b for b in breaches), breaches)
+
+    def test_the_agent_share_bound_is_not_a_live_alarm(self):
+        """The kernel has no opinion about what a department is FOR. A judgement department
+        legitimately runs near a 1.0 agent share, so a live bound there is a false alarm on
+        almost every real department — and an alarm that cries wolf is an alarm nobody reads."""
+        self.assertGreaterEqual(self.k.config["metrics"]["agent_share_max"], 1.0)
+
+    def test_the_two_measurements_the_kernel_cannot_price_are_off_and_one_is_not(self):
+        """What the kernel can bound without knowing the price: repetition. What it cannot: the
+        share of work that wakes a body, and the money."""
+        c = self.k.config["metrics"]
+        self.assertEqual(c["agent_share_max"], 1.0)
+        self.assertEqual(c["cost_per_verified_result_max"], 0)
+        self.assertGreater(c["repeat_count_max"], 0, "repetition is the one the kernel can price")
+
+    def test_the_breach_prints_its_counter_metric(self):
+        """The pairing is a LABEL the breach prints beside the number, so the reader sees the
+        value and the cost together. It is not a gate, and the docs no longer claim it is."""
+        for i in range(31):
+            self.add(f"digest {i}", dept="ops", lane="full", task_class="digest")
+        self.k.config["metrics"]["min_samples"] = 1
+        breaches = self.k._metric_breaches(self.dept)
+        self.assertTrue(any("counter-metric first_pass_rate is" in b for b in breaches), breaches)
+
+    def test_no_doc_claims_the_cheapest_lane_is_the_default(self):
+        """The default lane is `full` — the MOST expensive — so the kernel does not default to the
+        cheapest one. The claim appeared in BYLAWS, in every brief and in a config comment, and a
+        whole cost argument rested on it."""
+        repo = Path(__file__).resolve().parents[1]
+        for rel in ("docs/BYLAWS.md", "holon/execution/briefs.py", "holon/execution/service.py",
+                    "holon/skills/holon-operator/SKILL.md"):
+            text = (repo / rel).read_text().lower()
+            self.assertNotIn("cheapest lane is the default", text, rel)
+            self.assertNotIn("cheapest lane that does the job is the default", text, rel)
+
+    def test_the_lane_the_kernel_actually_defaults_to_is_full(self):
+        """The claim above is only worth making if it is true that the default is not the
+        cheapest — so this reads the default out of the code rather than asserting a memory."""
+        import inspect
+        from holon.execution.work import Work
+        src = inspect.getsource(Work._add_work)
+        self.assertIn('lane="full"', src, "ordinary work starts in the most expensive lane")
+
+    def test_the_lane_mix_and_the_repetition_count_come_from_one_pass(self):
+        """`_department_retros` calls `metrics(dept)` for EVERY department on EVERY tick. A second
+        full scan of `tasks` cost +12.8% per department per heartbeat (measured on a 60k-work
+        synthetic instance), and the two numbers are the same rows read two ways."""
+        seen = []
+        self.k.wconn.set_trace_callback(lambda s: seen.append(s))
+        self.k.metrics(self.dept)
+        groups = [s for s in seen if "FROM tasks" in s and "GROUP BY" in s]
+        self.assertEqual(len(groups), 1, f"one pass over the work, not two: {groups}")
