@@ -65,10 +65,20 @@ class TestTheMapHasOneHome(unittest.TestCase):
                    "Income": stream_row("Income", "Money", "resources")}
         self.assertEqual(M.load_type_map(streams), {"Activity": "body", "Money": "resources"})
 
-    def test_the_fallback_is_only_used_when_no_stream_was_read(self):
-        self.assertEqual(M.type_map({}), dict(M.TYPE_TO_DIMENSION))
-        self.assertNotEqual(M.type_map({}), M.load_type_map(
-            {"a": stream_row("a", "Activity", "body")}))
+    def test_there_is_no_fallback_map_any_more(self):
+        """The literal carried four dead Type names; a quiet failure used it."""
+        self.assertFalse(hasattr(M, "TYPE_TO_DIMENSION"),
+                         "the map has one home — the Streams — and no second copy")
+        with self.assertRaises(ValueError):
+            M.type_map({})
+
+    def test_a_conflicting_pair_is_refused_not_resolved_by_query_order(self):
+        """Two streams, one Type, two Dimensions: the tool must not pick one."""
+        streams = {"a": stream_row("a", "Mind", "mind"),
+                   "b": stream_row("b", "Mind", "spirit")}
+        with self.assertRaises(ValueError) as caught:
+            M.load_type_map(streams)
+        self.assertIn("Mind", str(caught.exception))
 
     def test_a_stream_with_no_type_or_no_dimension_does_not_become_a_mapping(self):
         streams = {"x": stream_row("x", "Activity", ""),

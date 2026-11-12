@@ -34,9 +34,10 @@ THE SCHEMA: the five coordinates exist
   [PASS] Trajectory.Writer exists
   [PASS] Trajectory.Owner exists
   [PASS] Trajectory.Serves exists
-  [FAIL] Trajectory.Logs exists
   [PASS] Trajectory.Channel exists
   [PASS] Trajectory.Link exists
+  [PASS] Trajectory.Logs (Logbook.Evidences' twin) is gone
+  [PASS] Logbook.Evidences (Trajectory.Logs' twin) is gone
   [PASS] Trajectory.Audience is gone
   [PASS] Areas.Charter exists
   [PASS] Trajectory.Anchored (the twin) exists
@@ -104,7 +105,7 @@ THE EVIDENCE LOOP: the money spine
   income 254,305 (positive = money in, as the Income stream's Value Means says)
   expense -382,612 (negative = money out, as the Expense stream's Value Means says)
   transfers 181 rows · gross movement 639,588 — one leg per row, never summed into either line and never a net
-  [FAIL] no transfer row contributes to the income line - 254305.37
+  [PASS] no transfer row contributes to the income line - 254305.37
   [PASS] no transfer row contributes to the expense line - -382611.53
   [PASS] the cashflow goal names a metric that the spine can now answer
 
