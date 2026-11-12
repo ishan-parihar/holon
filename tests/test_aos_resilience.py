@@ -338,5 +338,33 @@ class TheAOSAwnsItsLiveness(KernelCase):
                              f"an empty board is not a fault: {f['message']}")
 
 
+    def test_the_tick_does_not_count_a_refusal_as_a_dispatch(self):
+        """The heartbeat's own record of what it did counted every refusal as work.
+
+        `dispatch` returns a REFUSAL -- a dict with `dispatched: False` -- and the tick read
+        `bool(res)` to decide whether a dispatch had happened. A dict is truthy, so a
+        department that was refused (over its ceiling, backing off, smoke-blocked, at its
+        concurrency cap) was recorded as a successful dispatch, and the schedule's own
+        outcome was recorded as a firing too.
+
+        The schedule's outcome is what the retry logic reads, so this is not a reporting
+        nicety: a refused wake counted as a real one.
+        """
+        s = self.k.schedules.add("wake", "*/15 * * * *", employee_id=self.hod, stage="plan")
+        sid = s["id"] if isinstance(s, dict) else s
+        self.k.wconn.execute("UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        out = self.k.tick(foreground=True)
+        mine = [f for f in out["fired"] if f.get("schedule") == sid]
+        self.assertTrue(mine, "the schedule fired")
+        self.assertFalse(mine[0].get("dispatched"),
+                         f"a refusal is not a dispatch: {mine[0]}")
+        self.assertTrue(mine[0].get("why"), "and it says why")
+        row = dict(self.k.wconn.execute("SELECT failure_streak FROM schedules WHERE id=?", (sid,)).fetchone())
+        self.assertEqual(row["failure_streak"], 0,
+                         "and a refusal is NOT a schedule failure: the wake ran and the dispatch "
+                         "answered. Charging a budget pause to the streak would open an incident "
+                         "against a wake that did nothing wrong.")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2605,8 +2605,28 @@ class Kernel:
             if foreground:
                 try:
                     res = self.dispatch(s["employee_id"], s["stage"])
+                    # A REFUSAL IS NOT A DISPATCH, and the two are not the same kind of thing.
+                    #
+                    # The SCHEDULE'S outcome stays a success: the wake ran, and the dispatch
+                    # answered. A refusal is a normal answer -- over its ceiling, backing off,
+                    # smoke-blocked, at its concurrency cap -- and `failure_streak` is what
+                    # opens an incident ("schedule X keeps failing"), so charging a budget
+                    # pause to it would open an incident against a wake that did nothing
+                    # wrong. A schedule that really failed is the CLI's except path, which
+                    # records the failure.
                     self.schedules.record_outcome(s["id"], True)
-                    fired.append({"schedule": s["id"], "dispatched": bool(res)})
+                    # The TICK'S REPORT reads the field the dispatch set, not the shape of the
+                    # return value: `bool(res)` read a refusal -- a dict, and a dict is
+                    # truthy -- as "the dispatch happened", so the heartbeat's own record of
+                    # what it did counted every refusal as work.
+                    #
+                    # The ABSENCE of the marker means a dispatch: a refusal says
+                    # `dispatched: False` explicitly, and a dispatch returns the run's own
+                    # dict, which has no such field. So the default is True.
+                    out = {"schedule": s["id"], "dispatched": bool((res or {}).get("dispatched", True))}
+                    if not out["dispatched"]:
+                        out["why"] = (res or {}).get("why")
+                    fired.append(out)
                 except Exception as e:  # one failing employee must not stop the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
                     fired.append({"schedule": s["id"], "error": str(e)})
