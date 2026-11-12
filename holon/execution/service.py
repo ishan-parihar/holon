@@ -2467,6 +2467,37 @@ class Kernel:
             raise TransitionError(f"run {run_id} is '{run['status']}' (nothing to finish)")
         return self.submit(run_id, None, exit_code)
 
+    def _refusal_reason(self, emp: dict, employee_id: str) -> str:
+        """WHY a dispatch found nothing -- in words, naming the cause.
+
+        Four different refusals used to print one line, and the reader could not tell a
+        department starved of BUDGET from one starved of WORK -- which need opposite
+        responses. Measured 2026-11-12: `oss-growth` was over its daily cap and could claim
+        nothing, and the instance said `nothing to do for emp_...`, the same line it prints
+        when there is genuinely no work.
+
+        The causes are already computed a few lines above every claim, so naming them costs
+        one function and one line per cause.
+        """
+        why = []
+        if emp["dept_id"] in set(self.over_budget()):
+            cap = self.budget(emp["dept"])
+            use = self.budget_usage(emp["dept_id"])
+            why.append(f"{emp['dept']} is over its daily run cap "
+                       f"({use['runs_last_24h']} of {cap.get('max_runs_per_dept_per_day')})")
+        if emp["dept_id"] in set(self.smoke_blocked()):
+            why.append(f"{emp['dept']}'s smoke checks are failing")
+        if self.backed_off():
+            why.append("the work it could claim is backing off after repeated failures")
+        if not why:
+            running = self.wconn.execute(
+                "SELECT count(*) FROM runs WHERE employee_id=? AND status='running'",
+                (employee_id,)).fetchone()[0]
+            if running >= (emp["max_concurrency"] or 1):
+                why.append(f"it already has {running} run(s) in flight "
+                           f"(max {emp['max_concurrency']})")
+        return "; ".join(why) or "no claimable work"
+
     def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
         # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
@@ -2478,11 +2509,15 @@ class Kernel:
         if task_id is None:
             backed = set(self.backed_off())
             if backed and not self._claimable_for(employee_id, stage, backed):
-                return None
+                return {"stage": stage, "dispatched": False,
+                        "why": "the only work it could claim is backing off after repeated failures"}
         # checked inside the claim's transaction: two wakes due in one tick must not both start
         claimed = self.claim(stage, employee_id, emp["driver"], task_id, max_running=emp["max_concurrency"])
         if claimed is None:
-            return None
+            # A REFUSAL IS A REFUSAL, not a silence. `None` reads as "the dispatch did not
+            # happen", which is the same as "the dispatch found nothing" -- and neither of
+            # them is what happened.
+            return {"stage": stage, "dispatched": False, "why": self._refusal_reason(emp, employee_id)}
         return self.run_driver(claimed, emp["driver"])
 
     def tick(self, foreground: bool = False) -> dict:

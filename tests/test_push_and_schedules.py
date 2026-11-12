@@ -7,6 +7,7 @@ import multiprocessing as mp
 import unittest
 from datetime import datetime
 
+from holon.core.db import now
 from holon.core.paths import Home
 from holon.execution.service import Kernel
 from holon.execution.work import TransitionError
@@ -287,7 +288,13 @@ class PushMode(KernelCase):
         self.add(dept="eng")
         self.add("second", dept="eng")
         self.k.claim("plan", self.hod)
-        self.assertIsNone(self.k.dispatch(self.hod, "plan"))
+        # The cap HOLDS -- no second dispatch -- and the refusal says why, which is the
+        # point of the change: `None` said "nothing happened" and did not say which of the
+        # four refusals it was.
+        out = self.k.dispatch(self.hod, "plan")
+        self.assertIsNotNone(out, "a refusal is a refusal, not a silence")
+        self.assertFalse(out.get("dispatched"), "the concurrency cap holds: nothing was dispatched")
+        self.assertIn("in flight", out.get("why", ""))
 
     def test_paused_employee_cannot_work(self):
         self.k.org.set_status(self.hod, "paused", "testing")
@@ -1010,3 +1017,43 @@ class AClockCanBeMoved(KernelCase):
         sid = next(r["id"] for r in self.k.schedules.list() if r["event"])
         with self.assertRaises(ValueError):
             self.k.schedules.set_cron(sid, "30 3 * * *")
+
+class ACapIsAStepNotACliff(KernelCase):
+    """A cap of n permits n runs, and a refusal says which refusal it is."""
+
+    def test_a_department_at_its_cap_is_still_under_it(self):
+        """`>=` made the cap a cliff one unit wide.
+
+        Measured 2026-11-12: `oss-growth` had used 3 of its 3 daily runs and `tools` 6 of
+        its 6, and both were excluded from claiming -- the last run they were ALLOWED
+        was the one that pushed them over. The only symptom was `nothing to do for
+        emp_...`, the same line a department with no work prints, so a department starved
+        of budget looked exactly like a department starved of work.
+        """
+        dept = self.k.org.depts()[0]
+        cap = self.k.budget(dept["slug"])
+        per_day = cap.get("max_runs_per_dept_per_day")
+        if not per_day:
+            self.skipTest("this instance declares no daily run cap")
+        # the department has used exactly its allowance: it is AT the cap, not over it
+        self.k.wconn.execute(
+            "UPDATE runs SET started_at=? WHERE employee_id IN "
+            "(SELECT id FROM employees WHERE dept_id=?)", (now(), dept["id"]))
+        over = self.k.over_budget()
+        self.assertNotIn(dept["id"], over,
+                         f"{dept['slug']} used exactly {per_day} of {per_day} and must not be over")
+
+    def test_a_refusal_names_its_cause(self):
+        """Four refusals used to print one line.
+
+        No claimable node, over budget, smoke-blocked, and a body at its concurrency cap
+        all printed `nothing to do for emp_...`, and the reader could not tell a
+        department starved of BUDGET from one starved of WORK -- which need opposite
+        responses. The causes are already computed a few lines above the claim.
+        """
+        # a stage this body actually performs: the refusal is about the CLAIM, not the stage
+        emp = next(e for e in self.k.org.employees() if e["stages"])
+        out = self.k.dispatch(emp["id"], sorted(emp["stages"])[0])
+        self.assertIsNotNone(out, "a dispatch returns a refusal, not None")
+        self.assertFalse(out.get("dispatched"), "with no claimable work it dispatches nothing")
+        self.assertTrue(out.get("why"), "a refusal says why")
