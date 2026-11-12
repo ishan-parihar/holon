@@ -375,11 +375,18 @@ def run(k) -> list[dict]:
             narrowed[e[0]] = set(classes)
     working = {r[0] for r in q("SELECT id FROM employees WHERE status IN ('active','probation')")}
     exec_dept = (q("SELECT id FROM departments WHERE slug=?", vocab.EXECUTIVE) or [[None]])[0][0]
-    for r in q("SELECT id, stage, dept_id, assignee, task_class FROM tasks WHERE status='ready' AND stage IS NOT NULL "
-               "AND stage<>'approve'"):
+    for r in q("SELECT id, stage, dept_id, assignee, task_class, lane FROM tasks WHERE status='ready' "
+               "AND stage IS NOT NULL AND stage<>'approve'"):
         if r[3]:
             if r[3] not in working:
                 add("error", "graph.unstaffed", f"{r[1]} stage {r[0]} is assigned to {r[3]}, who is not active")
+            continue
+        if r[5] == "script" and r[1] == "execute":
+            # the KERNEL runs a script lane's execute: no employee performs it, and none needs to.
+            # The repo already exempts the script lane elsewhere (schedules.py, the run check
+            # below), so this one check reported a healthy script work as unstaffed — and an
+            # unstaffed error is an INCIDENT, which is work with a body behind it, raised for work
+            # that needs no body at all.
             continue
         reach = staff.get(r[2], set()) | (staff.get(exec_dept, set()) if r[2] is None or r[1] == "verify" else set())
         if r[1] not in reach:

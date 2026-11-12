@@ -12,6 +12,7 @@ import sqlite3
 from pathlib import Path
 
 from holon.core.contract import parse_grade
+from holon.core import vocab
 from holon.core.vocab import GRADE_NAMES  # noqa: F401  (re-exported for callers)
 
 RISK_FLOOR = {"low": 0, "normal": 1, "high": 3, "irreversible": 4}
@@ -50,7 +51,8 @@ def complexity_floor(steps: list, floor: int, bump) -> int:
                 f"step(s) must be checked, not trusted: floor G3")
         return 3
     if agents:
-        bump(2, f"{agents} agent step(s) wake a body (measured ~173K input tokens a run): floor G2")
+        bump(2, f"{agents} agent step(s) wake a body (measured {vocab.BODY_RUN_INPUT_TOKENS} a run): "
+                f"floor G2")
         return 2
     if len(steps) >= 5:
         bump(2, f"a {len(steps)}-step operation is a graph, not one call: floor G2")

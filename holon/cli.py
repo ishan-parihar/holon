@@ -630,7 +630,7 @@ def cmd_task_script(args, k):
     _out(args, r,
          _line(w) + f"\n  lane: script (the kernel runs the command; no body is woken)"
          + f"\n  grade: G{r['grade']}" + (f"\n  awaiting approval: {a['id']} — {r['approver']}" if a else "")
-         + f"\n  reasons: {'; '.join(r['reasons'][:4])}")
+         + f"\n  reasons: {'; '.join(r['reasons'])}")
 
 
 @command("task list", "any", "work nodes (or stages with --stages)", arg("--status"), arg("--project"),
