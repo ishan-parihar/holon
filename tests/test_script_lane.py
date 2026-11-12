@@ -798,3 +798,32 @@ class OneRaiseOnePlace(ScriptWorkCase):
         self.assertEqual(n, 1,
                          f"the 'a script work needs a command' raise is written {n} times: it must "
                          f"change together, so it is written once")
+
+
+class AFailingScriptIsNotSilent(ScriptWorkCase):
+    """A command that fails every night ended its work `failed` and told nobody.
+
+    The incident rule counted failed runs per STAGE, and a retry is a NEW stage — so each failure
+    landed in a bucket of one, and the threshold (3) sat above `max_attempts` (2). Nothing ever
+    opened. A script that fails every night is exactly the thing an incident is for: it is work
+    the organization depends on and cannot do.
+    """
+
+    def test_a_script_that_keeps_failing_opens_an_incident(self):
+        r = self.script_work(command="exit 3")
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        seen = []
+        for _ in range(4):
+            seen += [x for x in self.k.tick(foreground=True)["triggered"] if "incident" in x]
+        self.assertTrue(seen, "a script that keeps failing opened no incident")
+        self.assertEqual(self.k.work.get(r["work"]["id"])["status"], "failed",
+                         "the fixture must actually be failing")
+
+    def test_a_script_that_recovers_opens_no_incident(self):
+        """The other half of the rule: a job that failed once and then succeeded is not broken."""
+        r = self.script_work(command="exit 0")
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        for _ in range(3):
+            self.k.tick(foreground=True)
+        seen = [x for x in self.k.tick(foreground=True)["triggered"] if "incident" in x]
+        self.assertEqual(seen, [], "a script that succeeds opened an incident")
