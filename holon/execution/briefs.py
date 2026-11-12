@@ -44,6 +44,31 @@ BUDGET = ("Read the context and your skill, and consult **at most three more sou
           "not read Holon's own source to plan. When the budget is spent, write the result with what "
           "you have: a thin result is rework, an unfinished run is nothing.")
 
+# The lane ladder and what a body costs, rendered into every stage's brief (2026-11-12). One place,
+# every stage — so the rule reaches the agent that decides, not only the Chair who reads the law.
+#
+# The measurement that made it a rule: one body run spends ~173K input tokens (live instance,
+# 2026-10-31; the same figure `complexity_floor` prices an `agent` step at). A body woken for work
+# a command could do is therefore the most expensive mistake the organization makes, and the rule
+# was in BYLAWS §10 and in the kernel's grading — reachable only by an agent that volunteered
+# `holon law show bylaws`, and structurally unreachable by a planner, because the plan-stage
+# grade-floor section carried no `steps` for `complexity_floor` to price.
+#
+# A budget the reader cannot act on is a hope, so this section names the action: say it in your
+# result, and the kernel turns it into work (a one-off `holon task script`, or a recurring
+# operation) that an approver approves and no body ever runs.
+LANES = ("The cheapest lane that does the job is the default, and the ladder runs cheapest first: "
+         "**script** is the kernel running an approved command — no body, and nothing spent; **fast** "
+         "is one body; **full** is two to six. **One body run costs a measured ~173K input tokens** "
+         "(live instance, 2026-10-31), and the prices around you are recorded, not guessed: the "
+         "department's cost per verified result and the share of its work that woke a body are both "
+         "in `holon metrics --dept <slug>`, and past its bound a department retro is due.\n\n"
+         "So: if this job can be a command, say so — name it in your result (`proposals`), or name "
+         "the kind of job the department keeps repeating. A body's repeated work becomes a command: "
+         "`holon task script --command \"...\"` for one run, or `holon operation add --command` for a "
+         "recurring one. A command that runs unattended is code, so an approver reads it before it "
+         "runs — and after that the kernel runs it with no body and nothing spent.")
+
 
 def holon_command(home: Home) -> str:
     """How an agent invokes the kernel from any shell. Prefers an installed `holon` command so a
@@ -99,6 +124,10 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
     # the redundancy the bridge plan set out to remove, and the kernel's own lint says so
     # ("dry.paragraph"). The budget is the kernel's rule, so the kernel states it.
     md = md.rstrip() + "\n\n## Your budget\n\n" + BUDGET
+    # The lane ladder and the price of a body, rendered here for every stage — one copy, every
+    # brief. The rule decides which lane a job takes and what a body's repeat costs, so it belongs
+    # where the body reads, not only in the law the Chair reads.
+    md = md.rstrip() + "\n\n## What a body costs\n\n" + LANES
     if scope and (scope["roots"] or scope.get("read_roots") or scope["commands"] or scope["act_commands"]):
         cmds = scope["commands"] + (scope["act_commands"] if vocab.POSTURE[stage] == "act" else [])
         md = md.rstrip() + "\n\n## Your reach\n\n" + (
