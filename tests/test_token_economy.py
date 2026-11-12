@@ -54,11 +54,15 @@ class BreachMakesTheRetroDue(TokenEconomy):
         self.assertIn("rejection_rate 1.0 is above 0.5 over 2",
                       self.k.work.get(retro[0]["dept_retro"])["intent"])
 
-    def test_a_breach_opens_a_SECOND_retro_after_the_first_one_closed(self):
+    def test_a_breach_opens_a_SECOND_retro_once_its_cadence_passes(self):
         """The defect: the breach bypassed only the proposals gate, so the due condition never saw it.
 
         The first retro is created because `last is None` makes it due. It closes. The department
         is still out of bounds — and it got no second retro for up to `dept_retro_days`.
+
+        The second retro waits for the BREACH cadence, not the weekly one: a department out of
+        bounds is reviewed within the day. That is what makes the fix a fix and not a gap — and
+        it is also why a breach that persists cannot open a retro on every tick.
         """
         self.k.config["metrics"]["min_samples"] = 2
         self.reject_twice()
@@ -67,9 +71,52 @@ class BreachMakesTheRetroDue(TokenEconomy):
         self.k.work.cancel(self.retros()[0]["id"], "the retro is done")
         # the department's metrics are still past the bound
         self.assertTrue(self.k._metric_breaches(self.dept), "the breach survives the retro")
+        # ... but the breach's own cadence has not passed, so no second retro yet
+        self.assertEqual([x for x in self.k.tick()["triggered"] if "dept_retro" in x], [],
+                         "the breach cadence has not passed")
+        # let it pass, and the second retro is due
+        self.k.config["cadence"]["dept_retro_breach_days"] = 0
         second = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
         self.assertTrue(second, "a department still out of bounds gets another retro")
         self.assertIn("rejection_rate", self.k.work.get(second[0]["dept_retro"])["intent"])
+
+    def test_a_persistent_breach_does_not_open_a_retro_on_every_tick(self):
+        """The loop this could have become.
+
+        A breach makes the retro due. If it also bypassed the CLOCK, a department whose metric
+        stays past its bound would get a retro on every heartbeat — and a retro is work with a
+        body behind it, so the loop would spend the very tokens the discipline exists to save.
+        """
+        self.k.config["metrics"]["min_samples"] = 2
+        self.reject_twice()
+        self.assertTrue(self.k._metric_breaches(self.dept), "the breach is detected")
+        opened = 0
+        for _ in range(5):
+            opened += len([x for x in self.k.tick()["triggered"] if "dept_retro" in x])
+            for w in self.k.work.list(kind="work", limit=50):
+                if w["task_class"] == "retro" and w["status"] == "open":
+                    self.k.work.cancel(w["id"], "reviewed")
+        self.assertEqual(opened, 1, "a persistent breach opens one retro, then waits for its cadence")
+        self.assertEqual(len(self.retros()), 1)
+
+    def test_the_breach_cadence_is_its_own_and_shorter(self):
+        """A department out of bounds is reviewed within the day, not in seven — and the knob is
+        named, because a loop that spends a body a tick is the cost this change exists to stop."""
+        c = self.k.config["cadence"]
+        self.assertIn("dept_retro_breach_days", c)
+        self.assertLess(c["dept_retro_breach_days"], c["dept_retro_days"],
+                        "the breach cadence must be shorter than the weekly one")
+
+    def test_the_agent_share_bound_is_off_by_default(self):
+        """The kernel has no opinion about what a department is FOR.
+
+        A department whose work is judgement work legitimately runs near a 1.0 agent share, so a
+        bound that fires there would be a false alarm on almost every real department — and an
+        alarm that cries wolf is an alarm nobody reads. The metric is measured and shown; the
+        bound is the operator's dial.
+        """
+        self.assertEqual(self.k.config["metrics"]["agent_share_max"], 1.0,
+                         "1.0 is the off value for a _max rate bound (BYLAWS §6)")
 
 
 class TheEconomyIsBounded(TokenEconomy):
