@@ -97,12 +97,23 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
     live instance held 443 MB in six directories, 123 MB a day, on the one machine where the
     organization exists nowhere else. The removal is reported rather than silent, so a run that
     lost older history says so.
+
+    **THE DEBRIS OF A FAILED COPY IS DEBRIS, AND IT IS REMOVED TOO.** Measured live
+    2026-11-12: thirteen days of copies that stopped half-way left eight directories with no
+    manifest, and `backups()` filters on a manifest -- so the prune never saw them, and they
+    sat there eating the disk the backup exists to protect. A directory with no manifest is
+    not a backup; it is what is left when a backup dies.
     """
     found = backups(dest)
-    if len(found) <= keep:
-        return []
     removed = []
-    for old in found[:-keep]:
+    # the copies that never finished, newest first: they are not backups and nothing can use them
+    debris = sorted((d for d in Path(dest).expanduser().resolve().glob("holon-backup-*")
+                     if d.is_dir() and not (d / "manifest.json").exists()), reverse=True)
+    for old in debris:
+        size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file())
+        shutil.rmtree(old, ignore_errors=True)
+        removed.append({"path": str(old), "bytes": size, "incomplete": True})
+    for old in found[:-keep] if len(found) > keep else []:
         size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file())
         shutil.rmtree(old)
         removed.append({"path": str(old), "bytes": size})
@@ -143,28 +154,49 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
     trees = _trees(k, with_runs)
-    carried = []
+    carried, failures = [], []
     for t in trees:
         src = k.home.root / t
-        if src.is_dir():
-            shutil.copytree(src, out / t, ignore=shutil.ignore_patterns(*SKIP_FILES))
+        if not src.is_dir():
+            # a tree that is not on disk is NOT carried and NOT promised: a workdir the DB
+            # names but the disk does not hold has nothing to carry (measured on the live
+            # instance, 2026-10-26: two operation workdirs that never ran), and a manifest
+            # that promises them makes a restore report success while the tree never comes
+            # back -- and silences doctor's `backup.uncovered`, which reads the manifest.
+            # The missing-workdir case is doctor's own finding, not the backup's.
+            continue
+        try:
+            # **SYMLINKS ARE CARRIED AS SYMLINKS.** `shutil.copytree` follows them by
+            # default, and a link that does not resolve on this machine is then an ERROR --
+            # measured live 2026-11-12: career-pipeline carries 12 pooled links and 11 of
+            # them are DANGLING here, because they point into the organism tree
+            # (`../../../foundations/...`) and the live instance's layout is not that tree.
+            # The copy died on them, mid-way, and the daily backup had been incomplete for
+            # THIRTEEN DAYS with every guard reading green.
+            #
+            # A link is a link. It resolves wherever the pool is actually pooled, and a
+            # backup that cannot resolve it has nothing to say about it -- it is a fact
+            # about the SOURCE tree, not a failure of the copy. The links are listed in the
+            # manifest so they are visible rather than silently carried.
+            shutil.copytree(src, out / t, ignore=shutil.ignore_patterns(*SKIP_FILES), symlinks=True)
             carried.append(t)
-        # a tree that is not on disk is NOT carried and NOT promised: a workdir the DB
-        # names but the disk does not hold has nothing to carry (measured on the live
-        # instance, 2026-10-26: two operation workdirs that never ran), and a manifest
-        # that promises them makes a restore report success while the tree never comes
-        # back -- and silences doctor's `backup.uncovered`, which reads the manifest.
-        # The missing-workdir case is doctor's own finding, not the backup's.
+        except Exception as e:   # ONE tree must not lose the whole backup.
+            # So a tree that cannot be carried is RECORDED, not fatal: the databases and the
+            # config are already safe in this copy, and the rest is now a visible fact.
+            failures.append({"tree": t, "error": str(e)[:400]})
+    links = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_symlink())
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
+        "complete": not failures, "failures": failures, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
         "files": {str(p.relative_to(out)): _sha(p) for p in files},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    return {"path": str(out), "files": len(files)}
+    return {"path": str(out), "files": len(files), "links": len(links), "complete": not failures,
+            "failed_trees": len(failures), "failures": failures}
 
 
 def verify(src: str) -> dict:

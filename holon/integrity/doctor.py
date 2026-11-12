@@ -397,7 +397,11 @@ def run(k) -> list[dict]:
     r = k.config.get("retention", {})
     windows = [int(r.get(k, 0)) for k in ("runs_days", "messages_days")]
     if any(w > 0 for w in windows):
-        from datetime import datetime, timedelta, timezone
+        # NO LOCAL IMPORT. The module already imports these at the top; a local
+        # `from datetime import datetime` makes `datetime` a LOCAL name for the whole
+        # function, so every later use of it in `run()` raises `UnboundLocalError` -- and
+        # the local import is inside a branch, so the failure lands wherever the branch is
+        # NOT taken. (It did: the backup's age check, further down, died on it.)
         window = min(w for w in windows if w > 0)
         last = k._setting("gc:last_run")
         if not last or last < (datetime.now(timezone.utc) - timedelta(days=window)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"):
@@ -424,7 +428,8 @@ def run(k) -> list[dict]:
                 "pooled reach and registry are a stale view of the bylaws")
         reg = k.home.bylaws_registry
         if row[0] and reg.exists():
-            from datetime import datetime, timezone
+            # no local import: a local `from datetime import datetime` makes `datetime` a
+            # local name for the WHOLE function (see the retention check above)
             reg_at = datetime.fromtimestamp(reg.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             if reg_at < row[0]:
                 add("warning", "bylaws.registry",
@@ -590,12 +595,63 @@ def run(k) -> list[dict]:
             f"the backups go to {dest}, on the same device as the instance: a dead disk takes "
             "the backups with it -- set [healing] backup_to to another disk or a synced mount")
     latest = _backup.backups(dest)
+    # **A BACKUP THAT COULD NOT CARRY EVERYTHING IS A FINDING, AND SO IS THE ABSENCE OF A
+    # COMPLETE ONE.** Measured live 2026-11-12: `shutil.copytree` follows symlinks, so
+    # career-pipeline's pooled `sub-systems/*` links -- RELATIVE links that only resolve
+    # inside the organism tree -- raised `shutil.Error`, which is not an `OSError`, and the
+    # copy died mid-way. No manifest was written, so `backups()` -- which filters on a
+    # manifest -- reported ZERO backups, so this whole check had nothing to read and said
+    # nothing. The only copy of the organization had been INCOMPLETE for THIRTEEN DAYS and
+    # every guard read green.
+    #
+    # So the doctor asks three questions that the old one did not: is the latest backup
+    # complete, is there a complete one at all, and HOW OLD is the newest one?
+    #
+    # The third is the one that would have caught the thirteen days. `settings.backup_ts`
+    # records the last ATTEMPT, and it is written BEFORE the copy -- so a backup that failed
+    # still looked fresh for a day. The manifest records what a copy actually carried, and
+    # its age is the age of the organisation's last real copy.
     if latest:
+        try:
+            _made = json.loads((latest[-1] / "manifest.json").read_text()).get("created_at") or ""
+            # `fromisoformat`, not `strptime`: the stamp ends in a `Z`, and a slice-and-format
+            # pair gets the trailing character wrong and raises -- which the handler below
+            # would have swallowed, leaving this check silent on exactly the state it exists
+            # for. (It did, the first time.)
+            _age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(
+                _made.replace("Z", "+00:00"))).total_seconds() / 3600
+            _every = float((k.config.get("healing", {}) or {}).get("backup_every_h") or 0)
+            if _every and _age_h > _every * 1.5 + 6:
+                add("error", "backup.stale",
+                    f"the last COMPLETE backup ({latest[-1].name}) is {int(_age_h)} hours old, and the backup "
+                    f"is due every {int(_every)} hours: the organisation exists nowhere else, and its only copy "
+                    "is stale. `settings.backup_ts` records the last ATTEMPT, not the last copy, so it does not "
+                    "say this")
+        except (OSError, ValueError, TypeError) as e:
+            add("warning", "backup.unreadable",
+                f"the last backup's manifest could not be read ({e}), so its age is unknown: the "
+                "organisation's only copy is not being accounted for")
+    if not latest:
+        # backup directories exist but none carries a manifest: every one of them is a copy
+        # that stopped half-way. That is worse than "no backup", because it looks like one.
+        _dirs = sorted(p for p in Path(dest).expanduser().resolve().glob("holon-backup-*") if p.is_dir())
+        if _dirs:
+            add("error", "backup.incomplete",
+                f"the newest of {len(_dirs)} backup directories ({_dirs[-1].name}) carries no manifest, and no "
+                f"backup directory does: every copy stopped half-way, so the instance has NO complete copy of "
+                f"itself. Take a backup and read what it says: `holon backup --to <dir>`")
+    else:
         try:
             manifest = json.loads((latest[-1] / "manifest.json").read_text())
         except (OSError, ValueError):
             manifest = None  # a corrupt manifest: the backup's own verify owns that finding
         if manifest is not None:
+            if not manifest.get("complete", True):
+                names = ", ".join(sorted(f.get("tree", "?") for f in (manifest.get("failures") or [])))
+                add("error", "backup.partial",
+                    f"the last backup ({latest[-1].name}) could not carry everything: {names}. The "
+                    "organization exists nowhere else, so a copy that is missing a tree is a "
+                    "missing copy -- the manifest names what was left behind")
             carried = set(manifest.get("trees") or [])
             wanted = {t for t in _backup.in_home_workdirs(k)
                       if (k.home.root / t).is_dir()}

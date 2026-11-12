@@ -366,5 +366,118 @@ class TheAOSAwnsItsLiveness(KernelCase):
                          "against a wake that did nothing wrong.")
 
 
+class TheBackupIsACopyAndNotAnIntention(KernelCase):
+    """The organisation exists nowhere else, so the backup is the last line of defence.
+
+    Measured live 2026-11-12: `shutil.copytree` FOLLOWS symlinks, and career-pipeline
+    carries 12 pooled links of which 11 are DANGLING here — they point into the organism tree
+    (`../../../foundations/...`) and the live instance's layout is not that tree. The copy
+    raised `shutil.Error`, which is NOT an `OSError`, so the kernel's `except OSError` did
+    not catch it: no incident opened, the copy died mid-way, and NO MANIFEST was written. And
+    `backups()` filters on a manifest — so the doctor saw ZERO backups, said nothing, and the
+    only copy of the organisation had been INCOMPLETE FOR THIRTEEN DAYS with every guard
+    reading green.
+
+    This is the audit's own pattern, found in the one place it hurts most.
+    """
+
+    def _backup(self):
+        from holon.integrity import backup as B
+        dest = self.home.root / "backups"
+        return B.backup(self.k, str(dest))
+
+    def test_a_dangling_link_does_not_lose_the_backup(self):
+        """A link that does not resolve here is a LINK, not a failure.
+
+        It resolves wherever the pool is actually pooled. A backup that cannot resolve it has
+        nothing to say about it: it is a fact about the source tree, not a failure of the copy.
+        """
+        skills = self.home.root / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        (skills / "pooled").symlink_to("../../../somewhere/else")
+        out = self._backup()
+        self.assertTrue(out["complete"], f"the backup is complete: {out.get('failures')}")
+        self.assertEqual(out["failures"], [], "nothing failed")
+        manifest = json.loads((Path(out["path"]) / "manifest.json").read_text())
+        self.assertTrue(manifest["complete"], "the manifest says so")
+        self.assertIn("skills/pooled", manifest["links"],
+                      "and the link is carried as a link, listed rather than silently dropped")
+        self.assertTrue((Path(out["path"]) / "skills" / "pooled").is_symlink(),
+                        "the copy carries the link itself")
+
+    def test_a_manifest_is_always_written(self):
+        """A copy that stops half-way is still a copy, and it must SAY so.
+
+        `backups()` counts a directory with a manifest, and the doctor reads the newest one.
+        A backup with no manifest is invisible to both -- which is exactly how thirteen days
+        of an incomplete copy stayed invisible.
+        """
+        out = self._backup()
+        self.assertTrue((Path(out["path"]) / "manifest.json").exists(),
+                        "a backup with no manifest is invisible to the doctor")
+
+    def test_the_doctor_says_when_no_backup_carries_a_manifest(self):
+        """Backup directories exist but none of them is a copy: that is worse than no backup.
+
+        It looks like one. The old check read `backups()` -- which filters on a manifest --
+        so an instance whose every copy had stopped half-way reported nothing at all.
+        """
+        dest = self.home.root / "backups" / "holon-backup-20260101T000000"
+        dest.mkdir(parents=True)
+        (dest / "work.db").write_bytes(b"not a whole backup")
+        self.k.config["healing"]["backup_to"] = str(self.home.root / "backups")
+        found = [f for f in doctor.run(self.k) if f["check"] == "backup.incomplete"]
+        self.assertTrue(found, "a directory with no manifest is not a backup")
+        self.assertEqual(found[0]["severity"], "error",
+                         "the organisation's only copy being broken must reach the Chair")
+
+    def test_the_doctor_says_when_the_last_backup_was_partial(self):
+        """A manifest that records a failure is a finding, not a footnote."""
+        dest = self.home.root / "backups"
+        d = dest / "holon-backup-20260101T000000"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({
+            "instance_id": "x", "created_at": "2026-01-01T00:00:00.000000Z", "trees": [],
+            "files": {}, "complete": False,
+            "failures": [{"tree": "departments/career-pipeline", "error": "dangling symlink"}]}))
+        self.k.config["healing"]["backup_to"] = str(dest)
+        found = [f for f in doctor.run(self.k) if f["check"] == "backup.partial"]
+        self.assertTrue(found, "a partial backup is a finding")
+        self.assertEqual(found[0]["severity"], "error")
+        self.assertIn("career-pipeline", found[0]["message"], "and it names what was left behind")
+
+
+    def test_the_doctor_says_when_the_last_copy_is_stale(self):
+        """`settings.backup_ts` records the last ATTEMPT, not the last COPY.
+
+        It is written BEFORE the copy, so a backup that failed still looked fresh for a day --
+        and for thirteen days the doctor had no question to ask about it at all. The age of
+        the manifest is the age of the organisation's last real copy, and that is the fact
+        that matters: the organisation exists nowhere else.
+        """
+        dest = self.home.root / "backups"
+        d = dest / "holon-backup-20260101T000000"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({
+            "instance_id": "x", "created_at": "2026-01-01T00:00:00.000000Z", "trees": [],
+            "files": {}, "complete": True, "failures": []}))
+        self.k.config["healing"]["backup_to"] = str(dest)
+        self.k.config["healing"]["backup_every_h"] = 24
+        found = [f for f in doctor.run(self.k) if f["check"] == "backup.stale"]
+        self.assertTrue(found, "a copy that is thirteen days old is a finding")
+        self.assertEqual(found[0]["severity"], "error",
+                         "the organisation's only copy being stale must reach the Chair")
+        self.assertIn("20260101", found[0]["message"], "and it names the copy it is reading")
+
+    def test_a_fresh_complete_copy_is_not_stale(self):
+        """The other half: a copy taken this minute is not a finding."""
+        dest = self.home.root / "backups"
+        out = self._backup()
+        self.k.config["healing"]["backup_to"] = str(dest)
+        self.k.config["healing"]["backup_every_h"] = 24
+        found = [f for f in doctor.run(self.k) if f["check"] == "backup.stale"]
+        self.assertFalse(found, f"a copy taken now is not stale: {found}")
+
+
 if __name__ == "__main__":
     unittest.main()
