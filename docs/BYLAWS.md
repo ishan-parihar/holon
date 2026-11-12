@@ -298,18 +298,39 @@ the difference is only whether it repeats.
 
 The command IS the plan — there is nothing for a body to plan — but the **approval is a real one**:
 a command that runs unattended is code, and code is approved by a person, never by the kernel. The
-floor is **G2** (the floor an operation carries), **G3** when the command's own words name an
-outside-reach verb or the author declares a write outside the department's reach, and **G4** in a
-pilot department. The approver reads the command and the reasons. A decompose child may declare
+floor is **G2** (the floor an operation carries), **G3** when the command reaches outside, and **G4**
+in a pilot department. The approver reads the command and the reasons. A decompose child may declare
 `"lane": "script"` with its `command` (the contract declares both on a work item), and the
 decomposition's approval covers it.
 
-Two rules make the token-less path the default rather than a privilege:
+**One price, one place.** There are two routes to a command — `holon task script`, and a decompose
+child that declares one — and both are priced by the same `price_script`: the outside-reach witness
+(the command's own words), the decision model's opinion, the shell's own vocabulary, the author's
+declared writes, the department's reach, and the pilot list. A price that applies on one route and
+not the other is a seat waiting to be taken: a command the direct route prices at G3 (the Chair)
+must not reach G2 (a department head) by being declared as a child.
+
+**"Reaches outside" has four witnesses**, and the command's own words are the one that always
+answers:
+- the **prose witness** — the job's words name an outside-reach verb (`mail`, `publish`, `send`);
+- the **shell's vocabulary** — the command runs a tool that reaches another machine or another
+  privilege (`curl`, `wget`, `ssh`, `sendmail`), or pipes into an interpreter (whatever it
+  downloads, it runs). The prose witness cannot see these: `\bmail\b` cannot match inside
+  `sendmail`;
+- the **reach** — the command names an absolute path outside the workdir and the department's roots;
+  a script's result declares no writes, so the command's own text is all the kernel has;
+- the **decision model**, which may be off, rate-limited or down, and so is a witness the kernel
+  cannot depend on — never the only one.
+
+Two rules make the token-less path a proposal rather than a privilege:
 - **the author declares what the command touches** (`--write`), and the floor prices what they
   claimed, so the approver reads the reach the author asserted;
-- **the cheapest lane is the one the kernel runs**, so a body is woken only when a command cannot
-  do the job — and a body's repeated work becomes a command (`holon-steward`'s evolution
-  reference, and `holon-operator`'s `automate` move).
+- **a command is filed into the department whose reach it has** — an employee may file one into
+  their own department, and only the Chair may file one across departments.
+
+And the cheapest lane is the one the kernel runs, so a body is woken only when a command cannot
+do the job — and a body's repeated work becomes a command (`holon-steward`'s evolution
+reference, and `holon-operator`'s `automate` move).
 
 **Operations** are recurring jobs (the organization's cron jobs): `holon operation add` takes a title,
 intent, department, cron and, for a script, its `--command`. The decision model classifies the job

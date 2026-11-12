@@ -69,6 +69,16 @@ class Rules:
     """Bylaws decisions the graph asks about. The kernel subclasses this with the department's
     profile and track record; the defaults run the minimal pipeline plan → approve → execute → verify."""
 
+    def price_script(self, spec: dict) -> tuple[int, list[str]]:
+        """The price of a command that runs unattended: the grade floor and the reasons for it.
+
+        The kernel owns this. A command's price depends on the department's reach, the pilot list,
+        the decision model and the command's own words — none of which the graph knows, and the
+        graph is where a decompose's children are created. Without the kernel there is no price,
+        and no price means no seat: the command would run on nobody's word.
+        """
+        raise RuntimeError("a script work must be priced by the kernel")
+
     def first_stage(self, work: dict) -> str:
         return "plan"
 
@@ -757,12 +767,23 @@ class Work:
                             # one declared way to ask for a script raised, and killed the whole
                             # approval. The decomposition's approval covers the command: it is in the
                             # plan the approver read.
+                            # The command is priced by the SAME rules as a direct `task script`.
+                            # It used to inherit the DECOMPOSITION's grade, so a command the direct
+                            # route prices at G3 (the Chair) landed at G2 (a department head) and
+                            # ran unattended on the head's word — a price that applied on one
+                            # route and not the other was a seat waiting to be taken.
+                            child_dept = c.get("dept") or work["dept_id"]
+                            grade, reasons = self.rules.price_script({
+                                "title": c["title"], "intent": c["intent"], "command": c.get("command") or "",
+                                "dept_id": work["dept_id"] if not c.get("dept") else None,
+                                "dept_slug": c.get("dept"), "task_class": c.get("task_class", work["task_class"]),
+                                "risk": c.get("risk", work["risk"]), "writes": c.get("writes") or [],
+                                "workdir": c.get("workdir")})
+                            reasons = [*reasons, "approved with the decomposition that declared it"]
                             child = self._script_work(
                                 title=c["title"], intent=c["intent"], command=c.get("command") or "",
-                                decided_by=decider, grade=max(2, int(approval.get("grade") or 0)),
-                                reasons=["a script work runs unattended: floor G2",
-                                         "approved with the decomposition that declared it"],
-                                dept=c.get("dept") or work["dept_id"], assignee=c.get("assignee"),
+                                decided_by=decider, grade=grade, reasons=reasons,
+                                dept=child_dept, assignee=c.get("assignee"),
                                 requested_by=f"emp:{body['author']}" if body.get("author") else decider,
                                 priority=c.get("priority", work["priority"]), source="agent",
                                 task_class=c.get("task_class", work["task_class"]),
@@ -1121,8 +1142,13 @@ class Work:
                               source=source or vocab.CHAIR, task_class=task_class, risk=risk,
                               workdir=workdir, lane="script", expand=False, parent_id=parent_id,
                               needs=needs, max_attempts=max_attempts)
+        # The author is in the body, like every other plan path carries it: `_decider` reads it to
+        # refuse "nobody decides their own plan", and a body without it leaves that rule dead for
+        # exactly the work that runs unattended.
         body = {"kind": "plan", "lane": "script", "command": command, "findings": intent,
-                "steps": [command], "writes": list(writes or [])}
+                "steps": [command], "writes": list(writes or []),
+                "author": (requested_by or decided_by or self.actor).removeprefix("emp:")
+                           if (requested_by or decided_by or self.actor) else None}
         plan = self._add_stage(work, "plan", [])
         self._output(plan["id"], None, "plan", body, intent)
         self._set(plan["id"], "done", "the command is the plan", decided_by or self.actor, outcome="plan",

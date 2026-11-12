@@ -239,6 +239,10 @@ class KernelRules(Rules):
     def __init__(self, k: "Kernel"):
         self.k = k
 
+    def price_script(self, spec: dict) -> tuple[int, list[str]]:
+        """The kernel prices a command; the graph asks. See `Kernel.price_script`."""
+        return self.k.price_script(**spec)
+
     def _pipeline(self, work: dict) -> dict:
         p = {**bylaws.PIPELINE_DEFAULTS, **self.k.config.get("pipeline", {})}
         if work.get("dept_id"):
@@ -1458,6 +1462,76 @@ class Kernel:
         lane = "full" if cls["lane"] in (None, "full") or self._external(cls) else "fast"
         return lane, cls
 
+    def price_script(self, *, title: str, intent: str, command: str, dept_id: str, dept_slug: str | None,
+                     task_class: str | None = None, risk: str = "normal", writes: list[str] | None = None,
+                     workdir: str | None = None) -> tuple[int, list[str]]:
+        """The price of a command that runs unattended: the grade floor, and the reasons for it.
+
+        ONE place, because there are two routes to a command — a direct `holon task script`, and a
+        decompose child that declares one — and a price that applies on one route and not the
+        other is a seat waiting to be taken. It used to apply on one route only: a child inherited
+        the DECOMPOSITION's grade, so a command the direct route prices at G3 (the Chair) landed at
+        G2 (a department head) and ran unattended on the head's word.
+        """
+        if dept_slug:
+            dept_id = self.org.dept(dept_slug)["id"]
+            slug = dept_slug
+        else:
+            slug = self._dept_slug(dept_id)
+        s = self.scope(slug)
+        g = grading.grade_plan(self.wconn, {"workdir": workdir, "task_class": task_class, "risk": risk},
+                                {"writes": list(writes or []), "grade": "G0"}, self.config,
+                                reach=s["roots"], read_only_reach=s["read_roots"])
+        floor = max(2, g["floor"])
+        reasons = ["a script work runs unattended, with no body to check it: floor G2", *g["reasons"]]
+        text = f"{title}\n{intent}\n{command}"
+        by_name, verbs = self._external_by_name(title, f"{intent}\n{command}")
+        if by_name:
+            floor = max(floor, 3)
+            reasons.append(f"the command's own words name an outside-reach verb ({verbs}): floor G3")
+        # The decision model's opinion, which the recurring form consults and this one ignored.
+        cls = self.classify(title, intent, command)
+        if self._external(cls):
+            floor = max(floor, 3)
+            reasons.append("the classifier judges the command reaches outside the organization: floor G3")
+        # The shell's own vocabulary. A prose witness cannot see `sendmail` (the word "mail" does
+        # not match inside it) or a pipe into an interpreter, and a command that reaches another
+        # machine is outside-reach whatever it is called.
+        tools = sorted({t for t in vocab.COMMAND_REACH_TOOLS
+                        if re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", command.lower())})
+        if tools:
+            floor = max(floor, 3)
+            reasons.append(f"the command runs a tool that reaches outside ({', '.join(tools)}): floor G3")
+        piped = re.findall(r"\|\s*(?:/usr/bin/|/bin/)?([a-z0-9_]+)", command.lower())
+        pipes = sorted({i for i in piped if i in vocab.COMMAND_INTERPRETERS})
+        if pipes:
+            floor = max(floor, 3)
+            reasons.append(f"the command pipes into an interpreter ({', '.join(pipes)}): "
+                           f"whatever it downloads, it runs: floor G3")
+        # An absolute path in the command that is outside the workdir and the reach is a write the
+        # kernel cannot see, because a script's result declares no writes.
+        for path in sorted(set(re.findall(r"(?:^|[\s>'\"])(/[\w./-]+)", command))):
+            if path in ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/etc",
+                        "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp"):
+                continue
+            if workdir and (path == workdir or path.startswith(workdir.rstrip("/") + "/")):
+                continue
+            if any(path == r.rstrip("/") or path.startswith(r.rstrip("/") + "/") for r in s["roots"]):
+                continue
+            floor = max(floor, 3)
+            reasons.append(f"the command names '{path}', which is outside the department's reach: floor G3")
+        pilot = self.config.get("pilot", {}).get("depts") or []
+        if pilot and slug in pilot:
+            floor = max(floor, 4)
+            reasons.append(f"pilot department '{slug}': outside-reach is the Chair's call (G4)")
+        if not workdir:
+            reasons.append("no workdir: the script runs in its run directory, so anything it writes "
+                           "is gone when the run ends — name one with --workdir if it must persist")
+        elif not os.path.isdir(workdir):
+            reasons.append(f"the workdir '{workdir}' does not exist: the command runs in its run "
+                           f"directory instead, and whatever it writes there is gone when the run ends")
+        return floor, reasons
+
     def add_script_work(self, title: str, intent: str, command: str, *, dept: str, workdir: str | None = None,
                         task_class: str | None = None, risk: str = "normal", acceptance: str | None = None,
                         writes: list[str] | None = None, author: str | None = None) -> dict:
@@ -1469,9 +1543,9 @@ class Kernel:
         that runs unattended, so it is priced and approved by a person.
 
         The floor is G2 — the same floor an operation carries, because the difference between an
-        operation and this is only whether it repeats. A command whose own words reach outside the
-        organization is G3, and a declared write outside the department's reach is G3. The approver
-        reads all three before deciding.
+        operation and this is only whether it repeats. A command whose own words name an
+        outside-reach verb, or that runs a tool that reaches outside, is G3, and a declared write
+        outside the department's reach is G3. The approver reads all of it before deciding.
         """
         # The author defaults to whoever is asking. Leaving it unset would be FAIL-OPEN: the
         # approver resolution excludes the author, so an unset author means "nobody is excluded"
@@ -1481,29 +1555,23 @@ class Kernel:
             raise ValueError("a script work needs a command: "
                              "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
         dept_id = self.org.dept(dept)["id"]
-        slug = self._dept_slug(dept_id)
-        s = self.scope(slug)
-        g = grading.grade_plan(self.wconn, {"workdir": workdir, "task_class": task_class, "risk": risk},
-                                {"writes": list(writes or []), "grade": "G0"}, self.config,
-                                reach=s["roots"], read_only_reach=s["read_roots"])
-        floor = max(2, g["floor"])
-        reasons = ["a script work runs unattended, with no body to check it: floor G2", *g["reasons"]]
-        by_name, verbs = self._external_by_name(title, f"{intent}\n{command}")
-        if by_name:
-            floor = max(floor, 3)
-            reasons.append(f"the command's own words name an outside-reach verb ({verbs}): floor G3")
-        pilot = self.config.get("pilot", {}).get("depts") or []
-        if pilot and slug in pilot:
-            floor = max(floor, 4)
-            reasons.append(f"pilot department '{slug}': outside-reach is the Chair's call (G4)")
-        if not workdir:
-            reasons.append("no workdir: the script runs in its run directory, so anything it writes "
-                           "is gone when the run ends — name one with --workdir if it must persist")
+        # A department's reach is the department's own. An employee may file a command into THEIR
+        # department; only the Chair may file one into another — otherwise a steward of one
+        # department could file an unattended command into another and be answered by that
+        # department's head.
+        if author.startswith("emp:"):
+            emp = self.org.employee(author.removeprefix("emp:"))
+            if emp.get("dept_id") != dept_id:
+                raise ValueError(f"you may file a command only into your own department "
+                                 f"('{self._dept_slug(emp['dept_id'])}'), not '{dept}'")
+        floor, reasons = self.price_script(title=title, intent=intent, command=command, dept_id=dept_id,
+                                           dept_slug=dept, task_class=task_class, risk=risk,
+                                           writes=list(writes or []), workdir=workdir)
         approver = self.org.resolve_approver({"dept_id": dept_id, "task_class": task_class}, floor, author)
         work = self.work.script_work(title=title, intent=intent, command=command, approver=approver,
                                       grade=floor, reasons=reasons, dept=dept_id, workdir=workdir,
                                       task_class=task_class, risk=risk, acceptance=acceptance,
-                                      requested_by=author or self.actor, source="agent", writes=list(writes or []))
+                                      requested_by=author, source="agent", writes=list(writes or []))
         return {"work": work, "approval": self.work.pending_approval(work["id"]), "approver": approver,
                 "grade": floor, "reasons": reasons}
 
