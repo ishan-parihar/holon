@@ -858,3 +858,52 @@ class AScriptKeepsItsOwnResult(ScriptWorkCase):
         doc = (self.k.work.output(node["id"]) or {}).get("documentation", "")
         self.assertIn("HEAD-MARKER", doc)
         self.assertIn("TAIL-MARKER", doc)
+
+
+class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
+    """The author DECLARES what a command writes and the approver reads it. Nothing ever looked
+    at the filesystem — so the lane-breach check, which grades the writes a result leaves behind,
+    graded an EMPTY list and passed. A command approved to write one file could write anything,
+    unattended, and nobody would ever know.
+
+    A body's writes are measured from its result. A script's are now measured from its filesystem,
+    and priced by the same rules a body's are: a write outside the workdir or the department's
+    reach raises the floor above the command's approved grade, which is a lane breach the Chair
+    is told about.
+    """
+
+    def test_a_scripts_writes_are_measured_not_declared(self):
+        """The command writes a file the author never declared. The measurement is what finds it:
+        the declared list is empty, so the only way the write can appear is by looking."""
+        r = self.script_work(command="echo measured > extra.txt")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing a file is fine")
+        self.k.tick(foreground=True)
+        node = self.k.work.latest(r["work"]["id"], "execute")
+        out = self.k.work.output(node["id"])
+        self.assertIn(str(self.workdir / "extra.txt"), out["body"]["writes"],
+                      "the command's write was not measured")
+        self.assertFalse((self.k.work.approved_plan(r["work"]["id"])["output"]["body"]
+                          or {}).get("writes"),
+                         "the fixture must declare nothing, so the write can only be measured")
+
+    def test_a_measured_write_is_priced_the_same_way_a_bodys_is(self):
+        """The measurement only matters if it changes a decision. A write outside the workdir is
+        the rule that already existed for bodies — and for a script it was dead, because the
+        script's write list was always empty."""
+        from holon.execution import grading
+        work = {"workdir": str(self.workdir), "lane": "script"}
+        g = grading.grade_plan(self.k.wconn, work, {
+            "writes": [str(self.tmp / "outside.txt")], "grade": "G0"}, self.k.config)
+        self.assertGreaterEqual(g["floor"], 2,
+                                f"a write outside the workdir raised no floor: {g['reasons']}")
+
+    def test_a_measured_write_outside_the_reach_raises_the_floor_to_the_chair(self):
+        """And the whole point: the measurement changes a decision. A script's write outside its
+        department's reach is G3 — the Chair — exactly as a body's is. Before the measurement this
+        was dead for scripts, because their write list was always empty."""
+        from holon.execution import grading
+        g = grading.grade_plan(self.k.wconn, {"workdir": str(self.workdir), "lane": "script"},
+                               {"writes": ["/etc/shadow"], "grade": "G0"}, self.k.config,
+                               reach=[str(self.workdir)])
+        self.assertEqual(g["floor"], 3,
+                         f"a write outside the reach did not reach the Chair: {g['reasons']}")
