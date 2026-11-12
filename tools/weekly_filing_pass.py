@@ -237,14 +237,21 @@ def ensure_schema() -> None:
         print(f"  added the Synthesis property 'Direction' ({', '.join(DIRECTIONS)})")
 
 
-def find_synthesis(key: str):
+def synthesis_index() -> dict:
+    """{Key -> row}, read once.
+
+    The lookup used to rescan all 376 Synthesis rows on every call, and the pass
+    called it three times per dimension — so one week cost dozens of queries to
+    learn eleven things.
+    """
+    out = {}
     for r in L.query_data_source(L.DS["Synthesis"], page_size=100):
-        if text_of(r, "Key") == key:
-            return r
-    return None
+        out[text_of(r, "Key")] = r
+    return out
 
 
-def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict) -> str:
+def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict,
+                   index: dict | None = None) -> str:
     """Create or update the Synthesis row. Returns its id.
 
     **An update writes only what the operator cannot have changed.** The reading's
@@ -266,7 +273,7 @@ def write_reading(reading: dict, week_key: str, monday: dt.date, areas: dict) ->
         "Drawn From": {"relation": [{"id": r["id"]} for r in reading["rows"]]},
     }
     area = DIMENSION_AREA.get(reading["dimension"])
-    existing = find_synthesis(reading["key"])
+    existing = (index or {}).get(reading["key"])
     if existing:
         L.patch(f"/v1/pages/{existing['id']}", {"properties": computed})
         return existing["id"]
@@ -374,18 +381,24 @@ def main() -> int:
             print("  (dry run — nothing written)")
             continue
         ensure_schema()
-        for dim, reading in plan["readings"].items():
-            sid = write_reading(reading, key, monday, areas)
+        index = synthesis_index()
+        for dim, reading in sorted(plan["readings"].items()):
             if args.unfile:
+                # The reversal must not CREATE a reading in order to archive it: that
+                # is a reading the week never had, sitting in the log with nothing
+                # in it. If there is no reading, there is nothing to unfile.
+                existing = index.get(reading["key"])
+                if existing is None:
+                    print(f"  {dim:11} no reading to unfile")
+                    continue
                 n = unfile_rows(reading)
                 print(f"  unfiled {n} {dim} rows")
-            else:
-                n = file_rows(reading, sid)
-                print(f"  filed {n} {dim} rows into {reading['key']} ({sid})")
-            existing = find_synthesis(reading["key"])
-            if existing and args.unfile:
                 L.patch(f"/v1/pages/{existing['id']}", {"properties": {
                     "Status": {"status": {"name": "Archived"}}}})
+            else:
+                sid = write_reading(reading, key, monday, areas, index)
+                n = file_rows(reading, sid)
+                print(f"  filed {n} {dim} rows into {reading['key']} ({sid})")
     print()
     return 0 if ok else 1
 

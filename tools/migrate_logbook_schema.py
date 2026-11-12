@@ -50,22 +50,10 @@ DIMENSIONS = ["mind", "spirit", "body", "resources", "social", "systems"]
 # 41 rows, so it is a human-authored table with per-kind semantics, not a literal in
 # a script. `load_type_map()` reads it; this literal is what the tool falls back to
 # offline, and the drift check below is what proves the one in use matches it.
-TYPE_TO_DIMENSION = {
-    "Body": "body",
-    "Diet": "body",
-    "Activity": "body",
-    "Sleep": "body",
-    "ScreenTime": "body",
-    "Money": "resources",
-    "Resource": "resources",
-    "Mind": "mind",
-    "Subjective": "mind",
-    "Spirit": "spirit",
-    "Interaction": "social",
-    "Relational": "social",
-    "Work": "systems",
-    "System": "systems",
-}
+# The dimension map is NOT here. It lives in the Streams table — a Type and a
+# Dimension on every one of its 41 rows — and it is read from there. The literal
+# that used to stand here carried four Type names the live select does not offer,
+# so a quiet failure rewrote the live formula from a dead vocabulary.
 
 
 def load_type_map(streams: dict) -> dict:
@@ -73,56 +61,46 @@ def load_type_map(streams: dict) -> dict:
 
     The Streams database carries a Dimension on every row, so the map is the
     workspace's own and a wrong row is fixable in Notion rather than in this script.
-    The fallback literal is used only when no streams were read, and the caller says
-    so — a map that silently falls back is how two answers get believed at once.
+
+    **A conflict is refused, not resolved.** Two streams that carry the same Type
+    but different Dimensions used to be settled by whichever the query returned
+    first — so the map depended on the order of an API response, and the guard that
+    checked it would have agreed with the wrong answer. The first-wins rule is now
+    an error with the two rows named, because the operator can fix a row in Notion
+    in a minute and cannot know which of two answers the tool believed.
     """
     got: dict = {}
+    conflicts: dict = {}
     for r in streams.values():
         ty = text_of(r, "Type")
         dim = text_of(r, "Dimension")
-        if ty and dim and ty not in got:
-            got[ty] = dim
+        if not (ty and dim):
+            continue
+        if ty in got and got[ty] != dim:
+            conflicts.setdefault(ty, set()).update({got[ty], dim})
+            continue
+        got[ty] = dim
+    if conflicts:
+        detail = "; ".join(f"{ty} -> {sorted(dims)}" for ty, dims in sorted(conflicts.items()))
+        raise ValueError(f"the Streams disagree about a Type's dimension: {detail}. "
+                         "Fix the row in the Streams — the map is the workspace's.")
     return got
 
 
 def type_map(streams: dict, quiet: bool = False) -> dict:
-    """The map in force: the Streams' pairs if they were read, else the literal."""
-    got = load_type_map(streams) if streams else {}
-    if got:
-        return got
-    if not quiet:
-        print("  ! no streams read — using the fallback Type map literal")
-    return dict(TYPE_TO_DIMENSION)
+    """The map in force: the Streams' pairs. There is no fallback.
 
-# The streams whose Type is Spirit rather than Mind: the practice and the frame.
-SPIRIT_STREAMS = {"meditation", "practice", "frame revision"}
-
-# The streams the six dimensions need so every dimension can act on its own.
-NEW_STREAMS = [
-    ("Decision", "Mind", "", "Point", "On demand",
-     "A decision made. Value is the weight, 1 to 5.", False),
-    ("Friction", "Mind", "", "Point", "On demand",
-     "Something that blocked you. Value is the hours it cost.", False),
-    ("Practice", "Spirit", "min", "Interval", "Daily",
-     "A practice kept. Value is the minutes spent.", False),
-    ("Frame revision", "Spirit", "", "Point", "On demand",
-     "The frame changed. Value is empty; the body carries the text.", False),
-    ("Skill", "Resource", "count", "Point", "On demand",
-     "A skill acquired. Value is the count of skills.", False),
-    ("System build", "System", "", "Point", "On demand",
-     "A system built or changed. Value is empty; the body carries the text.", False),
-    ("World", "System", "", "Point", "On demand",
-     "An engagement with the larger reality. Value is empty; the body carries the text.", False),
-    ("Community", "Interaction", "", "Point", "On demand",
-     "A community touched. Value is empty; the body carries the text.", False),
-]
-
-SUFFIX_RE = re.compile(r"\s+w\s+.+$|:\s+.+$|\s+-\s+.+$")
-
-# The client already paces at 2.8 requests a second; sleeping here as well
-# halved the throughput for nothing.
-WRITE_DELAY = 0.0
-BATCH = 200
+    The literal that used to stand behind this function carried the four dead Type
+    names the live formula had drifted into (`Subjective`, `Relational`,
+    `ScreenTime`, `Sleep`) — so a wrong id or a quiet query failure would rewrite the
+    live formula from a vocabulary the workspace no longer offers. A tool that cannot
+    read the map now fails; it does not fall back to a second map.
+    """
+    got = load_type_map(streams)
+    if not got:
+        raise ValueError("no Streams were read: the dimension map is the workspace's "
+                         "and there is no literal to fall back to")
+    return got
 
 
 def prop(page, name):
@@ -206,9 +184,14 @@ def dimension_formula(type_map: dict | None = None) -> str:
     Generated from the map in force — the Streams' own (Type, Dimension) pairs when
     the workspace was read. A literal Type name appears in this function's output and
     nowhere in its source, so the map has exactly one home.
+
+    **There is no default map.** A formula generated without a map would be a second
+    map, and the second one is the one that drifts.
     """
+    if not type_map:
+        raise ValueError("the dimension formula needs the map — read it from the Streams")
     pairs = defaultdict(list)
-    for t, d in (type_map or TYPE_TO_DIMENSION).items():
+    for t, d in type_map.items():
         pairs[d].append(t)
     out = ""
     for d in DIMENSIONS:

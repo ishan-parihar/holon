@@ -87,6 +87,49 @@ def cadence_week(iso_year: int, iso_week: int):
     return None
 
 
+def rows_between(monday: dt.date, sunday: dt.date) -> list:
+    """The week's rows, under the ONE week rule.
+
+    The week is computed LOCALLY, from each row's own start date. A server-side
+    `Date on_or_after` filter does not agree with the operator's week: Notion
+    evaluates the boundary in UTC, so a row that starts at 00:00 or 01:00 IST on the
+    Monday falls before the boundary and is dropped without a word. Measured on
+    2026-W37: the filter returned 27 rows, the local rule 29 — the two missing were
+    a Reels row at 00:00 and a Sleep row at 01:00. Every row logged before 05:30 IST
+    was invisible to its own week's rollup, and the rollup for the first real week
+    under-reported the body by two entries.
+
+    The same three kinds are left out as the filing pass leaves out — sealed, void
+    and unassigned — because one week has one number. This tool used to drop only
+    the sealed ones, so the Cadence page and the reading disagreed by however many
+    void or unassigned rows the week carried.
+    """
+    rows = list(L.query_data_source(L.DS["Logbook"], page_size=100))
+    return R.week_rows(rows, monday, sunday)
+
+
+def stream_of(row, names: dict) -> str:
+    prop = (row.get("properties") or {}).get("Stream") or {}
+    rel = prop.get("relation") or []
+    if not rel:
+        return ""
+    return names.get(rel[0].get("id"), "")
+
+
+def week_bounds(iso_year: int, iso_week: int):
+    monday = dt.date.fromisocalendar(iso_year, iso_week, 1)
+    return monday, monday + dt.timedelta(days=6)
+
+
+def cadence_week(iso_year: int, iso_week: int):
+    rows = L.query_data_source(L.DS["Cadence"], page_size=100)
+    key = f"{iso_year}-W{iso_week:02d}"
+    for r in rows:
+        if text_of(r, "Name") == key:
+            return r
+    return None
+
+
 def rows_between(monday: dt.date, sunday: dt.date):
     """The Logbook rows dated inside the week, excluding sealed ones.
 
