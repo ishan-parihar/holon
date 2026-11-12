@@ -1,0 +1,322 @@
+"""The AOS's liveness: the clock has a check, the WORK did not.
+
+Every test here answers a question the instance could not answer before 2026-11-12, and every
+one of them was a real failure, measured live:
+
+  * a dispatch died 246 times in an hour with every guard green (the clock ticked, the schedules
+    read live, the doctor was silent, the backup ran, and the only evidence was a traceback in
+    `execution/runtime/dispatch.log` -- a file with no consumer at all);
+  * `oss-growth` had 5 runs and 0 results in 24 hours, and its seven scheduled operations could
+    not start, because the failures had spent the allowance the operations needed;
+  * the runner's unit was named after one instance id, so a retired instance's unit stayed
+    enabled and running, serving an address nothing asked for.
+
+The tests are written against the observable contract -- a row, a finding, a refusal that says
+why -- and not against the implementation, so they keep their meaning if the mechanism changes.
+"""
+
+import json
+import os
+import sqlite3
+import unittest
+from pathlib import Path
+
+from holon.core.db import now
+from holon.execution import isolation
+from holon.execution.service import Kernel
+from holon.integrity import doctor
+from tests.helpers import JD, KernelCase
+
+
+class ADispatchOutcomeIsARow(KernelCase):
+    """The outcome of a dispatch is a row, and the doctor reads it.
+
+    The failure this exists for: `execution/runtime/dispatch.log` was written by everything and
+    read by nothing. A dispatch that died left no trace the doctor could see, so the AOS could
+    stop dispatching entirely -- which it did, for an hour, with every other guard green.
+    """
+
+    def _dispatch(self, **kw):
+        return self.k.wconn.execute(
+            "SELECT * FROM dispatches ORDER BY spawned_at DESC LIMIT 1").fetchone()
+
+    def test_a_refusal_is_recorded_with_its_reason(self):
+        """A refusal is a refusal, and it says why.
+
+        Four causes used to print one line, so a department starved of BUDGET looked exactly like
+        a department starved of WORK. The row must carry the cause: a row that says only "refused"
+        is the same silence as the old one line, in a place an operator will look.
+        """
+        emp = next(e for e in self.k.org.employees() if e["stages"])
+        did = self.k.begin_dispatch("sch_x", emp["id"], sorted(emp["stages"])[0])
+        out = self.k.dispatch(emp["id"], sorted(emp["stages"])[0], dispatch_id=did)
+        self.assertIsNotNone(out, "a dispatch returns a refusal, not None")
+        self.assertFalse(out.get("dispatched"), "with no claimable work it dispatches nothing")
+        row = self._dispatch()
+        self.assertEqual(row["outcome"], "refused")
+        self.assertTrue(row["finished_at"], "a finished dispatch says when it finished")
+        self.assertEqual(row["why"], out["why"],
+                         "the row and the refusal must give the SAME reason: one reader, one answer")
+        self.assertTrue(row["why"], "a refusal says why")
+
+    def test_a_dispatch_that_claimed_work_is_recorded_before_the_body_runs(self):
+        """The outcome is recorded when it CLAIMS, not when the body finishes.
+
+        A body takes ~90 minutes. If the row were written at the end, a dispatch that died inside
+        the harness would look like a dispatch still running -- and the one thing the check must
+        catch is a dispatcher that died before it could do anything.
+        """
+        work = self.add(dept="eng")
+        did = self.k.begin_dispatch(None, self.hod, "plan")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        self.assertIsNotNone(claimed, "the claim itself must work")
+        self.k.record_dispatch(did, "dispatched", None, claimed.run["id"])
+        row = self._dispatch()
+        self.assertEqual(row["outcome"], "dispatched")
+        self.assertEqual(row["run_id"], claimed.run["id"], "the row names the run it claimed")
+
+    def test_a_crash_is_recorded_and_the_doctor_reports_it(self):
+        """A dispatch that dies is an ERROR, not a warning.
+
+        An error is what the heartbeat turns into an incident (`_doctor` opens one only for
+        `severity == "error"`), and an incident is what reaches the Chair. A warning would have
+        left the 246 crashes as exactly what they were: nobody's problem.
+        """
+        did = self.k.begin_dispatch("sch_x", self.hod, "plan")
+        self.k.record_dispatch(did, "crashed", "OperationalError: no such column: t.lane")
+        found = [f for f in doctor.run(self.k) if f["check"] == "dispatch.crashed"]
+        self.assertTrue(found, "a crashed dispatch must be reported")
+        self.assertEqual(found[0]["severity"], "error",
+                         "a crash must reach the Chair, not sit in a warning list")
+        self.assertIn("t.lane", found[0]["message"], "the finding names the cause")
+
+    def test_a_dispatch_that_started_and_never_reported_is_a_dead_dispatcher(self):
+        """The case a crashed dispatch cannot cover: the child died before it could report.
+
+        An OOM kill, a SIGKILL, a crash in the interpreter itself -- the child cannot report its
+        own death. The heartbeat writes the dispatch BEFORE it spawns the child precisely so that
+        "it started and never said anything" is a fact the ledger holds, rather than an absence
+        nobody can see.
+        """
+        did = self.k.begin_dispatch("sch_x", self.hod, "plan")
+        # a dispatch that started long enough ago that it cannot still be claiming
+        old = "2026-01-01T00:00:00.000000Z"
+        self.k.wconn.execute("UPDATE dispatches SET spawned_at=? WHERE id=?", (old, did))
+        found = [f for f in doctor.run(self.k) if f["check"] == "dispatch.dead"]
+        self.assertTrue(found, "a dispatch that never reported must be reported")
+        self.assertEqual(found[0]["severity"], "error")
+        self.assertIn(did, found[0]["message"], "the finding names the dispatch that died")
+
+    def test_a_fresh_dispatch_that_has_not_reported_yet_is_not_a_dead_dispatcher(self):
+        """The other half of the same truth: a dispatch that started a moment ago is ALIVE.
+
+        A check that calls every unanswered dispatch dead would open an incident on every tick.
+        """
+        self.k.begin_dispatch("sch_x", self.hod, "plan")
+        found = [f for f in doctor.run(self.k) if f["check"] == "dispatch.dead"]
+        self.assertFalse(found, f"a dispatch that just started is not dead: {found}")
+
+    def test_the_outcome_vocabulary_is_closed(self):
+        """A row that says something no reader can interpret is a row nobody can read.
+
+        The doctor's checks group by outcome; an unknown word falls out of every group and reads
+        as "no outcome at all" -- the exact silence this table was made to end.
+        """
+        from holon.core import vocab
+        did = self.k.begin_dispatch(None, self.hod, "plan")
+        with self.assertRaises(ValueError):
+            self.k.record_dispatch(did, "probably_fine")
+        self.assertIn("dispatched", vocab.DISPATCH_OUTCOMES)
+        self.assertIn("crashed", vocab.DISPATCH_OUTCOMES)
+
+
+class ACapIsOfWorkNotOfAttempts(KernelCase):
+    """The daily budget is of WORK DELIVERED; a separate ceiling bounds ATTEMPTS.
+
+    Measured live 2026-11-12, last 24 hours: `oss-growth` had 5 runs and 0 results (4 crashes,
+    1 timeout), `tools` 8 and 1, `executive` 8 and 2 -- while `career-pipeline` had 5 and 5. The
+    departments whose bodies CRASHED were the ones whose scheduled operations could not start,
+    because the crashes had spent the allowance the operations needed.
+    """
+    config = ('[budget]\nmax_results_per_dept_per_day = 2\n'
+              'max_runs_per_dept_per_day = 5\n')
+
+    def _dept(self):
+        return next(d for d in self.k.org.depts() if d["slug"] == "eng")
+
+    def _run(self, with_result: bool):
+        """One run in the eng department, optionally producing a result."""
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        rid = claimed.run["id"]
+        if with_result:
+            self.k.wconn.execute(
+                "INSERT INTO outputs (id, task_id, run_id, kind, body, summary, documentation, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (f"out_{rid}", work["id"], rid, "plan", json.dumps({"kind": "plan"}), "s", "d", now()))
+        return rid
+
+    def test_a_crash_does_not_spend_the_allowance(self):
+        """A body that died produced nothing, so it must not be charged for work nobody received."""
+        for _ in range(3):
+            self._run(with_result=False)
+        use = self.k.budget_usage(self._dept()["id"])
+        self.assertEqual(use["runs_last_24h"], 3, "three runs started")
+        self.assertEqual(use["results_last_24h"], 0, "none of them produced a result")
+        self.assertNotIn(self._dept()["id"], self.k.over_budget(),
+                         "three crashes must not spend a department's allowance of two results")
+
+    def test_delivered_work_does_spend_the_allowance(self):
+        """The ceiling is real: a cap of n results permits n results, and not n+1."""
+        for _ in range(2):
+            self._run(with_result=True)
+        use = self.k.budget_usage(self._dept()["id"])
+        self.assertEqual(use["results_last_24h"], 2)
+        self.assertIn(self._dept()["id"], self.k.over_budget(),
+                      "a department that delivered its allowance is at its ceiling")
+
+    def test_the_attempt_ceiling_still_bounds_a_failure_loop(self):
+        """Counting only results would leave a runaway unbounded, so attempts have their own cap.
+
+        The backoff and the concurrency cap bound a single failing task; this bounds the
+        department, which is the thing the operator actually configures.
+        """
+        for _ in range(5):
+            self._run(with_result=False)
+        use = self.k.budget_usage(self._dept()["id"])
+        self.assertEqual(use["results_last_24h"], 0)
+        self.assertIn(self._dept()["id"], self.k.over_budget(),
+                      "five attempts against a ceiling of five must stop the department")
+
+    def test_a_refusal_names_the_ceiling_that_refused(self):
+        """A refusal that says "over its daily run cap (3 of 3)" when the 3 were three crashes
+        points at the wrong lever: the operator would raise the cap, and the right move was to
+        fix the crash. The refusal must name the number that actually refused."""
+        for _ in range(2):
+            self._run(with_result=True)
+        out = self.k.dispatch(self.hod, "plan")
+        self.assertFalse(out.get("dispatched"), "the department is at its ceiling")
+        self.assertIn("result", out.get("why", "").lower(),
+                      f"the refusal names the ceiling that refused: {out.get('why')!r}")
+        self.assertNotIn("run cap", out.get("why", ""),
+                         "the old wording pointed at the attempt ceiling, which was not the one")
+
+    def test_a_cap_of_n_permits_exactly_n(self):
+        """A cap of n permits n, and not n+1.
+
+        Measured 2026-11-12 on the real kernel: with `>=`, a cap of 3 permitted EXACTLY 3
+        results. The audit that prompted this work said `>=` made the cap "a cliff one unit
+        wide" and that `>` was the fix -- and `>` would have permitted 4. The comparison was
+        right; the claim about it was wrong, and the guard written to prove it had skipped
+        itself. So the guard states the contract the operator cares about: n, not n+1.
+        """
+        dept = self._dept()
+        self._run(with_result=True)
+        use = self.k.budget_usage(dept["id"])
+        self.assertEqual(use["results_last_24h"], 1, "one result delivered")
+        self.assertNotIn(dept["id"], self.k.over_budget(),
+                         "a department with allowance left is not over it")
+        self._run(with_result=True)
+        use = self.k.budget_usage(dept["id"])
+        self.assertEqual(use["results_last_24h"], 2, "exactly its allowance of two")
+        self.assertIn(dept["id"], self.k.over_budget(),
+                      "the third result is the one that is NOT allowed: a cap of n permits n")
+
+
+class TheAOSHasOneRunner(KernelCase):
+    """The reboot story is keyed to the AOS, not to one instance id.
+
+    Measured 2026-11-12: the unit's name AND its address both carried the instance id, so there
+    was no unit that said "the holon AOS" -- only a unit that said "the runner for one home". A
+    new instance got no runner until an operator re-applied, and the old unit stayed ENABLED and
+    RUNNING, serving an address nothing asked for. The machine was carrying a second runner unit
+    and its account (uid 955) for a retired test home.
+    """
+
+    def test_there_is_one_runner_unit_and_it_is_not_named_after_an_instance(self):
+        plan = isolation.setup_plan(self.k)
+        self.assertEqual(plan["runner_unit"], "holon-runner.service",
+                         "one unit, named for the AOS rather than for one instance id")
+        self.assertNotIn(self.k.auth.instance_id, plan["runner_unit"],
+                         "the unit's name must not carry the instance id")
+
+    def test_the_unit_reads_its_address_at_start(self):
+        """The unit does not carry the address: it reads the home it is pointed at.
+
+        Re-pointing the AOS at another home is then a re-apply and a restart, not a new unit
+        that runs for ever beside the first.
+        """
+        plan = isolation.setup_plan(self.k)
+        script = plan["root_script"]
+        start = next(l for l in script.splitlines() if l.startswith("ExecStart="))
+        self.assertNotIn(plan["runner_addr"], start,
+                         "the start command must not carry the address: it reads it at start")
+        self.assertIn("runner-address", start, "it reads the address the root script recorded")
+        self.assertIn("Environment=HOLON_HOME=", script,
+                      "the unit must name the home whose address it serves")
+
+    def test_the_root_script_records_the_address_it_serves(self):
+        """The address the kernel asks for and the address the runner serves are one fact.
+
+        The kernel adopts the record when the config is silent (the config always wins), so the
+        two cannot drift.
+        """
+        plan = isolation.setup_plan(self.k)
+        script = plan["root_script"]
+        self.assertIn("isolation/runner-address", script,
+                      "the root script writes the address the unit will read")
+        # and the kernel adopts it
+        self.home.config_file.write_text(self.pipeline + "\n[isolation]\nagent_user = \"agent\"\n")
+        self.k.close()
+        self.k = Kernel(self.home)
+        (self.home.root / "isolation").mkdir(parents=True, exist_ok=True)
+        (self.home.root / "isolation" / "runner-address").write_text("@holon-runner-from-the-record\n")
+        self.assertEqual(self.k.isolation["runner"], "@holon-runner-from-the-record",
+                         "the kernel asks for the address the runner serves")
+
+    def test_the_root_script_removes_a_retired_instances_unit(self):
+        """A retired instance's unit must never stay enabled.
+
+        With one unit, any other `holon-runner*.service` on the machine belongs to an instance
+        that is no longer this machine's AOS -- and a leftover that keeps running is serving an
+        address nothing asks for. That is the exact state the machine was found in.
+        """
+        script = isolation.setup_plan(self.k)["root_script"]
+        self.assertIn("holon-runner*.service", script, "the script looks for other runner units")
+        self.assertIn("systemctl disable --now", script, "and disables them, not merely deletes them")
+        self.assertIn("rm -f", script, "and removes the unit file")
+
+    def test_the_script_says_which_units_it_stopped(self):
+        """Stopping a unit is an act an operator must see, not a silent side effect."""
+        script = isolation.setup_plan(self.k)["root_script"]
+        self.assertIn("removing the runner unit of a retired instance", script,
+                      "the script names each unit it stops")
+
+
+class TheAOSAwnsItsLiveness(KernelCase):
+    """One question, asked in one place: is the AOS WHOLE?
+
+    The reboot inventory was sound and the AOS did survive a reboot. But nothing ASKED. The
+    doctor covers the runner's answer, the broker's reach and the clock's freshness, each on its
+    own -- and a reboot that comes back half-up is indistinguishable from one that came back
+    whole until a person notices the work stopped.
+    """
+
+    def test_the_doctor_asks_whether_the_aos_is_up(self):
+        found = [f for f in doctor.run(self.k) if f["check"] == "aos.up"]
+        self.assertTrue(found, "the doctor must ask the whole question")
+        self.assertEqual(found[0]["severity"], "error",
+                         "a half-up AOS must reach the Chair, not sit in a warning list")
+
+    def test_an_empty_board_is_not_a_fault(self):
+        """An empty board is not a broken AOS, and a check that called it one would be the next
+        instrument that lies. The work part of the question is conditional on there being work."""
+        self.k.wconn.execute("UPDATE tasks SET status='done' WHERE stage IS NOT NULL")
+        found = [f for f in doctor.run(self.k) if f["check"] == "aos.up"]
+        for f in found:
+            self.assertNotIn("work is waiting", f["message"],
+                             f"an empty board is not a fault: {f['message']}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -536,6 +536,16 @@ class Setup(KernelCase):
         script = isolation.setup_plan(self.k)["root_script"]
         env_line = next((l for l in script.splitlines() if l.startswith("Environment=PATH=")), None)
         self.assertIsNotNone(env_line, "the unit must declare the PATH systemd omits")
+        # The unit reads the address it serves AT START, from the home it is pointed at. The
+        # root script is what writes that file, so the test writes it too -- otherwise the
+        # start shell would exit for a reason that has nothing to do with the PATH resolution
+        # this guard is about, and the guard would be proving its own setup instead.
+        home_line = next((l for l in script.splitlines() if l.startswith("Environment=HOLON_HOME=")), None)
+        self.assertIsNotNone(home_line, "the unit must name the home it serves")
+        holon_home = home_line[len("Environment=HOLON_HOME="):]
+        addr = "@holon-runner-testaddress"
+        (Path(holon_home) / "isolation").mkdir(parents=True, exist_ok=True)
+        (Path(holon_home) / "isolation" / "runner-address").write_text(addr + "\n")
         # expand what systemd expands, and keep the rest as the unit writes it
         # systemd expands %h to the user's home; the test's ambient PATH has no ~/bin on it (measured:
         # shutil.which("holon") is None outside an interactive login shell), so the guard must
@@ -552,7 +562,7 @@ class Setup(KernelCase):
         # thing being proved; a nonzero rc or a `missing operand` means it did not.
         started, err = False, ""
         try:
-            r = subprocess.run(["env", "-i", f"PATH={path_value}", "sh", "-c", cmd],
+            r = subprocess.run(["env", "-i", f"PATH={path_value}", f"HOLON_HOME={holon_home}", "sh", "-c", cmd],
                                capture_output=True, text=True, timeout=20)
             rc, err = r.returncode, r.stderr or ""
         except subprocess.TimeoutExpired as e:

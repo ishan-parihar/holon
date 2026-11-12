@@ -879,6 +879,22 @@ def setup_plan(k) -> dict:
                 acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:{owner_mode},m::rwx", str(p)])
         else:
             acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
+    # ONE UNIT, AND THE ADDRESS IS READ AT START.
+    #
+    # Measured 2026-11-12: the unit's NAME and its ADDRESS both carried the instance id, so
+    # there was no unit that said "the holon AOS" -- only a unit that said "the runner for one
+    # home". A new instance (a fresh home, a rebuilt machine) got no runner until an operator
+    # re-applied the isolation, and the old unit stayed ENABLED and RUNNING, serving an address
+    # nothing asked for. The machine was carrying the evidence: a second runner unit
+    # (`holon-runner-01m5x4np...`, disabled) and its account (uid 955) for the instance at
+    # `~/holon-test-tilde`, a test home, retired but not removed.
+    #
+    # So the unit is `holon-runner.service` -- ONE -- and the address it serves comes from the
+    # home it is pointed at, read AT START. The apply RE-POINTS that one unit instead of adding
+    # a second, and it removes any other `holon-runner*.service` it finds: with one unit, any
+    # other one is a leftover from an instance that is no longer this machine's AOS, and a
+    # leftover that stays enabled is exactly the failure this closes.
+    unit = "holon-runner.service"
     runner_addr = (iso or {}).get("runner") or f"@holon-runner-{k.auth.instance_id}"
     # The one file the sequence depends on must be the one file that cannot disappear. Measured
     # 2026-10-25 (the Chair's live run): the docs named `/tmp/holon-isolation.sh`, and `/tmp` is
@@ -896,7 +912,6 @@ def setup_plan(k) -> dict:
                    f"echo '[isolation]'\n"
                    f"echo 'agent_user = \"{agent}\"'\n"
                    f"echo 'runner = \"{runner_addr}\"'\n")
-    unit = f"holon-runner-{k.auth.instance_id}"
     root = f"""#!/bin/sh
 # Holon isolation: the part only root can do, once (docs/BYLAWS.md §11). Creates the agent user and the
 # runner service that starts agent processes as that user for this instance's kernel (uid {me.pw_uid}).
@@ -909,12 +924,33 @@ id -u {agent} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/
 # and `Kernel.isolation` adopts the record when the config is silent (the config always wins, and a
 # record naming no account is refused).
 install -d -o {me.pw_name} -g {me.pw_name} {k.home.root}/isolation
-printf '%s\n' {agent} > {k.home.root}/isolation/agent-user
+printf '%s\\n' {agent} > {k.home.root}/isolation/agent-user
 chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/agent-user
 chmod 600 {k.home.root}/isolation/agent-user
-cat > /etc/systemd/system/{unit}.service <<'UNIT'
+# THE ADDRESS THE UNIT SERVES. The unit does not carry it: it reads this file AT START, so
+# re-pointing the AOS at another home is a re-apply and a restart, not a new unit. It is 644
+# because the runner runs AS THE AGENT and must read it -- and it is a separate file from
+# `agent-user` (600) because a chmod 600 on a file carrying a POSIX ACL rewrites that ACL's
+# mask, which is the trap that made the backup read 190 files it could not read.
+printf '%s\\n' '{runner_addr}' > {k.home.root}/isolation/runner-address
+chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/runner-address
+chmod 644 {k.home.root}/isolation/runner-address
+# A RETIRED INSTANCE'S UNIT MUST NEVER STAY ENABLED. There is one unit now; any other
+# `holon-runner*.service` on this machine belongs to an instance that is no longer this
+# machine's AOS, and a leftover that keeps running is serving an address nothing asks for.
+# Each one is named as it is stopped, because stopping a unit is an act an operator must see.
+for old in /etc/systemd/system/holon-runner*.service; do
+  [ -e "$old" ] || continue
+  name=$(basename "$old")
+  [ "$name" = '{unit}' ] && continue
+  echo "removing the runner unit of a retired instance: $name"
+  systemctl disable --now "$name" 2>/dev/null || true
+  rm -f "$old"
+done
+systemctl daemon-reload
+cat > /etc/systemd/system/{unit} <<'UNIT'
 [Unit]
-Description=Holon runner: agent processes as {agent} for {me.pw_name}'s instance {k.auth.instance_id}
+Description=Holon runner: agent processes as {agent} for {me.pw_name}'s AOS at {k.home.root}
 After=network-online.target
 
 [Service]
@@ -940,7 +976,13 @@ Environment=PATH={me.pw_dir}/bin:{me.pw_dir}/.local/bin:/usr/local/bin:/usr/bin:
 # first — so an operator whose python3 is a venv gets that one, and the distribution's launcher
 # (bin/holon) resolves the same way. The kernel's own interpreter is NOT assumed: the runner
 # only needs a python that can import the package the resolved H names.
-ExecStart=/bin/sh -c 'H=$(dirname $(dirname $(readlink -f $(command -v holon)))) && PYTHONPATH="$H" exec python3 -m holon.execution.isolation runner --address {runner_addr} --allow-uid {me.pw_uid}'
+#
+# THE ADDRESS IS READ HERE, AT START. The unit does not carry it, and it does not carry the
+# instance id: the AOS it serves is the one named by the home it is pointed at. Re-pointing the
+# AOS is a re-apply (which rewrites this file) and a restart -- not a second unit that runs for
+# ever beside the first, serving an address nothing asks for.
+Environment=HOLON_HOME={k.home.root}
+ExecStart=/bin/sh -c 'A=$(cat "$HOLON_HOME/isolation/runner-address" 2>/dev/null) || A="" ; if [ -z "$A" ]; then echo "holon runner: no address for $HOLON_HOME (run holon isolation plan, then this script as root)" >&2; exit 1; fi ; H=$(dirname $(dirname $(readlink -f $(command -v holon)))) && PYTHONPATH="$H" exec python3 -m holon.execution.isolation runner --address "$A" --allow-uid {me.pw_uid}'
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes
@@ -949,7 +991,8 @@ NoNewPrivileges=yes
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now {unit}.service
+systemctl enable --now {unit}
+systemctl restart {unit}
 """
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,

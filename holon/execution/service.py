@@ -34,6 +34,7 @@ from holon.core import contract, vocab
 from holon.core.contract import EnvelopeError
 from holon.bylaws import units
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
+from holon.core.ids import new_id
 from holon.core.paths import Home
 from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security, failure
@@ -174,7 +175,24 @@ DEFAULT_CONFIG = {
                 # not a judgement. Each names the metric that would show the quality cost, and the
                 # breach message prints it, so the reader sees the number and the cost together.
                 "agent_share_max": 1.0, "cost_per_verified_result_max": 0, "repeat_count_max": 30},
+    # TWO ceilings, because "how much work may this department do in a day" and "how many times
+    # may it try" are different questions and the answer to one is not the answer to the other.
+    #   max_runs_per_dept_per_day     -- every run STARTED in the last 24h counts. This is the
+    #                                    runaway bound: a department in a failure loop cannot
+    #                                    spin forever.
+    #   max_results_per_dept_per_day  -- only runs that PRODUCED A RESULT count. This is the
+    #                                    budget of work, and it is what the wakes were eating:
+    #                                    measured live 2026-11-12, `oss-growth` had 5 runs and
+    #                                    0 results in 24h (4 crashed, 1 timed out) while its
+    #                                    seven scheduled operations could not start, because
+    #                                    the failures had spent the allowance the operations
+    #                                    needed. A body that ran and REPORTED a failure did its
+    #                                    job; a body that died produced nothing and must not be
+    #                                    charged for work nobody received.
+    # 0 = no cap. Absent `max_results...` falls back to `max_runs...`, which is the old
+    # behaviour exactly.
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
+               "max_results_per_dept_per_day": 0,
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
@@ -498,8 +516,19 @@ class Kernel:
                 agent_user = named
         if not agent_user:
             return None
+        # The ADDRESS the runner serves is the one the root script recorded, when the config is
+        # silent -- the same rule as the account, and for the same reason: the unit reads this
+        # address AT START (one `holon-runner.service`, re-pointed rather than duplicated), so
+        # the address the kernel asks for and the address the runner serves are the same fact
+        # from one place. The config always wins.
+        runner = c["runner"]
+        if not runner:
+            try:
+                runner = (self.home.root / "isolation" / "runner-address").read_text().strip()
+            except OSError:
+                runner = ""
         return {"agent_user": agent_user, "broker": c["broker"] or f"@holon-broker-{iid}",
-                "runner": c["runner"] or f"@holon-runner-{iid}"}
+                "runner": runner or f"@holon-runner-{iid}"}
 
     def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float, alive=None,
               alive_every_s: float | None = None) -> tuple[int, str]:
@@ -2506,8 +2535,18 @@ class Kernel:
         if emp["dept_id"] in set(self.over_budget()):
             cap = self.budget(emp["dept"])
             use = self.budget_usage(emp["dept_id"])
-            why.append(f"{emp['dept']} is over its daily run cap "
-                       f"({use['runs_last_24h']} of {cap.get('max_runs_per_dept_per_day')})")
+            attempts = cap.get("max_runs_per_dept_per_day") or 0
+            results = cap.get("max_results_per_dept_per_day") or attempts
+            # NAME THE NUMBER THAT REFUSED. A refusal that says "over its daily run cap (3 of
+            # 3)" when the 3 were three crashes and no work was delivered is a sentence that
+            # points at the wrong lever: the operator would raise the cap, and the right move
+            # was to fix the crash.
+            if results and use["results_last_24h"] >= results:
+                why.append(f"{emp['dept']} has delivered its allowance for the day "
+                           f"({use['results_last_24h']} of {results} results)")
+            if attempts and use["runs_last_24h"] >= attempts:
+                why.append(f"{emp['dept']} has used its daily attempt ceiling "
+                           f"({use['runs_last_24h']} of {attempts} runs started)")
         if emp["dept_id"] in set(self.smoke_blocked()):
             why.append(f"{emp['dept']}'s smoke checks are failing")
         if self.backed_off():
@@ -2521,7 +2560,8 @@ class Kernel:
                            f"(max {emp['max_concurrency']})")
         return "; ".join(why) or "no claimable work"
 
-    def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None) -> dict | None:
+    def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None,
+                 dispatch_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
         # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
         # (this file's tick) and a board view, but NOT the wake path — so a body woken every
@@ -2532,15 +2572,22 @@ class Kernel:
         if task_id is None:
             backed = set(self.backed_off())
             if backed and not self._claimable_for(employee_id, stage, backed):
-                return {"stage": stage, "dispatched": False,
-                        "why": "the only work it could claim is backing off after repeated failures"}
+                why = "the only work it could claim is backing off after repeated failures"
+                self.record_dispatch(dispatch_id, "refused", why)
+                return {"stage": stage, "dispatched": False, "why": why}
         # checked inside the claim's transaction: two wakes due in one tick must not both start
         claimed = self.claim(stage, employee_id, emp["driver"], task_id, max_running=emp["max_concurrency"])
         if claimed is None:
             # A REFUSAL IS A REFUSAL, not a silence. `None` reads as "the dispatch did not
             # happen", which is the same as "the dispatch found nothing" -- and neither of
             # them is what happened.
-            return {"stage": stage, "dispatched": False, "why": self._refusal_reason(emp, employee_id)}
+            why = self._refusal_reason(emp, employee_id)
+            self.record_dispatch(dispatch_id, "refused", why)
+            return {"stage": stage, "dispatched": False, "why": why}
+        # The outcome is recorded BEFORE the body runs: a dispatch that dies inside the harness
+        # still has a row saying it claimed work, so the doctor can tell "it never started" from
+        # "it started and the body took it down".
+        self.record_dispatch(dispatch_id, "dispatched", None, claimed.run["id"])
         return self.run_driver(claimed, emp["driver"])
 
     def tick(self, foreground: bool = False) -> dict:
@@ -2688,9 +2735,73 @@ class Kernel:
             return {"schedule": s["id"], "skipped": prev[0]}
         return {"schedule": s["id"], "recurring_work": self.work.instantiate_recurring(s["template_id"])["id"]}
 
+    # ── what happened to a dispatch ──────────────────────────────────────────────────────────
+    #
+    # A dispatch is the heartbeat's CHILD PROCESS. It is spawned, it does the claiming, it runs
+    # the body, and it reports what happened. Until 2026-11-12 the report was a line in
+    # `execution/runtime/dispatch.log` -- and that file had NO consumer. Measured that day: a
+    # dispatch died 246 times in an hour with every guard green. The clock ticked, every schedule
+    # still read live, the doctor was silent, the backup ran, and the only evidence was a
+    # traceback in a log nothing read.
+    #
+    # So the outcome is a ROW. The tick writes the dispatch BEFORE it spawns the child, because
+    # the child may die before it can write anything -- an OOM kill, a SIGKILL, a crash in the
+    # interpreter itself. A dispatch that started and never reported is detectable: it has no
+    # outcome, and its run is not alive.
+
+    def begin_dispatch(self, schedule_id: str | None, employee_id: str | None,
+                       stage: str | None) -> str:
+        """Record a dispatch the moment it is decided, before anything is spawned.
+
+        Best-effort by contract: a ledger that cannot be written must not stop the heartbeat
+        from doing its work. A dispatch with no row is a dispatch the doctor cannot see, so the
+        failure is worth a line in the dispatch log -- but the heartbeat goes on.
+        """
+        did = new_id("dispatch")
+        try:
+            with write_txn(self.wconn):
+                self.wconn.execute(
+                    "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at) VALUES (?,?,?,?,?)",
+                    (did, schedule_id, employee_id, stage, now()))
+        except sqlite3.Error as e:
+            self._dispatch_log(f"could not record the dispatch {did}: {e}")
+        return did
+
+    def record_dispatch(self, dispatch_id: str | None, outcome: str, why: str | None = None,
+                        run_id: str | None = None) -> None:
+        """Say how a dispatch ended. One writer per outcome, and the vocabulary is closed.
+
+        `outcome` is checked against `vocab.DISPATCH_OUTCOMES` because a row that says something
+        else is a row no reader can interpret: the doctor's checks group by outcome, and an
+        unknown word would fall out of every group and read as "no outcome at all".
+        """
+        if outcome not in vocab.DISPATCH_OUTCOMES:
+            raise ValueError(f"unknown dispatch outcome {outcome!r}; "
+                             f"it must be one of {vocab.DISPATCH_OUTCOMES}")
+        if not dispatch_id:
+            return
+        try:
+            with write_txn(self.wconn):
+                self.wconn.execute(
+                    "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
+                    "run_id=COALESCE(?, run_id) WHERE id=?",
+                    (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
+        except sqlite3.Error as e:
+            self._dispatch_log(f"could not record the outcome of {dispatch_id}: {e}")
+
+    def _dispatch_log(self, line: str) -> None:
+        """One line in the dispatch log -- the file that had no consumer until the row existed."""
+        try:
+            self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.home.runtime_dir / "dispatch.log", "a") as fh:
+                fh.write(f"{now()} {line}\n")
+        except OSError:
+            pass
+
     def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> None:
+        did = self.begin_dispatch(schedule_id, employee_id, stage)
         self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "dispatch", "--as", employee_id,
-                     "--schedule", schedule_id] + (["--stage", stage] if stage else []))
+                     "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
 
     def _spawn(self, cmd: list[str]) -> None:
         log = self.home.runtime_dir / "dispatch.log"
@@ -2944,11 +3055,39 @@ class Kernel:
         return {k: int(v) for k, v in b.items()}
 
     def budget_usage(self, dept_id: str) -> dict:
+        """How much of a department's day is spent: what it STARTED, and what it PRODUCED.
+
+        Two numbers, because they answer two different questions and the answer to one is not
+        the answer to the other. Measured live 2026-11-12, last 24 hours:
+
+            tools            8 started,  1 produced a result
+            executive        8 started,  2 produced a result
+            oss-growth       5 started,  0 produced a result
+            career-pipeline  5 started,  5 produced a result
+            freelance-agency 2 started,  2 produced a result
+
+        `oss-growth` had 4 crashes and a timeout and produced NOTHING, and its seven scheduled
+        operations could not start: the failures had spent the allowance the operations needed.
+        The budget is of WORK, so it counts work delivered; the runaway bound is a separate
+        ceiling over attempts (see `over_budget`).
+        """
         since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        running, today = self.wconn.execute(
-            "SELECT sum(r.status='running'), sum(r.started_at>?) FROM runs r JOIN tasks t ON t.id=r.task_id "
-            "WHERE t.dept_id=?", (since, dept_id)).fetchone()
-        return {"running": running or 0, "runs_last_24h": today or 0}
+        # NO JOIN, and EVERY COUNT IS INSIDE THE WINDOW.
+        #
+        # Two mistakes were made here and the doctor caught both, which is the thing this whole
+        # series is about. First: a LEFT JOIN on `outputs` MULTIPLIES the run rows, so every
+        # count taken over them inflates with the number of outputs per run. Second, and worse:
+        # the results count had no date filter at all, so it counted every result the department
+        # had EVER produced -- it reported "22 of 12 results delivered" for a department that
+        # had delivered 2 in the day. `EXISTS` asks the question per run and answers once, and
+        # the window is stated on every count, so the number means what the name says.
+        running, today, results = self.wconn.execute(
+            "SELECT sum(r.status='running'), sum(r.started_at>?), "
+            "sum(CASE WHEN r.started_at>? AND EXISTS (SELECT 1 FROM outputs o WHERE o.run_id=r.id) "
+            "THEN 1 ELSE 0 END) "
+            "FROM runs r JOIN tasks t ON t.id=r.task_id "
+            "WHERE t.dept_id=?", (since, since, dept_id)).fetchone()
+        return {"running": running or 0, "runs_last_24h": today or 0, "results_last_24h": results or 0}
 
     def _claimable_for(self, employee_id: str, stage: str | None, backed: set) -> bool:
         """Does this body have a READY task in its stage that is not backing off?
@@ -3005,15 +3144,35 @@ class Kernel:
         return out
 
     def over_budget(self) -> list[str]:
-        """Departments at a cap: their stages wait on the board until the department is under it again."""
+        """Departments at a cap: their stages wait on the board until the department is under it again.
+
+        THREE ceilings, each with its own meaning, because "how much work may this department
+        do in a day" and "how many times may it try" are different questions:
+
+          max_running_per_dept       -- bodies working at once. A cap BELOW the number of bodies
+                                       is not a bound, it is an exclusion: while one body worked,
+                                       the whole department was shut out, and the only symptom
+                                       was the same line a department with no work prints.
+          max_results_per_dept_per_day -- runs that PRODUCED A RESULT. The budget of work.
+          max_runs_per_dept_per_day  -- runs STARTED. The runaway bound.
+
+        A cap of n permits n: a department sitting exactly AT its allowance is not over it. The
+        last run it was allowed is the one that takes it TO the cap, not past it.
+
+        `max_results_per_dept_per_day` falls back to `max_runs_per_dept_per_day` when it is not
+        set, so an instance that declares only the old key behaves exactly as it did.
+        """
         out = []
         for d in self.org.depts():
             cap = self.budget(d["slug"])
-            if not (cap.get("max_running_per_dept") or cap.get("max_runs_per_dept_per_day")):
+            attempts = cap.get("max_runs_per_dept_per_day") or 0
+            results = cap.get("max_results_per_dept_per_day") or attempts
+            if not (cap.get("max_running_per_dept") or attempts or cap.get("max_results_per_dept_per_day")):
                 continue
             use = self.budget_usage(d["id"])
             if (cap.get("max_running_per_dept") and use["running"] >= cap["max_running_per_dept"]) or \
-                    (cap.get("max_runs_per_dept_per_day") and use["runs_last_24h"] >= cap["max_runs_per_dept_per_day"]):
+                    (results and use["results_last_24h"] >= results) or \
+                    (attempts and use["runs_last_24h"] >= attempts):
                 out.append(d["id"])
         return out
 

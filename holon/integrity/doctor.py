@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.cli import _distribution_root   # the same rule `holon init` records, so the two agree
@@ -23,9 +24,14 @@ import time
 EXTERNAL_STORE_VERSIONS = ("1",)
 
 
-def _isolation(k, add) -> None:
+def _isolation(k, add) -> dict:
     """The trust boundary (docs/BYLAWS.md §11), checked from the agent's side: the runner is asked, as the
-    agent user, who it is and what it can reach."""
+    agent user, who it is and what it can reach.
+
+    Returns which parts answer, so `aos.up` can ask the whole question without paying for a
+    second probe: a check that answers "is the AOS up?" by spawning another agent process would
+    double the cost of every doctor run for a fact already measured ten lines earlier."""
+    parts = {"runner": False, "broker": False}
     if not k.isolation:
         # Absent, not merely off. Every body this instance dispatches runs as the kernel's own user,
         # so one of them with a shell can read the Chair key and write work.db — the exact failure
@@ -38,7 +44,7 @@ def _isolation(k, add) -> None:
         # own databases pay.
         add("error", "isolation.off", "agents run as the kernel's user: one with a shell can read the Chair key and "
             "write work.db (set [isolation] agent_user; `holon isolation plan`)")
-        return
+        return parts
     # Half-built boundary: the config names the user but the root step never ran. The Chair's
     # live run 2026-10-25 found the sequence's own step 1 missing (`sh: /tmp/holon-isolation.sh: No
     # such file or directory`): every step after it fails on a machine that *looks* configured,
@@ -54,14 +60,16 @@ def _isolation(k, add) -> None:
         add("error", "isolation.half", f"[isolation] names agent user {agent!r}, which does not exist: the "
             f"root step never ran. `holon isolation plan` regenerates the script at {script}, "
             f"then run it as root (`sudo sh {script}`)")
-        return
+        return parts
     from holon.execution import isolation
     try:
         p = isolation.probe(k)
     except (isolation.IsolationError, OSError) as e:
         add("error", "isolation.runner", f"the runner does not answer ({e}): no agent can run")
-        return
+        return parts
+    parts["runner"] = True
     if p["error"] or p["user"] != k.isolation["agent_user"]:
+        parts["runner"] = False
         add("error", "isolation.runner", f"the runner runs as {p['user']!r}, not {k.isolation['agent_user']!r}"
             + (f" ({p['error']})" if p["error"] else ""))
     for f in p["readable_secrets"]:
@@ -74,11 +82,125 @@ def _isolation(k, add) -> None:
                                         "(holon isolation apply --force)")
     try:
         with isolation.connect(k.isolation["broker"], timeout=5):
-            pass
+            parts["broker"] = True
     except isolation.IsolationError as e:
         add("error", "isolation.broker", f"{e}: agents cannot reach the organization (systemctl --user start "
             "holon-broker)")
+    return parts
 
+
+def _dispatch_liveness(k, add) -> dict:
+    """Is the WORK happening? The clock has a check; the work did not.
+
+    Measured live 2026-11-12, twice in one change of mine: first a query named `t.lane` with no
+    table alias `t`, then a guard iterated a STAGE STRING and so asked for stages
+    `r,e,s,e,a,r,c,h`. The second stopped EVERY dispatch in the instance for an hour. For that
+    hour the clock ticked, every schedule still read live, the doctor was silent, the backup ran,
+    and the work did not happen: 246 crashes in `execution/runtime/dispatch.log`, and not one
+    guard noticed -- because that file had no consumer at all.
+
+    So the outcome of every dispatch is a ROW (migration 0022), and this is the check that reads
+    it. Two questions, and they are different:
+
+      1. Did a dispatch CRASH?          -- it said so.
+      2. Did a dispatch DIE SILENTLY?    -- it never said anything, and it never claimed a run.
+
+    The second is the one that catches what the first cannot: an OOM kill, a SIGKILL, a crash in
+    the interpreter itself -- the child cannot report its own death. The heartbeat writes the
+    dispatch row BEFORE it spawns the child precisely so that "it started and never reported" is
+    a fact the ledger holds rather than an absence nobody can see.
+    """
+    facts = {"crashed": 0, "dead": 0, "last_run": None}
+    # A dispatch's outcome is written when it CLAIMS, which takes seconds. A dispatch that has
+    # not reported after a quarter of an hour never reached the claim: it died on the way.
+    dead_after = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    crash_window = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # The two questions are asked of DIFFERENT populations, and that matters. A crash is a recent
+    # event -- an old crash is history, and the incident it opened has already been dealt with. A
+    # dead dispatcher is an OLD row with nothing in it: it is found by age, so the window that
+    # finds recent crashes would have skipped it entirely.
+    for r in k.wconn.execute(
+            "SELECT id, outcome, why, spawned_at FROM dispatches WHERE outcome IN ('crashed','spawn_failed') "
+            "AND spawned_at>? ORDER BY spawned_at DESC LIMIT 50", (crash_window,)).fetchall():
+        facts["crashed"] += 1
+        facts["last_crash"] = r
+    for r in k.wconn.execute(
+            "SELECT id, spawned_at FROM dispatches WHERE finished_at IS NULL AND spawned_at<? "
+            "ORDER BY spawned_at DESC LIMIT 50", (dead_after,)).fetchall():
+        facts["dead"] += 1
+        facts["last_dead"] = r
+    if facts["crashed"]:
+        last = facts.get("last_crash")
+        add("error", "dispatch.crashed",
+            f"{facts['crashed']} dispatch(es) crashed in the last 2 hours -- the AOS is not doing its work, and the "
+            f"schedule's own failure counter never saw it (the child died before it could report). The last one: "
+            f"{last['why'] or last['outcome']} (dispatch {last['id']}, spawned {last['spawned_at']}). The traceback is "
+            f"in {k.home.runtime_dir / 'dispatch.log'}")
+    if facts["dead"]:
+        last = facts.get("last_dead")
+        add("error", "dispatch.dead",
+            f"{facts['dead']} dispatch(es) started and never reported an outcome, and never claimed a run: the "
+            f"dispatcher died before it could do anything (an OOM kill, a SIGKILL, or a crash in the interpreter "
+            f"itself -- it cannot report its own death). The heartbeat writes the dispatch before it spawns the "
+            f"child, so this is a fact, not an absence. The last one: dispatch {last['id']}, spawned "
+            f"{last['spawned_at']}. Look for the spawn in {k.home.runtime_dir / 'dispatch.log'}")
+    # The newest dispatch that actually claimed work: the AOS's own proof that the work happened.
+    row = k.wconn.execute(
+        "SELECT max(finished_at) FROM dispatches WHERE outcome='dispatched' AND run_id IS NOT NULL").fetchone()
+    facts["last_run"] = row[0] if row else None
+    return facts
+
+
+def _aos_up(k, add, parts: dict, work: dict) -> None:
+    """ONE question: is the AOS up?
+
+    The reboot inventory was sound -- the tick timer enabled, the broker `Restart=always`, the
+    runner a system unit with `Restart=always`, `Linger=yes`, the daily backup at 19:37 UTC -- and
+    the AOS did survive a reboot. But nothing ASKED. The doctor covers the runner's answer, the
+    broker's reach and the clock's freshness, each on its own, and it runs when a human runs it
+    (or every 30 minutes on the heartbeat, which is how a crash reaches the Chair at all).
+
+    The question this check asks is the one a person asks after a reboot: is it WHOLE? Four
+    parts, and the finding names the part that is down -- because "a reboot that comes back
+    half-up is indistinguishable from one that came back whole, until a person notices the work
+    stopped".
+
+    The work part is conditional on there being work to do: an empty board is not a fault, and a
+    check that called it one would be the next instrument that lies.
+    """
+    from datetime import datetime as _dt
+    down = []
+    stamp = k.home.root / ".clock" / "last_tick"
+    clock_ok = False
+    try:
+        age_min = (time.time() - int(stamp.read_text().strip())) / 60
+        clock_ok = age_min <= 6
+    except (OSError, ValueError):
+        clock_ok = False
+    if not clock_ok:
+        down.append("the clock is not ticking (see heartbeat.stale)")
+    if not parts.get("runner"):
+        down.append("the runner does not answer (see isolation.runner)")
+    if not parts.get("broker"):
+        down.append("the broker does not answer (see isolation.broker)")
+    waiting = k.wconn.execute(
+        "SELECT count(*) FROM tasks WHERE status='ready' AND stage IS NOT NULL").fetchone()[0]
+    last = work.get("last_run")
+    work_ok = True
+    if waiting and last:
+        try:
+            age_min = (_dt.now(timezone.utc) - _dt.strptime(last, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                tzinfo=timezone.utc)).total_seconds() / 60
+        except ValueError:
+            age_min = 0
+        work_ok = age_min <= 90
+        if not work_ok:
+            down.append(f"work is waiting ({waiting} ready stages) but the last dispatch claimed a run "
+                        f"{int(age_min)} minutes ago")
+    if down:
+        add("error", "aos.up",
+            "the AOS is not whole: " + "; ".join(down) + ". A reboot that comes back half-up is "
+            "indistinguishable from one that came back whole until a person notices the work stopped.")
 
 def _smoke_findings(k, add):
     """The smoke loop, guarded against the boundary's own dead runner (found on the live
@@ -228,7 +350,14 @@ def run(k) -> list[dict]:
             add("warning", "extstore.version", f"{name} api_version {v!r} is not one this Holon knows "
                 f"({', '.join(EXTERNAL_STORE_VERSIONS)}); the bundle may read it wrong")
 
-    _isolation(k, add)
+    parts = _isolation(k, add)
+    # The clock has a check; the WORK did not. See `_dispatch_liveness`: the AOS dispatched
+    # nothing for an hour on 2026-11-12 with every other guard green, because the only file the
+    # failures were written to had no consumer. The outcome is a row now, and this reads it.
+    work = _dispatch_liveness(k, add)
+    # ONE question, asked in one place: is the AOS WHOLE? The reboot inventory was sound and
+    # the AOS did survive a reboot -- but nothing asked whether it came back whole.
+    _aos_up(k, add, parts, work)
     # which checkout owns this instance (H-09's silent half): two checkouts sharing one
     # launcher made a stale checkout the live installation without a word
     recorded = None
@@ -696,7 +825,19 @@ def run(k) -> list[dict]:
             waiting = w.execute("SELECT count(*) FROM tasks WHERE dept_id=? AND stage IS NOT NULL AND status='ready'",
                                 (d["id"],)).fetchone()[0]
             if waiting:
-                add("warning", "budget.cap", f"{d['slug']} is at its budget cap with {waiting} ready stages waiting")
+                cap = k.budget(d["slug"])
+                use = k.budget_usage(d["id"])
+                attempts = cap.get("max_runs_per_dept_per_day") or 0
+                results = cap.get("max_results_per_dept_per_day") or attempts
+                # NAME THE CEILING THAT REFUSED. "At its budget cap" leaves the reader to guess
+                # which of the three, and the wrong guess is a change that does not help.
+                if results and use["results_last_24h"] >= results:
+                    which = f"its result ceiling ({use['results_last_24h']} of {results} results delivered)"
+                elif attempts and use["runs_last_24h"] >= attempts:
+                    which = f"its attempt ceiling ({use['runs_last_24h']} of {attempts} runs started)"
+                else:
+                    which = f"its concurrency ceiling ({use['running']} of {cap.get('max_running_per_dept')} running)"
+                add("warning", "budget.cap", f"{d['slug']} is at {which} with {waiting} ready stages waiting")
 
     # leases
     n = w.execute("SELECT count(*) FROM runs WHERE status='running' AND lease_until < ?", (now(),)).fetchone()[0]
