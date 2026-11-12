@@ -89,6 +89,17 @@ OUTSIDE_REACH_VERBS = (
     "submit", "tweet",
 )
 
+# The shell's own outside-reach vocabulary: the tools that reach another machine, another person
+# or another privilege. `OUTSIDE_REACH_VERBS` is a witness for PROSE ("the job emails clients");
+# this one is a witness for a COMMAND, whose words are the tool it runs. `sendmail` does not match
+# the verb "mail" (\bmail\b cannot match inside "sendmail"), and a pipe into an interpreter is a
+# download-and-run whatever it is called.
+COMMAND_REACH_TOOLS = (
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp",
+    "sendmail", "mailx", "smtp", "sudo", "doas",
+)
+COMMAND_INTERPRETERS = ("sh", "bash", "zsh", "python", "python3", "perl", "ruby", "node")
+
 # stage outcomes (tasks.outcome on a finished stage)
 OUTCOMES = {
     "research": ("mapped",),
