@@ -750,6 +750,27 @@ class Work:
                                                  work["id"] if work["task_class"] == "objective" else None)})
                             continue
                         needs = [children[i] for i in c.get("after") or [] if isinstance(i, int) and 0 <= i < len(children)]
+                        if c.get("lane") == "script":
+                            # The contract declares `command` on exactly this shape (WORK_ITEM), so a
+                            # decompose child may ask for the token-less lane. It used to raise here —
+                            # `_add_work` refuses a script work on the ordinary expansion path — so the
+                            # one declared way to ask for a script raised, and killed the whole
+                            # approval. The decomposition's approval covers the command: it is in the
+                            # plan the approver read.
+                            child = self._script_work(
+                                title=c["title"], intent=c["intent"], command=c.get("command") or "",
+                                decided_by=decider, grade=max(2, int(approval.get("grade") or 0)),
+                                reasons=["a script work runs unattended: floor G2",
+                                         "approved with the decomposition that declared it"],
+                                dept=c.get("dept") or work["dept_id"], assignee=c.get("assignee"),
+                                requested_by=f"emp:{body['author']}" if body.get("author") else decider,
+                                priority=c.get("priority", work["priority"]), source="agent",
+                                task_class=c.get("task_class", work["task_class"]),
+                                risk=c.get("risk", work["risk"]), workdir=c.get("workdir"),
+                                max_attempts=work["max_attempts"], needs=needs, parent_id=work["id"],
+                                acceptance=c.get("acceptance"))
+                            children.append(child["id"])
+                            continue
                         child = self._add_work(
                             c["title"], c["intent"], acceptance=c.get("acceptance"), parent_id=work["id"],
                             dept=c.get("dept") or work["dept_id"], assignee=c.get("assignee"),
@@ -1060,6 +1081,66 @@ class Work:
             approval = self._add_stage(work, "approve", [plan["id"]], approver=approver,
                                        assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
         return approval
+
+    def script_work(self, **kw) -> dict:
+        """A SCRIPT work: the kernel runs `command` in the workdir, with NO body and NO tokens.
+
+        This is the one-off twin of an operation's script lane. `holon operation add --command` is
+        the recurring form; this is the single-run form a department writes for itself.
+
+        The command IS the plan, so the plan stage is written and done — there is nothing for a
+        body to plan. The APPROVAL is a real one: a command that runs unattended is code, and code
+        is approved by a person, never by the kernel (BYLAWS §10). `decided_by` is set only where
+        an approval already covers this command (a decompose child inside an approved
+        decomposition); otherwise an approve stage is created and left for `approver`.
+
+        `writes` is what the author declares the command touches. The grade floor prices a declared
+        write outside the department's reach, so the approver reads the reach the author claimed.
+
+        This owns its transaction; `_script_work` is the same thing without one, for a caller that
+        already holds one (`decide`, creating a child inside an approval).
+        """
+        if not (kw.get("command") or "").strip():
+            raise ValueError("a script work needs a command: "
+                             "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
+        with write_txn(self.conn):
+            return self._script_work(**kw)
+
+    def _script_work(self, *, title: str, intent: str, command: str, approver: str | None = None,
+                     decided_by: str | None = None, grade: int = 2, reasons: list[str] | None = None,
+                     dept: str | None = None, workdir: str | None = None, task_class: str | None = None,
+                     risk: str = "normal", acceptance: str | None = None, assignee: str | None = None,
+                     priority: int = 3, source: str | None = None, requested_by: str | None = None,
+                     writes: list[str] | None = None, parent_id: str | None = None,
+                     needs: list[str] | None = None, max_attempts: int = 2) -> dict:
+        if not (command or "").strip():
+            raise ValueError("a script work needs a command: "
+                             "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
+        work = self._add_work(title, intent, acceptance=acceptance, dept=dept, assignee=assignee,
+                              requested_by=requested_by or self.actor, priority=priority,
+                              source=source or vocab.CHAIR, task_class=task_class, risk=risk,
+                              workdir=workdir, lane="script", expand=False, parent_id=parent_id,
+                              needs=needs, max_attempts=max_attempts)
+        body = {"kind": "plan", "lane": "script", "command": command, "findings": intent,
+                "steps": [command], "writes": list(writes or [])}
+        plan = self._add_stage(work, "plan", [])
+        self._output(plan["id"], None, "plan", body, intent)
+        self._set(plan["id"], "done", "the command is the plan", decided_by or self.actor, outcome="plan",
+                  grade=grade, grade_floor=grade, grade_proposed=grade,
+                  grade_reasons=_dumps(reasons or [f"a script work runs unattended: floor G{grade}"]))
+        if decided_by:
+            # An approval already covers this command: it runs, and the approval it inherits
+            # is recorded on it.
+            approval = self._add_stage(work, "approve", [plan["id"]], approver=decided_by,
+                                       assignee=decided_by[4:] if decided_by.startswith("emp:") else None,
+                                       grade=grade)
+            self._set(approval["id"], "done", "approved with the decomposition that declared it",
+                      decided_by, outcome="approve", decided_by=decided_by, decided_at=now())
+            self._add_stage(work, "execute", [approval["id"]])
+        else:
+            self._add_stage(work, "approve", [plan["id"]], approver=approver,
+                            assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
+        return self.get(work["id"])
 
     # ── recurring work ────────────────────────────────────────────────────
     def instantiate_recurring(self, plan_id: str, label: str | None = None) -> dict:

@@ -609,6 +609,30 @@ def cmd_task_add(args, k):
          + (f"\n  first stage: {stage[0]['stage']} {stage[0]['id']}" if stage else ""))
 
 
+@command("task script", "employee", "a one-off script work: the kernel runs the command, with no body and no "
+         "tokens; the approver its grade names must approve it before it runs",
+         arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
+         arg("--command", shell=True, help="the command the kernel runs (no agent is woken); required"),
+         arg("--dept", required=True, help="the department that owns it (it needs a reach and an approver)"),
+         arg("--workdir", path=True, help="where the command runs; without one it runs in its run directory"),
+         arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)),
+         arg("--acceptance", text=True, help="how the result is judged"),
+         arg("--write", action="append", default=[], help="a path the command writes (repeatable); a write "
+              "outside the department's reach floors the approval at G3"))
+def cmd_task_script(args, k):
+    intent = _text_arg(args.intent)
+    r = k.add_script_work(args.title, intent, args.command, dept=args.dept,
+                          workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
+                          task_class=args.task_class, risk=args.risk,
+                          acceptance=_text_arg(args.acceptance), writes=list(args.write or []),
+                          author=k.actor)
+    w, a = r["work"], r["approval"]
+    _out(args, r,
+         _line(w) + f"\n  lane: script (the kernel runs the command; no body is woken)"
+         + f"\n  grade: G{r['grade']}" + (f"\n  awaiting approval: {a['id']} — {r['approver']}" if a else "")
+         + f"\n  reasons: {'; '.join(r['reasons'][:4])}")
+
+
 @command("task list", "any", "work nodes (or stages with --stages)", arg("--status"), arg("--project"),
          arg("--dept"), arg("--assignee"), arg("--stage", choices=list(vocab.STAGES)),
          arg("--stages", action="store_true", help="list stage nodes instead of work"),
