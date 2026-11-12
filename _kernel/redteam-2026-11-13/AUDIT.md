@@ -85,10 +85,11 @@ place where every agent pays for a file it does not need.**
   then roughly the first 54 KB of the table, and **loses the newest rows**, which are the ones
   about the defects being worked on now. The cost is paid by every agent; the value is delivered
   only to an agent fixing a defect.
-- **Fix:** Move the table to `docs/REGRESSION.md` and leave a one-line pointer in `AGENTS.md`. The
-  lint's guard pack reads every `docs/*.md` already (`_docs()`), so the guard names stay checked
-  automatically; only the one line that parses the ledger's rows (`lint.py:450`) changes to the
-  new path.
+- **Fix:** Move the table to `docs/REGRESSION.md` and leave a one-line pointer in `AGENTS.md`.
+  The lint's guard pack reads every `docs/*.md` already (`_docs()`), so the guard names stay
+  checked automatically; **two** readers name the file — `lint.py:450` (which parses the rows to
+  demand a guard in each) and `ad.py:147` (which builds the index from them) — and both change
+  to the new path. One pointer in `AGENTS.md`, two path changes, no behaviour change.
 - **If we skip it:** Every agent that touches this repo spends a quarter of its context window on
   a defect history it will not read, and sees a truncated one when it might.
 
