@@ -91,3 +91,20 @@ be safe. A move performed without these is a preference with a command on it.
   an edit that goes straight to the playbook skips both the version and the gate.
 - **The loop is closed by evidence, not by intent.** A retro that only describes changes nothing:
   its action is planned work, and the next retro reads what that work produced.
+
+## automate
+
+- **The job, not the rule, is what gets automated.** A repeated job becomes a command:
+  `$holon task script <title> --command <cmd> …` for one run, `$holon operation add --command
+  <cmd> …` for a recurring one. The kernel is the worker and no body is woken, so the job costs
+  nothing per firing. A job that still needs judgment stays a body, and says why with `--why`.
+- **A capability several departments keep running is a unit, not a copy.** `$holon bylaws draft
+  <slug> --charter … --service … --command …` proposes it; it lands in `bylaws/drafts/` and seeds
+  nothing until `$holon bylaws promote <slug>` (Chair) and `$holon bylaws sync` loads it. The draft
+  is the employee's; the promotion is the Chair's.
+- **Its lane is priced, and its staffing follows from it.** The classifier picks the cheapest lane
+  and `--why` is what buys a costlier one; a `script` operation needs nobody, so the staffing
+  `## add` names does not change.
+- **An unattended command needs a check and a way back.** A command the kernel runs unattended is
+  invisible debt: name its check (`--health` on the unit, `--rubric` on the operation), and name the
+  way back — `$holon schedule disable <schedule_id>` stops the firing.
