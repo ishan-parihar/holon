@@ -1473,6 +1473,10 @@ class Kernel:
         organization is G3, and a declared write outside the department's reach is G3. The approver
         reads all three before deciding.
         """
+        # The author defaults to whoever is asking. Leaving it unset would be FAIL-OPEN: the
+        # approver resolution excludes the author, so an unset author means "nobody is excluded"
+        # and the author becomes the approver of their own unattended command.
+        author = author or self.actor
         if not command or not command.strip():
             raise ValueError("a script work needs a command: "
                              "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
