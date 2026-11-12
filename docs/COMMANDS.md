@@ -156,6 +156,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon schedule add` `--as` `--kind` `--cron` `--stage` `--plan` | chair | when an employee wakes (wake) or a recurring plan fires (recurring): a wake schedule is what dispatches a body at all |
+| `holon schedule cron` <schedule_id> <cron> | chair | move a schedule's clock (5-field cron, UTC): recomputes the next fire from now. A schedule whose clock was wrong had no way to be corrected — the cron was fixed at insert, so the only fix was to disable and re-create the schedule, losing its history |
 | `holon schedule disable` <schedule_id> | chair | disable a schedule |
 | `holon schedule enable` `--force` <schedule_id> | chair | enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter) |
 | `holon schedule list` | any | schedules |

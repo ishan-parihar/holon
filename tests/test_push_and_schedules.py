@@ -5,6 +5,7 @@ import io
 import json
 import multiprocessing as mp
 import unittest
+from datetime import datetime
 
 from holon.core.paths import Home
 from holon.execution.service import Kernel
@@ -195,18 +196,29 @@ class PushMode(KernelCase):
         # of the brief — the distribution's own rubric flagged those as duplication and was right
         self.assertIn("How to spend your turn budget", self.k.invoke_skill("holon-employee")["text"])
 
-    def test_a_drivers_deadline_never_exceeds_the_stages_lease(self):
-        """Every shipped driver declares 3600s while a `plan` stage leases 1800s and a `verify` one
-        1200s. With the driver slower than the lease, the sweep recovered the work while the harness
-        was still running: the stage returned to ready under a live run, and two bodies then
-        contended for one result.json. The lease is the real bound, so the driver takes the smaller.
+    def test_a_drivers_deadline_is_the_drivers_own(self):
+        """THE HARNESS'S BUDGET IS THE DRIVER'S, and the stage lease does not cap it.
+
+        This test used to assert the opposite -- `deadline_for` took
+        `min(driver.timeout_s, LEASE_S[stage])` -- and its reasoning was wrong. It said "with the
+        driver slower than the lease, the sweep recovered the work while the harness was still
+        running". The sweep CANNOT do that: the lease is RENEWED by the harness's own heartbeat
+        for as long as the harness is alive (`work.heartbeat` writes
+        `lease_until = now + LEASE_S[kind]` on every tick), so the lease expires only when the
+        DISPATCHER has died. The lease is the reclaim backstop; the harness's budget is a
+        different thing, and the min confused them for one number.
+
+        Measured live 2026-11-12: the model gateway answers a one-word prompt in 88 seconds on
+        this machine, so a research turn that calls it several times needs far more than the
+        1800 seconds a `research` lease allows -- and the run was killed at exactly 1800, with
+        empty stdout, recorded `no_output`. The harness had declared 3600. The stage lease
+        overrode it, and the run died for being slow rather than for being broken.
         """
         from holon.execution import drivers
         drv = drivers.Driver(name="t", command="true", timeout_s=3600)
-        self.assertEqual(drivers.deadline_for(drv, "plan"), 1800)
-        self.assertEqual(drivers.deadline_for(drv, "verify"), 1200)
-        self.assertEqual(drivers.deadline_for(drv, "execute"), 3600,
-                         "a stage whose lease exceeds the driver's timeout keeps the driver's")
+        self.assertEqual(drivers.deadline_for(drv, "plan"), 3600)
+        self.assertEqual(drivers.deadline_for(drv, "verify"), 3600)
+        self.assertEqual(drivers.deadline_for(drv, "research"), 3600)
         tight = drivers.Driver(name="t2", command="true", timeout_s=300)
         self.assertEqual(drivers.deadline_for(tight, "execute"), 300,
                          "a driver tighter than every lease is honoured")
@@ -960,3 +972,41 @@ class UnreadMessagesReachTheBrief(LaneCase):
         card = self.k.identity(self.dev1)
         self.assertIn("msg inbox", card, "the identity card names the pull surface")
         self.assertIn("unread", card.lower(), "and says unread messages reach the brief")
+
+class AClockCanBeMoved(KernelCase):
+    """A schedule's clock is movable, and the next fire is recomputed."""
+
+    def test_a_schedule_s_clock_can_be_moved_without_rebuilding_it(self):
+        """A schedule whose clock was written wrong had no way to be corrected.
+
+        Measured 2026-11-12: the credibility engine's seven operations were written at
+        local times against a UTC clock, so the daily triage intended for nine in the
+        morning fired at half past two in the afternoon -- and the only fix was to disable
+        and re-create the schedule, losing its outcome record and its history. Moving the
+        clock now recomputes the next fire and writes an event that says so.
+        """
+        emp = self.k.org.employees()[0]
+        sid = self.k.schedules.insert("wake", "*/15 * * * *", employee_id=emp["id"],
+                                      stage=sorted(emp["stages"])[0])
+        before = self.k.schedules.get(sid)
+        moved = self.k.schedules.set_cron(sid, "30 3 * * *")
+        self.assertEqual(moved["cron"], "30 3 * * *")
+        self.assertNotEqual(moved["next_run_at"], before["next_run_at"],
+                          "a moved clock must not carry the old clock's next fire")
+        # and the next fire is the 09:00 IST the operator asked for
+        from zoneinfo import ZoneInfo
+        nxt = datetime.fromisoformat(moved["next_run_at"]).astimezone(ZoneInfo("Asia/Calcutta"))
+        self.assertEqual((nxt.hour, nxt.minute), (9, 0))
+
+    def test_an_event_trigger_has_no_clock_to_move(self):
+        """An event trigger fires on a signal, not on a time: moving its clock is a"
+        question with no answer, and refusing it beats writing an empty cron.
+        """
+        a = self.k.add_operation("Watch issues", "Summarise each issue", dept="eng",
+                                 event="event:webhook:issues.*", lane="fast",
+                                 why="each needs judgement", workdir=str(self.workdir))
+        approval = self.k.work.plan_for_approval(a["id"])
+        self.k.approve(approval["id"])
+        sid = next(r["id"] for r in self.k.schedules.list() if r["event"])
+        with self.assertRaises(ValueError):
+            self.k.schedules.set_cron(sid, "30 3 * * *")

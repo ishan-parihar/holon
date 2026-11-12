@@ -1050,6 +1050,10 @@ def legacy_cron(path: Path) -> dict:
                     + ("; it may use " + ", ".join(f"`{t}`" for t in toolsets) if toolsets else "")
                     + ". Load them before the work; they are the protocol, not a suggestion.")
     provenance = (f"\n\n---\nimported from `{path}`\n"
+                  "THIS PROTOCOL'S TEXT IS A COPY, taken when the operation was imported. "
+                  "THE FILE IS AUTHORITATIVE: the copy does not change when the file does, so a "
+                  "body that needs the current protocol reads the file. `holon operation import` "
+                  "again refreshes the copy, and the lint's `ref.drift` says when it has not.\n"
                   + "".join(f"{k}: {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v}\n"
                             for k, v in sorted(carried.items())))
     intent = ((meta.get("description") or "") + protocol + "\n\n" + body.strip() + provenance)[:20000].strip()
@@ -1249,6 +1253,20 @@ def cmd_schedule_list(args, k):
 def cmd_schedule_enable(args, k):
     _out(args, k.schedules.set_enabled(args.schedule_id, True, force=args.force),
          f"{args.schedule_id} enabled")
+
+
+@command("schedule cron", "chair", "move a schedule's clock (5-field cron, UTC): recomputes the "
+         "next fire from now. A schedule whose clock was wrong had no way to be corrected — the "
+         "cron was fixed at insert, so the only fix was to disable and re-create the schedule, "
+         "losing its history", arg("schedule_id"), arg("cron"))
+def cmd_schedule_cron(args, k):
+    try:
+        k.schedules.set_cron(args.schedule_id, args.cron)
+    except ValueError as e:
+        print(f"holon: {e}")
+        return 1
+    print(f"{args.schedule_id} now runs {args.cron}")
+    return 0
 
 
 @command("schedule disable", "chair", "disable a schedule", arg("schedule_id"))

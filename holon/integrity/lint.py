@@ -394,6 +394,33 @@ def _refs(k, f: Findings) -> None:
                 if where.split()[-1] not in live and where.startswith("operation"):
                     continue   # retired: reported only when it can still fire
                 f.add("warning", "ref.path", where, f"{p} does not exist ({cmd[:120]})")
+    # AN OPERATION'S PROTOCOL IS A COPY, AND COPIES DRIFT.
+    # Measured 2026-11-12: the operation's intent embeds the body of
+    # `cron-jobs/credibility-funnel-triage.md`, taken at import. Editing the protocol file —
+    # where the protocol lives — does not change the brief a body is woken with, and nothing
+    # said so. The two are equal today only because nobody has edited the file since.
+    #
+    # So the copy is checked against its source. A copy that still matches is fine. One that
+    # does not is a body being briefed from a protocol that was replaced underneath it, and
+    # the fix is one command (`holon operation import` again), not a guess.
+    for r in k.operations():
+        src = k.work.output(r["plan"])
+        intent = (src or {}).get("intent") or ""
+        m = re.search(r"imported from `([^`]+)`", intent)
+        if not m:
+            continue
+        proto = Path(m.group(1)).expanduser()
+        if not proto.is_file():
+            continue   # retired, or moved: `ref.command` and `ref.path` already say so
+        body = proto.read_text(errors="replace")
+        # the frontmatter is not part of the copied body: strip it the way the importer does
+        if body.startswith("---"):
+            body = body.split("---", 2)[-1]
+        head = body.strip()[:400]
+        if head and head not in intent:
+            f.add("warning", "ref.drift", f"operation {r['title']}",
+                  f"its protocol file {proto} has changed since the operation was imported: "
+                  "the body is briefed from the copy. `holon operation import` again to refresh")
     from holon.capabilities import playbooks
     for r in k.operations():
         src = k.work.get(k.work.get(r["plan"])["parent_id"])

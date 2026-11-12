@@ -243,6 +243,39 @@ class Schedules:
     def list(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM schedules ORDER BY kind, created_at")]
 
+    def set_cron(self, sid: str, cron: str) -> dict:
+        """Move an existing schedule's clock, and recompute its next fire.
+
+        There was no way to do this: the cron is fixed at insert, so a schedule whose clock
+        was written wrong had to be disabled and re-created — and the next fire, the outcome
+        record and the history went with it. Measured 2026-11-12: the credibility engine's
+        seven operations were written at local times against a UTC clock, so the daily triage
+        intended for nine in the morning fired at half past two in the afternoon, and the
+        clock could not be corrected without rebuilding the schedule.
+
+        The cron is re-validated (the same rule `insert` uses) and the next fire recomputed
+        from this instant, so a moved clock never carries a stale `next_run_at` from the old one.
+        """
+        s = self.get(sid)
+        # AN EVENT TRIGGER IS A `recurring` SCHEDULE CARRYING AN EVENT AND NO CRON. Its kind
+        # is not the distinguishing field — the empty cron is — so a schedule with no clock
+        # to begin with is refusing to have one invented for it. Measured while landing this:
+        # the first version checked `kind == "event"`, which is never true, so the refusal
+        # never fired and an event schedule could be handed a wall-clock cron it never used.
+        if s.get("event") or not (s.get("cron") or "").strip():
+            raise ValueError(f"{sid} fires on an event, not on a time: it has no clock to move")
+        c = Cron(cron) if cron else None
+        if not cron:
+            raise ValueError(f"{sid} is a recurring schedule: it needs a clock")
+        nxt = _iso(c.next_after(datetime.now(timezone.utc))) if c else None
+        with write_txn(self.conn):
+            # `schedules` carries no `updated_at`: the record of a clock's movement is the
+            # event below, and a column nothing reads is a column that lies.
+            self.conn.execute("UPDATE schedules SET cron=?, next_run_at=? WHERE id=?",
+                              (cron, nxt, sid))
+        self.work._event("schedule", sid, s["cron"], cron, "clock moved", actor="kernel")
+        return self.get(sid)
+
     def set_enabled(self, sid: str, enabled: bool, *, force: bool = False) -> dict:
         s = self.get(sid)
         # The enable gate (2026-10-25 red-team): a recurring schedule whose lane needs a body,
