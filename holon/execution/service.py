@@ -62,19 +62,26 @@ DEFAULT_CONFIG = {
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
-    "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14},
+    "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14,
+                # A metric BREACH opens a department retro on its own, much shorter cadence than
+                # the weekly one — a department out of bounds is reviewed within the day, not in
+                # seven. It is rate-limited separately because a breach that persists would
+                # otherwise open a retro on every tick, and each retro is work with a body behind
+                # it: the loop would spend the very tokens the discipline exists to save.
+                "dept_retro_breach_days": 1},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
                 "rubric_agreement_min": 0.8,
                 # The token economy, bounded. `agent_share_max` is the share of a department's work
-                # that wakes a body; the cheapest lane is the default, so a high share means the
-                # department is paying for judgment it could have scripted. `cost_per_verified_result_max`
-                # is the same fact in money. `repeat_count_max` is how many times the department did
-                # its single most frequent body-waking kind of job: that repetition is the signal
-                # that the job is a command, not a judgement. Each is paired with its counter-metric,
-                # so a department cannot pass by degrading quality.
-                "agent_share_max": 0.95, "cost_per_verified_result_max": 1.0, "repeat_count_max": 30},
+                # that wakes a body. It is OFF by default (`_max = 1`), because a department whose
+                # work is judgement work legitimately runs near 1.0 — the kernel has no opinion
+                # about what a department is FOR, so this is an operator's dial, not its judgment.
+                # `cost_per_verified_result_max` is the same fact in money. `repeat_count_max` is how
+                # many times the department did its single most frequent body-waking kind of job:
+                # that repetition is the signal that the job is a command, not a judgement. Each is
+                # paired with its counter-metric, so a department cannot pass by degrading quality.
+                "agent_share_max": 1.0, "cost_per_verified_result_max": 1.0, "repeat_count_max": 30},
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
@@ -3305,7 +3312,16 @@ class Kernel:
             # — the sensor was computed every two minutes and acted on never. The guard that covers
             # this (`test_a_rate_past_its_bound_makes_a_department_retro_due`) never had a prior
             # retro in its fixture, so `last is None → due=True` masked it.
-            if open_ or not (due or len(props) >= 5 or breaches):
+            #
+            # It must not bypass the CLOCK either. A breach that persists would then open a retro
+            # on every tick, and a retro is work with a body behind it — the loop would spend the
+            # very tokens the discipline exists to save. So the breach path has its own, much
+            # shorter cadence: a department out of bounds is reviewed within the day, not in seven,
+            # and not on every heartbeat either.
+            breach_due = bool(breaches) and (
+                last is None or last < (datetime.now(timezone.utc) - timedelta(
+                    days=int(c["dept_retro_breach_days"]))).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            if open_ or not (due or len(props) >= 5 or breach_due):
                 continue
             with write_txn(self.wconn):
                 w = self.work._add_work(f"Department retro: {d['slug']} {now()[:10]}",
