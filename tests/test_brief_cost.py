@@ -30,9 +30,38 @@ class TheBriefCarriesTheCostRule(KernelCase):
             self.assertIn("173K", text, f"the {stage} brief does not name the measured cost")
             for lane in ("script", "fast", "full"):
                 self.assertIn(f"**{lane}**", text, f"the {stage} brief does not name the {lane} lane")
-            self.assertIn("holon task script", text,
+            self.assertIn("proposals", text,
                           f"the {stage} brief does not name the action a body can take")
         self.assertNotEqual(plan_text, exec_text, "each stage has its own brief")
+
+    def test_the_cost_section_names_no_command_a_body_cannot_run(self):
+        """Six of the seven stages are observe posture, and their fence is 31 POSIX read tools —
+        no `holon` at all. A brief that says "run `holon task script`" is a brief the body cannot
+        obey: it is refused by the very harness that enforces the brief. So the brief names the
+        ACTION (say so in your result) and the operator's skill names the command."""
+        from holon.execution import briefs
+        self.assertNotRegex(briefs.LANES, r"`holon[^`]*`",
+                            "the brief's cost section names a command; at an observe stage the body "
+                            "cannot run one, and the brief is where a body reads")
+
+    def test_the_cost_section_a_body_reads_names_no_unrunnable_command(self):
+        """The same rule, against the run's own fence, on the section this change owns.
+
+        The brief's own "Rules" section names `holon --home … task show …`, which is the
+        organization's read surface and is allowed; the cost section is where a body was being
+        told to file and run commands, and at an observe stage the fence is 31 POSIX read tools.
+        """
+        import json
+        import re
+        plan_work = self.add("Plan the thing", dept="eng", task_class="ops", risk="low")
+        c = self.k.claim("plan", self.hod, task_id=self.k.work.latest(plan_work["id"], "plan")["id"])
+        text = (c.brief_dir / "BRIEF.md").read_text()
+        section = text.split("## What a body costs", 1)[1].split("##", 1)[0]
+        policy = json.loads((c.brief_dir / "policy.json").read_text())
+        allowed = set(policy.get("commands") or [])
+        self.assertFalse(allowed & {"holon"}, "this run's fence allows `holon`: the posture changed")
+        for m in re.finditer(r"`(?:\$holon|holon) ([a-z][a-z0-9-]*(?: [a-z0-9-]+)*)", section):
+            self.fail(f"the cost section names `{m.group(0)}`, which this run cannot execute")
 
     def test_the_rule_is_stated_once_not_copied_into_every_skill(self):
         """The kernel states it, once, where it is read. The distribution's lint says so."""
@@ -41,11 +70,13 @@ class TheBriefCarriesTheCostRule(KernelCase):
         # and it is not a per-brief copy: the string lives in briefs.py and is rendered at runtime
         self.assertEqual(briefs.LANES.count("173K"), 1)
 
-    def test_the_brief_names_the_metric_the_department_can_check(self):
-        """The rule is only actionable if the body can see the department's own numbers."""
+    def test_the_brief_names_the_metric_the_department_is_measured_by(self):
+        """The rule is only actionable if the body knows the numbers exist and what happens when
+        they are out of bounds. It does not need to READ them — at an observe stage it cannot."""
         w = self.add("Build the thing", dept="eng", task_class="ops", risk="low")
         c = self.k.claim("plan", self.hod, task_id=self.k.work.latest(w["id"], "plan")["id"])
         text = (c.brief_dir / "BRIEF.md").read_text()
-        self.assertIn("holon metrics --dept", text,
-                      "the brief names where the department's own cost numbers live")
-        self.assertIn("cost per verified result", text)
+        self.assertIn("cost of one verified result", text,
+                      "the brief does not name the number the department is measured by")
+        self.assertIn("department retro", text,
+                      "the brief does not say what happens when the department is out of bounds")

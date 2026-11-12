@@ -3,7 +3,7 @@ name: holon-operator
 description: Manage the organization itself: add a system, retire one, refactor one in place, expand or condense it, heal what is stuck, and evolve what has outgrown itself. Use when the Chair asks for a new system, when a head or steward proposes a change to the organization's shape, or when you are changing the system the work runs in rather than the work.
 kind: operation
 roles: [head, steward]
-version: 2
+version: 1
 ---
 
 # Operating the organization
@@ -49,7 +49,7 @@ a pipeline's** — you propose with evidence, you do not reach around it.
 | **condense** one | `$holon dept profile <slug> <older profile>`; `$holon hr reassign <emp> …`; `$holon gc --apply --force` (the Chair's call — it refuses without a recent backup) | Chair |
 | **heal** it | the fix as a registered guard (`$holon guards`); `$holon incident waive <work id> --note "…"` to close without one | Chair |
 | **evolve** it | the retro's action, as planned work; the `holon-steward` skill's evolution reference is the protocol | the approver its grade names |
-| **automate** it | `$holon task script --command <cmd> …`, `$holon operation add --command <cmd> …`, `$holon bylaws draft <slug> …` | its grade's approver; the Chair promotes a unit |
+| **automate** it | `$holon task script`, `$holon operation add`, `$holon bylaws draft` — the exact forms are in `references/moves.md` | its grade's approver; the Chair promotes a unit |
 
 `references/moves.md` says what each move owes — read it before you perform one.
 

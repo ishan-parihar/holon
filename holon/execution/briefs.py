@@ -57,19 +57,17 @@ BUDGET = ("Read the context and your skill, and consult **at most three more sou
 # A budget the reader cannot act on is a hope, so this section names the action: say it in your
 # result, and the kernel turns it into work (a one-off `holon task script`, or a recurring
 # operation) that an approver approves and no body ever runs.
-LANES = ("The ladder runs cheapest first, and the cheapest lane has to be ASKED for: **script** is "
-         "the kernel running an approved command — no body, and nothing spent; **fast** is one "
-         "body; **full** is two to six. Ordinary work starts in `full`, because the kernel will not "
-         "guess that a piece of work is deterministic. **One body run costs a measured ~173K input "
-         "tokens** (live instance, 2026-10-31), and the numbers around you are recorded, not "
-         "guessed: the department's cost per verified result and the share of its work in a "
-         "body-waking lane are both in `holon metrics --dept <slug>`, and past a bound a "
-         "department retro is due.\n\n"
+LANES = ("**Cheapest lane first, and the cheapest one has to be ASKED for.** **script** is the kernel "
+         "running an approved command — no body, and nothing spent; **fast** is one body; **full** is "
+         "two to six. Work starts in `full`, because the kernel will not guess that a piece of work "
+         "is deterministic. **One body run costs a measured ~173K input tokens** (live instance, "
+         "2026-10-31).\n\n"
          "So: if this job can be a command, say so — name it in your result (`proposals`), or name "
          "the kind of job the department keeps repeating. A body's repeated work becomes a command: "
-         "`holon task script --command \"...\"` for one run, or `holon operation add --command` for a "
-         "recurring one. A command that runs unattended is code, so an approver reads it before it "
-         "runs — and after that the kernel runs it with no body and nothing spent.")
+         "the department's operator drafts it, an approver reads the command before it runs, and "
+         "after that the kernel runs it with no body and nothing spent.\n\n"
+         "The department's own numbers — the cost of one verified result, and the share of its work "
+         "in a body-waking lane — are measured, and past a bound a department retro is due.")
 
 
 def holon_command(home: Home) -> str:
