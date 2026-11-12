@@ -128,6 +128,33 @@ class ScriptChildOfADecomposition(ScriptWorkCase):
                              "the command runs without a body to plan or approve it again")
         tick = self.k.tick(foreground=True)
         self.assertTrue([f for f in tick["fired"] if f.get("script")], tick["fired"])
+
+    def test_the_approver_sees_the_command_it_is_approving(self):
+        """An approver who cannot see the command is not approving it.
+
+        The decompose's children live in the plan body, and the approve stage's context renders
+        that body — so a script child's command reaches the person who says yes. This is the one
+        question the token-less lane cannot leave open: the command runs unattended, with no body
+        to read it again.
+        """
+        from holon.capabilities.context import compile_context
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+                                      requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        out = self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
+            "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
+                          "command": "wc -l < in.txt", "dept": "eng"},
+                         {"title": "Explain the count", "intent": "explain the lines", "dept": "eng"}]})
+        ap = out["approval"]
+        md, _ = compile_context(self.k.home, self.k.work, self.k.memory, ap["id"],
+                                budget=int(self.k.config["context"]["budget_chars"]),
+                                recall_floor=int(self.k.config["context"]["recall_floor_chars"]),
+                                employee=None, predecessors=None, extra=[])
+        self.assertIn("wc -l < in.txt", md,
+                      "the approver's brief does not carry the command it is approving")
+        self.assertIn("script", md, "the approver's brief does not say which lane the child runs in")
+
         spent = self.k.wconn.execute(
             "SELECT count(*) FROM runs WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL").fetchone()[0]
         self.assertEqual(spent, 0, "the script child woke no body either")
