@@ -721,6 +721,30 @@ class Work:
             raise TransitionError("nobody decides their own plan")
         return decider
 
+    def _script_prices(self, ref: str) -> dict[int, tuple[int, list[str]]]:
+        """The price of each script child in a decomposition, by its index among the children.
+
+        Read and a call to the kernel — no transaction, no write. The kernel's price may consult
+        the decision model, and that is exactly why it happens here and not inside `decide`'s
+        transaction: see the note at the call site.
+        """
+        approval = self.resolve_approval(ref)
+        body = self.plan_for_approval(approval["id"])["output"]["body"]
+        if body.get("kind") != "decompose":
+            return {}
+        work = self.get(approval["parent_id"])
+        out: dict[int, tuple[int, list[str]]] = {}
+        for i, c in enumerate(body["children"] or []):
+            if c.get("lane") != "script":
+                continue
+            out[i] = self.rules.price_script({
+                "title": c["title"], "intent": c["intent"], "command": c.get("command") or "",
+                "dept_id": work["dept_id"] if not c.get("dept") else None,
+                "dept_slug": c.get("dept"), "task_class": c.get("task_class", work["task_class"]),
+                "risk": c.get("risk", work["risk"]), "writes": c.get("writes") or [],
+                "workdir": c.get("workdir")})
+        return out
+
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
                review_run: str | None = None) -> dict:
         """Approve or reject a plan. The Chair may decide any; an employee only what is routed to them.
@@ -732,6 +756,14 @@ class Work:
             raise ValueError("a rejection needs a note: it is what the planner learns from")
         children: list[str] = []
         operations: list[dict] = []
+        # The price of a command is computed BEFORE the transaction opens. It may consult the
+        # decision model, and a network call inside a write transaction holds the instance's
+        # write lock for the round-trip — and the model's own failure path opens a NESTED
+        # transaction on the same connection, which SQLite refuses. Measured: a dead model made
+        # the approval raise "cannot start a transaction within a transaction", and the whole
+        # decomposition rolled back — the approval left `ready` and zero children created. A
+        # model being down must not cost the organization a plan.
+        prices = self._script_prices(ref) if decision == "approve" else {}
         with write_txn(self.conn):
             approval = self.resolve_approval(ref)
             if approval["status"] not in ("ready", "claimed"):
@@ -753,7 +785,7 @@ class Work:
                     self.conn.execute("UPDATE tasks SET recurring=1 WHERE id=?", (plan["id"],))
                 if body["kind"] == "decompose":
                     self._set(work["id"], "waiting", f"split by {plan['id']}", decider)
-                    for c in body["children"]:
+                    for i, c in enumerate(body["children"]):
                         if c.get("cron"):
                             operations.append({**c, "dept": c.get("dept") or work["dept_id"], "parent": work["id"],
                                              "objective_id": work["objective_id"] or (
@@ -773,12 +805,12 @@ class Work:
                             # ran unattended on the head's word — a price that applied on one
                             # route and not the other was a seat waiting to be taken.
                             child_dept = c.get("dept") or work["dept_id"]
-                            grade, reasons = self.rules.price_script({
-                                "title": c["title"], "intent": c["intent"], "command": c.get("command") or "",
-                                "dept_id": work["dept_id"] if not c.get("dept") else None,
-                                "dept_slug": c.get("dept"), "task_class": c.get("task_class", work["task_class"]),
-                                "risk": c.get("risk", work["risk"]), "writes": c.get("writes") or [],
-                                "workdir": c.get("workdir")})
+                            if i not in prices:
+                                raise TransitionError(
+                                    f"child {i} ({c.get('title')}) asks for the script lane and was not "
+                                    f"priced: a command runs unattended, and a command with no price "
+                                    f"runs on nobody's word")
+                            grade, reasons = prices[i]
                             reasons = [*reasons, "approved with the decomposition that declared it"]
                             child = self._script_work(
                                 title=c["title"], intent=c["intent"], command=c.get("command") or "",
