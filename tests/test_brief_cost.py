@@ -11,7 +11,9 @@ reads. (BYLAWS §10; the same figure `complexity_floor` prices an `agent` step a
 """
 
 import re
-from tests.helpers import KernelCase
+from pathlib import Path
+
+from tests.helpers import JD, KernelCase
 
 
 class TheBriefCarriesTheCostRule(KernelCase):
@@ -94,3 +96,52 @@ class TheBriefCarriesTheCostRule(KernelCase):
                       "the brief does not name the number the department is measured by")
         self.assertIn("department retro", text,
                       "the brief does not say what happens when the department is out of bounds")
+
+
+class TheRetroBriefTeachesTheCommandShapes(KernelCase):
+    """The retro brief taught one action shape — title, intent, acceptance, task_class — and that
+    shape lands at lane `full`: two to six bodies for work that should cost nothing. The kernel
+    reads `cron`, `lane` and `command` off an action, and only two shapes produce a command:
+    `"lane": "script"` with a `command`, or `cron` with a `command`. Neither was taught anywhere,
+    so the one shape a steward could copy was the one that costs the most.
+
+    The guard reads the brief and then the kernel: a brief that taught a shape the kernel ignores
+    would pass the first half and fail the second.
+    """
+
+    BRIEF = Path(__file__).resolve().parents[1] / "holon" / "skills" / "holon-steward" / "briefs" / "retro.md"
+
+    def test_the_retro_brief_teaches_the_command_shapes(self):
+        text = self.BRIEF.read_text()
+        for field in ('"lane": "script"', '"command"', '"cron"', '"title"', '"intent"'):
+            self.assertIn(field, text, f"the retro brief does not show {field}")
+        self.assertIn("`full`", text,
+                      "the retro brief does not say where an action with no lane lands")
+
+    def test_the_shape_the_retro_brief_teaches_is_the_shape_the_kernel_reads(self):
+        steward = self.k.org.hire(name="Ed", title="Steward", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="capacity",
+                                  status="active")["id"]
+        eng = self.k.org.dept("eng")["id"]
+        w = self.k.work.add_work("Department retro: the week", "retro the week", dept=eng,
+                                 source="chair", requested_by="chair", task_class="retro")
+        self.k.work.add_retro(w["id"], "a proposal arrived")
+        c = self.k.claim("retro", steward)
+        self.assertIsNotNone(c, "the retro stage should be claimable by the steward")
+        out = self.k.submit(c.run["id"], {
+            "summary": "the same job, by hand, every week",
+            "cause": "the scan is deterministic and nobody said so",
+            "actions": [
+                {"title": "Count the inbox lines", "intent": "…", "lane": "script",
+                 "command": "wc -l < inbox.txt"},
+                {"title": "Tally the inbox kinds", "intent": "…", "cron": "0 9 * * 1",
+                 "command": "sort inbox.txt | uniq -c"},
+                {"title": "Write the weekly note", "intent": "…", "acceptance": "…",
+                 "task_class": "improvement"}]})
+        lanes = [self.k.work.get(i)["lane"] for i in out["created"]]
+        self.assertEqual(lanes[0], "script",
+                         f"the action the brief teaches did not land in the script lane: {lanes}")
+        self.assertEqual(lanes[1], "full",
+                         "the action with no lane is the one that costs bodies — the brief says so")
+        self.assertEqual(len(out["operations"]), 1,
+                         "the recurring action did not become an operation")
