@@ -21,6 +21,26 @@ that they did.
 Outside the pipeline: `references/curation.md` (memory and knowledge base),
 `references/evolution.md` (skills, playbooks, bylaws), `references/healing.md` (stuck work).
 
+## Changing the department's shape
+
+Three changes are yours to see coming and to name: **evolve** a job the department keeps doing
+badly, **automate** a job it keeps repeating, and **heal** work that has got stuck. None of them
+is yours to make directly — each becomes planned work, graded and approved like any other, and
+`references/evolution.md` is the protocol for each.
+
+| Change | The signal | What becomes work |
+|---|---|---|
+| **evolve** | the same job done badly again, or re-derived from scratch each time | the skill or playbook that job runs, as a version held until it verifies |
+| **automate** | the same job done again and again, needing no judgement in any of its steps | a command the kernel runs: no body is woken, and nothing is spent |
+| **heal** | a stage, a run or a work that is stuck, or a defect that came back | the fix, and the guard that re-checks it |
+
+**Cost decides the lane.** A body's repeated work becomes a command: `script` runs it with no
+body and no tokens.
+
+Every stage's brief states the rule and the measured price in full. The moves that change the
+organization rather than the department — add, remove, refactor, expand, condense — are the
+Chair's; the `holon-operator` skill is the long-form protocol for all of them.
+
 ## Principles
 
 - Measure, do not narrate: cite counts (`$holon metrics --dept <slug>`) and stage ids.
