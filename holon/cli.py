@@ -2031,6 +2031,19 @@ def cmd_capability_list(args, k):
         print(f"{r['unit']:<14} {r['service']:<26} {(r['kind'] or '-'):<11} "
               f"{(r['function'] or '-'):<14} {(r['utility'] or '-'):<11} {r['command']}")
     print(f"\n{len(rows)} capability(ies). `holon capability show <unit>:<service>` for one in full.")
+    # AND WHAT THE FILTER DOES NOT REACH. An exact filter on `function` omits every capability
+    # that declares no function at all, so a reader who asks "which capabilities publish?"
+    # and gets two rows cannot tell "two capabilities publish" from "two capabilities say so".
+    # Measured 2026-11-12: 38 declared capabilities, the taxonomy carried by the six manifests
+    # this build authored and by nothing else — so every function query returned a partial
+    # answer that looked complete. The absence is now stated, once, on the listing.
+    total, unfilled = k.wconn.execute(
+        "SELECT COUNT(*), SUM(CASE WHEN coalesce(kind,'')='' OR coalesce(function,'')='' "
+        " OR coalesce(utility,'')='' THEN 1 ELSE 0 END) FROM unit_services").fetchone()
+    if unfilled:
+        print(f"{unfilled} of {total} declared capabilities declare no taxonomy "
+              f"(kind/function/utility), so no filter on those fields reaches them: "
+              f"the sortable set is {total - unfilled}, not {total}.")
 
 
 @command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "

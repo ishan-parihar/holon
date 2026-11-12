@@ -548,6 +548,42 @@ def run(k) -> list[dict]:
         if live:
             continue
         _unwoken.append((emp, roles, stages, wakes))
+    # THE OTHER HALF, and it was missing: a body with a live clock and no claimable work.
+    # The `schedule.nowake` check asks "can a clock wake this body", and a guard that passes
+    # is a guard the reader trusts. Measured 2026-11-12 on the live instance: 19 wake schedules
+    # enabled, `schedule.nowake` silent, and **39 research nodes and 22 plan nodes sitting
+    # `ready`** while bodies were woken into stages with nothing to claim — one task re-claimed
+    # 15 times. The fire rate was the measurement, not the outcome.
+    #
+    # So: an employee whose wake is live AND who has no claimable task in the stages the wake
+    # names is a clock that wakes a body to do nothing. It is a WARNING, not an error — a body
+    # with no work today is not broken, and crying wolf on it is the failure mode the ledger
+    # records most often. It is reported so the Chair can see the distinction between "the
+    # instance runs" and "the instance wakes".
+    _claimable = q("SELECT id, stage FROM tasks WHERE status='ready'")
+    for emp in _employees:
+        try:
+            roles = json.loads(emp[2] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            roles = []
+        stages = {s for r in roles for s in vocab.ROLE_STAGES.get(r, ())}
+        live = [w for w in q("SELECT id, stage, cron, enabled FROM schedules WHERE kind='wake' "
+                             "AND employee_id=?", emp[0]) if w[3] and (not w[1] or w[1] in stages)]
+        if not live:
+            continue
+        # The STAGE THIS WAKE NAMES, not "any stage the body performs": the wake dispatches
+        # that body into that stage, and a body with plenty of research work and no plan work
+        # is still woken into an empty plan stage. Measuring "any work at all" was the coarse
+        # version that missed the failure entirely.
+        idle = live[0][1] or (sorted(stages)[0] if stages else None)
+        if idle and not any(s == idle for _i, s in _claimable):
+            add("warning", "schedule.nowork",
+                f"employee {emp[0]} ({emp[1]}) has a live wake schedule ({live[0][0]}, "
+                f"{live[0][2]}) and no ready task in the stages it performs ({', '.join(sorted(stages)) or 'none'})"
+                + (f"; the wake names '{idle}'" if live[0][1] else "")
+                + ": the clock wakes a body to do nothing. Either it has work that is stuck in a "
+                  "non-ready stage, or the department has none — check before arming more "
+                  "schedules")
     if _any_clock and _employees and len(_unwoken) == len(_employees):
         add("error", "schedule.nowake",
             f"{len(_unwoken)} active employee(s) and no employee has a live wake schedule: no "

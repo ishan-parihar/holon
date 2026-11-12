@@ -373,14 +373,26 @@ def _refs(k, f: Findings) -> None:
     """Commands that name an executable or a path that does not exist fail when they run, often at 3am on a
     schedule; a linter has to catch these before they ever run."""
     import shutil
+    # WHICH OPERATIONS ARE LIVE. A command that does not resolve on a live schedule is an
+    # error: the schedule fires it and it fails on a clock. The SAME dead command on a
+    # DISABLED schedule is not — it is a routine that ended, and its path went with it.
+    # Measured 2026-11-12: the two `reddit-hiring-lane` routines carry organism paths that
+    # no longer exist, and the check reported both as errors on every run while neither
+    # schedule was armed. A lint that cannot tell a live fault from a retired one is a lint
+    # the reader learns to skip.
+    live = {r["title"] for r in k.operations() if r["enabled"]}
     for where, cmd in _commands(k):
         exes, paths = command_refs(cmd)
         for e in exes:
             found = Path(e).expanduser().exists() if "/" in e else shutil.which(e)
             if not found:
+                if where.split()[-1] not in live:
+                    continue   # retired: its command went with it, and that is correct
                 f.add("error", "ref.command", where, f"`{e}` is not an executable on this machine ({cmd[:120]})")
         for p in paths:
             if not Path(p).expanduser().exists():
+                if where.split()[-1] not in live and where.startswith("operation"):
+                    continue   # retired: reported only when it can still fire
                 f.add("warning", "ref.path", where, f"{p} does not exist ({cmd[:120]})")
     from holon.capabilities import playbooks
     for r in k.operations():

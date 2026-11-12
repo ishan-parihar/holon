@@ -15,6 +15,7 @@ import os
 import pwd
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -43,6 +44,12 @@ from holon.execution.schedules import Schedules, unstaffed_stages, staffing_note
 from holon.execution import staleness
 from holon.execution.work import CHECKING, HELD, Claimant, Rules, TransitionError, Work
 
+# `0` is OFF for a maximum only where the metric is not a RATE and zero is not a meaningful
+# ceiling (the dollar bound, as in `[budget]`). The rate bounds keep their own convention: a
+# rate's own maximum (1.0) is unreachable and so is off by itself, and `rejection_rate_max = 0`
+# is the real bound "no rejections allowed" — not "no bound at all". See BYLAWS §6.
+METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
+
 DEFAULT_CONFIG = {
     "context": {"budget_chars": DEFAULT_BUDGET_CHARS, "recall_floor_chars": 3600, "unread_cap": 3},
     "planner": {"enforce_read_only": True, "trust_harness_read_only": False, "guard_ignore": []},
@@ -62,12 +69,10 @@ DEFAULT_CONFIG = {
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
-    # `0` is OFF for a maximum only where the metric is not a RATE and zero is not a meaningful
-    # ceiling (the dollar bound, as in `[budget]`). The rate bounds keep their own convention: a
-    # rate's own maximum (1.0) is unreachable and so is off by itself, and `rejection_rate_max = 0`
-    # is the real bound "no rejections allowed" — not "no bound at all". See BYLAWS §6.
-    METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
-
+    # `0` is OFF for a maximum only where the metric is not a rate and zero is not a meaningful
+    # ceiling. The rate bounds keep their own convention: a rate's own maximum (1.0) is
+    # unreachable and so is off by itself, and `rejection_rate_max = 0` is the real bound "no
+    # rejections allowed". See BYLAWS §6.
     "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14,
                 # A metric BREACH opens a department retro on its own, much shorter cadence than
                 # the weekly one — a department out of bounds is reviewed within the day, not in
@@ -244,6 +249,10 @@ class KernelRules(Rules):
 
     def __init__(self, k: "Kernel"):
         self.k = k
+
+    def script_action_prices(self, work: dict, actions: list[dict],
+                             actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        return self.k._script_action_prices(work, actions, actor)
 
     def price_script(self, spec: dict) -> tuple[int, list[str]]:
         """The kernel prices a command; the graph asks. See `Kernel.price_script`."""
@@ -1578,6 +1587,29 @@ class Kernel:
                            f"directory instead, and whatever it writes there is gone when the run ends")
         return floor, reasons
 
+    def _script_action_prices(self, work: dict, actions: list[dict],
+                              actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        """The price and the seat for each of a retro's actions that asks for a COMMAND.
+
+        The same rules `add_script_work` prices with, and the same seat `resolve_approver` names —
+        a command a body asked for is priced the same way a command a person typed is. This runs
+        BEFORE the retro's transaction opens, for the reason `decide`'s call site gives.
+        """
+        out: dict[int, tuple[int, list[str], str | None]] = {}
+        for i, p in enumerate(actions):
+            if p.get("cron") or p.get("lane") != "script" or not (p.get("command") or "").strip():
+                continue
+            dept_id = p.get("dept") or work["dept_id"]
+            grade, reasons = self.price_script(
+                title=p.get("title") or "The job the retro named",
+                intent=p.get("intent") or "",
+                command=p["command"], dept_id=dept_id, dept_slug=self._dept_slug(dept_id),
+                task_class=p.get("task_class"), risk=p.get("risk", "normal"),
+                writes=list(p.get("writes") or []), workdir=p.get("workdir"))
+            out[i] = grade, reasons, self.org.resolve_approver(
+                {"dept_id": dept_id, "task_class": p.get("task_class")}, grade, actor)
+        return out
+
     def add_script_work(self, title: str, intent: str, command: str, *, dept: str, workdir: str | None = None,
                         task_class: str | None = None, risk: str = "normal", acceptance: str | None = None,
                         writes: list[str] | None = None, author: str | None = None) -> dict:
@@ -2035,6 +2067,32 @@ class Kernel:
             return None
         node, run = got
         cmd = self.work.approved_plan(node["parent_id"])["output"]["body"]["command"]
+        # And the same rule for the ONE-OFF form. Measured 2026-11-12: a script stage whose
+        # command was `/home/ishanp/organism/.../scripts/inbox-scanner.py` — a file that no
+        # longer exists — ran anyway, exited 2, and was recorded as a failed RUN. The stage
+        # returns to ready, the schedule fires it again tomorrow, and the ledger reports a
+        # work item that "failed" when the truth is that its command is gone.
+        #
+        # A command that does not resolve is not run. The schedule that produced this work is
+        # turned off with the reason, and the run is recorded as what it is.
+        if not self._command_resolves(cmd):
+            missing = cmd.split(" ")[0]
+            rdir = self.home.run_dir(run["id"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            why = f"its command does not resolve on this machine: {missing}"
+            (rdir / "driver.log").write_text(
+                f"$ {cmd}\nREFUSED: {why}\n"
+                "a schedule that cannot run its own command is not a schedule")
+            self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
+            for sid in self.wconn.execute(
+                    "SELECT id FROM schedules WHERE template_id IN (SELECT id FROM tasks WHERE id=?)",
+                    (node["parent_id"],)):
+                self.schedules.set_enabled(sid[0], False)
+                with write_txn(self.wconn):
+                    self.work._event("schedule", sid[0], None, None,
+                                     f"disabled: {why}", actor="kernel")
+            return self.submit(run["id"], {"outcome": "failure", "summary": why,
+                                           "documentation": why}, 2)
         rdir = self.home.run_dir(run["id"])
         rdir.mkdir(parents=True, exist_ok=True)
         if self.isolation:
@@ -2230,6 +2288,16 @@ class Kernel:
 
     def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
+        # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
+        # (this file's tick) and a board view, but NOT the wake path — so a body woken every
+        # fifteen minutes re-claimed the same failing task immediately, and one task carried
+        # FIFTEEN runs while the schedule looked healthy. A stage whose runs keep failing waits
+        # 10 minutes, then 20, then 40; a wake that ignores that wait is not a wake, it is a
+        # retry loop with a clock on it.
+        if task_id is None:
+            backed = set(self.backed_off())
+            if backed and not self._claimable_for(employee_id, stage, backed):
+                return None
         # checked inside the claim's transaction: two wakes due in one tick must not both start
         claimed = self.claim(stage, employee_id, emp["driver"], task_id, max_running=emp["max_concurrency"])
         if claimed is None:
@@ -2325,14 +2393,52 @@ class Kernel:
             self.work.post_message("event", f"work:{wid}", f"{s['event']}\n{payload}", task_id=wid)
         return out
 
+    def _command_resolves(self, cmd: str) -> bool:
+        """Does this command's FIRST TOKEN resolve on this machine?
+
+        The command a schedule runs is a path the operator wrote when the operation was
+        approved, and it goes stale as the world moves. Measured live 2026-11-12: the
+        freelance-agency lanes named
+        `/home/ishanp/organism/organism/ventures/freelance-agency/scripts/inbox-scanner.py`,
+        which no longer exists — and the schedule kept firing it, failing with `can't open file
+        ... [Errno 2]` and exit 2, on a clock, forever. The lint reports the same path as an
+        error (`ref.command`) and the failure was live anyway.
+
+        So the first token is checked BEFORE the work is instantiated: a command that is not
+        there is not run, and the schedule is turned off with the reason written on it. A
+        schedule that cannot do its work is a schedule that is over, and leaving it armed is
+        how a retired system keeps announcing itself.
+        """
+        token = (cmd or "").strip().split(" ")[0] if (cmd or "").strip() else ""
+        if not token:
+            return False
+        if "/" in token:
+            return Path(token).expanduser().exists()
+        return shutil.which(token) is not None
+
     def _fire_recurring(self, s: dict) -> dict:
-        """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off)
-        or the previous instance is still open (this firing is skipped, so slow work never piles up)."""
+        """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off),
+        its command no longer exists (same, with the reason), or the previous instance is still open (this
+        firing is skipped, so slow work never piles up)."""
         plan = self.work.get(s["template_id"])
         source = self.work.get(plan["parent_id"])
         if source["status"] == "cancelled":
             self.schedules.set_enabled(s["id"], False)
             return {"schedule": s["id"], "disabled": f"its work {source['id']} was cancelled"}
+        # THE COMMAND MUST STILL EXIST. A schedule firing a command that is not there fails
+        # on every tick and reports it as a run failure — which reads as "the work is
+        # failing" when the truth is "the work is gone".
+        approved = self.work.approved_plan(s["template_id"]) or {}
+        cmd = ((approved.get("output") or {}).get("body") or {}).get("command") or ""
+        if cmd and not self._command_resolves(cmd):
+            missing = cmd.split(" ")[0]
+            self.schedules.set_enabled(s["id"], False)
+            with write_txn(self.wconn):
+                self.work._event("schedule", s["id"], None, None,
+                                 f"disabled: its command does not resolve on this machine "
+                                 f"({missing}); a schedule that cannot run is not a schedule",
+                                 actor="kernel")
+            return {"schedule": s["id"], "disabled": f"its command does not resolve: {missing}"}
         prev = self.wconn.execute(
             "SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? AND status NOT IN "
             f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone()
@@ -2604,6 +2710,23 @@ class Kernel:
             "SELECT sum(r.status='running'), sum(r.started_at>?) FROM runs r JOIN tasks t ON t.id=r.task_id "
             "WHERE t.dept_id=?", (since, dept_id)).fetchone()
         return {"running": running or 0, "runs_last_24h": today or 0}
+
+    def _claimable_for(self, employee_id: str, stage: str | None, backed: set) -> bool:
+        """Does this body have a READY task in its stage that is not backing off?
+
+        The wake is asking the body to wake up. If the only thing waiting for it is a task
+        whose runs keep failing, the body wakes, finds the same broken thing, and spends its
+        lease again — which is what the backoff exists to prevent. The query mirrors the
+        claim's own conditions (stage, not the kernel's script lane) so the wake and the claim
+        agree on what is claimable.
+        """
+        stages = [s for s in (stage or self.org.employee(employee_id).get("stages") or ()) if s]
+        if not stages:
+            return False
+        rows = self.wconn.execute(
+            "SELECT id FROM tasks WHERE status='ready' AND stage IN (" + ",".join("?" * len(stages)) + ") "
+            "AND NOT (t.lane='script' AND t.stage='execute')", stages).fetchall()
+        return any(r[0] not in backed for r in rows)
 
     def backed_off(self) -> list[str]:
         """Stages whose runs keep failing wait before the next try: 10 min after reaching the incident

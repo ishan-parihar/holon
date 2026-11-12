@@ -5,9 +5,11 @@ import io
 import json
 import os
 import sys
+import tempfile
 import time
 import types
 from contextlib import redirect_stdout
+import unittest
 from pathlib import Path
 
 from holon.execution.service import Kernel
@@ -764,3 +766,81 @@ class Bylaws(KernelCase):
             self.assertEqual([f for f in lint.run(self.k, ["bylaws"])
                               if "declares effect=read" in f["message"]], [],
                              f"a bracketed verb set was refused: {args!r}")
+
+
+class TestTheDeclaredCommandIsTheWholeCommand(KernelCase):
+    """A command is not its first token, and an owner's statement clears a finding."""
+
+    def _pool(self):
+        self.home.bylaws_units_dir.mkdir(parents=True, exist_ok=True)
+        pool = self.tmp / "pool"
+        (pool / "scripts").mkdir(parents=True, exist_ok=True)
+        script = pool / "scripts" / "measure.py"
+        script.write_text("#!/usr/bin/env python3" + chr(10) + "print('ok')" + chr(10))
+        os.chmod(script, 0o755)
+        manifest = (
+            'charter = "C"' + chr(10)
+            + 'category = "service"' + chr(10)
+            + 'tier = "core"' + chr(10)
+            + 'owner = "oss-growth"' + chr(10) + chr(10)
+            + '[[services]]' + chr(10)
+            + 'id = "measure"' + chr(10)
+            + 'command = "python3 ' + str(script) + '"' + chr(10)
+            + 'effect = "read"' + chr(10)
+            + 'note = "n"' + chr(10))
+        (self.home.bylaws_units_dir / "engine.toml").write_text(manifest)
+        return pool, script
+
+    def test_a_script_declared_by_its_full_path_is_not_undeclared(self):
+        """The interpreter is not the capability.
+
+        Measured 2026-11-12: the engine's own four scripts were reported undeclared by the
+        very manifest that declares them, because the walker took `raw.split()[0]` --
+        `python3` -- and never looked at the path that follows it.
+        """
+        pool, _ = self._pool()
+        found = units.undeclared_capabilities(
+            self.home, [], [(str(pool), "oss-growth")])
+        self.assertEqual([], found, "a service declared by its full path is declared")
+
+    def test_an_owner_may_say_a_file_is_not_a_capability(self):
+        """A warning nobody can clear is a warning nobody reads.
+
+        Measured 2026-11-12: 48 entry points named, and the number only grew, because
+        "undeclared" is a state no owner can CLEAR. The owner's statement is a first-class
+        thing -- and the reason is the point, because a bare assertion is indistinguishable
+        from silence.
+        """
+        pool, script = self._pool()
+        (self.home.bylaws_units_dir.parent / "acknowledged").mkdir(parents=True, exist_ok=True)
+        target = str(script.resolve())
+        (self.home.bylaws_units_dir.parent / "acknowledged" / "oss-growth.toml").write_text(
+            '[[entry]]' + chr(10)
+            + 'path = "' + target + '"' + chr(10)
+            + 'reason = "research scratch, not a route"' + chr(10))
+        ack = units.acknowledged(self.home, "oss-growth")
+        self.assertIn(target, ack)
+        self.assertEqual("research scratch, not a route", ack[target])
+
+    def test_a_statement_for_a_path_that_is_not_there_clears_nothing(self):
+        """An acknowledgement of a file that does not exist at that path must not silence the
+        real one: the path is RESOLVED when compared, so a stale entry is inert.
+
+        Measured 2026-11-12 while landing the acknowledgement: the first version of the
+        statement file named the right NAME and the wrong TREE, and the finding persisted
+        exactly as it should have — two paths that share a basename are not the same file,
+        and a declaration that only matches on the name would have suppressed the real one.
+        """
+        pool, script = self._pool()
+        (self.home.bylaws_units_dir.parent / "acknowledged").mkdir(parents=True, exist_ok=True)
+        (self.home.bylaws_units_dir.parent / "acknowledged" / "oss-growth.toml").write_text(
+            '[[entry]]' + chr(10)
+            + 'path = "/nowhere/at/all/measure.py"' + chr(10)
+            + 'reason = "x"' + chr(10))
+        ack = units.acknowledged(self.home, "oss-growth")
+        self.assertNotIn(str(script.resolve()), ack,
+                         "a stale entry must not be able to stand in for the real path")
+        # the ENGINE's manifest declares this script, so there is nothing to suppress — and
+        # a statement for another path changed nothing about that
+        found = units.undeclared_capabilities(self.home, [], [(str(pool), "oss-growth")])
+        self.assertEqual([], found)

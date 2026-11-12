@@ -132,12 +132,27 @@ def audit_repo(gh: GitHubCollector, name: str) -> RepoReadiness:
             )
             continue
         if key == "good_first_issue":
+            # THE ISSUE, NOT THE LABEL.
+            #
+            # The check used to count open issues carrying the label, which a placeholder
+            # satisfies. The surface exists for one reason — "the funnel's entry tag for a
+            # routed fix" — and the funnel's own protocol says what a routed fix carries: the
+            # reproduction, the file to change, and the test that must pass. So the check reads
+            # the issue and requires those three, so a repository cannot pass the floor by
+            # labelling an empty issue and so the label means what it says.
             query = f'repo:{gh.owner}/{name} is:issue is:open label:"good first issue"'
-            status, body = gh.t.get_json("/search/issues", {"q": query, "per_page": 1})
-            count = body.get("total_count", 0) if status == 200 and isinstance(body, dict) else 0
-            result.present[key] = bool(count)
+            status, body = gh.t.get_json("/search/issues", {"q": query, "per_page": 5})
+            items = body.get("items", []) if status == 200 and isinstance(body, dict) else []
+            routed = 0
+            for it in items:
+                text = (it.get("body") or "").lower()
+                if all(w in text for w in ("reproduc", "file", "test")):
+                    routed += 1
+            result.present[key] = bool(routed)
             result.notes[key] = (
-                "label a routed fix 'good first issue'" if not count else f"{count} open"
+                f"{routed} routed" if routed else
+                "label an issue 'good first issue' that names the reproduction, the file to "
+                "change, and the test that must pass"
             )
             continue
         if key == "license":
