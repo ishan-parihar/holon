@@ -571,6 +571,58 @@ class TheBackupIsACopyAndNotAnIntention(KernelCase):
         self.assertTrue((skills / "pooled").is_symlink(),
                         "a pooled link is carried as a link -- it resolves wherever the pool is")
 
+    def test_a_restore_of_a_partial_backup_says_which_tree_is_not_from_the_backup(self):
+        """The manifest says the copy was incomplete, and the restore said nothing.
+
+        Measured 2026-11-13: a backup whose `skills` tree could not be copied recorded
+        `complete: false` with the failure named, and `restore` returned
+        `{'restored_from': ..., 'instance_id': ...}` -- success, for a copy that was missing a
+        tree. The tree that failed keeps its LIVE copy (it was never carried, so it was never
+        replaced), so the instance is a mix of two timelines and the operator believes it is
+        whole. It is a REPORT, not a refusal: refusing would leave the operator with no restore
+        at all, and the backup is the last line of defence.
+        """
+        from holon.integrity import backup as B
+        kb = self.home.root / "kb"
+        kb.mkdir(parents=True, exist_ok=True)
+        (kb / "x.md").write_text("x")
+        os.chmod(kb, 0o000)          # a tree the copy cannot read
+        try:
+            out = self._backup()
+        finally:
+            os.chmod(kb, 0o700)
+        self.assertFalse(out["complete"], f"the backup is partial: {out.get('failures')}")
+        r = B.restore(self.k, out["path"])
+        self.assertTrue(r.get("partial"), f"the restore says the backup was partial: {r}")
+        self.assertTrue(any(f.get("tree") == "kb" for f in r.get("failures") or []),
+                        f"and it names the tree: {r.get('failures')}")
+
+    def test_the_restore_command_says_the_backup_was_partial(self):
+        """The operator reads the COMMAND, not the return value.
+
+        `holon restore` printed "restored from ...; run `holon doctor`" for a backup that was
+        missing a tree -- the one sentence that would have told the operator the instance is a
+        mix of two timelines.
+        """
+        import contextlib
+        import io
+        from holon import cli
+        from holon.integrity import backup as B
+        kb = self.home.root / "kb"
+        kb.mkdir(parents=True, exist_ok=True)
+        (kb / "x.md").write_text("x")
+        os.chmod(kb, 0o000)
+        try:
+            out = self._backup()
+        finally:
+            os.chmod(kb, 0o700)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["--home", str(self.home.root), "restore", out["path"], "--force"])
+        text = buf.getvalue()
+        self.assertIn("PARTIAL", text, f"the command says the copy was partial: {text[:200]}")
+        self.assertIn("kb", text, "and names the tree that is not from the backup")
+
     def test_a_restore_that_cannot_carry_a_tree_leaves_the_databases_alone(self):
         """The order is the fix: the TREES come first, the DATABASES last.
 

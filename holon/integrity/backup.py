@@ -253,4 +253,12 @@ def restore(k, src: str) -> dict:
         source.close()
     if (src_p / "holon.toml").exists():
         shutil.copy2(src_p / "holon.toml", k.home.config_file)
-    return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"]}
+    # The manifest says whether every tree was carried, and WHICH ones failed. A restore that
+    # ignores it reports success for a copy that is missing a tree: the tree that failed keeps
+    # its LIVE copy (it was never carried, so it was never replaced), so the instance is a mix
+    # of two timelines and the operator believes it is whole. It is a REPORT, not a refusal --
+    # refusing would leave the operator with no restore at all, and the backup is the last line
+    # of defence.
+    failures = check["manifest"].get("failures") or []
+    return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"],
+            "partial": bool(failures), "failures": failures}
