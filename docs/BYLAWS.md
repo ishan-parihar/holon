@@ -315,6 +315,17 @@ and the kernel enforces the lane cheapest first:
 - a requested lane cheaper than the model's is raised to it; a costlier one needs `--why`, which
   is recorded in the grade reasons the approver reads;
 
+**The cadence rule (2026-11-12).** A job that fires often buys a body on every firing — 288 of them
+a day for a `*/5` cron, at a measured ~173K input tokens each. The kernel refuses that unattended
+whenever nothing has said a body is needed:
+
+- it applies to **every lane that wakes a body**, whether the lane was named or derived. Naming the
+  lane used to skip the refusal — it sat in the `lane is None` branch only — so a `*/5` job asked
+  for as `full` was accepted with no reason and no decision model. A named lane is an assertion,
+  not a justification;
+- `--why` is the escape, and it now works: the Chair saying why a body must do it is exactly the
+  thing that was missing. A `command` is the other answer, and never refused.
+
 **An operation's steps (2026-11-05, G7).** A one-command operation is one decision; a revenue
 operation is mostly cheap decisions with one expensive part. `--steps @FILE` (one JSON list, `-` for
 stdin, `@file` for a file) declares that shape, and the operation runs it:

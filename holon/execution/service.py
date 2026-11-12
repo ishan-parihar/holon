@@ -1521,6 +1521,31 @@ class Kernel:
         if lane == "script" and not command:
             raise ValueError("the script lane runs an approved --command")
 
+    def _refuse_unattended_bodies(self, cron: str | None, lane: str | None, *, unclassified: bool,
+                                   why: str | None = None, allow_why: bool = True,
+                                   steps: bool = False) -> None:
+        """A job that fires often buys a body on every firing, so the kernel will not spend that
+        unattended unless something has said a body is needed.
+
+        This applies to EVERY lane that wakes a body. The check used to sit inside the
+        `lane is None` branch only, so naming the lane skipped it: with no decision model, a `*/5`
+        job asked for as `full` was accepted with no reason and no model — 288 bodies a day,
+        unattended. A named lane is an assertion, not a justification.
+
+        `--why` is the escape the message has always named, and now it works: the Chair saying why a
+        body must do it is exactly the thing that was missing. The steps path keeps its own refusal
+        (its message never offered the escape), so this only ever tightens that path.
+        """
+        if not cron or lane not in ("fast", "full") or not unclassified or not self._fires_often(cron):
+            return
+        if allow_why and why:
+            return
+        remedy = ("Configure [classifier], declare the steps the kernel can run on its own" if steps else
+                  "Configure [classifier], give it as --command, or say --why an agent must do it")
+        raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
+                         f"({self._per_day(cron)} times a day): a {lane} lane would dispatch a body "
+                         f"on every firing. {remedy}")
+
     def add_operation(self, title: str, intent: str, *, dept: str, cron: str | None = None, event: str | None = None,
                     lane: str | None = None,
                     command: str | None = None, rubric: list[str] | None = None, why: str | None = None,
@@ -1559,26 +1584,14 @@ class Kernel:
             # body-waking kind means the operation wakes a body when its branch is taken.
             lane = "script" if all(s.get("kind") in vocab.STEP_KINDS_KERNEL
                                    for s in steps if isinstance(s, dict)) else "full"
-            if lane == "full" and cls["lane"] is None and cron and self._fires_often(cron):
-                raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
-                                 f"({self._per_day(cron)} times a day): a step that wakes a body would "
-                                 "dispatch one on every firing. Configure [classifier], or declare the "
-                                 "steps the kernel can run on its own")
+            self._refuse_unattended_bodies(cron, lane, unclassified=cls["lane"] is None, why=why,
+                                           allow_why=False, steps=True)
         elif cls["lane"] == "script" and not why:
             raise ValueError(f"this job looks deterministic (script, {cls['confidence']:.0%}): give it as a script "
                              "with --command (have the department write one: `holon task add`), or say --why an "
                              "agent must do it")
         elif lane is None:
             lane = cls["lane"] if cls["lane"] in ("fast", "full") else "full"
-            if lane == "full" and cls["lane"] is None and cron and self._fires_often(cron):
-                # No decision model has an opinion, and the cron fires often enough that a full
-                # lane buys a body on every firing — 288 of them a day for a */5 job. Fail closed
-                # the way the import already does for outside-reach: the kernel refuses to spend
-                # that unattended, because nothing has said a body is needed.
-                raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
-                                 f"({self._per_day(cron)} times a day): a full lane would dispatch a body "
-                                 "on every firing. Configure [classifier], give it as --command, or say "
-                                 "--why an agent must do it")
         elif cls["lane"] and order.index(lane) < order.index(cls["lane"]):
             notes.append(f"raised from {lane} to {cls['lane']}: the classifier is {cls['confidence']:.0%} sure it "
                          "needs that much care")
@@ -1591,6 +1604,11 @@ class Kernel:
             elif not why:
                 raise ValueError(f"the classifier says {cls['lane']} is enough ({cls['confidence']:.0%}); a {lane} "
                                  "operation costs more on every firing: say --why")
+        # The cadence rule, in ONE place, and it covers every lane that wakes a body: a job that
+        # fires often buys a body on every firing, so the kernel will not spend that unattended
+        # unless something has said a body is needed. It used to live inside the `lane is None`
+        # branch only, so naming the lane skipped it entirely.
+        self._refuse_unattended_bodies(cron, lane, unclassified=cls["lane"] is None, why=why)
         if why:
             notes.append(f"lane chosen by the Chair over the classifier: {why}")
         external = self._external(cls)
