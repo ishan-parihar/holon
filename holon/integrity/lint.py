@@ -339,6 +339,23 @@ def _commands(k) -> list[tuple[str, str]]:
     return out
 
 
+
+def _dept_entry_roots(k) -> list[tuple]:
+    """Each department's own trees, so a script a department wrote and runs is FINDABLE.
+
+    The completeness check's first two shapes see what the operator published (a PATH
+    symlink, a `bin/` directory). A department's own pool is neither: a script it writes and
+    runs from its own protocol is published to nobody, and therefore invisible to every body
+    whose brief is assembled from the registry. Measured 2026-11-12: 46 executable entry
+    points across five departments, none of them declared."""
+    out = []
+    for d in k.org.depts():
+        sc = k.scope(d["slug"])
+        for r in sc.get("roots", []):
+            out.append((str(r), d["slug"]))
+    return out
+
+
 def _refs(k, f: Findings) -> None:
     """Commands that name an executable or a path that does not exist fail when they run, often at 3am on a
     schedule; a linter has to catch these before they ever run."""
@@ -629,11 +646,14 @@ def pack_bylaws(k, f: Findings) -> None:
     # carrying fourteen working interaction surfaces — installed, reachable, and invisible.
     # A warning, because absence is not breakage: the tool works, nobody is offered a dead route.
     # But it is the finding that turns "we should declare that" from a memory into a fact.
-    for cap in units_mod.undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or []):
+    for cap in units_mod.undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                                  _dept_entry_roots(k)):
         f.add("warning", "capability.undeclared", cap["name"],
-              f"an executable in the declared capability root '{cap['root']}' that no unit offers — "
-              "an agent that needs this route is told nothing and will write its own (declare it as "
-              "a unit service, or remove it from the root)")
+              (f"{cap.get('dept')} writes it and runs it, and no unit offers it — "
+               if cap.get("dept") else
+               f"an executable in the declared capability root '{cap['root']}' that no unit offers — ")
+              + "an agent that needs this route is told nothing and will write its own (declare it "
+                "as a unit service, or retire it)")
     # A manifest outside the manifest directory is invisible to the kernel: the next sync would
     # empty the units tables with no error. Catch it statically, before the sync runs.
     for orphan in units_mod.orphan_manifests(k.home):
@@ -669,14 +689,21 @@ def pack_api(k, f: Findings) -> None:
     if row is None:
         f.add("error", "api.version", "work.db", "no api_version row; the read-API migration did not run")
         return
-    if row[0] not in ("1", "2", "3", "4"):
-        f.add("error", "api.version", "work.db", f"api_version {row[0]!r} is not one this Holon knows (1, 2, 3, 4)")
-    if row[0] in ("3", "4"):
-        if row[0] == "4":
+    if row[0] not in ("1", "2", "3", "4", "5"):
+        f.add("error", "api.version", "work.db",
+              f"api_version {row[0]!r} is not one this Holon knows (1, 2, 3, 4, 5)")
+    if row[0] in ("3", "4", "5"):
+        if row[0] in ("4", "5"):
+            # v5 appends the taxonomy to api_services: the columns an agentic loop sorts on
+            # (kind, function, utility). Additive — a v4-era consumer reading by name sees the
+            # same rows, and a view changes only with a version bump.
+            svc_cols = ("unit", "service", "command", "accepts", "returns",
+                        "effect", "args", "output", "note", "health")
+            if row[0] == "5":
+                svc_cols = svc_cols + ("kind", "function", "utility")
             expected = {**expected,
                         "api_units": ("slug", "charter", "category", "tier", "owner", "synced_at"),
-                        "api_services": ("unit", "service", "command", "accepts", "returns",
-                                         "effect", "args", "output", "note", "health"),
+                        "api_services": svc_cols,
                         "api_pool": ("unit", "dept")}
         else:
             expected = {**expected,

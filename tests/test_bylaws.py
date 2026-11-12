@@ -102,7 +102,7 @@ class Bylaws(KernelCase):
         out = self._sync()
         self.assertEqual((out["units"], out["services"]), (1, 1))
         self.assertEqual(self.k.wconn.execute(
-            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "4")
+            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "5")
         self.assertEqual([r["slug"] for r in self.k.wconn.execute("SELECT * FROM api_units")], ["vault"])
         self.assertEqual([r["unit"] for r in self.k.wconn.execute("SELECT * FROM api_services")], ["vault"])
         self.assertEqual(self.k.wconn.execute(
@@ -251,7 +251,7 @@ class Bylaws(KernelCase):
         (self.home.bylaws_units_dir / "browser.toml").write_text(BROWSER)
         self._sync()
         self.assertEqual(self.k.wconn.execute(
-            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "4")
+            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "5")
         rows = {r["service"]: r for r in self.k.wconn.execute(
             "SELECT * FROM api_services WHERE unit='browser'")}
         self.assertEqual(rows["sourcehound"]["effect"], "read")
@@ -399,6 +399,87 @@ class Bylaws(KernelCase):
         self._sync()
         self.assertEqual([f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "bylaws.command"], [],
                          "a command AND a health probe whose first token is an existing path resolve")
+
+    def test_the_registry_is_searchable_and_sortable(self):
+        """The registry could answer "what exists" and nothing else.
+
+        Every field a service carried was a command, an effect and a free-text note, so the
+        only way to answer "which route publishes?" was to read every note as prose. Measured
+        2026-11-12: 38 declared services and 175 undeclared entry points across 70 trees, with
+        no dimension to sort either set by — so an agentic loop could not ask the question at
+        all, and a human could not answer it without reading the whole registry.
+
+        The taxonomy is three fields: `kind` (what the item IS), `function` (the domain it
+        serves) and `utility` (how load-bearing). `architecture` is DERIVED from the unit's
+        category, never stored — a stored architecture field would be a second source of truth
+        for a fact the category already owns.
+        """
+        (self.home.bylaws_units_dir / "vault.toml").write_text(
+            (VAULT % self.tmp).replace('command = "kosmos query"', 'command = "kosmos query"')
+            .replace('note = "the research substrate"', 'note = "the research substrate"'))
+        self._sync()
+        # declare a taxonomy on the one service the fixture carries
+        man = self.home.bylaws_units_dir / "vault.toml"
+        man.write_text(man.read_text().replace(
+            '[[services]]', '[[services]]\nkind = "cli"\nfunction = "research"\nutility = "core"', 1))
+        self._sync()
+        rows = units.query(self.k, function="research")
+        self.assertTrue(any(r["service"] == "kosmos" for r in rows), rows)
+        self.assertEqual(rows[0]["kind"], "cli")
+        self.assertEqual(rows[0]["utility"], "core")
+        self.assertEqual(rows[0]["architecture"], "pool", "architecture is derived from the category")
+        self.assertEqual(units.query(self.k, function="nothing-matches"), [])
+        self.assertEqual(units.query(self.k, utility="core")[0]["service"], "kosmos")
+        # free text reaches the note and the charter
+        self.assertTrue(units.query(self.k, text="research substrate"))
+        # one() by unit:service
+        self.assertEqual(units.one(self.k, "vault:kosmos")["service"], "kosmos")
+        self.assertIsNone(units.one(self.k, "vault:not-a-service"))
+
+    def test_a_departments_own_script_is_found_when_nothing_declares_it(self):
+        """The shape the operator published could not see.
+
+        A department that writes a script into its own pool and runs it from a protocol has
+        published nothing: no PATH symlink, no `bin/` directory. So it was invisible — and the
+        invisible ones are exactly the ones that matter, because a script nobody declared is
+        the one a body cannot find. Measured 2026-11-12 on the live instance: 46 executable
+        entry points across five departments' own pools, none of them declared.
+        """
+        import os
+        pool = self.tmp / "dept-pool" / "scripts"
+        pool.mkdir(parents=True, exist_ok=True)
+        script = pool / "the_depts_own_automation.py"
+        script.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(script, 0o755)
+        # a test is not a route: nothing a body invokes
+        tst = pool / "test_the_automation.py"
+        tst.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(tst, 0o755)
+        found = units.undeclared_capabilities(self.home, [], [(str(self.tmp / "dept-pool"), "oss-growth")])
+        names = {f["name"] for f in found}
+        self.assertIn("the_depts_own_automation.py", names)
+        self.assertNotIn("test_the_automation.py", names, "a test is not a capability")
+        self.assertEqual([f["dept"] for f in found if f["name"] == "the_depts_own_automation.py"],
+                         ["oss-growth"], "the finding names the department that owns it")
+
+    def test_a_second_draft_does_not_destroy_the_first(self):
+        """The registry's promise is that an item KEEPS its entry.
+
+        Measured 2026-11-12: a department that declared its second capability under the same
+        slug lost the first, because `draft()` wrote the manifest fresh every time. Adding a
+        service to a draft is an edit, not a rewrite.
+        """
+        import os
+        os.environ["HOLON_HOME"] = str(self.home)
+        units.draft(self.k, "deptkit", "the first capability", "first", "first --run",
+                    note="the first one")
+        units.draft(self.k, "deptkit", "the first capability", "second", "second --run",
+                    note="the second one")
+        text = (self.home.bylaws_units_dir.parent / "drafts" / "deptkit.toml").read_text()
+        self.assertIn('id = "first"', text, "the first service survived")
+        self.assertIn('id = "second"', text, "the second service was added")
+        with self.assertRaises(ValueError):
+            units.draft(self.k, "deptkit", "the first capability", "first", "first --run")
 
     def test_a_capability_installed_but_never_declared_is_found(self):
         """The gap the completeness check closes.

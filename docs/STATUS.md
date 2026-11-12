@@ -246,6 +246,8 @@ twenty-eight**, and from *unmeasurable absence* to a check that finds it.
 | **The registry's content** | `browser`, `interaction` (12 readers), `publishing` (switchpost + reddit-post, pooled to **oss-growth only**), `channels`, `oss-growth` (the credibility engine's five services), `platform-ops` |
 | **`docs/TOOLS.md`** | the distribution's own 87 scripts, indexed: which are declared capabilities, which are dev tooling, and which 30 something still references |
 | **C6** | `docs/CONTRACT.md` §7a — the kernel's context bundle is the only capability guidance a harness may add to a run |
+| **The query surface** | `holon capability list\|show\|doctor` — the registry is searchable and sortable by `kind`, `function`, `utility`, `owner`, `unit`, `effect`, the department that may use it, or free text. `holon capability list --function publish` answers the Chair's question in one command |
+| **The taxonomy** | every service may declare `kind` (what it IS), `function` (the domain it serves) and `utility` (core/shared/incidental). `architecture` is DERIVED from the unit's category, never stored — read API v5 |
 
 **The defect the build found.** Every department's writable root carried `r-x` where `rwx` was
 needed: a path that was both a writable root and a pooled unit's read root was granted twice,

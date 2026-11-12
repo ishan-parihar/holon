@@ -23,6 +23,9 @@ FAMILY_ORDER = [
     ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
      "post-execute", "audit"),
     ("a system (department)", "dept", "venture", "bylaws", "scope", "smoke"),
+    # the capability registry: what this organization can do, searchable and sortable. It sits
+    # beside `bylaws` because a unit manifest IS the registry, and these are its readers.
+    ("capabilities", "capability"),
     ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
     ("recurring work and objectives", "schedule", "operation", "objective"),
