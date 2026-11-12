@@ -74,14 +74,17 @@ DEFAULT_CONFIG = {
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
                 "rubric_agreement_min": 0.8,
                 # The token economy, bounded. `agent_share_max` is the share of a department's work
-                # that wakes a body. It is OFF by default (`_max = 1`), because a department whose
-                # work is judgement work legitimately runs near 1.0 — the kernel has no opinion
-                # about what a department is FOR, so this is an operator's dial, not its judgment.
-                # `cost_per_verified_result_max` is the same fact in money. `repeat_count_max` is how
-                # many times the department did its single most frequent body-waking kind of job:
-                # that repetition is the signal that the job is a command, not a judgement. Each is
-                # paired with its counter-metric, so a department cannot pass by degrading quality.
-                "agent_share_max": 1.0, "cost_per_verified_result_max": 1.0, "repeat_count_max": 30},
+                # in a body-waking lane. It is OFF by default (`_max = 1`), because the kernel does
+                # not know what a department is FOR: a department whose work is judgement work
+                # legitimately runs near 1.0, so the kernel has no opinion — this is an operator's
+                # dial. `cost_per_verified_result_max` is the same fact in money, and is also off by
+                # default (0 = no cap, as in [budget]): the kernel does not know the price of a body
+                # run on THIS instance's model, so it cannot pick a ceiling for the operator.
+                # `repeat_count_max` is how many times the department did its single most frequent
+                # body-waking kind of job — that repetition is the signal that the job is a command,
+                # not a judgement. Each names the metric that would show the quality cost, and the
+                # breach message prints it, so the reader sees the number and the cost together.
+                "agent_share_max": 1.0, "cost_per_verified_result_max": 0, "repeat_count_max": 30},
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
@@ -3335,23 +3338,45 @@ class Kernel:
         return out
 
     def _metric_breaches(self, dept: str) -> list[str]:
-        """The department's rates past their [metrics] bounds, over enough samples to mean something."""
+        """The department's rates past their [metrics] bounds, over enough samples to mean something.
+
+        A bound may only name a real metric. `load_config` merges any key from `holon.toml`
+        without validating it, and `holon lint` only warns on an unknown one — so a name that is
+        not a metric used to raise `KeyError` here and kill the heartbeat. A dead heartbeat means
+        no dispatch, no retros, no incidents and no backup, over one plausible config line.
+        """
         c, m = self.config["metrics"], self.metrics(dept)
         out = []
         for key, bound in c.items():
             name, _, side = key.rpartition("_")
-            if side not in ("min", "max") or m[name]["value"] is None or m[name]["n"] < int(c["min_samples"]):
+            if side not in ("min", "max"):
                 continue
-            v = m[name]["value"]
+            metric = m.get(name)
+            if not isinstance(metric, dict) or "value" not in metric or "n" not in metric:
+                continue
+            if metric["value"] is None or metric["n"] < int(c["min_samples"]):
+                continue
+            # 0 is the repo's "no cap" value for a maximum (as in [budget]): a bound of 0 is off,
+            # not "the value must be under nothing". A rate's own maximum (1.0) is unreachable
+            # and so is off by itself — which is why `agent_share_max` defaults to 1.0.
+            if side == "max" and bound == 0:
+                continue
+            v = metric["value"]
             if v < bound if side == "min" else v > bound:
-                counter = m[name]["counter"]
-                out.append(f"{name} {v} is {'below' if side == 'min' else 'above'} {bound} over {m[name]['n']} "
-                           f"(its counter-metric {counter} is {m[counter]['value']})")
+                counter = metric.get("counter")
+                paired = f" (its counter-metric {counter} is {m[counter]['value']})" if counter in m else ""
+                # The task class is what a steward needs to draft the command that replaces the
+                # repetition, so the breach says which class it is.
+                cls = f" in {metric['task_class']}" if metric.get("task_class") else ""
+                out.append(f"{name}{cls} {v} is {'below' if side == 'min' else 'above'} {bound} over "
+                           f"{metric['n']}{paired}")
         return out
 
     # ── sensors for the loops: what stewards, heads and the Chair steer by ──
     def metrics(self, dept: str | None = None, days: int = 30) -> dict:
-        """Each metric is paired with its counter-metric so a department cannot improve one by damaging another."""
+        """Each metric names the counter-metric that would show the cost of improving it, and a
+        breach prints both — so the reader sees the number and the cost together. The pairing is
+        a label, not a gate: nothing here stops a department trading one metric for another."""
         since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         dept_id = self.org.dept(dept)["id"] if dept else None
         where, args = "t.created_at>?", [since]
@@ -3374,14 +3399,28 @@ class Kernel:
         judged = q("SELECT count(*), sum(v.outcome='pass') FROM events e JOIN tasks t ON t.id=e.entity_id JOIN tasks v "
                    "ON v.parent_id=t.id AND v.stage='verify' AND v.status='done' WHERE e.entity='task' AND "
                    "e.note LIKE 'rubric pass%' AND {where}")
-        lanes = {r[0]: r[1] for r in self.wconn.execute(
-            f"SELECT t.lane, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} GROUP BY t.lane", args)}
+        # ONE pass over the department's work, grouped by lane and by task class: the lane mix and
+        # the most frequent body-waking kind of job are the same rows read two ways. Two scans
+        # cost +12.8% per department per heartbeat, and `_department_retros` runs this for every
+        # department on every tick.
+        #
+        # An operation's firings are EXCLUDED from the repetition count. They share the
+        # operation's task class by construction, so an hourly operation looks like 24 repeats a
+        # day — and the answer to an operation that fires all day is to move ITS lane to script,
+        # which the lane rules already decide, not to open a retro about it every day.
+        ad_hoc = "CASE WHEN t.source='schedule' THEN NULL ELSE t.task_class END"
+        lanes, repeats = {}, {}
+        for lane, cls, c in self.wconn.execute(
+                f"SELECT t.lane, {ad_hoc}, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} "
+                f"GROUP BY t.lane, {ad_hoc}", args):
+            lanes[lane] = lanes.get(lane, 0) + c
+            if cls is not None and lane in ("fast", "full"):
+                repeats[cls] = repeats.get(cls, 0) + c
         # The most frequent body-waking kind of job, and how many times it was done. A rate would
         # be wrong here: "results per body" reads a small team as repetitive and a big one as
-        # varied, when the question is whether the SAME KIND of job keeps coming back.
-        top_class = self.wconn.execute(
-            f"SELECT t.task_class, count(*) c FROM tasks t WHERE t.stage IS NULL AND t.lane IN ('fast','full') "
-            f"AND {where} GROUP BY t.task_class ORDER BY c DESC LIMIT 1", args).fetchone()
+        # varied, when the question is whether the SAME KIND of job keeps coming back. The tie is
+        # broken by name, so the number does not wobble between two equally busy classes.
+        top_class = max(repeats.items(), key=lambda kv: (kv[1], kv[0])) if repeats else None
         woken = lanes.get("fast", 0) + lanes.get("full", 0)
         cycle = {r[0]: round(r[1], 2) for r in self.wconn.execute(
             "SELECT t.stage, avg((julianday(r.ended_at)-julianday(r.started_at))*24) FROM runs r JOIN tasks t "
@@ -3413,15 +3452,17 @@ class Kernel:
             "rubric_agreement": {"value": ratio(judged[1] or 0, judged[0]), "n": judged[0],
                                  "counter": "verify_pass_rate"},
             "work_by_lane": lanes,
-            # The token economy, measured. `agent_share` is the share of the department's work that
-            # woke a body: the cheapest lane is the default, so a high share means the department
-            # is paying for judgment a command could have supplied. `repeat_count` is how many
-            # times the department did its single most frequent body-waking kind of job — that
-            # repetition is the signal that the job is a command, not a judgement. Both are paired
-            # with `first_pass_rate`, so a department cannot pass by degrading quality.
+            # The token economy, measured. `agent_share` is the share of the department's work in
+            # a body-waking lane. The kernel does NOT default to the cheapest lane — ordinary work
+            # starts in `full` (work.py: `_add_work(..., lane="full")`), because the kernel will not
+            # guess that a piece of work is deterministic; the cheapest lane has to be asked for.
+            # `repeat_count` is how many times the department did its single most frequent
+            # body-waking kind of job — that repetition is the signal that the job is a command,
+            # not a judgement. Both name `first_pass_rate` as the metric that would show the
+            # quality cost; the pairing is a label the breach prints, not a gate.
             "agent_share": {"value": ratio(woken, sum(lanes.values())),
                             "n": sum(lanes.values()), "counter": "first_pass_rate"},
-            "repeat_count": {"value": top_class["c"] if top_class else 0, "n": woken,
-                             "task_class": top_class["task_class"] if top_class else None,
+            "repeat_count": {"value": top_class[1] if top_class else 0, "n": woken,
+                             "task_class": top_class[0] if top_class else None,
                              "counter": "first_pass_rate"},
         }
