@@ -3,7 +3,7 @@ name: holon-operator
 description: Manage the organization itself: add a system, retire one, refactor one in place, expand or condense it, heal what is stuck, and evolve what has outgrown itself. Use when the Chair asks for a new system, when a head or steward proposes a change to the organization's shape, or when you are changing the system the work runs in rather than the work.
 kind: operation
 roles: [head, steward]
-version: 1
+version: 2
 ---
 
 # Operating the organization
@@ -14,8 +14,8 @@ arrives able to do work and unable to change the system that does the work, so t
 reflexes have to be written down to survive them.
 
 **`holon-system-design` designs and staffs one system; this one manages the organization of them.**
-When you already know which department you are changing, use that skill. When the question is which
-departments should exist, or how one that outgrew its profile changes shape, read on.
+Use that skill when you know which department you are changing; read on when the question is which
+departments should exist.
 
 A department is a holon: a mission, a bylaws profile, staff, reach and checks. **Changing the
 organization's shape means changing departments, and every one of those changes is the Chair's or
@@ -49,8 +49,12 @@ a pipeline's** — you propose with evidence, you do not reach around it.
 | **condense** one | `$holon dept profile <slug> <older profile>`; `$holon hr reassign <emp> …`; `$holon gc --apply --force` (the Chair's call — it refuses without a recent backup) | Chair |
 | **heal** it | the fix as a registered guard (`$holon guards`); `$holon incident waive <work id> --note "…"` to close without one | Chair |
 | **evolve** it | the retro's action, as planned work; the `holon-steward` skill's evolution reference is the protocol | the approver its grade names |
+| **automate** it | `$holon task script --command <cmd> …`, `$holon operation add --command <cmd> …`, `$holon bylaws draft <slug> …` | its grade's approver; the Chair promotes a unit |
 
 `references/moves.md` says what each move owes — read it before you perform one.
+
+**Cost decides the lane.** A body's repeated work becomes a command: `script` runs it with no body
+and no tokens.
 
 ## Principles
 
