@@ -380,7 +380,33 @@ class TestReadiness(unittest.TestCase):
                 "CODE_OF_CONDUCT.md", "SECURITY.md"}
     # The label search is a different query, so the fake must be told it separately:
     # the funnel's entry tag is measured, not assumed.
-    FULL = {"search": {'label:"good first issue"': {"total_count": 4}}}
+    # The label search is a different query, so the fake must be told it separately — and the
+    # issue it returns must be a ROUTED FIX, because the floor now reads the issue and not the
+    # label. Measured 2026-11-12: the check counted open issues carrying the label, which a
+    # placeholder satisfies; the floor exists for "the funnel's entry tag for a routed fix", and
+    # a routed fix carries the reproduction, the file to change, and the test that must pass.
+    ROUTED = {"body": "## What is wrong\n\n## How to reproduce it\n\n"
+                      "## Which file should change\n\n## The test that must pass\n"}
+    FULL = {"search": {'label:"good first issue"': {"total_count": 4, "items": [ROUTED]}}}
+
+    def test_a_labelled_but_empty_issue_does_not_pass_the_floor(self):
+        """The floor reads the ISSUE, not the label.
+
+        Measured 2026-11-12: the check counted open issues carrying the label, so a repository
+        could pass the floor by labelling an empty issue — and the surface exists for exactly
+        one reason, "the funnel's entry tag for a routed fix". A routed fix carries the
+        reproduction, the file to change, and the test that must pass.
+        """
+        empty = {"search": {'label:"good first issue"': {"total_count": 4, "items": [{"body": "please fix"}]}}}
+        gh = _gh(contents=self.CONTENTS, **empty)
+        result = audit_repo(gh, "example")
+        self.assertFalse(result.present["good_first_issue"],
+                         "a label is not a routed fix")
+        # and the score says so: the floor's REQUIRED surfaces are the four (licence, readme,
+        # contributing, genome) — the rest are WEIGHTED, so a repository missing one of them
+        # still "passes" the floor and scores one short. The score is where the absence shows.
+        self.assertEqual(result.score, sum(WEIGHTS.values()) - WEIGHTS["good_first_issue"])
+        self.assertIn("good_first_issue", result.missing)
 
     def test_the_floor_is_licence_readme_contributing_and_genome(self):
         gh = _gh(contents=self.CONTENTS, **self.FULL)

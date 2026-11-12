@@ -819,18 +819,31 @@ class Setup(KernelCase):
             spec = cmd[cmd.index("-m") + 1]
             if ":" not in spec:
                 continue
-            user, mode = spec.rsplit(":", 1)
+            # A MASK IS NOT A GRANT. `u:<owner>:rX,m::rwx` is two entries in one command: the
+            # owner's named entry and the mask that is the ceiling for every named entry. The
+            # mask RAISES what the entries say; it cannot lower a grant, and it is the reason
+            # the agent's own recursive grant stopped being inert.
+            parts = [p for p in spec.split(",") if not p.startswith("m::")]
+            if len(parts) != 1 or ":" not in parts[0]:
+                continue
+            user, mode = parts[0].rsplit(":", 1)
             if agent and not user.endswith(agent):
                 continue
             path = Path(cmd[-1])
-            if path in modes:
-                self.fail(f"{path} is granted twice ({modes[path]} then {mode}): the later "
-                          "grant can lower the first")
-            modes[path] = mode
+            # ONE PATH, ONE GRANT, PER USER. Two DIFFERENT users may be granted on one path —
+            # the agent and the operator — and that is the whole point of the boundary: two
+            # identities, two reaches, one tree. What must never happen is one identity being
+            # granted twice on a path, because the later grant can lower the earlier one.
+            key = (path, user)
+            if key in modes:
+                self.fail(f"{path} is granted to {user} twice ({modes[key]} then {mode}): "
+                          "the later grant can lower the first")
+            modes[key] = mode
         # the strongest mode wins, so a path that is both writable and readable is writable
-        for path, mode in modes.items():
+        for (path, user), mode in modes.items():
             if mode == "rX":
-                self.assertNotIn(path, {p for p, m in modes.items() if m == "rwX"},
+                self.assertNotIn(path, {p for (p, u), m in modes.items()
+                                        if m == "rwX" and u == user},
                                  "a path cannot be both rwX and rX after dedupe")
 
     def test_the_applied_acl_matches_what_the_plan_would_write(self):

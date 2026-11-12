@@ -138,21 +138,31 @@ _PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 def deadline_for(driver: "Driver", stage: str) -> float:
-    """How long this harness may take on this stage.
+    """How long this harness may take on this stage: THE DRIVER'S OWN BUDGET.
 
-    A driver declares one flat `timeout_s`, and the kernel leases each stage for `LEASE_S[stage]`.
-    When the driver's timeout exceeds the lease — every shipped driver declares 3600s while a
-    `plan` stage leases 1800s and a `verify` one 1200s — the lease sweep recovers the work while
-    the harness is still running, so the stage returns to ready under a run nobody has closed: the
-    next employee claims it, the old harness writes its result at the same path, and two bodies
-    fight over one result.json.
+    It used to be `min(driver.timeout_s, LEASE_S[stage])`, on the reasoning that "the lease
+    sweep recovers the work while the harness is still running". **That reasoning was wrong.**
+    The lease is RENEWED by the driver's own heartbeat for as long as the harness is alive —
+    `work.heartbeat` writes `lease_until = now + LEASE_S[kind]` on every tick — so the sweep
+    CANNOT fire while the harness is running. The lease is the reclaim backstop for a dispatcher
+    that has died; the harness's budget is a different thing entirely, and the two were being
+    confused for one number.
 
-    The lease is the real bound, so the driver takes the smaller of the two. The sweep then fires
-    only when a dispatcher has actually died, which is what it is for; and a harness that reaches
-    its budget is stopped by the driver's own timeout while its lease is still live, which is the
-    only state in which its output can still be written and read.
+    So taking the min did exactly one thing: it capped every harness at the SHORTEST stage
+    lease. Measured live 2026-11-12 on this machine: the model gateway answers a one-word
+    prompt in **88 seconds**, so a research turn that calls it several times needs far more
+    than the 1800 seconds a `research` lease allows — and the run was killed at exactly 1800,
+    with empty stdout, recorded `no_output`. The harness had declared 3600. The stage lease
+    overrode it.
+
+    The driver declares how long a turn may take, and the kernel honours it. The stage lease
+    stays what it was always for: how long the kernel waits before it reclaims a work item
+    whose dispatcher has died.
+
+    `stage` is kept in the signature because it is the stage's own budget question, and the
+    answer is now the same for every stage: the driver's.
     """
-    return min(driver.timeout_s, vocab.LEASE_S.get(stage, driver.timeout_s))
+    return float(driver.timeout_s)
 
 
 def render(driver: Driver, brief: dict) -> tuple[str, str]:

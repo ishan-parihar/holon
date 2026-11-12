@@ -466,6 +466,39 @@ def promote(k, slug: str, principal: str) -> Path:
     return staged
 
 
+def acknowledged(home, dept: str) -> dict:
+    """What a department has said is NOT a capability, with the reason.
+
+    The completeness check names every executable nothing declares. It found 48 of them on the
+    live instance and the number has only grown, because "undeclared" is not a state an owner
+    can CLEAR: an entry point that is research scratch, a one-off analysis, or a dead file is
+    not a capability and never will be, and nothing lets its owner say so. A warning nobody
+    can clear is a warning nobody reads.
+
+    So an owner states it once, in their own department's file, with a reason — and the check
+    stops naming it. The reason is the point: "not a capability" without why is indistinguishable
+    from silence, and the next owner cannot tell a retired file from a missing declaration.
+
+    The file lives at `$HOLON_HOME/bylaws/acknowledged/<dept>.toml`, because it is the
+    DEPARTMENT'S OWN statement about ITS OWN work — instance specifics, not distribution.
+    """
+    # `home` arrives as either a `Home` object (the kernel's) or a str (a test's scratch dir):
+    # the two callers in this distribution pass it differently, and both are right.
+    root = getattr(home, "root", home)
+    path = Path(root) / "bylaws" / "acknowledged" / f"{dept}.toml"
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        raise ValueError(f"{path}: {e}") from None
+    out: dict = {}
+    for row in data.get("entry") or []:
+        resolved = str(Path(str(row["path"])).expanduser().resolve())
+        out[resolved] = row.get("reason") or "not a capability"
+    return out
+
+
 def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | None = None) -> list[dict]:
     """Executables the organization OWNS that no unit declares.
 
@@ -527,19 +560,34 @@ def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | No
             raw = (s.get("command") or "").strip()
             if not raw:
                 continue
-            token = raw.split()[0]
-            declared.add(Path(token).name)
-            declared.add(token)
-            # A binary is one binary however it is named: `cloakctl` and `cloakctl-mcp` are
+            # A COMMAND IS NOT ITS FIRST TOKEN. `python3 /pool/scripts/measure.py` declares
+            # the SCRIPT; taking `raw.split()[0]` declared `python3` and nothing else — so the
+            # engine's own four scripts were reported undeclared by the very manifest that
+            # declares them. Measured 2026-11-12: the check named `measure.py`,
+            # `readiness.py`, `gate.py` and `health.py` in oss-growth, all four of them
+            # declared services whose command is an absolute path, because the walker stopped
+            # at the interpreter.
+            #
+            # So EVERY token is a candidate, and the ones that resolve are the declaration: an
+            # absolute or relative path is a file, a bare name is a PATH command. A capability
+            # is whatever the command RUNS, however many tokens it takes to say it.
+            #
+            # And a binary is one binary however it is named: `cloakctl` and `cloakctl-mcp` are
             # two symlinks to one executable, and a declaration of either must cover both.
             # Comparing names alone reported the same executable twice — once as undeclared
-            # under each of its names — which is the check crying wolf about one tool.
-            resolved = resolve_token(token)
-            if resolved:
-                try:
-                    declared_real.add(str(Path(resolved).resolve()))
-                except OSError:
-                    pass
+            # under each of its names — which is the check crying wolf about one tool. The
+            # resolved path is what settles it, so a resolved declaration covers every name.
+            for token in raw.split():
+                if not token or token.startswith("-"):
+                    continue
+                declared.add(Path(token).name)
+                declared.add(token)
+                resolved = resolve_token(token)
+                if resolved:
+                    try:
+                        declared_real.add(str(Path(resolved).resolve()))
+                    except OSError:
+                        pass
     bases: list[Path] = []
     for root in roots or []:
         b = Path(root).expanduser()
@@ -597,6 +645,12 @@ def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | No
         base = Path(path).expanduser()
         if not base.is_dir():
             continue
+        # what THIS department has said is not a capability, resolved so a file moved between
+        # two declared roots is still the same file
+        try:
+            ack = acknowledged(home, dept)
+        except ValueError:
+            ack = {}
         for sub in base.rglob("*"):
             if not sub.is_dir() or sub.name not in _ENTRY_DIRS:
                 continue
@@ -617,6 +671,11 @@ def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | No
                     continue
                 name = entry.name
                 if name in declared or name in seen:
+                    continue
+                # the OWNER'S STATEMENT beats the scanner's inference: a file the department
+                # has said is research scratch is named no more, and the check's remaining
+                # findings are the ones nobody has cleared
+                if str(entry.resolve()) in ack:
                     continue
                 seen.add(name)
                 out.append({"name": name, "path": str(entry), "root": str(base),

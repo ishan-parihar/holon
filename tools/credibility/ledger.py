@@ -121,8 +121,27 @@ class Row:
         return self.reading.measured
 
     @property
+    def logged(self) -> bool:
+        """Is this row a LOG rather than a criterion?
+
+        A criterion whose threshold is ZERO on a `>=` comparator is not a bar: a number is
+        either above zero or it is zero, and either way the row says nothing about eligibility.
+        Measured 2026-11-12 on the live goal: "Stars on the flagship repository (logged, never
+        optimised for)" carried `threshold = 0`, so `meets()` returned `0 >= 0` -> True and the
+        gap report's headline read "**1 of 5 criteria met**" — the one met being the one that
+        measures nothing and cannot fail. The label had said "logged" in words; the engine had
+        said "met" in numbers, and the numbers are what the Chair reads.
+
+        So a zero threshold is a LOG: it is measured and reported, and it never counts toward
+        met or short. The reading is still shown — logging is the point of it.
+        """
+        return self.criterion.comparator == ">=" and self.criterion.threshold == 0
+
+    @property
     def met(self) -> bool | None:
         if not self.measured:
+            return None
+        if self.logged:
             return None
         return self.criterion.meets(float(self.reading.value))
 
@@ -142,6 +161,8 @@ class Row:
     def verdict(self) -> str:
         if not self.measured:
             return "UNMEASURED"
+        if self.logged:
+            return "LOGGED"
         return "MET" if self.met else "SHORT"
 
 
@@ -217,12 +238,16 @@ def gap_report(goal: Goal, rows: list[Row]) -> str:
             f"| {row.criterion.label or row.criterion.id} | {threshold} "
             f"| {measured} | {gap} | {row.verdict} |"
         )
+    logged = [r for r in rows if r.logged]
     met = [r for r in rows if r.met]
-    short = [r for r in rows if r.measured and not r.met]
+    short = [r for r in rows if r.measured and not r.met and not r.logged]
     unknown = [r for r in rows if not r.measured]
     lines += [
         "",
-        f"**{len(met)} of {len(rows)} criteria met; {len(short)} short; {len(unknown)} unmeasured.**",
+        f"**{len(met)} of {len(rows) - len(logged)} criteria met; {len(short)} short; "
+        f"{len(unknown)} unmeasured"
+        + (f"; {len(logged)} logged (not a criterion)." if logged else ".")
+        + "**",
         "",
     ]
     if short:
@@ -320,7 +345,8 @@ def to_json(goal: Goal, rows: list[Row]) -> dict:
         "summary": {
             "total": len(rows),
             "met": sum(1 for r in rows if r.met),
-            "short": sum(1 for r in rows if r.measured and not r.met),
+            "short": sum(1 for r in rows if r.measured and not r.met and not r.logged),
+            "logged": sum(1 for r in rows if r.logged),
             "unmeasured": sum(1 for r in rows if not r.measured),
         },
     }

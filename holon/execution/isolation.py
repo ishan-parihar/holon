@@ -227,6 +227,37 @@ def _kill(proc: subprocess.Popen, sig: int) -> None:
         pass
 
 
+
+def runner_exec(cmd: str, cwd: str, address: str, env: dict | None = None,
+                timeout_s: int = 600) -> dict:
+    """Run ONE command as the AGENT USER, through the runner, and return its result.
+
+    The runner is the kernel's own machinery and it runs as the agent by construction (the
+    systemd unit's `User=`), so a command sent here executes with the agent's identity and
+    the agent's reach — never the operator's.
+
+    It exists for one class of work: **only the owner of a file may set its ACL.** The
+    isolation plan is computed and applied by the operator, so it cannot repair anything the
+    agent created — and the harness creates its session directories 0700, which rewrites an
+    ACL's mask to the group bits and makes every named entry on them `#effective:---`.
+    Measured 2026-11-12: 190 files denied in one `holon backup`, every one of them a body
+    session or its projection, and the harness's own state store unreadable to the operator.
+
+    The repair has to be done by the party that owns the files. This is that door.
+    """
+    req = {"cmd": cmd, "cwd": cwd, "env": dict(env or {}), "timeout_s": timeout_s}
+    try:
+        with connect(address, timeout=30) as s, s.makefile("rb") as f:
+            _send(s, req)
+            resp = _recv(f)
+    except (IsolationError, OSError, ValueError) as e:
+        return {"exit_code": 127, "stdout": "", "stderr": f"runner unreachable: {e}"}
+    if resp is None:
+        return {"exit_code": 127, "stdout": "", "stderr": "the runner closed the connection"}
+    return {"exit_code": int(resp.get("exit_code") or 0),
+            "stdout": resp.get("stdout") or "", "stderr": resp.get("stderr") or ""}
+
+
 def handle_runner(conn: socket.socket, allowed_uids: set[int]) -> None:
     with conn, conn.makefile("rb") as f:
         if peer_uid(conn) not in allowed_uids:
@@ -773,6 +804,20 @@ def setup_plan(k) -> dict:
         chains.add(h)   # the hop itself is walked through, wherever it lives
     keep = chains | {p for p, _ in targets}
     acl: list[list[str]] = []
+    # The repairs the AGENT must run: on the trees it owns, it is the only party that may set
+    # an ACL (POSIX: the owner, or root). The operator's own recursive grant FAILS on an
+    # agent-owned file ("Operation not permitted"), which is why the 2026-11-06 default-ACL fix
+    # only ever reached the files created after it — and why the harness's own state store is
+    # still unreadable to the operator six days later. The command sets the MASK (a ceiling,
+    # not a grant: it restores what the named entries already say) and the owner's named entry,
+    # so both the agent's write and the operator's read are what the policy intended.
+    agent_repairs: list[list[str]] = []
+    for p, mode in targets:
+        if mode == "rwX" and p.is_dir():
+            owner_bits = "rwx" if _under_dept_root(p, dept_roots) else "rX"
+            agent_repairs.append([
+                "setfacl", "-R", "-m",
+                f"u:{me.pw_name}:{owner_bits},m::rwx", str(p)])
     for d in sorted(chains):
         acl.append(["setfacl", "-m", f"u:{agent}:x", str(d)])  # -d applies to a whole command: two commands
         acl.append(["setfacl", "-d", "-m", f"u:{agent}:---", str(d)])
@@ -813,9 +858,25 @@ def setup_plan(k) -> dict:
                 # is the agent's working state, and the operator reads it, never corrupts it.
                 owner_mode = "rwx" if _under_dept_root(p, dept_roots) else "rX"
                 acl.append(["setfacl", "-R", "-d", "-m", f"u:{me.pw_name}:{owner_mode}", str(p)])
-                if owner_mode == "rwx":
-                    # and the files ALREADY there: the access grant, not only the default one
-                    acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:rwx", str(p)])
+                # AND THE ACCESS GRANT, AND THE MASK THAT MAKES IT MEAN SOMETHING.
+                #
+                # A DEFAULT acl governs NEW files only. The files the agent created before
+                # that default existed — the harness's session store and its projection cache —
+                # carry `mask::---`, so every named entry on them reads `#effective:---` and
+                # the operator has no access at all. Measured 2026-11-12: `holon backup` denied
+                # 190 reads, every one of them a body session or its projection, and the
+                # harness's own state store was unreadable to the process that owns it. The
+                # 2026-11-06 fix set the default and called it done; it fixed the next file and
+                # not the 190 that were already there.
+                #
+                # The mask is a CEILING, not a grant: `m::rwx` restores what the named entries
+                # already say and grants nothing new. The owning group's own bits (`group::r-x`)
+                # and `other::` are untouched, so the boundary is exactly as wide as the policy
+                # says it is. And it must come AFTER the agent's own recursive grant above,
+                # because that grant recalculates the mask to the union of the remaining named
+                # entries — which on an agent-owned directory is `r-x`, quietly reducing the
+                # agent's own write on its own state store.
+                acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:{owner_mode},m::rwx", str(p)])
         else:
             acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
     runner_addr = (iso or {}).get("runner") or f"@holon-runner-{k.auth.instance_id}"
@@ -892,6 +953,8 @@ systemctl enable --now {unit}.service
 """
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
+            # the repairs the AGENT runs, because only the owner may set an ACL
+            "agent_repairs": agent_repairs, "runner_addr": runner_addr,
             "setup_script": str(setup_script),
             **{k_: [str(x) for x in v] for k_, v in (("writes", r["writes"]), ("reads", r["reads"]),
                                                      ("chains", sorted(chains)))},
@@ -1052,12 +1115,26 @@ def apply(plan: dict) -> list[str]:
     another user), so the caller can say so. Re-running it is harmless.
 
     And it VERIFIES that the grant landed, because the command's exit code is not proof of it
-    (see `_unguarded`)."""
+    (see `_unguarded`).
+
+    THE REPAIRS THE AGENT OWNS run through the runner, as the agent. Only the owner of a file
+    may set its ACL, so the operator's own grant cannot repair what the agent created — and
+    the harness creates its session directories 0700, which rewrites an ACL's mask and leaves
+    every named entry on them `#effective:---`. Measured 2026-11-12: 190 files denied in one
+    `holon backup`, every one a body session or its projection."""
     failed = []
     for cmd in plan["acl"]:
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             failed.append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+    addr = plan.get("runner_addr")
+    for cmd in plan.get("agent_repairs") or []:
+        if not addr:
+            failed.append(f"{' '.join(cmd)}: no runner address — the agent cannot run its own repair")
+            continue
+        res = runner_exec(" ".join(cmd), str(cmd[-1]), addr, timeout_s=900)
+        if res["exit_code"]:
+            failed.append(f"{' '.join(cmd)} (as the agent): {res['stderr'].strip()[:300]}")
     failed.extend(_unguarded(plan))
     return failed
 
