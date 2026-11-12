@@ -755,3 +755,46 @@ class ARetroMayNameACommand(ScriptWorkCase):
         node = self.k.work.get(run["task_id"])
         self.assertEqual(node["status"], "done", "the retro's stage did not close")
         self.assertIsNotNone(self.k.work.output(node["id"]), "the retro's result was lost")
+
+
+class AScriptNeverWakesAVerifier(ScriptWorkCase):
+    """The token-less lane's promise is that a command runs with no body.
+
+    Whether it kept that promise depended on whether a decision model happened to be configured.
+    With the model OFF (the default) an unsure judge skipped the verifier; with the model ON the
+    same unsure judge left the verify stage READY, and a verifier body claimed it. Measured:
+    `claim("verify", dev2)` returned a stage for a script work. So the cost of the cheap lane
+    depended on a config an operator may not know is there.
+    """
+
+    def test_an_unsure_judge_does_not_wake_a_body_for_a_script(self):
+        r = self.script_work()
+        self.k.work.decide(r["approval"]["id"], "approve", "counting is fine")
+        self.k.judge = lambda work, env, run: None          # the judge is UNSURE
+        self.k.decider.cfg["url"] = "http://127.0.0.1:9/x"  # and a model IS configured
+        self.k.decider.cfg["model"] = "m"
+        self.assertTrue(self.k.decider.on, "the fixture must have a model configured")
+        self.k.tick(foreground=True)
+        c = self.k.claim("verify", self.dev2)
+        self.assertIsNone(c, "an unsure judge woke a verifier body for a script work: the lane "
+                             "promises no body, and the price of that promise must not depend on "
+                             "whether a decision model is configured")
+        spent = self.k.wconn.execute(
+            "SELECT count(*) FROM runs WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL").fetchone()[0]
+        self.assertEqual(spent, 0, "a body ran for a script work")
+
+
+class OneRaiseOnePlace(ScriptWorkCase):
+    """The same raise, written three times, is three things that must change together. The repo's
+    own rule — "a message that names the fix must name the fix that works" — only holds if there
+    is one message."""
+
+    def test_the_needs_a_command_raise_is_written_once(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        n = 0
+        for f in ("holon/execution/service.py", "holon/execution/work.py"):
+            n += (root / f).read_text().count(chr(114) + "aise ValueError(" + chr(34) + "a script work needs a command")
+        self.assertEqual(n, 1,
+                         f"the 'a script work needs a command' raise is written {n} times: it must "
+                         f"change together, so it is written once")

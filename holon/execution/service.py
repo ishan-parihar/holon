@@ -1629,9 +1629,9 @@ class Kernel:
         # approver resolution excludes the author, so an unset author means "nobody is excluded"
         # and the author becomes the approver of their own unattended command.
         author = author or self.actor
-        if not command or not command.strip():
-            raise ValueError("a script work needs a command: "
-                             "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
+        # No second copy of "a script work needs a command": `Work._script_work` owns that
+        # raise and every route here goes through it. It used to be written three times, so
+        # a message that names the fix could change in one place and not the others.
         dept_id = self.org.dept(dept)["id"]
         # A department's reach is the department's own. An employee may file a command into THEIR
         # department; only the Chair may file one into another — otherwise a steward of one
@@ -2039,7 +2039,14 @@ class Kernel:
             return None
         verdict = self.judge(work, env, run)
         if verdict is None:
-            if work["lane"] == "script" and not self.decider.on:
+            if work["lane"] == "script":
+                # An UNSURE judge does not wake a body for a script. The lane's promise is that a
+                # command runs with no body, and whether a decision model happens to be configured
+                # is not a reason to spend one: with the model off (the default) this skip already
+                # applied, so the cost of the token-less lane depended on a config an operator may
+                # not know is there — measured, a script work's ready verify stage was claimable by
+                # a verifier body while the same script cost nothing with the model off. The judge
+                # still acts when it has an opinion, and the lane-breach check above has run.
                 return self.work.skip_verification(work["id"], "script exited 0 and its checks passed", by="checks")
             return self._sample_verification(work, run, env) if work["lane"] == "fast" else None
         scores = "; ".join(f"{c[:80]}: {p}" for c, p in verdict["scores"].items())
