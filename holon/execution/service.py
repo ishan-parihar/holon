@@ -2536,26 +2536,29 @@ class Kernel:
         # means the limit has to be guessed: `LIMIT limit*6` returns fewer than asked whenever
         # the last six rows are another department's, which is exactly what a reader asking
         # "what did OSS-GROWTH do?" gets on a busy instance.
+        #
+        # And the employee and department come from the JOIN, not from one `org.employee()`
+        # call per row: the ledger's reader is the thing an operator asks when they want to
+        # know what the organisation is doing, and a query that costs a lookup per row stops
+        # being usable at the size the ledger actually reaches.
+        cols = ("d.id, d.schedule_id, d.employee_id, d.stage, d.spawned_at, d.finished_at, "
+                "d.outcome, d.why, d.run_id, e.name AS employee, p.slug AS dept")
         if dept:
             ids = [e["id"] for e in self.org.employees(dept)]
             if not ids:
                 return []
             marks = ",".join("?" * len(ids))
             rows = self.wconn.execute(
-                f"SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why, run_id "
-                f"FROM dispatches WHERE employee_id IN ({marks}) ORDER BY spawned_at DESC LIMIT ?",
+                f"SELECT {cols} FROM dispatches d LEFT JOIN employees e ON e.id = d.employee_id "
+                f"LEFT JOIN departments p ON p.id = e.dept_id "
+                f"WHERE d.employee_id IN ({marks}) ORDER BY d.spawned_at DESC LIMIT ?",
                 (*ids, int(limit))).fetchall()
         else:
             rows = self.wconn.execute(
-                "SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why, run_id "
-                "FROM dispatches ORDER BY spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
-        for r in rows:
-            d = dict(r)
-            emp = self.org.employee(d["employee_id"]) if d["employee_id"] else {}
-            d["employee"] = emp.get("name")
-            d["dept"] = emp.get("dept")
-            out.append(d)
-        return out
+                f"SELECT {cols} FROM dispatches d LEFT JOIN employees e ON e.id = d.employee_id "
+                f"LEFT JOIN departments p ON p.id = e.dept_id "
+                f"ORDER BY d.spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
 
     def _refusal_reason(self, emp: dict, employee_id: str) -> str:
         """WHY a dispatch found nothing -- in words, naming the cause.
@@ -3723,7 +3726,12 @@ class Kernel:
             #
             # So the repair is repeated, as the agent, immediately before the copy. The
             # backup is the thing that needs the read, so the backup is the thing that asks.
-            self._repair_agent_state()
+            #
+            # **AND IT IS ASKED ONCE.** `backup.backup()` is what asks -- it is the copy, and
+            # the copy is what needs the read -- so this function does not ask again. It used
+            # to, and the repair is not cheap: measured 2026-11-13, `setup_plan` alone is
+            # 0.36 s for 696 ACL commands and 67 agent repairs, and every backup paid it
+            # twice.
             took = [{"backup": backup.backup(self, dest)["path"]}]
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
