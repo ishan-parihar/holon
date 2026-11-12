@@ -16,6 +16,7 @@ import pwd
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tomllib
@@ -235,6 +236,11 @@ LANE_OPTIONS = {
             "check",
 }
 assert tuple(LANE_OPTIONS) == vocab.LANES
+# How often a running SCRIPT command is asked whether its run is still the organization's. The body
+# path's default is 15 s (a harness's lease is an hour); a script's command is the kernel's own
+# child, a Chair's cancel is a person waiting for an answer, and a lease sweep must not find a
+# live command — so this lane asks every second.
+SCRIPT_ALIVE_EVERY_S = 1.0
 FAILURE_CAUSES = {
     "harness": "the agent harness crashed, hung, looped or misbehaved",
     "model": "the model endpoint errored, refused, rate-limited, timed out or returned garbage",
@@ -495,10 +501,13 @@ class Kernel:
         return {"agent_user": agent_user, "broker": c["broker"] or f"@holon-broker-{iid}",
                 "runner": c["runner"] or f"@holon-runner-{iid}"}
 
-    def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float) -> tuple[int, str]:
+    def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float, alive=None,
+              alive_every_s: float | None = None) -> tuple[int, str]:
         """A command the kernel runs for a work (a check, a script): as the agent user when isolated, since
-        it runs code an agent may have written. (exit code, output)."""
+        it runs code an agent may have written. `alive()` returning False stops the command (its run is
+        over — see `drivers.execute`), and `alive_every_s` is how often it is asked. (exit code, output)."""
         iso = self.isolation
+        poll = {"alive_every_s": alive_every_s} if alive_every_s is not None else {}
         if iso:
             # the same safe base the non-isolated branch gets: `_check_env` strips the Chair,
             # employee and run credentials and adds HOLON_HOME — and carries PATH, without which
@@ -506,9 +515,11 @@ class Kernel:
             # /usr/local/sbin:/usr/local/bin:/usr/bin, omitting ~/.local/bin where every granted
             # harness lives, so a bare `sourcehound` failed with 127 though the binary was
             # granted; the caller's env still overrides any name). The runner adds nothing.
-            code, out, err = isolation.run(iso["runner"], cmd, cwd, {**self._check_env(), **env}, timeout_s)
+            code, out, err = isolation.run(iso["runner"], cmd, cwd, {**self._check_env(), **env}, timeout_s,
+                                           alive=alive, **poll)
         else:
-            code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s)
+            code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s,
+                                             alive=alive, **poll)
         return code, out + err
 
     def _dept_scope(self, dept_id: str | None) -> str | None:
@@ -2204,6 +2215,37 @@ class Kernel:
         # measured from its filesystem.
         # The workdir AND its parent — the task's own area — plus the department's reach.
         # The workdir alone cannot see the write the "outside the task workdir" rule is about.
+        def alive() -> bool:
+            """Is this run still the organization's? The same hook the body path has.
+
+            A script's command is the kernel's OWN child: the tick that claimed the stage runs it,
+            and nothing else knows it is there. So when the run is closed under it — a cancel
+            (`holon task cancel`, which closes the run 'abandoned') — the command has to be stopped
+            here, or it keeps running with nobody watching it. Measured 2026-11-12 (red-team of the
+            execution): the cancel left the command running (its marker file was written after the
+            cancel was issued), the result was discarded with "run ... is 'abandoned' (late result
+            after lease expiry is discarded)", and the work's record showed only
+            `execute [cancelled]` — no output, no exit code, no trace that the command ever ran.
+
+            `Work.heartbeat` is the BODY path's liveness call and it answers both questions at once:
+            it renews the run's lease while the command runs, and it raises the moment the run row
+            is no longer 'running'. The script runner never called it, so a script run's lease stood
+            at its claim-time value for the whole run — and a lease sweep could reclaim the stage
+            while the command was still going, `_retry_or_fail` queued it again and the tick ran the
+            SAME COMMAND A SECOND TIME, concurrently. Measured with the execute lease shortened
+            in-process: START-17 / START-22 / END-17 / END-22, the first result discarded with
+            "run ... is 'timeout'". Renewal, not a clamp on `lanes.script_timeout_s`: the command's
+            own budget (600 s) still bounds it, and an operator who sets a longer one gets it run
+            instead of refused.
+            """
+            try:
+                self.work.heartbeat(run["id"])
+                return True
+            except TransitionError:      # the run is over (a cancel, a sweep): stop the command
+                return False
+            except sqlite3.Error:        # the database is busy: a command is not killed for that
+                return True
+
         cwd_path = Path(cwd)
         reachable = [cwd_path, cwd_path.parent]
         reachable += [Path(r).expanduser() for r in self.scope(
@@ -2211,7 +2253,8 @@ class Kernel:
         before = _snapshot(reachable)
         partial = len(before) >= SCRIPT_WRITE_SCAN_MAX
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
-                                  int(self.config["lanes"]["script_timeout_s"]))
+                                  int(self.config["lanes"]["script_timeout_s"]), alive=alive,
+                                  alive_every_s=SCRIPT_ALIVE_EVERY_S)
         measured = _writes_between(before, _snapshot(reachable), reachable)
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
@@ -2224,7 +2267,25 @@ class Kernel:
         env = {"outcome": "success" if code == 0 else "failure", "summary": f"`{cmd}` exited {code}",
                "writes": measured,
                "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
-        return self.submit(run["id"], env, code)
+        try:
+            return self.submit(run["id"], env, code)
+        except TransitionError as e:
+            # The run was closed while its command ran: a cancel ('abandoned') or a lease sweep
+            # ('timeout'). The command DID run — its output and its exit code are in driver.log —
+            # and a raise here kills the heartbeat that was running it, so the result is RECORDED
+            # on the work's trail instead of being raised away. (The body path keeps its own rule:
+            # a late body result is still a contract breach. This is the script path only.)
+            if self.work.get_run(run["id"])["status"] == "running":
+                raise
+            status = self.work.get_run(run["id"])["status"]
+            stopped = "[stopped:" in output
+            note = (f"the command {'was stopped' if stopped else 'finished'} after its run was closed "
+                    f"({status}): {e}. The run is over, so the result is not the organization's; "
+                    f"the command's output is in driver.log.")
+            with write_txn(self.wconn):
+                self.work._event("task", node["id"], None, None, note, actor="kernel")
+            return {"work": self.work.get(node["parent_id"]), "run": run["id"], "stopped": stopped,
+                    "closed": status, "exit_code": code}
 
     def route_dept(self, title: str, intent: str) -> dict:
         """Which department should own new work, from their missions. `dept` is None when the model is off or
