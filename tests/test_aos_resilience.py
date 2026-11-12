@@ -579,19 +579,19 @@ class TheBackupIsACopyAndNotAnIntention(KernelCase):
         The instance ended a mix of the backup's databases and the live trees, the work made
         since that backup was gone, and the raise said nothing about the databases at all.
         """
+        import shutil
         from holon.integrity import backup as B
         out = self._backup()
         # work created AFTER the backup: a replaced work.db loses it
         w = self.k.work.add_work("made after the backup", "and after")
-        # make the tree copy fail: the instance's own tree cannot be written to
-        skills = self.home.root / "skills"
-        skills.mkdir(parents=True, exist_ok=True)
-        os.chmod(skills, 0o500)
-        try:
-            with self.assertRaises(Exception):
-                B.restore(self.k, out["path"])
-        finally:
-            os.chmod(skills, 0o700)
+        # the tree cannot be copied: the destination is not a directory. `config` is a tree
+        # the backup really carries (the manifest names it), so the restore really reaches it.
+        config = self.home.root / "config"
+        if config.is_dir():
+            shutil.rmtree(config)
+        config.write_text("not a tree")
+        with self.assertRaises(Exception, msg="a tree that cannot be copied must say so"):
+            B.restore(self.k, out["path"])
         rows = self.k.wconn.execute("SELECT count(*) FROM tasks WHERE id=?", (w["id"],)).fetchone()[0]
         self.assertEqual(rows, 1,
                          "the databases were not replaced, so the work made since the backup is intact")
