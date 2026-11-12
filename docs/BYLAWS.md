@@ -322,6 +322,15 @@ answers:
 - the **decision model**, which may be off, rate-limited or down, and so is a witness the kernel
   cannot depend on — never the only one.
 
+**What the kernel does NOT do here.** A script's result declares no writes — there is no body to
+declare them — so the kernel cannot re-grade what the command actually wrote, the way it re-grades
+a body's declared writes against the reach. What it can do is read the command's own text, and it
+does: an absolute path outside the workdir and the department's roots, and a relative path that
+climbs out of the workdir, are priced at G3 and named in the reasons. That is a witness over the
+command's WORDS, not a measurement of its EFFECT. A command that writes outside the reach without
+naming the path (`cp` from a source into the reach, a computed path, a shell expansion) is not
+caught, and the honest statement of the limit is that one.
+
 Two rules make the token-less path a proposal rather than a privilege:
 - **the author declares what the command touches** (`--write`), and the floor prices what they
   claimed, so the approver reads the reach the author asserted;

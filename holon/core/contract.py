@@ -332,6 +332,17 @@ def validate(stage: str, env: Any) -> dict:
     problems: list[str] = []
     _fields("", env, {**variants[key], **COMMON}, problems)
     problems.extend(_artifact_paths(env))
+    if env.get("kind") == "decompose":
+        # A script child with no command is the shape the contract allows and the kernel cannot
+        # run: `WORK_ITEM` declares `command` optional, so a decompose plan validated, reached the
+        # approve stage, and then RAISED inside `_add_work` — rolling back the whole approval and
+        # leaving the approver an opaque message naming no child. Refusing it where the body is
+        # WRITTEN means the planner is told which child, and the approval that follows never runs.
+        for i, c in enumerate(env.get("children") or []):
+            if isinstance(c, dict) and c.get("lane") == "script" and not (c.get("command") or "").strip():
+                problems.append(f"'children[{i}]' ({c.get('title') or 'untitled'}) declares lane 'script' "
+                                f"but no command: the kernel runs the command, and a script work has "
+                                f"nothing else in its plan")
     if isinstance(env.get("steps"), list):
         problems.extend(step_problems("steps", env["steps"]))
     if problems:

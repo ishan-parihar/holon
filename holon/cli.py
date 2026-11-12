@@ -663,6 +663,22 @@ def cmd_task_show(args, k):
                      + (f" → {s['approver']}" if s["approver"] else "")
                      + (f"\n      {(o.get('summary') or '')[:200]}" if o.get("summary") else "")
                      + (f"\n      note ({s['decided_by']}): {s['decision_note']}" if s["decision_note"] else ""))
+        # The command and the reasons it was priced at. BYLAWS §10 says "the approver reads the
+        # command and the reasons" — and the Chair is the DEFAULT approver for a G2/G3 command on
+        # an instance where nobody in the department holds G2. `task show` printed the summary and
+        # nothing else, so the Chair was approving a title and an intent, and never saw the code
+        # that runs unattended. The employee approver sees it in their brief; the Chair's surface
+        # now shows it too.
+        body = (o.get("body") or {})
+        if body.get("command"):
+            lines.append(f"      command: {body['command']}")
+        if s.get("grade_reasons"):
+            try:
+                why = json.loads(s["grade_reasons"])
+            except (TypeError, ValueError):
+                why = [s["grade_reasons"]]
+            for r in why if isinstance(why, list) else [why]:
+                lines.append(f"      why: {r}")
     ex = w.last_execute_output(t["id"])
     if ex and ex.get("documentation"):
         lines += ["", f"result (verified={ex['verified']}):", ex["documentation"]]
