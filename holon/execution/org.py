@@ -354,8 +354,14 @@ class Org:
         ceo = self.ceo()
         if ceo and ceo["status"] in ("active", "probation") and all(c["id"] != ceo["id"] for c in chain):
             chain.append(ceo)
+        # The author may be named bare ("emp_01…") or prefixed ("emp:emp_01…") — the plan body's
+        # `author` is bare, while a CLI's principal actor is prefixed. They are the SAME person, and
+        # "nobody approves their own plan" has to hold for both. Comparing the strings meant the
+        # prefixed form never matched, so the rule quietly stopped applying to any path that
+        # passed a principal: a department head could author a command and approve it themselves.
+        author_id = (author or "").removeprefix("emp:") or None
         for emp in chain:
-            if emp["id"] == author or "approve" not in emp["stages"]:
+            if emp["id"] == author_id or "approve" not in emp["stages"]:
                 continue
             if self.authority_of(approver_ref(emp["id"]), task.get("task_class")) >= grade:
                 return approver_ref(emp["id"])

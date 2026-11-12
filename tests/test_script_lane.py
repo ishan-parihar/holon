@@ -15,7 +15,7 @@ import json
 
 from holon import cli
 from holon.execution.service import Kernel
-from tests.helpers import KernelCase
+from tests.helpers import JD, KernelCase
 
 # a job the kernel would otherwise wake a body for: no novelty floor, no sampling
 FREE = "[grading]\nnovelty_min_verified = 0\n[autonomy]\nverify_sample_rate = 0\n"
@@ -170,3 +170,40 @@ class ScriptOnTheCommandLine(ScriptWorkCase):
         add = next(c for c in cli.REGISTRY if c.path == ("task", "add"))
         add_flags = [a[0][-1] for a in add.args if a and isinstance(a[0], tuple) and a[0]]
         self.assertIn("--intake-key", add_flags, "the filing surface is where an intake key belongs")
+
+
+class NobodyApprovesTheirOwnCommand(KernelCase):
+    """The kernel's rule, in the one place a command could have broken it.
+
+    `resolve_approver` compares the author against the employee id. The plan body stores a BARE
+    id ("emp_01…"); a CLI's principal actor is PREFIXED ("emp:emp_01…"). Comparing the strings
+    meant the prefixed form never matched — so the rule "nobody approves their own plan" quietly
+    stopped applying to every path that passed a principal, and `holon task script` is one.
+    """
+
+    config = "[grading]\nnovelty_min_verified = 0\n[autonomy]\nverify_sample_rate = 0\n"
+
+    def setUp(self):
+        super().setUp()
+        o = self.k.org
+        o.create_dept("ops", "Operations", "Run things")
+        self.head = o.hire(name="Lu", title="Head of Ops", dept="ops", job_description=JD, roles=["head"],
+                           driver="fake", reason="r", status="active")["id"]
+        o.set_authority(f"emp:{self.head}", "*", 2, "the head approves up to G2")
+
+    def test_the_author_is_never_the_approver_whichever_way_the_author_is_named(self):
+        work = {"dept_id": self.k.org.dept("ops")["id"], "task_class": None}
+        for grade in (0, 1, 2):
+            for author in (self.head, f"emp:{self.head}"):
+                approver = self.k.org.resolve_approver(work, grade, author)
+                self.assertNotEqual(approver, f"emp:{self.head}",
+                                     f"the author approved their own work (grade {grade}, "
+                                     f"author {author!r})")
+
+    def test_a_department_head_cannot_approve_their_own_command(self):
+        """End to end: the head files the script work, and the approver is not the head."""
+        self.k.actor = f"emp:{self.head}"
+        out = self.k.add_script_work("Rotate the logs", "rotate the logs", "echo hi > hi.txt",
+                                      dept="ops", workdir=str(self.tmp / "work"))
+        self.assertNotEqual(out["approver"], f"emp:{self.head}",
+                             "a command that runs unattended was approved by its own author")
