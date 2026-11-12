@@ -401,3 +401,91 @@ class AChildWithNoCommandDoesNotKillTheApproval(ScriptWorkCase):
         self.assertTrue(out.get("breach"), "a script child with no command was accepted as written")
         self.assertIn("command", " ".join(out["breach"]),
                       "the refusal does not name what the child is missing")
+
+
+class AModelBeingDownMustNotCostAPlan(KernelCase):
+    """The decision model is an external dependency: it is off by default, it rate-limits, and it
+    fails. Pricing a command consults it — and the price is computed while the decomposition's
+    approval is being decided.
+
+    It used to be computed INSIDE that approval's write transaction, so a dead model raised
+    "cannot start a transaction within a transaction" (the model's own error path opens a nested
+    transaction on the same connection), the whole decomposition rolled back, and the approval
+    was left `ready` with zero children created. A model being down must not cost the
+    organization a plan: the price has a floor that does not need the model."""
+
+    def _write_config(self, primary):
+        (self.tmp / "c.key").write_text("sk-test\n")
+        self.home.config_file.write_text(
+            self.pipeline + "\n" + "[grading]\nnovelty_min_verified = 0\n"
+            "[autonomy]\nverify_sample_rate = 0\n"
+            '[classifier]\nurl = "{primary}"\nmodel = "m"\nkey_file = "{key}"\n'
+            "timeout_s = 5\nmin_confidence = 0.8\n".format(
+                primary=primary.url, key=self.tmp / "c.key"))
+        self.k.close()
+        self.k = type(self.k)(self.home)
+
+    def _decompose(self):
+        self.k.work.add_work("Objective: count things", "count things", dept=None,
+                             source="chair", requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        return self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "r",
+            "children": [{"title": "Count the inbox", "intent": "count the lines",
+                          "lane": "script", "command": "wc -l < x", "dept": "eng"},
+                         {"title": "Explain the count", "intent": "explain the lines", "dept": "eng"}]})
+
+    def test_a_dead_model_does_not_roll_back_the_approval(self):
+        from tests.fake_decisions import FakeDecisions
+        primary = FakeDecisions()
+        self.addCleanup(primary.close)
+        self._write_config(primary)
+        out = self._decompose()
+        primary.status = 500
+        r = self.k.approve(out["approval"]["id"], "counting is fine")
+        self.assertEqual(len(r["children"]), 2, "the split did not land")
+        self.assertEqual(self.k.work.get(out["approval"]["id"])["status"], "done",
+                         "the approval was rolled back by a model being down")
+
+    def test_the_model_is_asked_outside_the_write_transaction(self):
+        """The write lock is held across a network round-trip, so every OTHER writer on the
+        instance — the heartbeat's dispatch, the broker's message writes — waits for the model.
+        `write_txn` is `BEGIN IMMEDIATE`: a second connection may read but may not begin a write,
+        which is exactly what an independent writer tries."""
+        import sqlite3
+        import threading
+        import time
+        from tests.fake_decisions import FakeDecisions
+        primary = FakeDecisions()
+        self.addCleanup(primary.close)
+        self._write_config(primary)
+        out = self._decompose()
+
+        def slow_answer(state, questions):
+            time.sleep(1.2)
+            return {"lane": {"type": "choice", "choice": "full", "confidence": 0.9},
+                    "external": {"type": "noul", "noul": 0.1}}
+
+        primary.answer = slow_answer
+        path = self.k.wconn.execute("PRAGMA database_list").fetchone()[2]
+        got = {"wrote": False}
+
+        def other_writer():
+            c = sqlite3.connect(path, timeout=0.1)
+            try:
+                c.execute("BEGIN IMMEDIATE")     # what the heartbeat's dispatch does
+                c.execute("COMMIT")
+                got["wrote"] = True
+            except sqlite3.OperationalError:
+                got["wrote"] = False
+            finally:
+                c.close()
+
+        t = threading.Thread(target=other_writer, daemon=True)
+        t.start()
+        t.join(timeout=0.3)
+        r = self.k.approve(out["approval"]["id"], "counting is fine")
+        self.assertEqual(len(r["children"]), 2, "the split did not land")
+        self.assertTrue(got["wrote"],
+                        "an independent writer was refused while the model was being asked: the "
+                        "approval holds the write lock across the model's round-trip")
