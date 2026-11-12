@@ -291,3 +291,28 @@ class TheBoundsAreSafe(TokenEconomy):
         self.k.metrics(self.dept)
         groups = [s for s in seen if "FROM tasks" in s and "GROUP BY" in s]
         self.assertEqual(len(groups), 1, f"one pass over the work, not two: {groups}")
+
+
+class TheZeroSentinelIsScopedToTheKeyThatDocumentsIt(KernelCase):
+    """`0` is the repo's "no cap" value for a maximum — but only for a bound that is not a RATE.
+    The sentinel was applied to every `_max`, which silently redefined the four rate bounds that
+    came first: `rejection_rate_max = 0` is the real bound "no rejections allowed", and it read
+    as "no bound at all".
+    """
+
+    def test_a_zero_cost_bound_is_off(self):
+        """The dollar bound: `0` means no cap, as BYLAWS §6 documents."""
+        self.k.config["metrics"]["cost_per_verified_result_max"] = 0
+        self.assertEqual(self.k._metric_breaches("eng"), [],
+                         "a cost bound of 0 is off: the kernel does not know the price of a body "
+                         "run, so it cannot pick a ceiling")
+
+    def test_a_zero_rate_bound_is_a_real_bound(self):
+        """The rate bounds: `0` is the floor of the rate, so it is a bound, not an off switch."""
+        self.k.config["metrics"]["rejection_rate_max"] = 0
+        self.k.config["metrics"]["min_samples"] = 0
+        # one rejected run out of one: the rate is 1.0, which is over a bound of 0
+        self.k.metrics = lambda dept: {"rejection_rate": {"value": 1.0, "n": 1}}
+        breaches = self.k._metric_breaches("eng")
+        self.assertTrue(any("rejection" in b for b in breaches),
+                        f"a rejection-rate bound of 0 read as OFF: {breaches}")

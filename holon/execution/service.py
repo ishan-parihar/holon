@@ -62,6 +62,12 @@ DEFAULT_CONFIG = {
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
+    # `0` is OFF for a maximum only where the metric is not a RATE and zero is not a meaningful
+    # ceiling (the dollar bound, as in `[budget]`). The rate bounds keep their own convention: a
+    # rate's own maximum (1.0) is unreachable and so is off by itself, and `rejection_rate_max = 0`
+    # is the real bound "no rejections allowed" — not "no bound at all". See BYLAWS §6.
+    METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
+
     "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14,
                 # A metric BREACH opens a department retro on its own, much shorter cadence than
                 # the weekly one — a department out of bounds is reviewed within the day, not in
@@ -3481,10 +3487,13 @@ class Kernel:
                 continue
             if metric["value"] is None or metric["n"] < int(c["min_samples"]):
                 continue
-            # 0 is the repo's "no cap" value for a maximum (as in [budget]): a bound of 0 is off,
-            # not "the value must be under nothing". A rate's own maximum (1.0) is unreachable
-            # and so is off by itself — which is why `agent_share_max` defaults to 1.0.
-            if side == "max" and bound == 0:
+            # A rate's own maximum (1.0) is unreachable and so is off by itself — which is why
+            # `agent_share_max` defaults to 1.0. For a bound that is NOT a rate, `0` is the
+            # repo's "no cap" value (as in [budget]) — but ONLY for the key that documents it.
+            # It used to be off for every `_max`, which silently redefined the four rate bounds
+            # that came first: `rejection_rate_max = 0` is the real bound "no rejections
+            # allowed", and it read as "no bound at all".
+            if side == "max" and bound == 0 and key in METRIC_ZERO_IS_OFF:
                 continue
             v = metric["value"]
             if v < bound if side == "min" else v > bound:
