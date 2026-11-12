@@ -21,9 +21,10 @@ import json
 import os
 import sqlite3
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from holon.core.db import now
+from holon.core.db import now, write_txn
 from holon.execution import isolation
 from holon.execution.service import Kernel
 from holon.integrity import doctor
@@ -549,6 +550,101 @@ class TheBackupIsACopyAndNotAnIntention(KernelCase):
         self.k.config["healing"]["backup_every_h"] = 24
         found = [f for f in doctor.run(self.k) if f["check"] == "backup.stale"]
         self.assertFalse(found, f"a copy taken now is not stale: {found}")
+
+    def test_a_restore_carries_a_dangling_link_as_a_link(self):
+        """The restore half of the link rule, and it is the half that destroys data.
+
+        The backup was taught to carry a link AS a link (the copy died on eleven dangling
+        pooled links for thirteen days). The restore was not: `shutil.copytree` FOLLOWS links
+        by default, so a link that does not resolve here raised `shutil.Error` inside the
+        restore -- and the restore had already replaced work.db by then.
+        """
+        from holon.integrity import backup as B
+        skills = self.home.root / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        (skills / "pooled").symlink_to("../../../somewhere/else")
+        out = self._backup()
+        # the instance's own tree still has the link; remove the target so the link dangles
+        (skills / "pooled").unlink()
+        (skills / "pooled").symlink_to("../../../somewhere/else")
+        B.restore(self.k, out["path"])
+        self.assertTrue((skills / "pooled").is_symlink(),
+                        "a pooled link is carried as a link -- it resolves wherever the pool is")
+
+    def test_a_restore_that_cannot_carry_a_tree_leaves_the_databases_alone(self):
+        """The order is the fix: the TREES come first, the DATABASES last.
+
+        Measured 2026-11-13: the restore copied the databases first, then the trees -- and a
+        tree that could not be copied raised `shutil.Error` AFTER work.db had been replaced.
+        The instance ended a mix of the backup's databases and the live trees, the work made
+        since that backup was gone, and the raise said nothing about the databases at all.
+        """
+        from holon.integrity import backup as B
+        out = self._backup()
+        # work created AFTER the backup: a replaced work.db loses it
+        w = self.k.work.add_work("made after the backup", "and after")
+        # make the tree copy fail: the instance's own tree cannot be written to
+        skills = self.home.root / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        os.chmod(skills, 0o500)
+        try:
+            with self.assertRaises(Exception):
+                B.restore(self.k, out["path"])
+        finally:
+            os.chmod(skills, 0o700)
+        rows = self.k.wconn.execute("SELECT count(*) FROM tasks WHERE id=?", (w["id"],)).fetchone()[0]
+        self.assertEqual(rows, 1,
+                         "the databases were not replaced, so the work made since the backup is intact")
+
+
+class TheLedgerIsKeptOnPurpose(KernelCase):
+    """The dispatch ledger grows without bound, and the thing that bounds it must not be
+    able to delete the evidence the liveness check reads.
+
+    Measured live 2026-11-12: 440 rows in two and a half hours, so ~1.5M a year on the one
+    machine whose job is to hold the organisation's history. `holon gc` pruned run
+    directories and old messages and never mentioned this table -- the one that answers
+    "what are the agents doing".
+    """
+
+    def _dispatch(self, age_days: float = 0.0) -> str:
+        from holon.core.vocab import DISPATCH_OUTCOMES
+        import holon.execution.service as svc
+        did = svc.new_id("dispatch")
+        stamp = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, outcome) "
+                "VALUES (?,?,?,?,?,?)", (did, None, None, "research", stamp, DISPATCH_OUTCOMES[0]))
+        return did
+
+    def test_the_ledger_is_kept_until_a_window_is_named(self):
+        """Off by default: a window nobody has sized must not delete what the ledger is."""
+        from holon.integrity import gc
+        old = self._dispatch(age_days=40)
+        self.k.config["retention"]["dispatches_days"] = 0
+        p = gc.plan(self.k)
+        self.assertEqual(p["dispatches_days"], 0)
+        self.assertEqual(p["dispatches"], 0, "with no window, nothing is collected")
+        self.assertTrue(self.k.wconn.execute(
+            "SELECT 1 FROM dispatches WHERE id=?", (old,)).fetchone(),
+            "and the row is still there")
+
+    def test_a_named_window_collects_only_what_is_older_than_it(self):
+        from holon.integrity import gc
+        old = self._dispatch(age_days=40)
+        new = self._dispatch(age_days=0)
+        self.k.config["retention"]["dispatches_days"] = 7
+        p = gc.plan(self.k)
+        self.assertEqual(p["dispatches"], 1, "only the old row is in the window")
+        # and the collection keeps the recent one, which the liveness check reads
+        gc.apply(self.k, p, force=True)
+        self.assertFalse(self.k.wconn.execute(
+            "SELECT 1 FROM dispatches WHERE id=?", (old,)).fetchone(),
+            "the old row is gone")
+        self.assertTrue(self.k.wconn.execute(
+            "SELECT 1 FROM dispatches WHERE id=?", (new,)).fetchone(),
+            "and the recent row is still there: it is what the crash check reads")
 
 
 if __name__ == "__main__":
