@@ -8,7 +8,51 @@ closes: "the build-order list at the foot of docs/architecture/the-credibility-e
 verified-by: "the live run of tools/credibility/measure.py against the public APIs, and the pool's docs/2026-11-12-red-team-report.md for the 2026-11-12 foundation"
 ---
 
-> **2026-11-12 — Units 1 and 2 have landed; the record below is the intent for 3 to 8.**
+> **2026-11-12 (later) — Units 1, 3, 5 and 6 have landed; 7 is drafted and gated; 4 and 8
+> are the slow ones.**
+>
+> **Unit 1 — the instance exists, and it runs.** The department has three bodies (Iris, Nyx,
+> Cato); its seven operations are approved and their schedules are **on**; the global
+> `[budget]` that did not exist at all now does, set to the **measured** invoice rather than
+> a guess (750,000 tokens per run, because the largest single run this instance has produced
+> is 502,388 — the provisional 500,000 was *below* a run the fleet had already made, which is
+> a truncation, not a ceiling); and the plan's guard passes: `holon doctor` reports no
+> `schedule.unstaffed` and no `schedule.nowake` (19 wake schedules were added, and three
+> disabled ones enabled).
+>
+> **Unit 3 — the floor holds on all three repositories.** holon 10/15 → **15/15**;
+> operant 10/15 → **15/15**; switchpost 8/15 → **15/15**. Each gained the contributor
+> surfaces it lacked (conduct, security, issue and PR templates, contributing), private
+> vulnerability reporting is enabled on all three, and each carries a **genuine**
+> `good first issue` — not a placeholder: operant's is the missing guard that the README's
+> six channels still exist (the repository already has that guard twice, for the CLI and for
+> the config examples), and switchpost's is the missing guard that the eval set's 83
+> `expected_commands` still parse (verified by hand on 2026-11-05, and by nothing since).
+>
+> **Unit 5 — the funnel's hygiene.** Five self-submissions opened on 2026-05-12 within seven
+> hours — three of one product, two of another, across two directories — became two clean
+> listings. Three closed as duplicates with the canonical named in the comment; the tool
+> pack withdrawn with its real reason (it bundles both mcpso listings) rather than a false
+> one.
+>
+> **Unit 6 — the gate passes.** `GATE: PASS — 3 of 3 repositories meet the floor`. The
+> distribution layer's precondition is met, and it refuses correctly when it is not (exit 2,
+> with the ordered fix list).
+>
+> **Unit 7 — drafted, and deliberately NOT submitted.** `~/Documents/github/my-projects/oss-growth/application/`
+> holds the gate record and the text. §2.1 is not met on any criterion (1/100 merged upstream
+> PRs, 0/20 external contributors, 16/200,000 downloads, 0/500 dependents); §2.2's four named
+> factors all read zero; and §1 makes the application one-way, with a second attempt after
+> silence indistinguishable from the duplicate the terms warn about. The plan's own gate says
+> Unit 7 fires "when any Unit-4 row is true", and none is. One measurement did move: the
+> dependents criterion read UNMEASURED and is now a recorded zero with its evidence URL —
+> a measured zero is a fact, and an unmeasured criterion is not.
+>
+> **Units 4 and 8 are the slow ones.** Unit 4 is the upstream hunt: approved, scheduled
+> weekly, and the only path to the 100 merged PRs the Maintainer Track asks for. Unit 8 is
+> 2027 onward.
+>
+> **2026-11-12 (earlier) — Units 1 and 2 have landed; the record below is the intent for 3 to 8.**
 > Unit 1's *declaration* half is done: the department `oss-growth` exists on the live
 > instance with its charter, its seven-root reach and its five smoke checks, and its seven
 > operations are staged **unapproved** — no schedule was lit and no body hired, which is
