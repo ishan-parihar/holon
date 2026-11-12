@@ -907,3 +907,28 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
                                reach=[str(self.workdir)])
         self.assertEqual(g["floor"], 3,
                          f"a write outside the reach did not reach the Chair: {g['reasons']}")
+
+
+class APartialMeasurementSaysSo(ScriptWorkCase):
+    """A measurement that hit its cap is PARTIAL. A partial measurement must not read as a
+    complete one — that is the defect class this whole series is about: something measured,
+    half of it, presented as the whole.
+
+    The write scan is bounded (entries and depth) because the token-less lane's promise is that it
+    is cheap. So the bound has to be VISIBLE in the record.
+    """
+
+    def test_a_scan_that_reached_its_cap_says_the_list_is_partial(self):
+        from holon.execution import service
+        original = service.SCRIPT_WRITE_SCAN_MAX
+        service.SCRIPT_WRITE_SCAN_MAX = 1          # force the cap
+        try:
+            r = self.script_work(command="echo measured > extra.txt")
+            self.k.work.decide(r["approval"]["id"], "approve", "writing a file is fine")
+            self.k.tick(foreground=True)
+            node = self.k.work.latest(r["work"]["id"], "execute")
+            summary = self.k.work.output(node["id"])["body"]["summary"]
+        finally:
+            service.SCRIPT_WRITE_SCAN_MAX = original
+        self.assertIn("PARTIAL", summary,
+                      f"a capped scan read as a complete one: {summary!r}")
