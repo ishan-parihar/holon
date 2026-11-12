@@ -939,9 +939,13 @@ def cmd_dispatch_list(args, k):
     # word or two, never both (`holon dispatch` already claims the first), and argparse
     # refuses a parser that answers to both names.
     rs = k.dispatches(limit=args.limit, dept=args.dept)
+    # A dispatch's outcome is written when it CLAIMS, and a dispatch still in flight -- or one
+    # that died before it could write anything -- has NO outcome yet. Those are exactly the rows
+    # a person runs this command to see, so the format cannot assume one: `None:<10` raises
+    # TypeError, and the command dies in the state it exists for.
     _out(args, rs, "\n".join(
         f"{r['spawned_at'][:19]}  {r['dept'] or '?':<16} {r['employee'] or '?':<12} "
-        f"{r['stage'] or '?':<9} {r['outcome']:<10} {r['why'] or ''}" for r in rs)
+        f"{r['stage'] or '?':<9} {(r['outcome'] or 'pending'):<10} {r['why'] or ''}" for r in rs)
         or "no dispatch has been recorded yet")
 
 

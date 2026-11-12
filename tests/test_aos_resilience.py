@@ -15,6 +15,8 @@ The tests are written against the observable contract -- a row, a finding, a ref
 why -- and not against the implementation, so they keep their meaning if the mechanism changes.
 """
 
+import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -115,6 +117,38 @@ class ADispatchOutcomeIsARow(KernelCase):
         self.k.begin_dispatch("sch_x", self.hod, "plan")
         found = [f for f in doctor.run(self.k) if f["check"] == "dispatch.dead"]
         self.assertFalse(found, f"a dispatch that just started is not dead: {found}")
+
+    def test_the_ledger_reader_survives_a_dispatch_that_has_not_finished(self):
+        """`holon dispatches` must not die on the rows it exists for.
+
+        `begin_dispatch` writes the row BEFORE the child is spawned, and the child fills in the
+        outcome when it claims -- seconds later. So every dispatch IN FLIGHT, and every dispatch
+        that died before it could write anything, has NO outcome. Those are the rows a person
+        opens this command to see, and the format `f"{r['outcome']:<10}"` raised TypeError on
+        exactly them (`unsupported format string passed to NoneType.__format__`), in both the
+        text and the `--json` path.
+        """
+        from holon import cli
+        did = self.k.begin_dispatch("sch_x", self.hod, "plan")
+        self.assertIsNone(self.k.wconn.execute(
+            "SELECT outcome FROM dispatches WHERE id=?", (did,)).fetchone()[0],
+            "the row has no outcome yet -- that is the state the command has to survive")
+        rc = cli.main(["--home", str(self.home.root), "dispatches"])
+        self.assertEqual(rc, 0, "the reader must not raise on a dispatch with no outcome")
+
+    def test_the_ledger_reader_says_a_dispatch_with_no_outcome_is_pending(self):
+        """The row that has not reported yet says so, in words.
+
+        A blank cell reads as "nothing happened"; "pending" says the dispatch started and has not
+        said how it went. The distinction is the one the ledger exists to make.
+        """
+        from holon import cli
+        self.k.begin_dispatch("sch_x", self.hod, "plan")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main(["--home", str(self.home.root), "dispatches"])
+        self.assertIn("pending", buf.getvalue(),
+                      "an unanswered dispatch reads as pending, not as a blank cell")
 
     def test_the_outcome_vocabulary_is_closed(self):
         """A row that says something no reader can interpret is a row nobody can read.
