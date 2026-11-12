@@ -284,6 +284,18 @@ class TheTwoRoutesPriceTheSameCommand(ScriptWorkCase):
         direct, _ = self._both_routes()
         self.assertTrue(any("outside-reach" in r for r in direct["reasons"]), direct["reasons"])
 
+    def test_the_price_consulted_the_decision_model(self):
+        """This guard's ledger row says "the script path ignored the decision model", and it did
+        not exercise one: the prose witness supplies the word "outside-reach" on its own, so
+        deleting the model call left the guard green. A MODEL opinion now has to move the grade,
+        and the reason has to say whose opinion it was.
+        """
+        self.k.classify = lambda title, intent, command=None: {"external_p": 0.99}
+        direct, _ = self._both_routes()
+        self.assertEqual(direct["grade"], 3, direct["reasons"])
+        self.assertTrue(any("classifier" in r for r in direct["reasons"]),
+                        f"the model's opinion is not named: {direct['reasons']}")
+
     def test_a_child_in_a_pilot_department_is_priced_for_the_chair(self):
         self.k.config["pilot"]["depts"] = ["eng"]
         direct, child = self._both_routes()

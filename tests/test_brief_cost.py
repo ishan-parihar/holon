@@ -10,6 +10,7 @@ So it is rendered into every stage's brief: one place, every stage, the place a 
 reads. (BYLAWS §10; the same figure `complexity_floor` prices an `agent` step at.)
 """
 
+import re
 from tests.helpers import KernelCase
 
 
@@ -43,6 +44,19 @@ class TheBriefCarriesTheCostRule(KernelCase):
         self.assertNotRegex(briefs.LANES, r"`holon[^`]*`",
                             "the brief's cost section names a command; at an observe stage the body "
                             "cannot run one, and the brief is where a body reads")
+        # A code span that starts with a bare command word and carries arguments is a command,
+        # whatever it is called: the fence ALLOWS `cat` and `grep`, so a rule that rejects only
+        # `holon` let every readable command through.
+        commands = [s_ for s_ in re.findall(r"`([^`]+)`", briefs.LANES)
+                    if re.match(r"^[a-z][a-z0-9_.-]+\s+\S", s_)]
+        self.assertEqual(commands, [],
+                         f"the cost section prints a command with its arguments: {commands}. A body "
+                         f"at an observe stage is told the ACTION; the command lives in the skill")
+        # And no dangling fragment where an edit half-replaced a sentence: the guard above proved
+        # its worth by catching one on its first run.
+        self.assertNotRegex(briefs.LANES, r"\)\.\n+\d{4}-\d{2}-\d{2}\)\.",
+                            "a date fragment is left dangling in the cost section: an edit replaced "
+                            "part of the sentence and left the rest behind")
 
     def test_the_cost_section_a_body_reads_names_no_unrunnable_command(self):
         """The same rule, against the run's own fence, on the section this change owns.
