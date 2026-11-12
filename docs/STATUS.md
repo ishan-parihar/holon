@@ -233,6 +233,33 @@ whose inputs changed (AGENTS.md).
   audit** (`2026-10-16-agentic-os-red-team-audit.md` §5: the browser surface is sourcehound,
   the block renders per posture, `api_pool`; R-01/R-05/R-06 already landed).
 
+## 5a. The capability layer (2026-11-12)
+
+The unit registry is the organization's list of what it can do, and it is assembled into every
+body's brief. On 2026-11-12 it went from **one unit and two services** to **six units and
+twenty-eight**, and from *unmeasurable absence* to a check that finds it.
+
+| | |
+|---|---|
+| **`platform-ops`** | the department that owns the capability layer (C4) — `profile light`, 3 of 3 slots filled: Rook (head+steward), Ada (planner+executor), Ves (researcher+verifier). Its reach is the manifests it maintains; it does not own the surfaces it declares |
+| **The completeness check** | `[capability] roots` names the operator's first-party capability trees; lint reports every executable in them that no unit offers (`capability.undeclared`). Off by default — a kernel cannot know which trees are first-party on a machine it has never seen. **0 findings on the live instance** |
+| **The registry's content** | `browser`, `interaction` (12 readers), `publishing` (switchpost + reddit-post, pooled to **oss-growth only**), `channels`, `oss-growth` (the credibility engine's five services), `platform-ops` |
+| **`docs/TOOLS.md`** | the distribution's own 87 scripts, indexed: which are declared capabilities, which are dev tooling, and which 30 something still references |
+| **C6** | `docs/CONTRACT.md` §7a — the kernel's context bundle is the only capability guidance a harness may add to a run |
+
+**The defect the build found.** Every department's writable root carried `r-x` where `rwx` was
+needed: a path that was both a writable root and a pooled unit's read root was granted twice,
+and `setfacl`'s mask recalculation let the later read overwrite the write. It was invisible
+because the isolation runner was off and no department had employees — a mechanism nobody
+exercised is a mechanism nobody knows works. Fixed: one path, one grant, the strongest mode
+wins.
+
+**Open for the Chair:** `TODO.md` H22 — `bylaws/units/browser.toml`'s charter says a browser is
+ONLY sourcehound or browseros-neo, while its own service note and health probe name cloakctl.
+The charter text was left exactly as written; the ruling is the Chair's.
+
+Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
+
 ## 6. What is next
 
 > **2026-11-12, the credibility engine's foundation is declared and proven; the
