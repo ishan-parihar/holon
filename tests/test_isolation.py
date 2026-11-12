@@ -528,7 +528,12 @@ class Setup(KernelCase):
         started a runner. Measured 2026-10-23: `readlink: missing operand`, rc 0.
 
         This runs the unit's own Environment=PATH against its own resolution, so the two halves are
-        proved together rather than each looking fine alone."""
+        proved together rather than each looking fine alone.
+
+        **AND A FLAKY GUARD IS A GUARD PEOPLE IGNORE.** It failed once in three runs of the
+        six-suite gate -- not at the defect it guards, but at its own setup: the address was a
+        fixed name, so a runner left over from another test held it and the new one exited on
+        EADDRINUSE. The address is unique per run now."""
         import subprocess, re as _re
         self.home.config_file.write_text(self.pipeline + '\n[isolation]\nagent_user = "agent"\n')
         self.k.close()
@@ -543,7 +548,7 @@ class Setup(KernelCase):
         home_line = next((l for l in script.splitlines() if l.startswith("Environment=HOLON_HOME=")), None)
         self.assertIsNotNone(home_line, "the unit must name the home it serves")
         holon_home = home_line[len("Environment=HOLON_HOME="):]
-        addr = "@holon-runner-testaddress"
+        addr = f"@holon-runner-testaddress-{os.getpid()}-{id(self)}"
         (Path(holon_home) / "isolation").mkdir(parents=True, exist_ok=True)
         (Path(holon_home) / "isolation" / "runner-address").write_text(addr + "\n")
         # expand what systemd expands, and keep the rest as the unit writes it
