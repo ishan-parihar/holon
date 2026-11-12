@@ -1652,6 +1652,29 @@ class Kernel:
                                 reach=s["roots"], read_only_reach=s["read_roots"])
         floor = max(2, g["floor"])
         reasons = ["a script work runs unattended, with no body to check it: floor G2", *g["reasons"]]
+        floor, witness_reasons = self._script_witnesses(
+            title=title, intent=intent, command=command, slug=slug, workdir=workdir, floor=floor)
+        reasons.extend(witness_reasons)
+        if not workdir:
+            reasons.append("no workdir: the script runs in its run directory, so anything it writes "
+                           "is gone when the run ends — name one with --workdir if it must persist")
+        elif not os.path.isdir(workdir):
+            reasons.append(f"the workdir '{workdir}' does not exist: the command runs in its run "
+                           f"directory instead, and whatever it writes there is gone when the run ends")
+        return floor, reasons
+
+    def _script_witnesses(self, *, title: str, intent: str, command: str, slug: str | None,
+                          workdir: str | None, floor: int) -> tuple[int, list[str]]:
+        """What the command says about itself: its own words, the decision model's opinion, the
+        shell's vocabulary, and the pilot rule. The floor it may raise, and the reasons.
+
+        Separate from the grade plan because they are different kinds of thing: the grade plan
+        prices the WORK (its declared writes, its risk, its task class); these price the COMMAND
+        (what it says, what it is, what it reaches). Six rules in one function is how a rule that
+        has to change with the others ends up changing in one of them and not the rest — and this
+        function is the one four routes call.
+        """
+        reasons: list[str] = []
         by_name, verbs = self._external_by_name(title, intent)
         if by_name:
             floor = max(floor, 3)
@@ -1666,14 +1689,7 @@ class Kernel:
         if outside:
             floor = max(floor, 3)
             reasons.extend(why)
-        floor = self._pilot_floor(outside, slug, floor, reasons)
-        if not workdir:
-            reasons.append("no workdir: the script runs in its run directory, so anything it writes "
-                           "is gone when the run ends — name one with --workdir if it must persist")
-        elif not os.path.isdir(workdir):
-            reasons.append(f"the workdir '{workdir}' does not exist: the command runs in its run "
-                           f"directory instead, and whatever it writes there is gone when the run ends")
-        return floor, reasons
+        return self._pilot_floor(outside, slug, floor, reasons), reasons
 
     def _script_action_prices(self, work: dict, actions: list[dict],
                               actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:

@@ -932,3 +932,40 @@ class APartialMeasurementSaysSo(ScriptWorkCase):
             service.SCRIPT_WRITE_SCAN_MAX = original
         self.assertIn("PARTIAL", summary,
                       f"a capped scan read as a complete one: {summary!r}")
+
+
+class ThePriceHasASeam(ScriptWorkCase):
+    """The price of a command did six jobs in one function — the grade floor, the command's own
+    words, the decision model's opinion, the shell's vocabulary, the pilot rule, and the workdir's
+    existence. Six rules in one function is how a rule that has to change with the others ends up
+    changing in one of them and not the rest, and this function is the one FOUR routes call.
+
+    The grade plan prices the WORK; the witnesses price the COMMAND. They are now two seams, and
+    a caller can ask the witnesses alone.
+    """
+
+    def test_the_witnesses_can_be_asked_on_their_own(self):
+        from holon.execution.service import Kernel
+        self.assertTrue(hasattr(Kernel, "_script_witnesses"),
+                        "the command's witnesses have no seam of their own")
+        floor, reasons = self.k._script_witnesses(
+            title="Send the digest", intent="mail it to the outside", command="echo hi",
+            slug="eng", workdir=None, floor=2)
+        self.assertGreaterEqual(floor, 3,
+                                f"a command whose own words reach outside raised no floor: {reasons}")
+        self.assertTrue(any("outside-reach verb" in r for r in reasons),
+                        f"the prose witness said nothing: {reasons}")
+
+    def test_the_reasons_still_come_out_in_the_same_order(self):
+        """The order is what an approver reads. A refactor that reorders the reasons changes what
+        the Chair sees first, and nothing else would catch it."""
+        floor, reasons = self.k.price_script(
+            title="Send the digest", intent="mail it to the outside", command="echo hi",
+            dept_id=None, dept_slug="eng")
+        self.assertGreaterEqual(floor, 3)
+        self.assertTrue(reasons[0].startswith("a script work runs unattended"),
+                        f"the unattended floor is no longer the first reason: {reasons[:2]}")
+        self.assertTrue(any("outside-reach verb" in r for r in reasons),
+                        f"the prose witness said nothing: {reasons}")
+        self.assertTrue(any("no workdir" in r for r in reasons),
+                        f"the workdir note is gone: {reasons}")
