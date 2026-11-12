@@ -1520,6 +1520,14 @@ class Kernel:
                 continue
             floor = max(floor, 3)
             reasons.append(f"the command names '{path}', which is outside the department's reach: floor G3")
+        # A relative path that climbs out of the workdir is the same write, spelled differently:
+        # `--write ../../../../etc/hosts` reached G2 with no write price at all, because the reach
+        # check only ever looked at absolute paths.
+        climbs = sorted(set(re.findall(r"(?:^|[\s>'\"])(\.\.[\w./-]*)", command)))
+        if climbs:
+            floor = max(floor, 3)
+            reasons.append(f"the command climbs out of its workdir ({', '.join(climbs)}): "
+                           f"a relative path is outside the reach too: floor G3")
         pilot = self.config.get("pilot", {}).get("depts") or []
         if pilot and slug in pilot:
             floor = max(floor, 4)
