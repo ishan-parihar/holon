@@ -1196,9 +1196,7 @@ class Work:
         This owns its transaction; `_script_work` is the same thing without one, for a caller that
         already holds one (`decide`, creating a child inside an approval).
         """
-        if not (kw.get("command") or "").strip():
-            raise ValueError("a script work needs a command: "
-                             "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
+        # One copy of the raise lives in `_script_work`, below, which every route goes through.
         with write_txn(self.conn):
             return self._script_work(**kw)
 
