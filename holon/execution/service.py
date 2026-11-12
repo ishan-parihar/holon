@@ -2532,18 +2532,29 @@ class Kernel:
         backing off after repeated failures". Nothing on any surface had said that.
         """
         out: list[dict] = []
-        for r in self.wconn.execute(
+        # The department filter is applied BEFORE the limit, in SQL. Filtering after the fact
+        # means the limit has to be guessed: `LIMIT limit*6` returns fewer than asked whenever
+        # the last six rows are another department's, which is exactly what a reader asking
+        # "what did OSS-GROWTH do?" gets on a busy instance.
+        if dept:
+            ids = [e["id"] for e in self.org.employees(dept)]
+            if not ids:
+                return []
+            marks = ",".join("?" * len(ids))
+            rows = self.wconn.execute(
+                f"SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why, run_id "
+                f"FROM dispatches WHERE employee_id IN ({marks}) ORDER BY spawned_at DESC LIMIT ?",
+                (*ids, int(limit))).fetchall()
+        else:
+            rows = self.wconn.execute(
                 "SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why, run_id "
-                "FROM dispatches ORDER BY spawned_at DESC LIMIT ?", (int(limit) * 6,)).fetchall():
+                "FROM dispatches ORDER BY spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
+        for r in rows:
             d = dict(r)
             emp = self.org.employee(d["employee_id"]) if d["employee_id"] else {}
             d["employee"] = emp.get("name")
             d["dept"] = emp.get("dept")
-            if dept and d["dept"] != dept:
-                continue
             out.append(d)
-            if len(out) >= int(limit):
-                break
         return out
 
     def _refusal_reason(self, emp: dict, employee_id: str) -> str:
@@ -2811,7 +2822,22 @@ class Kernel:
                     "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at) VALUES (?,?,?,?,?)",
                     (did, schedule_id, employee_id, stage, now()))
         except sqlite3.Error as e:
+            # **NOT THE DISPATCH LOG.** The audit's finding 4 was "the one file where all of it
+            # is written has no consumer", and the fix moved the ledger's successes into a
+            # table. The FAILURE path was left writing to that same dead file -- so the one
+            # case where the ledger lost a row was the one case nobody could see. A dispatch
+            # with no row is a dispatch the doctor's `dispatch.dead` check cannot find, and a
+            # check that cannot see it cannot report it.
+            #
+            # So the failure goes to the audit trail, which HAS a consumer (`holon events`,
+            # `holon audit walk`, the chain verifier): the ledger is the hash-chained record
+            # of what the organisation did, and a row it could not write belongs in it.
             self._dispatch_log(f"could not record the dispatch {did}: {e}")
+            try:
+                self.work._event("dispatch", did, None, "unrecorded",
+                                 f"the dispatch ledger could not record this dispatch: {e}")
+            except Exception:
+                pass   # the trail is down too; the line in the dispatch log is all that is left
         return did
 
     def record_dispatch(self, dispatch_id: str | None, outcome: str, why: str | None = None,
