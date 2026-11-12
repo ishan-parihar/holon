@@ -286,6 +286,27 @@ mark a child `"lane": "fast"`. Either way the kernel decides: fast work whose gr
 G0 runs full, and the event says why (`execution.service.KernelRules.fast_refusal`). The executor of
 fast work can still escalate (`noop` with `blockers` sends it to plan).
 
+**The one-off script lane (2026-11-12).** A lane that repeats is an **operation**
+(`holon operation add --command`, the Chair's). A lane that happens once is **script work**
+(`holon task script --command`, a department's own): the kernel runs the command in the workdir,
+no body is woken, and nothing is spent. The two are the same mechanism at different cadences, and
+the difference is only whether it repeats.
+
+The command IS the plan — there is nothing for a body to plan — but the **approval is a real one**:
+a command that runs unattended is code, and code is approved by a person, never by the kernel. The
+floor is **G2** (the floor an operation carries), **G3** when the command's own words name an
+outside-reach verb or the author declares a write outside the department's reach, and **G4** in a
+pilot department. The approver reads the command and the reasons. A decompose child may declare
+`"lane": "script"` with its `command` (the contract declares both on a work item), and the
+decomposition's approval covers it.
+
+Two rules make the token-less path the default rather than a privilege:
+- **the author declares what the command touches** (`--write`), and the floor prices what they
+  claimed, so the approver reads the reach the author asserted;
+- **the cheapest lane is the one the kernel runs**, so a body is woken only when a command cannot
+  do the job — and a body's repeated work becomes a command (`holon-steward`'s evolution
+  reference, and `holon-operator`'s `automate` move).
+
 **Operations** are recurring jobs (the organization's cron jobs): `holon operation add` takes a title,
 intent, department, cron and, for a script, its `--command`. The decision model classifies the job
 and the kernel enforces the lane cheapest first:
