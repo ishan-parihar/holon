@@ -827,3 +827,34 @@ class AFailingScriptIsNotSilent(ScriptWorkCase):
             self.k.tick(foreground=True)
         seen = [x for x in self.k.tick(foreground=True)["triggered"] if "incident" in x]
         self.assertEqual(seen, [], "a script that succeeds opened an incident")
+
+
+class AScriptKeepsItsOwnResult(ScriptWorkCase):
+    """A command's output IS its result, and it used to be the last 8000 characters of it.
+
+    The rest lived only in driver.log, which the collector deletes. Measured: 8,007 of 12,137
+    characters kept, and the part dropped was the BEGINNING — what the command was doing — so a
+    command that printed a lot and then failed showed only the failure, and the work record said
+    nothing about the run that produced it.
+    """
+
+    def test_a_long_output_keeps_its_beginning_and_its_end(self):
+        from holon.execution.service import _keep_both_ends
+        text = "HEAD-MARKER\n" + ("x" * 20_000) + "\nTAIL-MARKER\n"
+        kept = _keep_both_ends(text, 2000)
+        self.assertIn("HEAD-MARKER", kept, "the beginning of the output was thrown away")
+        self.assertIn("TAIL-MARKER", kept, "the end of the output was thrown away")
+        self.assertIn("characters elided", kept, "the record must say how much it dropped")
+
+    def test_a_short_output_is_kept_whole(self):
+        from holon.execution.service import _keep_both_ends
+        self.assertEqual(_keep_both_ends("all of it", 8000), "all of it")
+
+    def test_the_result_reaches_the_work_record(self):
+        r = self.script_work(command="echo HEAD-MARKER; echo TAIL-MARKER")
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        self.k.tick(foreground=True)
+        node = self.k.work.latest(r["work"]["id"], "execute")
+        doc = (self.k.work.output(node["id"]) or {}).get("documentation", "")
+        self.assertIn("HEAD-MARKER", doc)
+        self.assertIn("TAIL-MARKER", doc)
