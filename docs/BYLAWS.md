@@ -303,6 +303,12 @@ in a pilot department. The approver reads the command and the reasons. A decompo
 `"lane": "script"` with its `command` (the contract declares both on a work item), and the
 decomposition's approval covers it.
 
+**The loop's terminal step.** A repetition the retro names is not a discussion: a retro action that
+declares `lane: "script"` with a `command` becomes a real script work, priced and seated the same
+way a typed command is. The price is asked OUTSIDE the retro's own transaction, because the kernel's
+price may consult the decision model, and the model's failure path opens a nested transaction — so
+asking inside the retro's `BEGIN IMMEDIATE` destroyed the retro that named the job.
+
 **One price, one place.** There are THREE routes to a command — `holon task script` (a
 department, one run), a decompose child that declares one, and `holon operation add` (the Chair,
 recurring) — and all three are priced by the same rules: the outside-reach witness (the job's
