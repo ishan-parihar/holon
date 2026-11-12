@@ -3675,7 +3675,13 @@ class Kernel:
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
             return took
-        except OSError as e:
+        except Exception as e:
+            # NOT JUST `OSError`. `shutil.copytree` raises `shutil.Error` when it cannot copy
+            # some of a tree's files, and `shutil.Error` is not an `OSError` -- so a copy that
+            # died on a dangling symlink escaped this handler entirely: no incident, and (before
+            # the backup learned to record a partial copy) no manifest either. Measured live
+            # 2026-11-12: the daily backup had been incomplete for THIRTEEN days and every guard
+            # read green, because the only copy of the organization was failing silently.
             r = self._incident("Incident: the scheduled backup failed", f"`holon backup` failed: {e}\nFix the "
                                "cause (disk, permissions, `[healing] backup_to`); done when the next backup succeeds.")
             return [r] if r else []
