@@ -400,32 +400,3 @@ This file is one table, so there are no subsections to link to. Search the rows 
 | Command Center audit, 2026-11-07 (two file reads the browser could reach) | the console refuses a file-resolvable argument only if the MANIFEST says the argument is one, and two arguments resolved as files without saying so: `task add --acceptance` (its body reads a `@`-prefixed value) and `submit --file` (its body reads the path). A browser could therefore read a file into the work graph through the long tail — the D-02 class, reached through a different door. Both now carry their marker, and the two guards that should have caught them were themselves blind: the text guard matched an `_text_arg(args.X)` call site against ANY command's argument named X (so `task add --acceptance` passed because a different command declared a text-marked `--acceptance`), and the path guard was a fixed list of paths a person remembered. Both now read the SOURCE per command and check the declaration of the command that resolves it | `test_every_argument_the_kernel_resolves_as_a_file_is_marked`, `test_every_argument_the_kernel_reads_as_a_file_is_marked_as_a_path` |
 | Command Center audit, 2026-11-07 (a broken kernel read as a healthy one, and the trust-boundary button could never run) | the doctor resource read the kernel's answer with `allowNonZero`, so a kernel that exited 1 with its JSON ERROR envelope — a refusal, or a crash inside the responder — was parsed as a doctor run; it carried no `findings`, so the resource reported `errors: 0, clean: true, readable: true` and the Health pill went GREEN on the exact instance that needed looking at. "No findings" and "the doctor could not answer" are different answers, and only one of them is a healthy instance. The second: the "Isolation plan" button asked for no mode, so the read-only seat applied — and `isolation plan` is a MUTATING command (it writes the root script into the instance), which that seat refuses by name, so the one action that teaches the operator how to close the trust boundary always failed | `test_a_kernel_that_answers_with_its_error_envelope_is_not_a_clean_doctor`, `test_the_isolation_plan_button_asks_for_the_seat_that_may_plan` |
 | Live instance, 2026-11-06 (a check that flaps instead of measuring) | the smoke runner already measured each check's duration and each check declared its budget, and the doctor showed neither — so a check that flapped read as a check that was simply broken. Measured live: the `model gateway` probe budgets itself at 60 s inside a 120 s check while the route's median is ~50 s, and the finding said "failed" with no number. A duration against the budget is the measurement; the binary was the flap | `test_a_failing_check_carries_the_duration_and_the_budget_it_was_given` |
-
-## Reading order for a new agent
-
-1. `docs/INTENT.md`: what Holon is and the laws.
-2. This file: the code map, the laws lint enforces, the regression ledger.
-3. `docs/BYLAWS.md` (departments, roles, configuration) and `docs/CONTRACT.md` (the harness
-   contract).
-4. The README of the adapter you touch (`adapters/<name>/README.md`), which records what the
-   real harness does.
-5. Any audit in `docs/design/` whose work list touches what you are changing: its §1 defects are
-   yours to fix (tests first, guard + ledger row); its §2 changes wait on a decision.
-6. In the operator's overlay (not public): `docs/STATUS.md` and the dated `docs/design/` records — the
-   deployment, the standing decisions and the design history.
-7. `TODO.md` (the register: what is open, what was decided, evidence for each verdict) and
-   `docs/decisions/` (AD-NNN records of the Chair's ratified direction changes).
-
-## Routing — blueprints
-
-| question | answer lives in |
-|---|---|
-| how to run the `goal-pipeline` loop: its steps and the rules the schema enforces | `docs/playbooks/goal-pipeline.md` |
-| what the operator is actually trying to achieve, in their own words | `genome show TL-0001` |
-| what is driving it, and which drives have no outlet yet | `genome find eros` / `genome view eros-unspent` |
-| which work serves the telos, and what is ready to be committed | `genome view initiatives-to-commit` |
-| which means are moving and which are behind | `genome view vectors-off-target` |
-| what is in the way | `genome view barriers-open` |
-| what we know, and how sure we are | `genome find finding` |
-| what the operator has ruled on, and what is still open | `genome q list` |
-| how the pipeline is run, step by step | docs/playbooks/goal-pipeline.md |
