@@ -4485,7 +4485,13 @@ class Kernel:
         # operation's task class by construction, so an hourly operation looks like 24 repeats a
         # day — and the answer to an operation that fires all day is to move ITS lane to script,
         # which the lane rules already decide, not to open a retro about it every day.
-        ad_hoc = "CASE WHEN t.source='schedule' THEN NULL ELSE t.task_class END"
+        #
+        # The KERNEL's own work is excluded for the same reason, and it is the larger leak: an
+        # incident work carries the task class of the job it is investigating, so the loop that
+        # exists to detect repetition was charged with its own repetition. Measured live
+        # (2026-11-13): `repeat_count` read 845 and the class it named was `incident` — the
+        # kernel's own machinery, and the one class a steward must never be told to automate.
+        ad_hoc = ("CASE WHEN t.source IN ('schedule','kernel') THEN NULL ELSE t.task_class END")
         lanes, repeats = {}, {}
         for lane, cls, c in self.wconn.execute(
                 f"SELECT t.lane, {ad_hoc}, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} "

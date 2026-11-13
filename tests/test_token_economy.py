@@ -285,6 +285,24 @@ class TheBoundsAreSafe(TokenEconomy):
                          "an operation's firings are the operation's, not the department's repetition")
         self.assertEqual(m["agent_share"]["value"], 1.0, "the firings still count towards the lane mix")
 
+    def test_the_kernels_own_work_is_not_the_departments_repetition(self):
+        """The loop that detects repetition must not be charged with its own.
+
+        An incident work carries the task class of the job it is investigating, so every incident
+        the kernel opened counted as another instance of that class. Measured live (2026-11-13):
+        `repeat_count` read 845 and the class it named was `incident` -- the kernel's own
+        machinery, and the one class a steward must never be told to turn into a command.
+        """
+        for i in range(31):
+            self.k.work._add_work(f"Incident: runs keep failing on job {i}", "why it fails",
+                                   dept="ops", task_class="incident", lane="full", expand=False,
+                                   source="kernel")
+        m = self.k.metrics(self.dept)
+        self.assertEqual(m["repeat_count"]["value"], 0,
+                         "the kernel's own incident work is not the department's repetition")
+        self.assertEqual(m["agent_share"]["value"], 1.0,
+                         "the incidents still count towards the lane mix: they ARE body work")
+
     def test_the_breach_names_the_task_class_a_steward_needs(self):
         """BYLAWS §6 says the retro is told the task class, so the steward can draft the command
         that replaces the repetition. The metric carried it; the message dropped it."""
