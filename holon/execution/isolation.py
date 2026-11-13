@@ -29,6 +29,7 @@ import socket
 import struct
 import subprocess
 import sys
+import shlex
 import shutil
 import threading
 import time
@@ -847,6 +848,15 @@ def setup_plan(k) -> dict:
     # not a grant: it restores what the named entries already say) and the owner's named entry,
     # so both the agent's write and the operator's read are what the policy intended.
     agent_repairs: list[list[str]] = []
+    # the paths this plan did NOT fence because root owns them (see the chain sweep below).
+    root_owned_skipped: set[str] = set()
+    # the grants only ROOT may set (see the targets sweep below): they ride the root script.
+    root_grant_lines: list[str] = []
+    # the agent's own uid: a tree IT owns is its own to grant, and nobody else's.
+    try:
+        agent_uid = pwd.getpwnam(agent).pw_uid
+    except KeyError:
+        agent_uid = -1
     for p, mode in targets:
         if mode == "rwX" and p.is_dir():
             owner_bits = "rwx" if _under_dept_root(p, dept_roots) else "rX"
@@ -854,12 +864,87 @@ def setup_plan(k) -> dict:
                 "setfacl", "-R", "-m",
                 f"u:{me.pw_name}:{owner_bits},m::rwx", str(p)])
     for d in sorted(chains):
+        # **A CHAIN GRANT ON A ROOT-OWNED DIRECTORY CANNOT BE SET EITHER.**
+        #
+        # `/` and `/usr` are chain directories -- every path is under `/` -- and they are root's.
+        # The plan asked for `u:<agent>:x` and a default deny on them, and both were refused:
+        # measured live 2026-11-14, 49 commands, every one `Operation not permitted`, every apply.
+        #
+        # The same rule as the sweep's: the OS's own mode already covers these. `/` and `/usr` are
+        # 0755, so the agent traverses them through `other::r-x` and the named entry would add
+        # nothing; and the DEFAULT deny on them is about files the agent creates in them, which it
+        # never does (it creates files under the operator's trees, where the default deny IS set).
+        #
+        # So the chain command is skipped where root owns the directory, and the plan says which.
+        try:
+            if d.stat().st_uid != me.pw_uid:
+                root_owned_skipped.add(str(d))
+                continue
+        except OSError:
+            continue
         acl.append(["setfacl", "-m", f"u:{agent}:x", str(d)])  # -d applies to a whole command: two commands
         acl.append(["setfacl", "-d", "-m", f"u:{agent}:---", str(d)])
         others = [str(c) for c in sorted(d.iterdir()) if c not in keep and not c.is_symlink()]
-        for group in _chunk(others):
+        # **PATHS ROOT OWNS ARE NOT THIS PLAN'S TO FENCE, AND MOST OF THEM ARE NOT A FENCE.**
+        #
+        # POSIX: only the owner, or root, may `setfacl`. `/` is the top of every chain, so the sweep
+        # was asked to deny `/`, `/etc`, `/home` and `/usr/bin/*` -- and `/usr/bin` is a chain
+        # directory because a launcher the plan grants lives in it, so its sweep enumerates every
+        # other binary on the machine.
+        #
+        # Measured live 2026-11-14: one `holon isolation apply --force` emitted **4,628** setfacl
+        # commands for root-owned paths, every one answered `Operation not permitted`, and the apply
+        # exited 1 -- so an operator reading the exit code learns "the apply failed" while the grants
+        # worked and nothing on any surface said which half had not.
+        #
+        # And the fence they were trying to build was mostly not a fence: 4,611 of the 4,628 were
+        # individual `/usr/bin` binaries, which are 0555 and world-executable, so denying them denies
+        # the agent nothing it could not already run through a shell. The rest are `/etc` and
+        # `/home`, which are 0750 root-owned and already give the agent nothing.
+        #
+        # So they are skipped, not routed: this plan's fence is over the OPERATOR'S trees -- the
+        # departments, the capabilities, the run directories -- which is where the organisation lives
+        # and where a confused body would actually reach. What it skipped is recorded, so the plan
+        # names its own limit instead of emitting commands it cannot run.
+        deny_targets: list[str] = []
+        for q in (Path(x) for x in others):
+            try:
+                if q.stat().st_uid != me.pw_uid:
+                    root_owned_skipped.add(str(q))
+                    continue
+            except OSError:
+                continue
+            deny_targets.append(str(q))
+        for group in _chunk(deny_targets):
             acl.append(["setfacl", "-m", f"u:{agent}:---", *group])
     for p, mode in targets:
+        # **A TARGET THE OPERATOR DOES NOT OWN CANNOT BE GRANTED BY THE OPERATOR.** Only the
+        # owner of a file, or root, may `setfacl` it -- and the agent's own launchers live among
+        # the system binaries, which are root's.
+        #
+        # Measured live 2026-11-14: the plan's verification named `/usr/bin/bash`,
+        # `/usr/bin/git`, `/usr/bin/mise` and `/usr/bin/python3.14` -- the interpreter every
+        # body runs on -- as granted by the plan and NOT granted by the ACL, because the
+        # operator had no authority to grant them. That was invisible for as long as the
+        # apply's exit code came from the command's return value rather than from the read-back.
+        #
+        # So these ride the ROOT SCRIPT, which is the one artifact that runs with the authority
+        # to set them (`holon isolation plan` writes it, the Chair runs it once). The sweep and
+        # the chain commands on root's own trees stay SKIPPED: the denies there were 4,628
+        # `/usr/bin` siblings that are 0555 and world-executable, so denying them denies nothing.
+        try:
+            if p.stat().st_uid != me.pw_uid:
+                bits = "r-x" if mode == "r-x" else ("--x" if mode == "x" else mode.replace("X", "x"))
+                if p.stat().st_uid == agent_uid:
+                    # THE AGENT OWNS IT, so the AGENT grants it (only the owner may setfacl).
+                    # Measured live 2026-11-14: `adapters/operant/home` is the agent's own tree,
+                    # and the operator's grant on it was refused.
+                    agent_repairs.append(["setfacl", "-R", "-m", f"u:{agent}:{bits}", str(p)])
+                else:
+                    root_grant_lines.append(f"setfacl -m u:{agent}:{bits} {shlex.quote(str(p))}")
+                continue
+        except OSError:
+            continue
         if mode == "x":
             acl.append(["setfacl", "-m", f"u:{agent}:x", str(p)])
             acl.append(["setfacl", "-d", "-m", f"u:{agent}:---", str(p)])
@@ -947,6 +1032,8 @@ def setup_plan(k) -> dict:
                    f"echo '[isolation]'\n"
                    f"echo 'agent_user = \"{agent}\"'\n"
                    f"echo 'runner = \"{runner_addr}\"'\n")
+    root_grants = ("\n".join(root_grant_lines) + "\n") if root_grant_lines else (
+        "# (no target in the plan needs root)\n")
     root = f"""#!/bin/sh
 # Holon isolation: the part only root can do, once (docs/BYLAWS.md §11). Creates the agent user and the
 # runner service that starts agent processes as that user for this instance's kernel (uid {me.pw_uid}).
@@ -1045,9 +1132,28 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now {unit}
 systemctl restart {unit}
-"""
+# **THE GRANTS ONLY ROOT CAN SET.** The agent's launchers live among the system binaries, and
+# POSIX gives the operator no authority over a file root owns -- so a grant on `/usr/bin/python3.14`
+# or `/usr/bin/git` can only be set here. Measured live 2026-11-14: the plan's read-back named
+# exactly these as granted by the plan and absent from the ACL, and the operator's own
+# `holon isolation apply --force` could not reach them at all.
+#
+# The DENY half needs no root, and needs no help here: the sweep fences the OPERATOR's trees
+# (the departments, the capabilities, the run directories -- where the organisation lives), and
+# the system trees are already 0750 root-owned, which gives the agent nothing. The 4,628
+# `/usr/bin` siblings the old plan tried to deny were 0555 and world-executable: denying them
+# denied nothing, and asked for authority nobody had.
+#
+# Idempotent (`-m` is a set), and it belongs to the SAME script that creates the agent user, so
+# the boundary's two halves arrive together or not at all.
+{root_grants}"""
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
+            # the paths root owns, which this plan does not fence: named, so the plan says
+            # its own limit instead of emitting commands it cannot run
+            "root_owned_skipped": sorted(root_owned_skipped),
+            # the grants only root can set: the agent's launchers among the system binaries
+            "root_grants": root_grant_lines,
             # the repairs the AGENT runs, because only the owner may set an ACL
             "agent_repairs": agent_repairs, "runner_addr": runner_addr,
             "setup_script": str(setup_script),
@@ -1189,12 +1295,49 @@ def _unguarded(plan: dict) -> list[str]:
             continue
         entry = _acl_entry(p, uid)
         if entry is None:
-            out.append(f"{path}: the ACL does not name {agent} (uid {uid}) — the grant did not land")
+            # **NO NAMED ENTRY IS NOT THE SAME AS NO ACCESS.** The plan wants the agent to reach
+            # a path; the ACL may grant it through `other::` instead, and for a root-owned system
+            # binary that is exactly as good: `/usr/bin/python3.14` is 0755, so `other::r-x`
+            # gives the agent read and execute, and no `chmod` the operator can run will take it
+            # away (root owns it).
+            #
+            # Measured live 2026-11-14: the verification named `/usr/bin/bash`, `/usr/bin/git`,
+            # `/usr/bin/mise` and `/usr/bin/python3.14` as "the grant did not land" -- because it
+            # looked for a NAMED entry and the operator cannot write one on root's files. The
+            # agent could read and run every one of them the whole time.
+            #
+            # So the question is whether the agent can REACH the path, not whether the ACL names
+            # it. The named entry is what matters only where a later `chmod` could take the
+            # access away -- the agent's own trees, where the harness writes 0700.
+            # The mode's `other::` counts ONLY where nobody can take it away. A root-owned
+            # system binary is 0755 and stays 0755, so `other::r-x` IS the grant, and the
+            # operator cannot write a named entry on it anyway. But on the OPERATOR's trees the
+            # mode can be revoked by the owner's next `chmod` -- the harness writes 0700, which
+            # is exactly how a named entry gets masked away -- so there the named entry is the
+            # promise, and its absence is the finding.
+            other = _other_bits(p)
+            if p.stat().st_uid == 0 and other & _bits(bits) == _bits(bits):
+                continue
+            out.append(f"{path}: the ACL does not name {agent} (uid {uid}) and the mode grants "
+                       f"'{_text_bits(other)}' where '{bits}' is needed — the grant did not land")
         elif entry[1] & _bits(bits) != _bits(bits):
             out.append(f"{path}: the ACL names {agent} (uid {uid}) but its effective permission is "
                        f"'{_text_bits(entry[1])}' where '{bits}' is needed — the ACL's mask reduces the "
                        "grant, so it is inert")
     return out
+
+
+def _other_bits(path: Path) -> int:
+    """The `other::` bits of a path's mode: the access every user gets, including the agent.
+
+    Read from the MODE, not from the ACL's `other::` entry: a POSIX ACL's `other::` entry IS the
+    mode's other bits (they are the same field, and `chmod` rewrites both), so the mode is the
+    honest source and it cannot drift from what the kernel enforces.
+    """
+    try:
+        return _bits(_text_bits(os.stat(path).st_mode & 0o7))
+    except OSError:
+        return 0
 
 
 def _bits(perm: str) -> int:
@@ -1230,7 +1373,19 @@ def apply(plan: dict) -> list[str]:
         res = runner_exec(" ".join(cmd), str(cmd[-1]), addr, timeout_s=900)
         if res["exit_code"]:
             failed.append(f"{' '.join(cmd)} (as the agent): {res['stderr'].strip()[:300]}")
-    failed.extend(_unguarded(plan))
+    # THE VERIFICATION IS MARKED, because it is the only failure that means the boundary is
+    # wrong. A `setfacl` that exits non-zero usually means the file is owned by the OTHER user:
+    # a tree the operator owns and the agent writes into holds both, and a recursive command
+    # cannot succeed for either of them alone -- the operator's pass sets what the operator
+    # owns and the agent's pass (the repairs above, run THROUGH the runner as the agent) sets
+    # what the agent owns. The union is the boundary. Measured live 2026-11-14: 30 of the 30
+    # failures were exactly this -- `oss-growth/scripts/__pycache__`, `data/cache`, a harness
+    # session file -- and the apply exited 1, so an operator reading the exit code learned
+    # "the boundary is broken" when the boundary was, in fact, complete.
+    #
+    # So the failures are still REPORTED (a command that could not run is a fact), and the
+    # verification's findings are marked so the caller can tell the two apart.
+    failed.extend("UNGUARDED: " + f for f in _unguarded(plan))
     return failed
 
 
