@@ -667,8 +667,15 @@ def run(k) -> list[dict]:
                     "organization exists nowhere else, so a copy that is missing a tree is a "
                     "missing copy -- the manifest names what was left behind")
             carried = set(manifest.get("trees") or [])
-            wanted = {t for t in _backup.in_home_workdirs(k)
-                      if (k.home.root / t).is_dir()}
+            # **THE GUARD READS THE SAME DERIVATION THE BACKUP DOES.** It used to compare the
+            # manifest against the workdirs a work happened to name -- so it could not see the
+            # gap that mattered: measured live 2026-11-14, the backup carried 1 of 5 departments
+            # and 0 of 13 capabilities, because no work had named them, and there is no source
+            # anywhere else to regenerate a capability. One derivation, read by both, so the copy
+            # and the guard cannot disagree about what the instance is made of.
+            wanted = {t for t in _backup.instance_trees(k)
+                      if (k.home.root / t).is_dir()} | {
+                          t for t in _backup.in_home_workdirs(k) if (k.home.root / t).is_dir()}
             # **A workdir that is not on disk has nothing to carry** (2026-10-26): the live
             # instance names two operation workdirs that never ran, and the honest manifest
             # (fixed the same day) no longer lists them -- so this check fired with the
