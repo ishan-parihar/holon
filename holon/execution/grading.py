@@ -144,7 +144,12 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
                        "reads the command's words, the measurement is what it did")
             else:
                 bump(2, f"writes outside the task workdir ({w}): floor G2")
-        if declared and p.is_absolute() and not any(p.resolve() == d for d in declared):
+        # A DIRECTORY is not a file the approval failed to name: the scan reports a container
+        # when a file was created and removed inside it (the container is the only trace), and a
+        # container can never be on a list of files. Without this, a command that wrote and
+        # deleted a file in its own workdir -- with any write declared at all -- breached.
+        if declared and p.is_absolute() and not p.is_dir() \
+                and not any(p.resolve() == d for d in declared):
             bump(3, f"writes a file the approval did not name ({w}): floor G3 -- the approver "
                    "read the list, and the command wrote outside it")
         for pattern in cfg["sensitive_paths"]:

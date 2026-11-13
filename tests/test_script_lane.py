@@ -1050,6 +1050,18 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
         self.assertGreaterEqual(g["floor"], 3,
                                 f"a write the approval did not name raised no floor: {g['reasons']}")
 
+    def test_a_container_is_not_a_file_the_approval_did_not_name(self):
+        """The scan reports a container when a file was created and removed inside it -- and a
+        container can never be on a list of FILES, so comparing it would breach every command
+        that wrote and deleted a file in its own workdir, as soon as it declared any write."""
+        from holon.execution import grading
+        g = grading.grade_plan(self.k.wconn, {"workdir": str(self.workdir), "lane": "script"},
+                               {"writes": [str(self.workdir)], "grade": "G0",
+                                "declared_writes": [str(self.workdir / "allowed.txt")]},
+                               self.k.config)
+        self.assertLessEqual(g["floor"], 2,
+                             f"a directory raised the floor as an unnamed file: {g['reasons']}")
+
     def test_a_write_the_approval_did_name_is_not_a_breach(self):
         """The other half: the list the approver read is the boundary, and a write ON it is fine."""
         from holon.execution import grading
