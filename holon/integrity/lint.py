@@ -53,6 +53,10 @@ DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) wh
 # disagreed for exactly this reason.
 ENV_NAMES = r"\b(HOLON_[A-Z_]+|HOLON|PYTHONUNBUFFERED|PYTHONPATH|PATH)\b"
 DOC_FILES = ("README.md", "AGENTS.md")
+# The workspace instruction budget: the harness truncates a workspace instruction file at this
+# size, so a file over it loses its tail without a word. AGENTS.md is read by every agent that
+# starts work on this kernel, so its size is a law, not a style question.
+INSTRUCTION_BUDGET_BYTES = 65536
 SUBSTITUTED = {"run_id", "task_id", "work_id", "stage", "context_md", "result_path", "workdir",
                "holon", "envelope_path"}
 SKILL_SECTIONS = {"protocol": ("## Protocol", "## Always"), "role": ("## Principles",),
@@ -438,8 +442,9 @@ def _refs(k, f: Findings) -> None:
 
 
 def _guards(f: Findings) -> None:
-    """The regression ledger (AGENTS.md): every defect a real run found names the test that guards it,
-    and every guard named anywhere in the docs still exists. Deleting a guard fails lint."""
+    """The regression ledger (docs/REGRESSION.md): every defect a real run found names the test
+    that guards it, and every guard named anywhere in the docs still exists. Deleting a guard
+    fails lint."""
     tests = DIST / "tests"
     if not tests.is_dir():  # an installed package without its tests: nothing to check against
         return
@@ -447,18 +452,27 @@ def _guards(f: Findings) -> None:
     for doc in _docs():
         for name in sorted(set(re.findall(r"`(test_\w+)`", doc.read_text())) - defined):
             f.add("error", "ref.guard", _rel(doc), f"names guard test {name}, which does not exist")
+    ledger = DIST / "docs" / "REGRESSION.md"
+    if not ledger.exists():
+        f.add("error", "ref.guard", "docs/REGRESSION.md", "the regression ledger is missing")
+        return
+    rows = [r for r in ledger.read_text().splitlines()
+            if r.startswith("|") and not set(r) <= set("|-: ")][1:]
+    for r in rows:
+        if not re.search(r"`test_\w+`", r):
+            f.add("error", "ref.guard", "docs/REGRESSION.md", f"ledger row has no guard test: {r[:80]}")
+    # AGENTS.md is read by every agent that starts work on this kernel, and the workspace
+    # truncates it at 65,536 bytes: a file over that budget loses its tail without a word. The
+    # ledger used to live there -- at 310 KB the oldest 261 rows were cut, so an agent could not
+    # read a third of the kernel's own memory. The ledger moved; this check is what keeps it
+    # there.
     agents = DIST / "AGENTS.md"
     if agents.exists():
-        text = agents.read_text()
-        start = text.find("## Regression ledger")
-        if start < 0:
-            f.add("error", "ref.guard", "AGENTS.md", "the regression ledger section is missing")
-            return
-        section = text[start:text.find("\n## ", start + 1) if "\n## " in text[start + 1:] else len(text)]
-        rows = [r for r in section.splitlines() if r.startswith("|") and not set(r) <= set("|-: ")][1:]
-        for r in rows:
-            if not re.search(r"`test_\w+`", r):
-                f.add("error", "ref.guard", "AGENTS.md", f"ledger row has no guard test: {r[:80]}")
+        size = agents.stat().st_size
+        if size > INSTRUCTION_BUDGET_BYTES:
+            f.add("error", "ref.guard", "AGENTS.md",
+                  f"is {size} bytes: the workspace truncates it at {INSTRUCTION_BUDGET_BYTES}, so "
+                  f"its tail is cut without a word. The laws and the ledger pointer must fit")
 
 
 # ── BIND ──────────────────────────────────────────────────────────────────

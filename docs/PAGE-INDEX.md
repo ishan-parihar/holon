@@ -20,6 +20,7 @@ the one it replaces, and the earlier record is left readable so the reasoning su
 | [`COMMANDS.md`](COMMANDS.md) | LIVE | Every command the distribution registers, generated from the registry | — |
 | [`CONTRACT.md`](CONTRACT.md) | LIVE | The harness contract | — |
 | [`INTENT.md`](INTENT.md) | LIVE | Intent | — |
+| [`REGRESSION.md`](REGRESSION.md) | LIVE | The regression ledger: every defect a real run found, with the guard that catches it again | — |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | LIVE | How the kernel fits together, for an agent changing it | — |
 | [`architecture/README.md`](architecture/README.md) | LIVE | The architecture map: which doc owns which question, and the whole system in one diagram | — |
 | [`architecture/against-a-task-runner.md`](architecture/against-a-task-runner.md) | LIVE | Why this is an organization, not a task runner with agents | — |

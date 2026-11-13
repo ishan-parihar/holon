@@ -283,8 +283,11 @@ class Lint(KernelCase):
         d = self.tmp / "dist"
         (d / "tests").mkdir(parents=True)
         (d / "tests" / "test_x.py").write_text("def test_kept():\n    pass\n")
-        (d / "AGENTS.md").write_text("# x\n\n## Regression ledger\n\n| Found | Defect | Guard |\n|---|---|---|\n"
-                                     "| a | b | `test_kept` |\n| a | c | `test_gone` |\n| a | d | none |\n")
+        (d / "AGENTS.md").write_text("# x\n")
+        (d / "docs").mkdir(parents=True, exist_ok=True)
+        (d / "docs" / "REGRESSION.md").write_text("# Regression ledger\n\n| Found | Defect | Guard |\n"
+                                                  "|---|---|---|\n"
+                                                  "| a | b | `test_kept` |\n| a | c | `test_gone` |\n| a | d | none |\n")
         f = lint.Findings()
         with mock.patch.object(lint, "DIST", d):
             lint._guards(f)
@@ -292,6 +295,37 @@ class Lint(KernelCase):
         self.assertIn("test_gone", msgs)
         self.assertIn("no guard test", msgs)
         self.assertNotIn("test_kept", msgs)
+
+    def test_an_agents_md_over_the_instruction_budget_fails_lint(self):
+        """AGENTS.md is read by every agent that starts work on this kernel, and the workspace
+        truncates it at 65,536 bytes: over the budget, the file loses its tail WITHOUT A WORD.
+
+        Measured 2026-11-13: AGENTS.md was 310,292 bytes -- 4.7x the budget -- and 137 of its 398
+        ledger rows were visible, so an agent could not read a third of the kernel's own memory.
+        The ledger moved to `docs/REGRESSION.md` and this check is what keeps it there.
+        """
+        d = self.tmp / "dist"
+        (d / "tests").mkdir(parents=True)
+        (d / "tests" / "test_x.py").write_text("def test_kept():\n    pass\n")
+        (d / "docs").mkdir(parents=True, exist_ok=True)
+        (d / "docs" / "REGRESSION.md").write_text(
+            "# Regression ledger\n\n| Found | Defect | Guard |\n|---|---|---|\n| a | b | `test_kept` |\n")
+        (d / "AGENTS.md").write_text("# x\n" + ("a filler line of the laws\n" * 4000))
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d):
+            lint._guards(f)
+        msgs = " ".join(x["message"] for x in f)
+        self.assertIn("truncates", msgs,
+                      "an AGENTS.md over the instruction budget is a lint error, not a silent cut")
+        self.assertIn("65536", msgs, "the finding names the budget it broke")
+
+    def test_the_distributions_agents_md_fits_the_instruction_budget(self):
+        """The real file, so the check above cannot be wired to a fixture that never ships."""
+        root = Path(__file__).resolve().parents[1]
+        size = (root / "AGENTS.md").stat().st_size
+        self.assertLessEqual(size, lint.INSTRUCTION_BUDGET_BYTES,
+                             f"AGENTS.md is {size} bytes: the workspace truncates it at "
+                             f"{lint.INSTRUCTION_BUDGET_BYTES} and the cut is silent")
 
     def test_a_doc_with_frontmatter_still_has_its_title_seen(self):
         """The corpus convention is YAML frontmatter (status/date/description) before the title;
@@ -1745,9 +1779,10 @@ class MarkdownTables(KernelCase):
         **has no fenced block at all** (measured: 0 fences, 153 table rows), so the mutation's
         "after a fence" condition was never true and nothing was skipped: the mutation was a
         null test, which is the same failure in the other direction. This version uses
-        `AGENTS.md`, measured to carry a fence at line 73 with 174 table rows after it, and
-        breaks one of those rows."""
-        doc = ROOT / "AGENTS.md"
+        `docs/INTENT.md`, measured to carry a fence at line 16 with 40 table rows after it, and
+        breaks one of those rows. (AGENTS.md was the fixture until the regression ledger moved
+        out of it: at 11.6 KB it no longer carries a table after its first fence.)"""
+        doc = ROOT / "docs" / "INTENT.md"
         original = doc.read_text()
         try:
             lines = original.splitlines(keepends=True)

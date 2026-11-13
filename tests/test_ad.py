@@ -38,13 +38,13 @@ class AdIndex(KernelCase):
         regression ledger that names a test nobody carries is a claim with no teeth — this makes
         it a build error, which the heartbeat and every `ad find` hits, not only a person who
         remembers to run lint. Measured before the fix: nothing but lint checked it."""
-        agents = ad._dist() / "AGENTS.md"
-        original = agents.read_text()
-        self.addCleanup(agents.write_text, original)
-        # a row naming a guard that does not exist, in the ledger's own shape
-        agents.write_text(original.replace(
-            "## Regression ledger\n",
-            "## Regression ledger\n\n"
+        ledger = ad._dist() / "docs" / "REGRESSION.md"
+        original = ledger.read_text()
+        self.addCleanup(ledger.write_text, original)
+        # a row naming a guard that does not exist, planted at the top of the ledger
+        ledger.write_text(original.replace(
+            "|---|---|---|\n",
+            "|---|---|---|\n"
             "| Mutation probe, 2026-10-25 | a planted row naming no real test | "
             "`test_never_existed_at_all` |\n", 1))
         with self.assertRaises(ad.IndexError_) as caught:
