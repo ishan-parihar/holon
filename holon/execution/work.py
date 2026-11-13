@@ -474,6 +474,17 @@ class Work:
                         (who.id,)).fetchone()[0] >= max_running:
                     return None
                 q = f"SELECT t.* FROM tasks t WHERE t.status='ready' AND t.stage IN ({','.join('?' * len(stages))})"
+                # A stage whose WORK is closed is not work. The claim query never asked whether
+                # the parent was still live, and the kernel's two incident-closure paths close a
+                # work with `_set` -- which writes the work's status and touches no stage -- so a
+                # closed incident left its `research` stage `ready` and claimable. Measured on the
+                # live instance (2026-11-13): 746 claimable stages belonged to works that were
+                # `done`, `failed` or `cancelled`, and the FIRST row this query returned (priority
+                # 1, oldest first) was a stage on an incident closed eight days earlier. An agent
+                # that woke spent a whole body session on work that was already over. The work's
+                # own comment says it: "a stage left ready there is still claimable".
+                q += (" AND EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND w.status NOT IN "
+                      "('done','failed','cancelled'))")
                 q += " AND t.lane='script' AND t.stage='execute'" if kernel else \
                     " AND NOT (t.lane='script' AND t.stage='execute')"
                 q += " AND NOT (t.stage='verify' AND coalesce(t.blocked_reason,'') IN (?,?))"

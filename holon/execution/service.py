@@ -3965,8 +3965,8 @@ class Kernel:
                 # trail cannot tell the kernel closing its own incident from the Chair
                 # reviewing it, and the audit trail is the one place that difference is
                 # evidence rather than inference.
-                self.work._set(row["id"], "done", note=f"doctor reports {check} clean again",
-                               actor="kernel")
+                self.work._finish(self.work.get(row["id"]), "done", f"doctor reports {check} clean again",
+                                  actor="kernel")
                 # K-2 (G3, 2026-10-30): this close is the kernel's own, so it must leave the
                 # board something that re-checks it -- a registered guard, or a recorded
                 # waiver that says why there is none. Without one, doctor's `incident.guard`
@@ -4092,7 +4092,8 @@ class Kernel:
                     recovered = last is None or last["status"] not in ("failed", "timeout")
                 if not recovered:
                     continue
-                self.work._set(row["id"], "done", note="the stage that was failing recovered", actor="kernel")
+                self.work._finish(self.work.get(row["id"]), "done", "the stage that was failing recovered",
+                                  actor="kernel")
                 out.append({"incident": row["id"], "title": row["title"], "closed": True})
         return out
 
