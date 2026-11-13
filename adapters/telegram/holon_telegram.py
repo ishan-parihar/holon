@@ -285,7 +285,10 @@ class Bot:
         elif cmd == "/approvals":
             body, keys = self.k.run("plan", "queue"), None
         elif cmd == "/digest":
-            rows = self.k.json("digest")
+            # `--all`, because the notify cursor moves when a digest is SENT -- and a Chair
+            # who asks "what needs me" wants what is still unanswered, not what has not been
+            # announced. The two are different facts and the cursor tracks the second one.
+            rows = self.k.json("digest", "--all")
             body, keys = render_digest(rows) if isinstance(rows, list) else ("Nothing needs you.", None)
         elif cmd == "/msg" and len(args) >= 2:
             body, keys = self.k.run("msg", "reply", args[0], " ".join(args[1:])), None
