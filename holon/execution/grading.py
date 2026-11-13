@@ -108,6 +108,17 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
     workdir = Path(task["workdir"]).expanduser().resolve() if task.get("workdir") else None
     roots = [Path(r).expanduser().resolve() for r in reach or []]
     read_roots = [Path(r).expanduser().resolve() for r in read_only_reach or []]
+    # The approver read a LIST of what the command may write. For a script that list is the
+    # approval's boundary -- and it was never compared with what the command actually wrote:
+    # `declared_writes` was passed into this function by the lane check and had NO reader at all
+    # (grep: one hit, the call site). So an approval that named one file did not stop the command
+    # writing another, and the approver's list was decoration. A measured write that is not on
+    # the list -- and the list is not empty, or every script would breach on its first file --
+    # is a write the approval did not name.
+    declared = []
+    if task.get("lane") == "script":
+        declared = [Path(d).expanduser().resolve() for d in (env.get("declared_writes") or [])
+                    if isinstance(d, str) and d.strip() and "://" not in d]
     for w in env.get("writes") or []:
         if isinstance(w, str) and w.startswith("skill:"):
             bump(2, f"changes how the department works ({w}): floor G2")
@@ -133,6 +144,9 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
                        "reads the command's words, the measurement is what it did")
             else:
                 bump(2, f"writes outside the task workdir ({w}): floor G2")
+        if declared and p.is_absolute() and not any(p.resolve() == d for d in declared):
+            bump(3, f"writes a file the approval did not name ({w}): floor G3 -- the approver "
+                   "read the list, and the command wrote outside it")
         for pattern in cfg["sensitive_paths"]:
             if fnmatch.fnmatch(str(p), pattern) or fnmatch.fnmatch(w, pattern):
                 bump(3, f"writes a sensitive path ({w} ~ {pattern}): floor G3")
