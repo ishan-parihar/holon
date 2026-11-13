@@ -29,6 +29,11 @@ FAMILY_ORDER = [
     ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
     ("recurring work and objectives", "schedule", "operation", "objective"),
+    # the Chair's own surface: what needs you (as structure, for a channel to render), and
+    # the one rule that says whether a sender is you. They sit together because they are the
+    # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
+    # found both of them built and unread.
+    ("the Chair's surface", "digest", "chair-check"),
     ("communication", "msg"),
     ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guard", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),

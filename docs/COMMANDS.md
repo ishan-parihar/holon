@@ -168,6 +168,13 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
 
+## the Chair's surface
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon digest` `--all` | any | what needs the Chair now, as structured rows: one per item, with the kind (decision/question/incident/notice), the id and the verb that resolves it. A channel renders these; it does not have to parse prose |
+| `holon chair-check` <identity> | any | is this channel identity the Chair? the seam an inbound channel adapter resolves a sender through (H8) |
+
 ## communication
 
 *asking a colleague, and reaching another department.*
@@ -234,15 +241,3 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
-
-## unclassified: chair-check
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon chair-check` <identity> | any | is this channel identity the Chair? the seam an inbound channel adapter resolves a sender through (H8) |
-
-## unclassified: digest
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon digest` `--all` | any | what needs the Chair now, as structured rows: one per item, with the kind (decision/question/incident/notice), the id and the verb that resolves it. A channel renders these; it does not have to parse prose |
