@@ -941,6 +941,37 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
         self.assertGreaterEqual(g["floor"], 2,
                                 f"a write outside the workdir raised no floor: {g['reasons']}")
 
+    def test_a_scripts_measured_write_outside_its_workdir_is_g3(self):
+        """The price is static analysis; the measurement is the fact the words missed.
+
+        Measured 2026-11-13: the rule for a write outside the workdir is `bump(2)` -- and a
+        script's own floor is ALREADY 2, so the bump landed on the floor it was already at. The
+        measurement could not change the decision, and a G2 command could write anywhere on the
+        machine, unattended, with no alarm.
+        """
+        from holon.execution import grading
+        g = grading.grade_plan(self.k.wconn, {"workdir": str(self.workdir), "lane": "script"},
+                               {"writes": [str(self.tmp / "outside.txt")], "grade": "G0"}, self.k.config)
+        self.assertGreaterEqual(g["floor"], 3,
+                                f"a script's measured write outside its workdir raised no floor "
+                                f"above its own: {g['reasons']}")
+
+    def test_a_script_that_writes_outside_its_workdir_is_a_lane_breach(self):
+        """End to end: the measurement reaches the decision, not only the record.
+
+        The command writes into the task's own area -- the workdir's PARENT, which the scan
+        covers and the workdir does not -- and the work's trail must say so.
+        """
+        # The command's WORDS name no path and no ".." (so the price is G2), but it works the
+        # parent out at RUN TIME and writes there -- which only the measurement can see.
+        r = self.script_work(
+            command="bash -c 'd=$(dirname $(pwd)); echo pwned > $d/outside.txt'")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing near the workdir is fine")
+        self.k.tick(foreground=True)
+        notes = [e["note"] for e in self.k.work.events(r["work"]["id"])] if hasattr(self.k.work, "events") else []
+        self.assertTrue(any("lane breach" in (n or "") for n in notes),
+                        f"the write outside the workdir is not a breach: {notes[-3:]}")
+
     def test_a_measured_write_outside_the_reach_raises_the_floor_to_the_chair(self):
         """And the whole point: the measurement changes a decision. A script's write outside its
         department's reach is G3 — the Chair — exactly as a body's is. Before the measurement this

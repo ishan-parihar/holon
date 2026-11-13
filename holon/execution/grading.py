@@ -121,6 +121,16 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
         if p.is_absolute() and not inside:
             if roots:
                 bump(3, f"writes outside the department's scope ({w}): floor G3")
+            elif task.get("lane") == "script":
+                # A SCRIPT's price is static analysis of the command's WORDS; a measured write
+                # outside its workdir is the FACT the words missed. On the body lane this rule
+                # bumps to G2, and a script's own floor is ALREADY G2 -- so the bump landed on the
+                # floor it was already at and the measurement changed nothing. Measured 2026-11-13:
+                # a G2 command wrote outside its workdir, the write was measured, and the work
+                # closed `done` with no breach: the cheap path could write anywhere, unattended,
+                # and the record said it was fine.
+                bump(3, f"a measured write outside the task workdir ({w}): floor G3 -- the price "
+                       "reads the command's words, the measurement is what it did")
             else:
                 bump(2, f"writes outside the task workdir ({w}): floor G2")
         for pattern in cfg["sensitive_paths"]:
