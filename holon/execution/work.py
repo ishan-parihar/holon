@@ -732,7 +732,7 @@ class Work:
             raise TransitionError("nobody decides their own plan")
         return decider
 
-    def _script_prices(self, ref: str) -> dict[int, tuple[int, list[str]]]:
+    def _script_prices(self, ref: str) -> dict[int, tuple[int, list[str], str | None]]:
         """The price of each script child in a decomposition, by its index among the children.
 
         Read and a call to the kernel — no transaction, no write. The kernel's price may consult
@@ -744,17 +744,13 @@ class Work:
         if body.get("kind") != "decompose":
             return {}
         work = self.get(approval["parent_id"])
-        out: dict[int, tuple[int, list[str]]] = {}
-        for i, c in enumerate(body["children"] or []):
-            if c.get("lane") != "script":
-                continue
-            out[i] = self.rules.price_script({
-                "title": c["title"], "intent": c["intent"], "command": c.get("command") or "",
-                "dept_id": work["dept_id"] if not c.get("dept") else None,
-                "dept_slug": c.get("dept"), "task_class": c.get("task_class", work["task_class"]),
-                "risk": c.get("risk", work["risk"]), "writes": c.get("writes") or [],
-                "workdir": c.get("workdir")})
-        return out
+        # The SAME seam the retro's actions ask (`script_action_prices`): a decompose child and a
+        # retro action are the same shape -- a title, an intent, a command, a lane, a department --
+        # so one assembly of the witnesses AND THE SEAT serves two routes. The seat is what was
+        # missing here: this route priced the child at G3 and then ran it on the decomposition's
+        # decider, so "the Chair's call" was a number in a field on one route only.
+        return self.rules.script_action_prices(work, list(body.get("children") or []),
+                                               body.get("author"))
 
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
                review_run: str | None = None) -> dict:
@@ -821,11 +817,21 @@ class Work:
                                     f"child {i} ({c.get('title')}) asks for the script lane and was not "
                                     f"priced: a command runs unattended, and a command with no price "
                                     f"runs on nobody's word")
-                            grade, reasons = prices[i]
-                            reasons = [*reasons, "approved with the decomposition that declared it"]
+                            grade, reasons, seat = prices[i]
+                            # The decomposition's approval covers the child ONLY when the decider
+                            # is the seat the child's own price names. Measured 2026-11-13: the
+                            # child priced at G3 ("the Chair's call"), the seat that price names
+                            # was the Chair, and the child's approve stage was the DEPARTMENT
+                            # HEAD -- already done.
+                            inherited = (decider == seat)
+                            reasons = [*reasons, ("approved with the decomposition that declared it"
+                                                  if inherited else
+                                                  f"its own price names the {seat} as its approver, so it "
+                                                  "is approved on its own seat, not on the decomposition's")]
                             child = self._script_work(
                                 title=c["title"], intent=c["intent"], command=c.get("command") or "",
-                                decided_by=decider, grade=grade, reasons=reasons,
+                                approver=seat, decided_by=decider if inherited else None,
+                                grade=grade, reasons=reasons,
                                 dept=child_dept, assignee=c.get("assignee"),
                                 requested_by=f"emp:{body['author']}" if body.get("author") else decider,
                                 priority=c.get("priority", work["priority"]), source="agent",
