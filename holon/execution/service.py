@@ -1806,9 +1806,17 @@ class Kernel:
         route) while the retro action and the decompose child carried no check at all. It raises
         BEFORE either route's transaction opens, so the refusal costs no work.
         """
-        if not dept_id or not author or not author.startswith("emp:"):
+        if not dept_id or not author:
             return
-        emp = self.org.employee(author.removeprefix("emp:"))
+        # The author reaches this seam in two shapes: a CLI principal ("emp:emp_01...") and a plan
+        # body's bare id ("emp_01..."). The body form is what the decompose route passes, so a
+        # check that only understood the prefixed form was a check that never fired there -- the
+        # same comparison bug `_decider` already had, and the reason the typed route's rule looked
+        # like it held while the other two routes did not.
+        ref = author.removeprefix("emp:")
+        if not ref.startswith("emp_"):
+            return          # the Chair, the kernel, or an actor that is not an employee
+        emp = self.org.employee(ref)
         if emp.get("dept_id") != dept_id:
             raise ValueError(f"you may file a command only into your own department "
                              f"('{self._dept_slug(emp['dept_id'])}'), not '{dept_ref}'")

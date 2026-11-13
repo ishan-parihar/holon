@@ -397,6 +397,42 @@ class ACommandMayOnlyBeFiledByItsOwnDepartment(ScriptWorkCase):
         r = self.script_work(dept="ops", author=None)
         self.assertEqual(r["grade"], 2, "the chair filed it; the price does not change")
 
+    def test_a_retro_action_may_not_file_a_command_into_another_department(self):
+        """The retro route had no own-department check at all.
+
+        The typed route has always refused an employee filing a command into another department;
+        a steward returning a retro action that named `dept` carried the command into that
+        department, priced it there and seated its head as approver. The check now lives at the
+        seam both routes ask, so the rule is stated once and holds on all three.
+        """
+        eng = self.k.org.dept("eng")["id"]
+        w = self.k.work.add_work("Department retro: the week", "retro the week", dept=eng,
+                                 source="chair", requested_by="chair", task_class="retro")
+        self.k.work.add_retro(w["id"], "a proposal arrived")
+        steward = self.k.org.hire(name="Ed", title="Steward", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="capacity",
+                                  status="active")["id"]
+        run = self.k.claim("retro", steward).run
+        with self.assertRaises(ValueError) as caught:
+            self.k.work.submit_retro(run["id"], {
+                "actions": [{"title": "The nightly scan", "intent": "count the lines",
+                             "lane": "script", "command": "wc -l < in.txt", "dept": "ops"}],
+                "summary": "make it a command"}, 0)
+        self.assertIn("own department", str(caught.exception))
+
+    def test_a_decompose_child_may_not_file_a_command_into_another_department(self):
+        """The decompose route is the third door, and it carried the same gap: a planner's child
+        that names another department priced the command there and seated that department's head."""
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+                                      requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        with self.assertRaises(ValueError) as caught:
+            self.k.submit(c.run["id"], {
+                "kind": "decompose", "rationale": "the count is a command",
+                "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
+                              "command": "wc -l < in.txt", "dept": "ops"}]})
+        self.assertIn("own department", str(caught.exception))
+
 
 class TheAuthorIsInTheScriptPlan(ScriptWorkCase):
     def test_the_plan_body_carries_its_author(self):
