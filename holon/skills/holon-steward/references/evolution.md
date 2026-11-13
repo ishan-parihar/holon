@@ -3,7 +3,7 @@
 Skills resolve in layers: department (`@<slug>`) → organization → standard library. Change the
 narrowest layer that fixes the problem, so other departments are not affected.
 
-1. The signal: counts and stage ids from retros and `$holon metrics --dept <slug>`.
+1. The signal: the counts and stage ids in your brief (the department's numbers travel with the retro).
 2. The change: which skill file, which line, why. Name it in a retro action, so it becomes work:
    planned, graded, approved and executed like any other. The plan lists the file as a write,
    `skill:<skill>/<file>` (that floors it at G2); the executor returns the whole new file in

@@ -4,7 +4,7 @@ Your department follows a bylaws profile. `$holon dept roles <slug>` shows each 
 it, and separation problems such as no verifier independent of the executor.
 
 A good hire has a job description tailored to the department (the `holon-system-design` skill has the job-description guide) and a reason grounded in evidence: a vacant slot,
-a backlog that `$holon metrics --dept <slug>` shows growing, or a capability the retros keep
+a backlog your brief shows growing, or a capability the retros keep
 asking for. Hiring and firing are the Chair's commands; propose them with that evidence:
 
 ```
