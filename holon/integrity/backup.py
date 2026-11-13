@@ -17,7 +17,41 @@ from pathlib import Path
 
 from holon.core.db import now
 
-TREES = ("config", "skills", "bylaws", "adapters", "kb")
+# **WHAT A BACKUP CARRIES IS WHAT THE INSTANCE HAS, NOT A LIST SOMEBODY WROTE.**
+#
+# The old rule was this fixed five plus whatever a work happened to name as its workdir. Measured
+# live 2026-11-14, that carried **1 of 5 departments and 0 of 13 capabilities** -- because no work
+# had named them as a workdir -- and there is no source anywhere else to regenerate a capability:
+# the repo has no `capabilities/` tree, and the migration that created them was a one-time import.
+# So `holon restore` returned an AOS whose every check names a capability script that was not
+# there: the databases came back, the organization did not.
+#
+# The rule now is the instance's own top level, minus what is runtime. A department added next
+# month cannot fall through, because the backup does not know its name -- it walks the directory.
+TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabilities")
+
+# Runtime, not state: the databases ride the backup on their own (a consistent copy), the runs are
+# the `--with-runs` switch, the isolation files are derived from the plan, and a backup inside the
+# instance would copy itself into itself.
+RUNTIME_TREES = ("execution", "backups", "isolation")
+
+
+def instance_trees(k) -> list[str]:
+    """Every top-level tree the instance HOLDS that is its own state.
+
+    The fixed set first, then anything else on disk that is not runtime -- so a tree the kernel
+    has never heard of is still carried. This is the one derivation both the backup and the
+    doctor's `backup.uncovered` read, so the copy and the guard cannot disagree about what the
+    instance is made of.
+    """
+    out = [t for t in TREES if (k.home.root / t).is_dir()]
+    try:
+        held = sorted(p.name for p in k.home.root.iterdir()
+                      if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        held = []
+    out += [n for n in held if n not in out and n not in RUNTIME_TREES]
+    return out
 
 # A body's harness home holds the body's own binaries (`aft/aft`, a ~100 MB AFT executable).
 # An adapter installer re-downloads them (`install_lib.pin_binary`), so they are not instance state:
@@ -70,7 +104,7 @@ def _trees(k, with_runs: bool = False) -> list[str]:
     A workdir already inside a carried tree is not carried twice: the tree already holds
     it. That keeps `with_runs` meaningful -- a workdir inside `execution/runtime/runs/`
     rides the runs tree, and does not add a second entry for the same bytes."""
-    trees = list(TREES)
+    trees = instance_trees(k)
     if with_runs:
         trees.append("execution/runtime/runs")
     covered = [Path(t) for t in trees]

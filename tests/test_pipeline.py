@@ -281,6 +281,35 @@ class CancelledWorkLeavesNoLiveStage(KernelCase):
         self.assertIsNone(self.k.claim(None, self.hod, task_id=t["id"]),
                            "a cancelled work offers nothing to claim")
 
+    def test_a_stage_left_behind_on_a_DONE_work_is_closed_by_the_sweep(self):
+        """Cancel already sweeps. DONE did not — so a stage that never ran outlived its work.
+
+        Measured live 2026-11-14: 883 of the 2,106 ready stages were orphaned this way (874
+        research, 5 retro, 4 plan), which is 42% of the board. A stage exists to feed its
+        parent; a parent that is closed consumes nothing, so the stage can never land — and the
+        claim query kept offering it, so the AOS spent a dispatch and a body's run on work whose
+        result had nowhere to go.
+        """
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        c = self.k.claim("execute", self.dev1)
+        self.k.submit(c.run["id"], self.exec_env())
+        c = self.k.claim("verify", self.dev2)
+        self.k.submit(c.run["id"], {"verdict": "pass", "note": "file present"})
+        self.assertEqual(self.status(t), "done")
+        # a stage added AFTER the work closed: the shape the live board holds
+        self.k.work._add_stage(self.k.work.get(t["id"]), "research", [],
+                               blocked_reason="added after the work closed")
+        orphans = [r for r in self.k.work.stages(t["id"], "research")
+                   if r["status"] == "ready"]
+        self.assertTrue(orphans, "the fixture must leave a stage behind on a done work")
+        closed = self.k.work.sweep_orphans()
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(self.k.work.stages(t["id"], "research")[0]["status"], "cancelled",
+                         "a stage whose work is done can never land, so the sweep closes it")
+        self.assertEqual(self.k.work.sweep_orphans(), [],
+                         "the sweep is idempotent: nothing is closed twice")
+
     def test_a_repeat_cancel_still_sweeps_the_stage_it_left_behind(self):
         """The kernel's department-retro loop re-opens a root whose retro stage already says
         ready, so the stage is what survives the first cancel and is still claimable. Cancelling

@@ -1780,6 +1780,12 @@ class Kernel:
             # and the seat fell to the Chair for every child that named its own department.
             dept_ref = p.get("dept") or work["dept_id"]
             dept_id = self.org.dept(dept_ref)["id"] if dept_ref else None
+            # A command is filed into the department whose reach it has, on EVERY route that files
+            # one: this seam is the retro action's and the decompose child's, and the typed route
+            # asks the same question. It lived only in `add_script_work`, so a steward of one
+            # department could file an unattended command into another and be answered by that
+            # department's head.
+            self._refuse_command_in_another_department(actor, dept_id, dept_ref)
             grade, reasons = self.price_script(
                 title=p.get("title") or "The job the retro named",
                 intent=p.get("intent") or "",
@@ -1789,6 +1795,23 @@ class Kernel:
             out[i] = grade, reasons, self.org.resolve_approver(
                 {"dept_id": dept_id, "task_class": p.get("task_class")}, grade, actor)
         return out
+
+    def _refuse_command_in_another_department(self, author: str | None, dept_id: str | None,
+                                              dept_ref: str) -> None:
+        """A command is filed into the department whose reach it has -- on every route that files one.
+
+        An employee may file a command into THEIR department; only the Chair may file one into
+        another, or a steward of one department could file an unattended command into another and
+        be answered by that department's head. This lived only in `add_script_work` (the typed
+        route) while the retro action and the decompose child carried no check at all. It raises
+        BEFORE either route's transaction opens, so the refusal costs no work.
+        """
+        if not dept_id or not author or not author.startswith("emp:"):
+            return
+        emp = self.org.employee(author.removeprefix("emp:"))
+        if emp.get("dept_id") != dept_id:
+            raise ValueError(f"you may file a command only into your own department "
+                             f"('{self._dept_slug(emp['dept_id'])}'), not '{dept_ref}'")
 
     def add_script_work(self, title: str, intent: str, command: str, *, dept: str, workdir: str | None = None,
                         task_class: str | None = None, risk: str = "normal", acceptance: str | None = None,
@@ -1813,15 +1836,8 @@ class Kernel:
         # raise and every route here goes through it. It used to be written three times, so
         # a message that names the fix could change in one place and not the others.
         dept_id = self.org.dept(dept)["id"]
-        # A department's reach is the department's own. An employee may file a command into THEIR
-        # department; only the Chair may file one into another — otherwise a steward of one
-        # department could file an unattended command into another and be answered by that
-        # department's head.
-        if author.startswith("emp:"):
-            emp = self.org.employee(author.removeprefix("emp:"))
-            if emp.get("dept_id") != dept_id:
-                raise ValueError(f"you may file a command only into your own department "
-                                 f"('{self._dept_slug(emp['dept_id'])}'), not '{dept}'")
+        # A department's reach is the department's own, on every route that files a command.
+        self._refuse_command_in_another_department(author, dept_id, dept)
         floor, reasons = self.price_script(title=title, intent=intent, command=command, dept_id=dept_id,
                                            dept_slug=dept, task_class=task_class, risk=risk,
                                            writes=list(writes or []), workdir=workdir)
@@ -2734,6 +2750,10 @@ class Kernel:
         """Idempotent heartbeat; call it from any timer (systemd, cron, a harness scheduler)."""
         salvaged = self._salvage()
         swept = self.work.sweep_leases()
+        # BEFORE anything claims: a stage whose work is already closed can never land, and a
+        # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
+        # 883 of 2,106 ready stages were orphaned this way.
+        orphaned = self.work.sweep_orphans()
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()
@@ -2799,7 +2819,7 @@ class Kernel:
             (clock_dir / "last_tick").write_text(str(int(datetime.now(timezone.utc).timestamp())))
         except OSError:
             pass
-        return {"swept": swept, "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
+        return {"swept": swept, "orphaned": len(orphaned), "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
                 "salvaged": salvaged}
 
     def _salvage(self) -> list[str]:
