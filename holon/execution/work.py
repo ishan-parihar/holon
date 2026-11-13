@@ -917,10 +917,16 @@ class Work:
                 self._retry_or_fail(work, self.get(node["id"]), f"verification failed: {note}", actor)
         return {"node": self.get(node["id"]), "work": self.get(work["id"])}
 
-    def skip_verification(self, work_id: str, note: str, by: str = "sampling") -> dict:
+    def skip_verification(self, work_id: str, note: str, by: str = "sampling",
+                          failed: bool = False) -> dict:
         """Close work without a verifier: trusted work sampled out, or a result its rubric judge passed (`by`).
         The result stays unverified (verified IS NULL), so it never counts toward anyone's earned authority
-        or trust, and never becomes a gold standard."""
+        or trust, and never becomes a gold standard.
+
+        `failed` closes the work as a FAILURE instead of a success. It is for the case where the
+        checks -- not a verifier -- found the work unacceptable: a command that wrote more than
+        its approval allowed is not "done", and the record that says otherwise is the defect.
+        """
         with write_txn(self.conn):
             v = self.latest(work_id, "verify", "ready")
             if v is None:
@@ -928,7 +934,7 @@ class Work:
             self.conn.execute("UPDATE outputs SET verifier_note=?, verified_by=? WHERE task_id=? "
                               "AND kind='execute'", (note, by, self.needs(v["id"])[0]))
             self._set(v["id"], "cancelled", note, "kernel")
-            self._finish(self.get(work_id), "done", note, "kernel")
+            self._finish(self.get(work_id), "failed" if failed else "done", note, "kernel")
         return self.get(work_id)
 
     def submit_retro(self, run_id: str, env: dict, exit_code: int | None = 0) -> dict:

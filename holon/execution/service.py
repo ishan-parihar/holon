@@ -2186,8 +2186,15 @@ class Kernel:
             # a command that wrote more than it was approved for has breached, the Chair is told by
             # the event above, and the work closes rather than waiting for a verifier that will
             # never reach it — measured, before this, every such script stayed `open` forever.
+            #
+            # It closes as a FAILURE, not a success, and it opens an INCIDENT. Measured
+            # 2026-11-13: the work closed `done` with `blocked_reason` empty, and the incident
+            # list was EMPTY -- because the incident rule counts failed RUNS, and this command
+            # exited 0. So the most severe misbehaviour the lane can detect was recorded as a
+            # successful job, with an event nobody reads as the only trace.
             if work["lane"] == "script":
-                return self.work.skip_verification(work["id"], why, by="checks")
+                self._incident(f"Incident: script work {work['id']} breached its approval", why)
+                return self.work.skip_verification(work["id"], why, by="checks", failed=True)
             return None
         verdict = self.judge(work, env, run)
         if verdict is None:
