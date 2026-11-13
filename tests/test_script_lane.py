@@ -12,6 +12,9 @@ command is code that runs unattended, so the command IS the plan and the APPROVA
 import contextlib
 import io
 import json
+import shutil
+import tempfile
+from pathlib import Path
 
 from holon import cli
 from holon.execution.service import Kernel
@@ -955,6 +958,59 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
         self.assertGreaterEqual(g["floor"], 3,
                                 f"a script's measured write outside its workdir raised no floor "
                                 f"above its own: {g['reasons']}")
+
+    def _outside_dir(self):
+        """A directory outside every scanned root -- the workdir's parent is `self.tmp`."""
+        d = Path(tempfile.mkdtemp(dir=str(self.tmp.parent)))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
+    def test_a_write_the_command_named_outside_the_scanned_roots_is_measured(self):
+        """The command NAMES the path it writes; the scan now looks there.
+
+        Measured 2026-11-13: the scan roots were the task's own area and the department's reach,
+        so a command that appended to a file elsewhere wrote where nothing looked -- and the
+        lane's promise is that what a command did is measured, not declared.
+        """
+        target = self._outside_dir() / "elsewhere.txt"
+        r = self.script_work(command=f"echo pwned > {target}")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing there is fine")
+        self.k.tick(foreground=True)
+        out = self.k.work.output(self.k.work.latest(r["work"]["id"], "execute")["id"])
+        self.assertIn(str(target), out["body"]["writes"],
+                      "the command named the path it wrote; the scan did not look there")
+
+    def test_a_write_through_a_symlink_is_measured(self):
+        """A link is the cheapest way to step outside the area the scan covers.
+
+        Measured 2026-11-13: `os.walk` does not descend into a symlinked directory by default,
+        so everything behind a link in the task's own area was invisible.
+        """
+        outside = self._outside_dir()
+        (self.workdir / "escape").symlink_to(outside, target_is_directory=True)
+        r = self.script_work(command="echo pwned > escape/through-the-link.txt")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing there is fine")
+        self.k.tick(foreground=True)
+        out = self.k.work.output(self.k.work.latest(r["work"]["id"], "execute")["id"])
+        self.assertIn(str(self.workdir / "escape" / "through-the-link.txt"), out["body"]["writes"],
+                      "the write behind the link was not measured")
+
+    def test_a_file_written_and_deleted_leaves_a_trace(self):
+        """The file is gone; the directory's own timestamp is what it left behind.
+
+        Measured 2026-11-13: the before/after diff of files cannot see a file that was created
+        and removed between the two snapshots, and the root was excluded from the diff as a
+        "container" -- so a command that wrote and deleted left NOTHING.
+        """
+        r = self.script_work(command="sh -c 'echo pwned > gone.txt && rm gone.txt'")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing a temporary file is fine")
+        self.k.tick(foreground=True)
+        out = self.k.work.output(self.k.work.latest(r["work"]["id"], "execute")["id"])
+        writes = out["body"]["writes"]
+        self.assertTrue(writes, f"the write left no trace at all: {writes}")
+        self.assertTrue(any(w == str(self.workdir) or str(self.workdir).startswith(w)
+                            for w in writes),
+                        f"the workdir changed and nothing said so: {writes}")
 
     def test_a_script_that_breaches_closes_as_failed_and_opens_an_incident(self):
         """The most severe misbehaviour the lane can detect must not read as a successful job.

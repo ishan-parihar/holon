@@ -61,6 +61,12 @@ SCRIPT_OUTPUT_CHARS = 262_144
 # cheap, so the scan is bounded and says so when it is skipped rather than reading forever.
 SCRIPT_WRITE_SCAN_MAX = 5_000
 SCRIPT_WRITE_SCAN_DEPTH = 4
+# The paths a command may name without leaving the department's reach: the system's own places.
+# The PRICE reads this list (naming /etc is not reaching outside -- every command names it), and
+# the WRITE SCAN reads it too (there is nothing to learn by walking /usr/bin). One list, two
+# readers: a path the price forgives and the scan hunts would be two rules about one thing.
+SCRIPT_IGNORED_PATHS = ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/etc",
+                        "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp")
 
 
 def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
@@ -78,7 +84,28 @@ def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
                 st = root.stat()
                 out[str(root)] = (st.st_mtime_ns, st.st_size)
                 continue
-            for dirpath, dirnames, filenames in os.walk(root):
+            # The ROOT's own timestamp is recorded too: it is the only trace a file created and
+            # REMOVED inside it leaves, and the file diff cannot see a file that is gone.
+            try:
+                st = root.stat()
+                out[str(root)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+            # Symlinked DIRECTORIES are followed. Measured 2026-11-13: `os.walk` does not descend
+            # into one by default, so a command that wrote through a link in its workdir wrote
+            # where nothing looked -- and a link is the cheapest way to step outside the area the
+            # scan covers. The cycle guard keeps a link that points at its own ancestor from
+            # walking forever; the entry cap keeps the cost bounded.
+            seen: set[str] = set()
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+                try:
+                    real = os.path.realpath(dirpath)
+                except OSError:
+                    real = dirpath
+                if real in seen:
+                    dirnames[:] = []
+                    continue
+                seen.add(real)
                 depth = len(Path(dirpath).relative_to(root).parts)
                 if depth >= SCRIPT_WRITE_SCAN_DEPTH:
                     dirnames[:] = []
@@ -86,6 +113,8 @@ def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
                     if len(out) >= SCRIPT_WRITE_SCAN_MAX:
                         return out
                     try:
+                        # `stat`, not `lstat`: a write THROUGH a link changes the TARGET, and the
+                        # target's timestamp is what says so.
                         st = (Path(dirpath) / name).stat()
                     except OSError:
                         continue
@@ -114,6 +143,20 @@ def _writes_between(before: dict[str, tuple[int, int]], after: dict[str, tuple[i
             out.append(path)
         elif before[path] != meta:
             out.append(path)
+    # A root whose own timestamp changed and where NO direct child was reported is a write that
+    # left no file: something was created and removed (or renamed) between the two snapshots, and
+    # the directory is the only trace it left. Measured 2026-11-13: a command that wrote a file
+    # and deleted it in the same second left NOTHING -- the file diff cannot see a file that is
+    # gone, and the root was excluded from the diff as a "container". The roots are excluded above
+    # because a container's timestamp changes when a file is put inside it (the file is the write,
+    # not the directory) -- but when no file is reported inside, the container's change IS the
+    # evidence, and it is reported as the directory that changed.
+    for root in containers:
+        b, a = before.get(root), after.get(root)
+        if b is None or a is None or b == a:
+            continue
+        if not any(os.path.dirname(p) == root.rstrip("/") for p in out):
+            out.append(root)
     return sorted(out)
 
 
@@ -1631,8 +1674,7 @@ class Kernel:
                            f"whatever it downloads, it runs: floor G3")
         roots = self.scope(slug)["roots"] if slug else []
         for path in sorted(set(re.findall(r"(?:^|[\s>'\"])(/[\w./-]+)", command))):
-            if path in ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/etc",
-                        "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp"):
+            if path in SCRIPT_IGNORED_PATHS:
                 continue
             if workdir and (path == workdir or path.startswith(workdir.rstrip("/") + "/")):
                 continue
@@ -2307,6 +2349,24 @@ class Kernel:
         reachable = [cwd_path, cwd_path.parent]
         reachable += [Path(r).expanduser() for r in self.scope(
             self._dept_slug(node["dept_id"])).get("roots") or []]
+        # The command's own words name paths, and a write outside every scanned root was not
+        # measured AT ALL: the roots cover the task's own area and the department's reach, so a
+        # command that appended to a file elsewhere wrote where nothing looked -- and the lane's
+        # whole promise is that what a command did is measured, not declared. The paths the PRICE
+        # reads (`_outside_by_command` -- they are what makes a command G3) are scanned now, so
+        # what it did beside them is measured too. Bounded by the same cap, and the summary says
+        # so when the scan is partial.
+        for named in sorted(set(re.findall(r"(?:^|[\s>'\"])(/[\w./-]+)", cmd or ""))):
+            if named in SCRIPT_IGNORED_PATHS:
+                continue
+            candidate = Path(named).expanduser()
+            target = candidate if candidate.is_dir() else candidate.parent
+            try:
+                if target.is_dir():
+                    reachable.append(target)
+            except OSError:
+                continue
+        reachable = list(dict.fromkeys(reachable))
         before = _snapshot(reachable)
         partial = len(before) >= SCRIPT_WRITE_SCAN_MAX
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
@@ -2328,6 +2388,11 @@ class Kernel:
         if partial:
             summary += (f"; the write scan reached its cap ({SCRIPT_WRITE_SCAN_MAX} entries), so the "
                         f"list of writes is PARTIAL")
+        # The scan's BOUNDARY is stated, because a bounded measurement that reads as a whole one
+        # is the defect class this series is about: what was covered, so the reader knows what
+        # was not looked at.
+        summary += ("; the write scan covered " + ", ".join(str(r) for r in reachable)[:400]
+                    + " -- a write outside those roots was not measured")
         env = {"outcome": "success" if code == 0 else "failure", "summary": summary,
                "writes": measured,
                "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
