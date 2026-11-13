@@ -4285,6 +4285,17 @@ class Kernel:
         cost = q("SELECT sum(r.cost), sum(coalesce(r.tokens_in,0)+coalesce(r.tokens_out,0)) FROM runs r JOIN tasks t "
                  "ON t.id=r.task_id WHERE {where}")
         verified = q("SELECT count(*) FROM outputs o JOIN tasks t ON t.id=o.task_id WHERE o.verified=1 AND {where}")[0]
+        # The denominator of the cost metric is the results the department produced that it can
+        # stand behind: a BODY's result once a verifier verified it, and a SCRIPT's result once its
+        # checks passed (the token-less lane never wakes a verifier, so `verified` stays NULL for
+        # it -- and a script that breached closes failed, so it is not counted either).
+        # Measured 2026-11-13: counting only `verified=1` made a department whose work had moved
+        # to the script lane read `None` (0 results), and adding five script works to a department
+        # left the metric at exactly $1.00 -- the number the whole discipline exists to move was
+        # blind to the automation it exists to produce.
+        script_results = q("SELECT count(*) FROM tasks t WHERE t.stage='execute' AND t.status='done' "
+                           "AND t.outcome='success' AND t.lane='script' AND {where}")[0]
+        results = verified + script_results
         judged = q("SELECT count(*), sum(v.outcome='pass') FROM events e JOIN tasks t ON t.id=e.entity_id JOIN tasks v "
                    "ON v.parent_id=t.id AND v.stage='verify' AND v.status='done' WHERE e.entity='task' AND "
                    "e.note LIKE 'rubric pass%' AND {where}")
@@ -4335,8 +4346,8 @@ class Kernel:
             "cycle_time_h_by_stage": cycle,
             "backlog": {"ready_stages": backlog[0], "oldest_age_h": backlog_age_h},
             "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "counter": "first_pass_rate"},
-            "cost_per_verified_result": {"value": ratio(cost[0] or 0, verified), "tokens": cost[1] or 0,
-                                         "n": verified, "counter": "verify_pass_rate"},
+            "cost_per_verified_result": {"value": ratio(cost[0] or 0, results), "tokens": cost[1] or 0,
+                                         "n": results, "counter": "verify_pass_rate"},
             # of results the rubric judge passed that a verifier also checked, the share the verifier passed
             "rubric_agreement": {"value": ratio(judged[1] or 0, judged[0]), "n": judged[0],
                                  "counter": "verify_pass_rate"},

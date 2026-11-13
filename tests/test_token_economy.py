@@ -170,6 +170,25 @@ class TheEconomyIsBounded(TokenEconomy):
         self.assertEqual(m["repeat_count"]["task_class"], "digest")
         self.assertEqual(m["repeat_count"]["counter"], "first_pass_rate")
 
+    def test_the_cost_metric_counts_the_results_the_script_lane_produced(self):
+        """The number the discipline exists to move must move when a job is automated.
+
+        Measured 2026-11-13: the denominator was `verified=1` only, and a script's result is
+        trusted by its CHECKS (the token-less lane never wakes a verifier, so `verified` stays
+        NULL for it) -- so a department whose work had moved to the script lane read `None`, and
+        adding script works to a department left the metric at exactly the same value.
+        """
+        (self.tmp / "work").mkdir(exist_ok=True)
+        for i in range(3):
+            r = self.k.add_script_work(f"digest {i}", "count the lines", "echo hi", dept="ops",
+                                       workdir=str(self.tmp / "work"))
+            self.k.work.decide(r["approval"]["id"], "approve", "fine")
+            self.k.tick(foreground=True)
+        c = self.k.metrics(self.dept)["cost_per_verified_result"]
+        self.assertIsNotNone(c["value"], "a script-only department reads as no measurement at all")
+        self.assertEqual(c["n"], 3, f"the script lane's results are not counted: {c}")
+        self.assertEqual(c["value"], 0.0, f"a token-less result is not free in the metric: {c}")
+
     def test_a_script_is_not_a_repetition(self):
         """A scripted job repeated many times is the system working, not a body doing a script's job."""
         for i in range(3):
