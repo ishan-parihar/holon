@@ -956,6 +956,33 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
                                 f"a script's measured write outside its workdir raised no floor "
                                 f"above its own: {g['reasons']}")
 
+    def test_a_write_the_approval_did_not_name_is_a_breach(self):
+        """The approver read a list; the command wrote outside it.
+
+        Measured 2026-11-13: `declared_writes` was passed into the grading by the lane check and
+        had NO reader at all (grep: one hit, the call site), so an approval that named one file
+        did not stop the command writing another -- the approver's list was decoration. It is my
+        own debris from the last session's write-measurement fix: I removed the comparison and
+        left the call site.
+        """
+        from holon.execution import grading
+        g = grading.grade_plan(self.k.wconn, {"workdir": str(self.workdir), "lane": "script"},
+                               {"writes": [str(self.workdir / "other.txt")], "grade": "G0",
+                                "declared_writes": [str(self.workdir / "allowed.txt")]},
+                               self.k.config)
+        self.assertGreaterEqual(g["floor"], 3,
+                                f"a write the approval did not name raised no floor: {g['reasons']}")
+
+    def test_a_write_the_approval_did_name_is_not_a_breach(self):
+        """The other half: the list the approver read is the boundary, and a write ON it is fine."""
+        from holon.execution import grading
+        g = grading.grade_plan(self.k.wconn, {"workdir": str(self.workdir), "lane": "script"},
+                               {"writes": [str(self.workdir / "allowed.txt")], "grade": "G0",
+                                "declared_writes": [str(self.workdir / "allowed.txt")]},
+                               self.k.config)
+        self.assertLessEqual(g["floor"], 2,
+                             f"a write the approval named raised a floor: {g['reasons']}")
+
     def test_a_script_that_writes_outside_its_workdir_is_a_lane_breach(self):
         """End to end: the measurement reaches the decision, not only the record.
 
