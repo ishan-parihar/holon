@@ -649,6 +649,60 @@ class TheIncidentLoopDoesNotChurn(KernelCase):
         self.assertEqual(self.k.work.get(incident["id"])["status"], "open",
                          "the incident that owns the failing stage is still on the board")
 
+    def test_a_job_in_its_failure_loop_keeps_its_incident(self):
+        """The live mechanism (2026-11-13): **406 incidents carrying ONE title, created about one
+        per heartbeat over 21 hours**, each closed within seconds of opening -- one pair in the
+        same second.
+
+        The job's latest run was still RUNNING (the next attempt) and the recovery rule read
+        "not failed" as "recovered", so the sweep closed the incident and the next tick opened
+        it again. A run in flight is not evidence either way: the failures that opened the
+        incident are all still on the board, and an incident that closes while the cause is live
+        is an incident that reopens on the next heartbeat -- one incident work and one body
+        session per two minutes, forever.
+        """
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)                    # run_failures_for_incident
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(len(opened), 1, f"one incident for one failing job: {opened}")
+        incident = opened[0]["incident"]
+        # The next attempt is IN FLIGHT (the live state the churn came from): a run that is still
+        # RUNNING. The old recovery rule read "not failed" as "recovered" and closed the incident
+        # while the cause was live.
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, employee_id, started_at, status) VALUES (?,?,?,?,?,?)",
+                (f"run_live_{stage[-8:]}", stage, "research", self.researcher,
+                 "2999-01-01T00:00:00.000000Z", "running"))
+        live = self.k.wconn.execute("SELECT status FROM runs WHERE id=?", (f"run_live_{stage[-8:]}",)).fetchone()
+        self.assertEqual(live["status"], "running",
+                         "the fixture must reach the live-run state, or this proves nothing")
+        self.k.triggers()                                   # one more heartbeat
+        self.assertEqual(self.k.work.get(incident)["status"], "open",
+                         "the incident for a job that is still failing was closed: the next tick "
+                         "opens another one, and the loop spends an incident per heartbeat")
+        same = self.k.wconn.execute("SELECT count(*) FROM tasks WHERE stage IS NULL AND title=?",
+                                    (opened[0]["title"],)).fetchone()[0]
+        self.assertEqual(same, 1, f"the same failing job now has {same} incidents: one cause, one incident")
+
+    def test_an_incident_names_the_job_so_a_retry_does_not_open_another(self):
+        """A retry is a NEW stage, so an incident whose title named the stage opened a new incident
+        on every attempt: the title changed and the dedupe never matched. The title names the JOB,
+        which does not change, and the stage is named in the body the operator reads."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(len(opened), 1, f"one incident for one failing job: {opened}")
+        title = opened[0]["title"]
+        self.assertIn(work["id"], title, f"the incident names the job, not the stage that failed: {title}")
+        # a retry: a new stage for the SAME job, which fails again -- the kernel's own retry shape
+        retry = self.k.work._add_stage(self.k.work.get(work["id"]), "research", [stage])
+        self._fail_stage(retry["id"], times=1)
+        again = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(again, [], f"the same job opened another incident on its retry: {again}")
+
     def test_a_run_failure_incident_closes_when_the_stage_it_names_recovered(self):
         """The other half of the loop. A doctor incident closes when its check reports clean
         (`_resolve_incidents`); a run-failure incident had no such rule, so the live board

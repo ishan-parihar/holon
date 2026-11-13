@@ -4078,18 +4078,14 @@ class Kernel:
                 "task_class='incident' AND title LIKE 'Incident: runs keep%' AND status IN "
                 "('open','blocked','waiting','needs_input')").fetchall()
             for row in rows:
-                task = (re.findall(r"runs keep (?:failing|dying) on (\S+)", row["title"]) or [None])[0]
-                if not task:
+                ref = (re.findall(r"runs keep (?:failing|dying) on (\S+)", row["title"]) or [None])[0]
+                if not ref:
                     continue
-                stage = self.wconn.execute("SELECT status FROM tasks WHERE id=?", (task,)).fetchone()
-                if stage is not None and stage["status"] in ("done", "cancelled"):
-                    recovered = True
-                else:
-                    last = self.wconn.execute(
-                        "SELECT status FROM runs WHERE task_id=? ORDER BY started_at DESC, rowid DESC LIMIT 1",
-                        (task,)).fetchone()
-                    # no run at all: the stage never ran, or the task it named is gone
-                    recovered = last is None or last["status"] not in ("failed", "timeout")
+                # The title names the JOB that keeps failing (an older title named the stage;
+                # the stage's parent is the job, so both are read the same way). The job
+                # recovers when its latest live stage's last run is not a failure.
+                job = self._incident_job(ref)
+                recovered = True if job is None else not self._incident_still_failing(job)
                 if not recovered:
                     continue
                 self.work._finish(self.work.get(row["id"]), "done", "the stage that was failing recovered",
@@ -4161,6 +4157,48 @@ class Kernel:
             (task_id,)).fetchone()
         return bool(row and row["task_class"] == "incident")
 
+    def _incident_job(self, ref: str) -> str | None:
+        """The JOB a task id belongs to: a stage's parent, or the work itself.
+
+        An incident is about a job -- the thing an operator goes and fixes. A retry is a NEW
+        stage, so an incident whose title named a stage opened a NEW incident on every retry,
+        because the title changed and the dedupe never matched: measured live (2026-11-13),
+        **837 incident works from 86 distinct titles**, 222 of them naming the same task, and
+        411 of the organisation's 530 body sessions were spent re-investigating one cause. The
+        title names the job, which does not change.
+        """
+        row = self.wconn.execute("SELECT id, stage, parent_id FROM tasks WHERE id=?", (ref,)).fetchone()
+        if row is None:
+            return None
+        return row["parent_id"] if row["stage"] else row["id"]
+
+    def _incident_still_failing(self, job_id: str) -> bool:
+        """Is the job still failing? Its latest live stage's last SETTLED run is what answers.
+
+        A run that is still `running` is not evidence of anything: it is the next attempt, and the
+        failures that opened the incident are all still on the board. Reading it as "not failing"
+        closed an incident for a job in a failure loop -- measured live (2026-11-13): **406
+        incidents with one title, created about one per heartbeat over 21 hours**, each closed
+        within seconds of opening because the job's latest run was a live one. A rule that closes
+        an incident for a job that is still failing is a rule that reopens it on the next tick.
+
+        A stage that is `done` or `cancelled` cannot fail again and is skipped; a stage that is
+        `failed` means the job gave up on it, so the path is still broken and the incident stays
+        open. A job with no live stage left has recovered.
+        """
+        for s in self.wconn.execute(
+                "SELECT id, status FROM tasks WHERE parent_id=? AND stage IS NOT NULL "
+                "ORDER BY created_at DESC, rowid DESC", (job_id,)).fetchall():
+            if s["status"] in ("done", "cancelled"):
+                continue
+            if s["status"] == "failed":
+                return True
+            last = self.wconn.execute(
+                "SELECT status FROM runs WHERE task_id=? AND status<>'running' "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1", (s["id"],)).fetchone()
+            return bool(last and last["status"] in ("failed", "timeout"))
+        return False
+
     def _incidents(self, swept: list[dict]) -> list[dict]:
         h = self.config["healing"]
         out = []
@@ -4170,7 +4208,10 @@ class Kernel:
             if n >= int(h["lease_expiries_for_incident"]):
                 if self._inside_an_incident(s["task"]):
                     continue
-                r = self._incident(f"Incident: runs keep dying on {s['task']}",
+                job = self._incident_job(s["task"])
+                if not job:
+                    continue
+                r = self._incident(f"Incident: runs keep dying on {job}",
                                    f"{n} runs of the {s['stage']} stage {s['task']} expired their lease (last employee "
                                    f"{s['employee']}). Find why the harness run dies and fix it.")
                 if r:
@@ -4185,12 +4226,17 @@ class Kernel:
         # told nobody. A job that later SUCCEEDED is not counted: its failed stages are `failed`
         # but its work is `done`, so the second condition does not hold.
         for r in self.wconn.execute(
-                "SELECT max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp FROM runs r "
-                "JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id WHERE r.status='failed' "
+                "SELECT w.id AS job_id, max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp "
+                "FROM runs r JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id WHERE r.status='failed' "
                 "AND (t.status IN ('ready','claimed') OR w.status='failed') GROUP BY t.parent_id, t.stage "
                 "HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
                 (int(h["run_failures_for_incident"]),)).fetchall():
-            title = f"Incident: runs keep failing on {r['task_id']}"
+            # The title names the JOB, not the stage that failed: a retry is a new stage, so a
+            # stage-named title opened a new incident on every attempt and the dedupe never
+            # matched (measured live: 837 incident works from 86 titles, 411 of the instance's
+            # 530 body sessions spent re-investigating one cause). The stage is still named in
+            # the body of the incident, where the operator reads it.
+            title = f"Incident: runs keep failing on {r['job_id']}"
             if self._incident_open(title):
                 continue
             if self._inside_an_incident(r["task_id"]):
