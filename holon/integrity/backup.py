@@ -28,7 +28,11 @@ from holon.core.db import now
 #
 # The rule now is the instance's own top level, minus what is runtime. A department added next
 # month cannot fall through, because the backup does not know its name -- it walks the directory.
-TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabilities")
+# `ad` is the architecture-decision index, `genome` and `governance` the derived views the
+# kernel emits. They were found by the guard this rule now feeds: reported as carried by nothing,
+# then added -- which is the derivation working in the direction it should.
+TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabilities",
+         "ad", "genome", "governance")
 
 # Runtime, not state: the databases ride the backup on their own (a consistent copy), the runs are
 # the `--with-runs` switch, the isolation files are derived from the plan, and a backup inside the
@@ -44,14 +48,28 @@ def instance_trees(k) -> list[str]:
     doctor's `backup.uncovered` read, so the copy and the guard cannot disagree about what the
     instance is made of.
     """
-    out = [t for t in TREES if (k.home.root / t).is_dir()]
+    return [t for t in TREES if (k.home.root / t).is_dir()]
+
+
+def unnamed_trees(k) -> list[str]:
+    """Top-level trees the instance HOLDS that no rule carries.
+
+    A tree the backup does not know about is reported, not silently dropped. The fixed list is
+    explicit on purpose: a derivation that walked the whole top level would swallow the workdir
+    containers (`operations/…`), and the design carries those at the workdir's OWN path, not the
+    whole tree -- measured on the guard's own fixture, which builds `operations/live` and expects
+    the manifest to name it rather than its parent.
+    """
     try:
         held = sorted(p.name for p in k.home.root.iterdir()
                       if p.is_dir() and not p.name.startswith("."))
     except OSError:
-        held = []
-    out += [n for n in held if n not in out and n not in RUNTIME_TREES]
-    return out
+        return []
+    carried = set(instance_trees(k))
+    for t in in_home_workdirs(k):
+        carried.add(t)
+        carried.update(p.name for p in [Path(t)])
+    return [n for n in held if n not in carried and n not in RUNTIME_TREES]
 
 # A body's harness home holds the body's own binaries (`aft/aft`, a ~100 MB AFT executable).
 # An adapter installer re-downloads them (`install_lib.pin_binary`), so they are not instance state:

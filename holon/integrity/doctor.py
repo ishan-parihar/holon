@@ -683,6 +683,13 @@ def run(k) -> list[dict]:
             # cannot copy a directory that does not exist. That case is `workdir.missing`'s
             # to name, not this one's: a work that points at a ghost directory is a work
             # whose inputs are gone, and the backup has nothing to do with it.
+            # A top-level tree the instance holds that no rule carries: the backup is silent
+            # about it, so nothing says it is missing. Named, so the next one is visible.
+            for tree in _backup.unnamed_trees(k):
+                add("warning", "backup.uncovered",
+                    f"{tree}/ is a top-level tree this instance holds and no backup rule carries "
+                    "it: it is not state the backup knows about, and nothing will bring it back. "
+                    "Add it to backup.TREES if it is instance state")
             for tree in sorted(wanted - carried):
                 add("warning", "backup.uncovered",
                     f"{tree}/ is inside the instance and a work names it as its workdir, but the last "
