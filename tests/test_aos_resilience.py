@@ -727,5 +727,68 @@ class TheLedgerIsKeptOnPurpose(KernelCase):
             "and the recent row is still there: it is what the crash check reads")
 
 
+class AStageOfAClosedWorkIsNotClaimable(KernelCase):
+    """A stage whose work is closed is not work.
+
+    Measured on the live instance (2026-11-13): **746 claimable stages belonged to works that
+    were `done`, `failed` or `cancelled`**, and the FIRST row the claim query returned -- priority
+    1, oldest first, and there was no priority-0 stage at all -- was a `research` stage on an
+    incident closed eight days earlier. An agent that woke spent a whole body session (~173K input
+    tokens) on work that was already over, and the real work behind 746 dead entries waited behind
+    them.
+
+    Two causes, both fixed here: the kernel's two incident-closure paths closed the work with
+    `Work._set`, which writes the work's status and touches no stage -- the repo's own `Work._finish`
+    is the path that sweeps a closing work's live stages, and its comment says a stage left ready
+    on a terminal work "is still claimable, and this loop is the only thing that stops it"; and the
+    claim query never asked whether the parent was live.
+    """
+
+    def _first_stage(self, work_id):
+        stages = self.k.work.stages(work_id)
+        self.assertTrue(stages, "the fixture must have a stage, or this proves nothing")
+        return stages[0]
+
+    def test_a_closed_incident_leaves_no_claimable_stage(self):
+        """The kernel's own incident sweep must close the work AND the stage it was waiting on."""
+        inc = self.k._incident("Incident: doctor reports drift.example", "doctor reports drift.example")["incident"]
+        stage = self._first_stage(inc)
+        self.assertEqual(stage["status"], "ready", "the incident's own stage is ready before the sweep")
+        closed = self.k._resolve_incidents(set())
+        self.assertEqual(len(closed), 1, "the fixture must reach the sweep, or this proves nothing")
+        self.assertEqual(self.k.work.get(stage["id"])["status"], "cancelled",
+                         "the sweep closed the work but left its stage ready: a body may claim it, "
+                         "and everything it produces lands on a closed work")
+        self.assertIsNone(self.k.claim(stage["stage"], self.hod),
+                          "no stage of a closed work is claimable")
+
+    def test_a_stage_whose_work_is_closed_is_never_claimed(self):
+        """The claim itself must ask whether the WORK is live, whatever route leaves the stage behind.
+
+        The sweep is not the only way a stage can outlive its work: a crash between the close and
+        the sweep, a route that writes the status directly, a restore from a backup taken mid-close.
+        So the claim query carries the condition too, and this guard leaves the stage ready on
+        purpose to prove the query -- not the sweep -- is what refuses it.
+        """
+        work = self.add(dept="eng")
+        stage = self._first_stage(work["id"])
+        self.assertIsNotNone(self.k.claim(stage["stage"], self.hod, task_id=work["id"]),
+                             "the stage is claimable while the work is open")
+        self.k.wconn.execute("UPDATE tasks SET status='done' WHERE id=?", (work["id"],))
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (stage["id"],))
+        self.assertIsNone(self.k.claim(stage["stage"], self.hod),
+                          "a stage whose work is closed is claimable: a body would be woken for "
+                          "work that produces nothing")
+
+    def test_the_doctor_names_a_stage_whose_work_is_closed(self):
+        """The backstop: a route that leaves the residue is a finding, not a silence."""
+        work = self.add(dept="eng")
+        stage = self._first_stage(work["id"])
+        self.k.wconn.execute("UPDATE tasks SET status='done' WHERE id=?", (work["id"],))
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (stage["id"],))
+        found = [f for f in doctor.run(self.k) if f["check"] == "graph.stage_dead"]
+        self.assertTrue(found, "doctor is silent about a claimable stage on a closed work")
+
+
 if __name__ == "__main__":
     unittest.main()

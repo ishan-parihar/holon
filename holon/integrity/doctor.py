@@ -494,6 +494,11 @@ def run(k) -> list[dict]:
     for r in q("SELECT w.id FROM tasks w WHERE w.status='blocked' AND NOT EXISTS (SELECT 1 FROM task_needs n "
                "JOIN tasks d ON d.id=n.needs_id WHERE n.task_id=w.id AND d.status<>'done')"):
         add("error", "graph.stuck", f"work {r[0]} is blocked though everything it needs is done")
+    for r in q("SELECT s.id, s.stage, w.status FROM tasks s JOIN tasks w ON w.id=s.parent_id "
+               "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') AND w.status IN "
+               "('done','failed','cancelled')"):
+        add("error", "graph.stage_dead", f"stage {r[0]} ({r[1]}) is {r[2]} and still waits for a body: "
+                                         f"its work is closed, so nothing it produces lands anywhere")
     for r in q("SELECT a.id, a.approver FROM tasks a WHERE a.stage='approve' AND a.status IN ('ready','claimed') "
                "AND a.approver LIKE 'emp:%' AND NOT EXISTS (SELECT 1 FROM employees e WHERE 'emp:' || e.id = "
                "a.approver AND e.status IN ('active','probation'))"):
