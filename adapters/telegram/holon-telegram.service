@@ -1,0 +1,24 @@
+# Holon ⇄ Telegram: the Chair's control surface. Long-poll getUpdates; a callback_query runs
+# a kernel command as Chair; a heartbeat digest renders with buttons.
+# Install: cp to /etc/systemd/system/holon-telegram.service (root: it holds the Chair key's
+# seat), replace <dist> and <home>, `systemctl enable --now holon-telegram`.
+[Unit]
+Description=Holon Telegram control surface (the Chair's seat, outside every sandbox)
+After=network-online.target
+
+[Service]
+Type=simple
+User=1000
+# It runs as the KERNEL's user on purpose: `security.principal()` resolves the process
+# holding the Chair key, so this process speaks as the Chair and no employee body can.
+# PYTHONPATH names the distribution it reads the kernel from; a moved checkout means
+# editing this line, not the code.
+Environment=HOME=/home/ishanp
+Environment=PYTHONPATH=<dist>
+Environment=HOLON_HOME=<home>
+ExecStart=/usr/bin/env python3 <dist>/adapters/telegram/holon_telegram.py serve
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

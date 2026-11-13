@@ -3561,8 +3561,17 @@ class Kernel:
         import shlex
         dropped = (self.config.get("notify") or {}).get("dropped_marker")
         try:
-            p = subprocess.run(command.replace("{message}", shlex.quote(message)), shell=True, capture_output=True,
-                               text=True, timeout=60)
+            # THE STRUCTURED TWIN RIDES THE SAME COMMAND. A button needs a stable id and a
+            # verb per row, and the prose could only ever carry a copy of itself -- so
+            # `{digest_json}` is substituted beside `{message}` with the rows
+            # `digest_rows()` builds from the very same lines. Measured live 2026-11-13:
+            # `digest_rows()` had NO production caller and the Chair's Telegram digest was
+            # 36 prose lines with 12 of them naming a schedule by its hash. A renderer that
+            # wants to draw a button reads this; a renderer that only wants text ignores it.
+            p = subprocess.run(command.replace("{message}", shlex.quote(message))
+                               .replace("{digest_json}", shlex.quote(json.dumps(
+                                   self.digest_rows(last), default=str))), shell=True,
+                               capture_output=True, text=True, timeout=60)
             overlap = (p.stderr or "") + (p.stdout or "")
             # exit 0 is the only proof of delivery the contract gives the kernel, but it is not
             # enough on its own: a command that considers "nothing was configured" a successful
