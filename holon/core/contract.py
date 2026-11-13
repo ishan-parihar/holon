@@ -343,6 +343,19 @@ def validate(stage: str, env: Any) -> dict:
                 problems.append(f"'children[{i}]' ({c.get('title') or 'untitled'}) declares lane 'script' "
                                 f"but no command: the kernel runs the command, and a script work has "
                                 f"nothing else in its plan")
+    if stage == "retro":
+        # The same shape on the loop's terminal step, and worse: `submit_retro` creates each action
+        # INSIDE the retro's own transaction, so `lane: "script"` with no command raised there and
+        # rolled back the WHOLE retro -- the output, the stage, the proposals. Measured: the body
+        # that followed the brief lost its work for one missing word, and the loss surfaced as a
+        # stage that "timed out". A steward that names a command says what it is; one that does not
+        # is asking for a body to look at it.
+        for i, a in enumerate(env.get("actions") or []):
+            if isinstance(a, dict) and a.get("lane") == "script" and not (a.get("command") or "").strip():
+                problems.append(f"'actions[{i}]' ({a.get('title') or 'untitled'}) declares lane 'script' "
+                                f"but no command: the kernel runs the command, and a retro action has "
+                                f"nothing else in it. Name the command, or drop the lane and let a "
+                                f"body do the work")
     if isinstance(env.get("steps"), list):
         problems.extend(step_problems("steps", env["steps"]))
     if problems:
