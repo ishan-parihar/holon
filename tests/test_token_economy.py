@@ -65,6 +65,12 @@ class BreachMakesTheRetroDue(TokenEconomy):
         The second retro waits for the BREACH cadence, not the weekly one: a department out of
         bounds is reviewed within the day. That is what makes the fix a fix and not a gap — and
         it is also why a breach that persists cannot open a retro on every tick.
+
+        It also needs NEW evidence: a review is opened by what changed since the last one.
+        Measured 2026-11-13: the breach was read over the whole thirty-day window, so a
+        department that had been reviewed and had not moved was reviewed AGAIN, every day, for a
+        month -- thirty retros saying the same thing. So this fixture rejects twice more after
+        the first retro, and the guard beside it covers the case where nothing changed.
         """
         self.k.config["metrics"]["min_samples"] = 2
         self.reject_twice()
@@ -73,6 +79,8 @@ class BreachMakesTheRetroDue(TokenEconomy):
         self.k.work.cancel(self.retros()[0]["id"], "the retro is done")
         # the department's metrics are still past the bound
         self.assertTrue(self.k._metric_breaches(self.dept), "the breach survives the retro")
+        # ... and something has happened since the review
+        self.reject_twice()
         # ... but the breach's own cadence has not passed, so no second retro yet
         self.assertEqual([x for x in self.k.tick()["triggered"] if "dept_retro" in x], [],
                          "the breach cadence has not passed")
@@ -81,6 +89,33 @@ class BreachMakesTheRetroDue(TokenEconomy):
         second = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
         self.assertTrue(second, "a department still out of bounds gets another retro")
         self.assertIn("rejection_rate", self.k.work.get(second[0]["dept_retro"])["intent"])
+
+    def test_a_department_that_was_reviewed_and_did_not_move_is_not_reviewed_again(self):
+        """The loop's largest line item, measured.
+
+        Measured 2026-11-13: a department with a 100% rejection rate opened a retro EVERY DAY
+        for a month -- thirty retros, ~5.2M tokens at the measured price of a body run -- and
+        every one of them said the same thing, because the breach was read over the whole
+        thirty-day window and the department had not moved. A review asks "what changed?"; when
+        nothing changed, the kernel says so on the review's own trail, which is free.
+
+        The clock is not what stops it here: the breach cadence is 0, so only the evidence can.
+        """
+        self.k.config["metrics"]["min_samples"] = 2
+        self.reject_twice()
+        first = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        self.assertEqual(len(first), 1, first)
+        self.k.work.cancel(self.retros()[0]["id"], "the retro is done")
+        self.k.config["cadence"]["dept_retro_breach_days"] = 0
+        again = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        self.assertEqual(again, [],
+                         "a department that was reviewed and did not move is reviewed again, "
+                         "and every review says the same thing")
+        self.assertEqual(len(self.retros()), 1, "the department has had one review, not two")
+        # and the fact that it is STILL out of bounds is on the record, for free
+        self.assertTrue(self.k._metric_breaches(self.dept),
+                        "the department must still read as out of bounds: the review did not "
+                        "change the number, and the number must not pretend it did")
 
     def test_a_persistent_breach_does_not_open_a_retro_on_every_tick(self):
         """The loop this could have become.
@@ -331,7 +366,7 @@ class TheZeroSentinelIsScopedToTheKeyThatDocumentsIt(KernelCase):
         self.k.config["metrics"]["rejection_rate_max"] = 0
         self.k.config["metrics"]["min_samples"] = 0
         # one rejected run out of one: the rate is 1.0, which is over a bound of 0
-        self.k.metrics = lambda dept: {"rejection_rate": {"value": 1.0, "n": 1}}
+        self.k.metrics = lambda dept, days=30, since=None: {"rejection_rate": {"value": 1.0, "n": 1}}
         breaches = self.k._metric_breaches("eng")
         self.assertTrue(any("rejection" in b for b in breaches),
                         f"a rejection-rate bound of 0 read as OFF: {breaches}")

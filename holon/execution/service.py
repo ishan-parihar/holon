@@ -4190,8 +4190,9 @@ class Kernel:
             breaches = self._metric_breaches(d["slug"])
             if len(props) < int(c["dept_retro_min_proposals"]) and not breaches:
                 continue
-            last = self.wconn.execute("SELECT max(created_at) FROM tasks WHERE stage IS NULL AND task_class='retro' "
-                                      "AND dept_id=?", (d["id"],)).fetchone()[0]
+            last_row = self.wconn.execute("SELECT id, max(created_at) FROM tasks WHERE stage IS NULL "
+                                          "AND task_class='retro' AND dept_id=?", (d["id"],)).fetchone()
+            last = last_row[1] if last_row else None
             open_ = self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='retro' AND dept_id=? "
                                        "AND status='open'", (d["id"],)).fetchone()
             due = last is None or last < (datetime.now(timezone.utc) - timedelta(days=int(c["dept_retro_days"]))
@@ -4207,9 +4208,25 @@ class Kernel:
             # very tokens the discipline exists to save. So the breach path has its own, much
             # shorter cadence: a department out of bounds is reviewed within the day, not in seven,
             # and not on every heartbeat either.
-            breach_due = bool(breaches) and (
+            # A review is opened by NEW evidence: what has happened since the department's LAST
+            # review. Measured 2026-11-13: the breach was read over the whole thirty-day window,
+            # so a department that had been reviewed and had not moved was reviewed AGAIN, every
+            # day, for a month -- thirty retros, ~5.2M tokens, and every one of them saying the
+            # same thing. The review asks "what changed?"; nothing changed, so the kernel says
+            # so (an event, which costs nothing) instead of buying a body to say it again.
+            # The DISPLAY still shows the thirty-day breach -- the department IS out of bounds;
+            # what has not happened is NEW evidence, and the two are different facts.
+            new_evidence = self._metric_breaches(d["slug"], since=last) if last else breaches
+            breach_due = bool(new_evidence) and (
                 last is None or last < (datetime.now(timezone.utc) - timedelta(
                     days=int(c["dept_retro_breach_days"]))).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            if breaches and not new_evidence and last_row and last_row[0]:
+                # Still out of bounds, nothing new since the review: say so on the review's own
+                # trail, which is free, and do not buy a body to say it again.
+                with write_txn(self.wconn):
+                    self.work._event("task", last_row[0], None, None,
+                                     "still out of bounds, and nothing new since this review: "
+                                     + "; ".join(breaches)[:600], actor="kernel")
             if open_ or not (due or len(props) >= 5 or breach_due):
                 continue
             with write_txn(self.wconn):
@@ -4223,15 +4240,19 @@ class Kernel:
             out.append({"dept_retro": w["id"], "dept": d["slug"], "proposals": len(props), "breaches": breaches})
         return out
 
-    def _metric_breaches(self, dept: str) -> list[str]:
+    def _metric_breaches(self, dept: str, since: str | None = None) -> list[str]:
         """The department's rates past their [metrics] bounds, over enough samples to mean something.
+
+        `since` narrows the window -- the retro loop asks for what has happened since the
+        department's LAST review, so a review is opened by NEW evidence and not by a breach that
+        has already been reviewed and not acted on.
 
         A bound may only name a real metric. `load_config` merges any key from `holon.toml`
         without validating it, and `holon lint` only warns on an unknown one — so a name that is
         not a metric used to raise `KeyError` here and kill the heartbeat. A dead heartbeat means
         no dispatch, no retros, no incidents and no backup, over one plausible config line.
         """
-        c, m = self.config["metrics"], self.metrics(dept)
+        c, m = self.config["metrics"], self.metrics(dept, since=since)
         out = []
         for key, bound in c.items():
             name, _, side = key.rpartition("_")
@@ -4262,11 +4283,15 @@ class Kernel:
         return out
 
     # ── sensors for the loops: what stewards, heads and the Chair steer by ──
-    def metrics(self, dept: str | None = None, days: int = 30) -> dict:
+    def metrics(self, dept: str | None = None, days: int = 30, since: str | None = None) -> dict:
         """Each metric names the counter-metric that would show the cost of improving it, and a
         breach prints both — so the reader sees the number and the cost together. The pairing is
-        a label, not a gate: nothing here stops a department trading one metric for another."""
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        a label, not a gate: nothing here stops a department trading one metric for another.
+
+        `since` is the window's start, when the caller has one that is not "days ago" -- the
+        retro loop asks for the evidence since the department's LAST review, which is a different
+        question from "the last thirty days"."""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         dept_id = self.org.dept(dept)["id"] if dept else None
         where, args = "t.created_at>?", [since]
         if dept_id:
