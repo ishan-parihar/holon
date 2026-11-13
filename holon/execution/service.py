@@ -1732,7 +1732,12 @@ class Kernel:
         for i, p in enumerate(actions):
             if p.get("cron") or p.get("lane") != "script" or not (p.get("command") or "").strip():
                 continue
-            dept_id = p.get("dept") or work["dept_id"]
+            # The department may be named by its SLUG (a decompose child names a department the
+            # way a person would) or by its id, and the seat and the price both need the ID:
+            # `head_of` looks a head up by department id, so a slug here read as "no head here"
+            # and the seat fell to the Chair for every child that named its own department.
+            dept_ref = p.get("dept") or work["dept_id"]
+            dept_id = self.org.dept(dept_ref)["id"] if dept_ref else None
             grade, reasons = self.price_script(
                 title=p.get("title") or "The job the retro named",
                 intent=p.get("intent") or "",

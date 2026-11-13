@@ -116,6 +116,7 @@ class ScriptChildOfADecomposition(ScriptWorkCase):
         self.assertIsNotNone(c, "the plan stage is claimable")
         out = self.k.submit(c.run["id"], {
             "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
+            "complexity_floor": 3,
             "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
                           "command": "wc -l < in.txt", "dept": "eng"},
                          {"title": "Explain the count", "intent": "explain the lines", "dept": "eng"}]})
@@ -295,6 +296,49 @@ class TheTwoRoutesPriceTheSameCommand(ScriptWorkCase):
         self.assertEqual(direct["grade"], 3, direct["reasons"])
         self.assertTrue(any("classifier" in r for r in direct["reasons"]),
                         f"the model's opinion is not named: {direct['reasons']}")
+
+    def test_a_child_whose_price_names_the_chair_is_approved_by_the_chair(self):
+        """The PRICE was fixed on this route; the SEAT was not, for a whole session.
+
+        Measured 2026-11-13: a decomposition approved by a department head (the normal seat for
+        a G2 plan) created a child whose own command prices at G3 -- "the command runs a tool
+        that reaches outside (mail): floor G3" -- and the child's approve stage was the HEAD,
+        already done. The G3 floor was a number in a field on the one route a planner can reach.
+        """
+        # The decomposition is a department's own work: a PLANNER in the department plans it (so
+        # the head is not its author) and the HEAD decides it -- the normal seat for a G2 plan.
+        # The head holds G2, so a G2 child's seat is the HEAD -- which is NOT the Chair who
+        # would otherwise decide this decomposition.
+        self.k.org.set_authority(f"emp:{self.hod}", "*", 2, "the head approves up to G2")
+        parent = self.k.work.add_work("Objective: count things", "count things", dept="eng",
+                                       source="chair", requested_by="chair")
+        planner = self.k.org.hire(name="Pat", title="Planner", dept="eng", job_description=JD,
+                                  driver="fake", reason="the guard needs a planner who is not the head",
+                                  roles=["planner"])
+        c = self.k.claim("plan", planner["id"])
+        out = self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
+            "children": [{"title": "Count the inbox", "intent": "count the lines",
+                          "lane": "script", "command": "echo hi > hi.txt", "dept": "eng"},
+                         {"title": "Explain the count", "intent": "explain the lines",
+                          "dept": "eng"}]})
+        # The decomposition is a G3 plan, so its own seat is the CHAIR (who approves it here);
+        # the child's price is G2, so the child's seat is the HEAD -- a different seat.
+        out = self.k.approve(out["approval"]["id"], "counting is fine")
+        child = self.k.work.get(out["children"][0])
+        grade = self.k.work.get(self.k.work.latest(child["id"], "plan")["id"])["grade"]
+        seat = self.k.org.resolve_approver(
+            {"dept_id": self.k.org.dept("eng")["id"], "task_class": None}, grade, None)
+        self.assertEqual(grade, 2, f"the child's own price is G{grade}, not G2")
+        self.assertEqual(seat, f"emp:{self.hod}",
+                         f"the fixture is only decisive when the seat is an employee: {seat}")
+        approval = self.k.work.latest(child["id"], "approve")
+        self.assertEqual(approval["approver"], seat,
+                         f"the child's own price names the {seat} as its approver, "
+                         f"not {approval['approver']}")
+        self.assertNotEqual(approval["status"], "done",
+                             f"the head's approval of the decomposition does not cover a command "
+                             f"whose price names the {seat}")
 
     def test_a_child_in_a_pilot_department_is_priced_for_the_chair(self):
         self.k.config["pilot"]["depts"] = ["eng"]
