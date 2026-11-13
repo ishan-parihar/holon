@@ -45,17 +45,17 @@ def _sha(text: str) -> str:
 
 
 def _parse_ledger(text: str) -> list[dict]:
-    """Every row of AGENTS.md's regression ledger: | Found | Defect | Guard |.
+    """Every row of the regression ledger: | Found | Defect | Guard |.
+
+    The ledger is `docs/REGRESSION.md` -- its own file, because AGENTS.md is truncated by the
+    workspace's instruction budget and the oldest rows used to be cut without a word.
 
     The row is one markdown table line; the last cell is the backticked guard names. A row whose
     defect prose contains a literal `\\|` is one row (the tables pack's own rule), so cells are
     counted the way markdown counts them.
     """
     out = []
-    start = text.find("## Regression ledger")
-    if start < 0:
-        return out
-    for line in text[start:].splitlines():
+    for line in text.splitlines():
         if not line.startswith("| ") or line.startswith("| Found |") or "---" in line:
             continue
         body = line.strip().strip("|")
@@ -144,8 +144,8 @@ def build(k) -> dict:
     root = home.root / "ad"
     root.mkdir(parents=True, exist_ok=True)
     db = root / "index.db"
-    agents = (dist / "AGENTS.md").read_text(errors="replace")
-    findings = _parse_ledger(agents)
+    ledger = (dist / "docs" / "REGRESSION.md").read_text(errors="replace")
+    findings = _parse_ledger(ledger)
     decisions = _parse_decisions(dist)
     records = _parse_records(dist)
     guards = _guards(dist)
