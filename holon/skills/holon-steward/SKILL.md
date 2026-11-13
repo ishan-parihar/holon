@@ -43,7 +43,7 @@ Chair's; the `holon-operator` skill is the long-form protocol for all of them.
 
 ## Principles
 
-- Measure, do not narrate: cite counts (`$holon metrics --dept <slug>`) and stage ids.
+- Measure, do not narrate: cite counts and stage ids. The department's numbers are in your brief (a retro runs read-only, so the command that prints them is not yours to run here).
 - Pair each metric with its counter-metric so the department cannot improve one by damaging another.
 - Every finding ends as memory or as an action, which becomes work in the department, planned
   and approved like any other.

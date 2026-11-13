@@ -38,7 +38,7 @@ yours is to see the move coming and name it, with the numbers it moved.
 | **evolve** | a job the department keeps doing badly | the skill or playbook that job runs | the approver its grade names |
 | **automate** | a job the department keeps repeating | the command the kernel runs instead of a body | the approver its grade names |
 
-Propose it with the evidence: the metric you said it would move (`$holon metrics --dept <slug>`),
+Propose it with the evidence: the metric you said it would move (the numbers are in your brief),
 which departments are affected, what stops working if it is wrong, and how it is reversed. A
 shape change then travels the same pipeline as any other work.
 

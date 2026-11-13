@@ -287,6 +287,24 @@ OBJECTIVE_REVIEW = (
     "operations (`cron`, `lane`, `rubric`; an operation waits for its approver), or work to change an operation or its "
     "playbook. Retiring an operation is the Chair's (`holon schedule disable`): ask for it in an action. Set "
     "`objective_met` only when every key result is met by verified results.")
+def _metric_brief(m: dict) -> str:
+    """The metrics as a body reads them: the number, its sample size, and no number at all when
+    there is none.
+
+    `value: None` read as "nothing happened" is a different fact from "no sample yet", and a
+    sensor with no `n` is a number nobody can bound -- so the brief says which is which.
+    """
+    lines = []
+    for k, v in m.items():
+        if not isinstance(v, dict) or "value" not in v:
+            continue
+        val = v.get("value")
+        shown = "no sample yet" if val is None else (f"{val:.4g}" if isinstance(val, float) else str(val))
+        n = v.get("n")
+        lines.append(f"- {k}: {shown}" + (f" (n={n})" if n is not None else ""))
+    return "\n".join(lines) or "- no metrics recorded for this window"
+
+
 # what each lane costs and is for: the classifier's options, and the order "cheapest first" means
 LANE_OPTIONS = {
     "script": "deterministic: fixed inputs and fixed steps with no judgment; a shell or Python command does it "
@@ -842,6 +860,13 @@ class Kernel:
                     f"- `{d['slug']}`: {d.get('mission') or d['name']}" for d in others)
                     + "\n\nWork another department should do is a child with its `dept` (in a decomposition) or "
                       "`$holon msg request <dept> …`; its head shapes it."))
+        if node["stage"] == "retro" and work.get("dept_id"):
+            # The review is TOLD to review the department's numbers, and an observe stage cannot run
+            # the command that prints them: the fence is 31 POSIX read tools with no `holon` in it.
+            # So the numbers travel with the brief -- the same fact the kernel already computed to
+            # decide the review was due. A retro that obeys its protocol is not refused for it.
+            extra.append(("The department's numbers (what this review is about)",
+                          _metric_brief(self.metrics(self._dept_slug(work["dept_id"])))))
         md, _ = compile_context(self.home, self.work, self.memory, node["id"],
                                 budget=int(self.config["context"]["budget_chars"]), run_id=run["id"],
                                 recall_floor=int(self.config["context"]["recall_floor_chars"]),
@@ -4383,8 +4408,8 @@ class Kernel:
                 continue
             with write_txn(self.wconn):
                 w = self.work._add_work(f"Department retro: {d['slug']} {now()[:10]}",
-                                        f"Review {len(props)} pending proposals and the department's metrics "
-                                        "(`holon metrics --dept " + d["slug"] + "`); turn what should change into actions."
+                                        f"Review {len(props)} pending proposals and the department's numbers, "
+                                        "which are in your brief; turn what should change into actions."
                                         + "".join(f"\nOut of bounds: {b}." for b in breaches),
                                         dept=d["id"], source="kernel", requested_by="kernel", task_class="retro",
                                         expand=False)

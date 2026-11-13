@@ -44,6 +44,45 @@ class TokenEconomy(KernelCase):
                 if t["task_class"] == "retro" and t["title"].startswith("Department retro")]
 
 
+class ARetroGetsItsNumbers(TokenEconomy):
+    """The review is TOLD to review the department's numbers, and it cannot fetch them.
+
+    A retro stage is observe posture: its fence is 31 POSIX read tools with no `holon` in it, so
+    the intent's "review the department's metrics (`holon metrics --dept <slug>`)" was a brief the
+    body could not obey -- and a refusal on an otherwise successful run is turned into BLOCKERS,
+    so the retro that followed its own protocol was sent back for rework for following it.
+
+    The numbers travel with the brief now: the same fact the kernel computed to decide the review
+    was due.
+    """
+
+    def _open_retro(self):
+        for i in range(5):
+            self.k.work._message(f"emp_body{i}", "turn the digest into a command",
+                                 f"dept:{self.dept}", kind="proposal")
+        out = self.k._department_retros()
+        rows = self.retros()
+        self.assertEqual(len(rows), 1, f"the retro was not opened: {out}")
+        return rows[0]
+
+    def test_the_retro_intent_names_no_command_the_body_cannot_run(self):
+        w = self._open_retro()
+        self.assertNotIn("holon metrics", w["intent"],
+                         "the intent sends an observe-stage body to a command its fence does not allow")
+        self.assertIn("your brief", w["intent"], w["intent"])
+
+    def test_the_retro_brief_carries_the_departments_numbers(self):
+        w = self._open_retro()
+        stage = self.k.work.stages(w["id"], "retro")[0]
+        steward = next(e["id"] for e in self.k.org.employees(self.k.org.dept(self.dept)["id"])
+                       if "retro" in e["stages"])
+        run = self.k.claim("retro", steward)
+        self.assertIsNotNone(run, "the retro stage is claimable by the department's steward")
+        md = (self.home.run_dir(run.run["id"]) / "context.md").read_text()
+        for name in ("first_pass_rate", "agent_share", "repeat_count"):
+            self.assertIn(name, md, f"the brief the review reads does not carry {name}")
+
+
 class BreachMakesTheRetroDue(TokenEconomy):
     def test_a_breach_opens_a_retro_even_with_no_proposals(self):
         """The sensor has to reach the actuator, or it is decoration."""
