@@ -1,0 +1,64 @@
+# Holon ⇄ Telegram
+
+The Chair's phone as a control surface: what the AOS needs from you, with a button per item,
+and a way to answer, approve and browse from the same chat.
+
+| Direction | How | What runs it |
+|---|---|---|
+| **out** | the kernel's heartbeat shells `[notify] command` with `{message}` and `{digest_json}` | `holon_telegram.py deliver --message … --digest-json …` |
+| **in** | a `getUpdates` long-poll answers slash commands and button presses | `holon_telegram.py serve` (the unit) |
+
+## What it is not
+
+**No new auth.** Every inbound update is offered to the kernel's `holon chair-check
+<telegram:id>`, and the actor gate is enforced where the command *runs*: the adapter is a
+process holding the Chair key, so it speaks as the Chair, and a body (a sandboxed agent
+user with a run token) never can. The 2026-10-24 audit called two Chair identity stores its
+**R5**; this adapter adds none.
+
+**No modals** — the Bot API has no modal dialogs. The equivalent is two things it *does*
+have: `answerCallbackQuery` (a 200-character toast) and `editMessageText` (the message
+rewrites itself in place). Every mutating action therefore takes **two taps**: the first
+toasts "press again to confirm", the second does it. That is also the fix for the audit's
+**R4** (one destructive class button-reachable with no second gate).
+
+## The commands
+
+`/status` · `/board` · `/approvals` · `/digest` · `/msg <id> <text>` · `/help`
+
+The rows: a **decision** (a yes/no owed) gets ✅ Approve and ✖ Reject; a **question** gets
+💬 Reply; an **incident** (the AOS needs a fix) gets 🔎 Open. The label carries no id — 27
+characters of Crockford-base32 on a phone is a thing to read, not a thing to press — and
+the id rides in the callback data, where it cannot be mistyped.
+
+## Install
+
+```sh
+cp adapters/telegram/holon-telegram.service /etc/systemd/system/
+# edit <dist> and <home>, then:
+systemctl enable --now holon-telegram
+```
+
+Then **the one thing only you can do**: create a bot with [@BotFather](https://t.me/BotFather),
+put its token in `telegram.json` (0600), and send it `/start` once — *a Telegram bot cannot
+start a conversation*, so until you do, `getUpdates` returns nothing and the adapter has
+no chat to reply in. No code change is needed for that step.
+
+Finally, point the kernel's notify at it:
+
+```toml
+[notify]
+dropped_marker = ""        # a shell command that prints nothing means nothing went out
+command = "python3 <dist>/adapters/telegram/holon_telegram.py deliver --message {message} --digest-json {digest_json}"
+```
+
+The seeded `dropped_marker` stays the rule, not a new one: a command that exits 0 having
+delivered nothing must not advance the kernel's cursor.
+
+## The tests
+
+`tests/test_telegram_surface.py` runs the whole surface against a **fake Bot API** — the
+HTTP is never touched, so a passing guard is a statement about what the adapter *would*
+send. Six guards: a decision renders before an incident, an incident is never offered a
+reply, a button label carries no id, a mutating action takes two presses, a sender who is
+not the Chair is refused rather than obeyed, and a question takes a typed answer.

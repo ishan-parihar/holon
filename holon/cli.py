@@ -340,6 +340,35 @@ def cmd_chair_channels(args, k):
          "chair channels: " + (", ".join(sorted(k.chair_channels())) or "(none configured)"))
 
 
+@command("digest", "any", "what needs the Chair now, as structured rows: one per item, with the "
+         "kind (decision/question/incident/notice), the id and the verb that resolves it. A "
+         "channel renders these; it does not have to parse prose",
+         arg("--all", action="store_true", help="everything owed, not only what the last digest covered"),
+         mutates=False)
+def cmd_digest(args, k):
+    # The structured twin, readable. Measured live 2026-11-13: `digest_rows()` had NO
+    # production caller -- it existed, it was tested, and nothing read it, so the Chair's
+    # Telegram carried 36 prose lines with no button on any of them. A command is the
+    # smallest thing that gives every renderer the same rows.
+    since = 0 if args.all else int(k._setting("notify_seq") or 0)
+    rows = k.digest_rows(since)
+    _out(args, rows, "\n".join(r["text"] for r in rows) or "nothing needs you")
+
+
+@command("chair-check", "any", "is this channel identity the Chair? the seam an inbound channel "
+         "adapter resolves a sender through (H8)", arg("identity", metavar="<platform>:<id>"),
+         mutates=False)
+def cmd_chair_check(args, k):
+    # ONE store and one rule. A channel adapter that kept its own list of who the Chair is
+    # would be the R5 defect: two identity stores, and the adapter that applies the guard
+    # reads neither. Measured live 2026-11-13: the Notion adapter checks its own
+    # `chair_users` list while this seam sits unused. The rule lives here, in the kernel,
+    # read by everyone.
+    p = k.auth.channel_principal(args.identity)
+    _out(args, {"identity": args.identity, "actor": p.kind, "chair": p.kind == "chair"},
+         f"{args.identity}: {p.kind}")
+
+
 @command("org", "any", "the org chart", mutates=False)
 def cmd_org(args, k):
     out, lines = [], []
