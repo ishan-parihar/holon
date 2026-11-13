@@ -2681,6 +2681,28 @@ class Kernel:
     def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None,
                  dispatch_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
+        # The ledger's promise is "the outcome of every dispatch is a ROW". The background path
+        # honours it -- `_spawn_dispatch` calls `begin_dispatch` and hands the id to the child
+        # that fills in the outcome -- but the FOREGROUND path called `dispatch()` with no id,
+        # and `record_dispatch(None, ...)` returns at its first line: **no row at all**, not even
+        # a refusal. So `holon tick --foreground` -- the path a person runs by hand when the
+        # instance is stuck, and the path every test takes -- left `holon dispatches` empty, the
+        # doctor's `dispatch.dead` check with nothing to see, and the AOS liveness check with no
+        # `last_run`, exactly when a person asked "what are the agents doing?" by hand. The row is
+        # created here, so the ledger's completeness stops depending on which path the tick took.
+        if not dispatch_id:
+            dispatch_id = self.begin_dispatch(None, employee_id, stage)
+        try:
+            return self._dispatch(emp, employee_id, stage, task_id, dispatch_id)
+        except Exception as e:
+            # A dispatch that DIES is a row whose outcome says so, whatever path it took: the
+            # heartbeat's own crash handler writes it for the background path, and this is the
+            # same promise for the foreground one.
+            self.record_dispatch(dispatch_id, "crashed", f"{type(e).__name__}: {e}")
+            raise
+
+    def _dispatch(self, emp: dict, employee_id: str, stage: str | None, task_id: str | None,
+                  dispatch_id: str) -> dict | None:
         # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
         # (this file's tick) and a board view, but NOT the wake path — so a body woken every
         # fifteen minutes re-claimed the same failing task immediately, and one task carried

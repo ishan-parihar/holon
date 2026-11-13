@@ -23,6 +23,7 @@ import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from holon.core.db import now, write_txn
 from holon.execution import isolation
@@ -77,6 +78,40 @@ class ADispatchOutcomeIsARow(KernelCase):
         row = self._dispatch()
         self.assertEqual(row["outcome"], "dispatched")
         self.assertEqual(row["run_id"], claimed.run["id"], "the row names the run it claimed")
+
+    def test_a_dispatch_with_no_id_still_leaves_a_row(self):
+        """The ledger's promise is "the outcome of every dispatch is a ROW".
+
+        The background path honours it -- `_spawn_dispatch` calls `begin_dispatch` and hands the
+        id to the child that fills in the outcome -- but the FOREGROUND path called `dispatch()`
+        with no id, and `record_dispatch(None, ...)` returns at its first line: **no row at all**,
+        not even a refusal. So `holon tick --foreground`, the path a person runs by hand when the
+        instance is stuck and the path every test takes, left `holon dispatches` empty, the
+        doctor's `dispatch.dead` check with nothing to see, and the AOS liveness check with no
+        `last_run` -- exactly when a person asked "what are the agents doing?" by hand. The row is
+        created in `dispatch()`, so the ledger's completeness stops depending on the path.
+        """
+        emp = next(e for e in self.k.org.employees() if e["stages"])
+        before = self.k.wconn.execute("SELECT count(*) FROM dispatches").fetchone()[0]
+        self.k.dispatch(emp["id"], sorted(emp["stages"])[0])        # no dispatch_id: the foreground path
+        after = self.k.wconn.execute("SELECT count(*) FROM dispatches").fetchone()[0]
+        self.assertEqual(after, before + 1,
+                         "a dispatch is a dispatch: it leaves a row whatever path it took")
+        row = self._dispatch()
+        self.assertTrue(row["outcome"], "the row says how it ended")
+        self.assertIsNone(row["schedule_id"], "a dispatch no schedule asked for names no schedule")
+
+    def test_a_dispatch_that_dies_leaves_a_row_saying_so(self):
+        """A crash is an outcome the doctor's `dispatch.crashed` check reads -- and a foreground
+        crash used to leave nothing at all, because the crash handler sat in the CLI, which had
+        no id to write."""
+        work = self.add(dept="eng")
+        with mock.patch.object(self.k, "run_driver", side_effect=RuntimeError("the harness died")):
+            with self.assertRaises(RuntimeError):
+                self.k.dispatch(self.hod, "plan", work["id"])
+        row = self._dispatch()
+        self.assertEqual(row["outcome"], "crashed", "a dispatch that died is a row that says so")
+        self.assertIn("the harness died", row["why"] or "")
 
     def test_a_crash_is_recorded_and_the_doctor_reports_it(self):
         """A dispatch that dies is an ERROR, not a warning.
