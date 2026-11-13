@@ -994,11 +994,18 @@ class Work:
                         writes=list(p.get("writes") or []))
                     created.append(child["id"])
                     continue
+                # A `lane: "script"` with no command cannot reach here -- the contract refuses it
+                # where the body is written -- but if one does, the retro must not die for it:
+                # dropping the lane and letting a body do the work is what the steward asked for
+                # by not naming a command, and a retro that rolls back is a retro nobody gets.
+                lane = p.get("lane") or "full"
+                if lane == "script" and not (p.get("command") or "").strip():
+                    lane = "full"
                 created.append(self._add_work(
                     p["title"], p["intent"], acceptance=p.get("acceptance"), dept=p.get("dept") or work["dept_id"],
                     requested_by=actor, source="audit", task_class=p.get("task_class") or "improvement",
                     priority=p.get("priority", 3), parent_id=work["id"] if objective else None,
-                    lane=p.get("lane") or "full")["id"])
+                    lane=lane)["id"])
             if objective and env.get("objective_met"):
                 self._finish(work, "done", f"objective met: {env.get('summary', '')[:300]}", actor)
             elif work["status"] == "open" and not self._active_stages(work["id"]):
@@ -1594,6 +1601,38 @@ class Work:
                 swept.append({"run": run["id"], "task": node["id"], "stage": node["stage"],
                               "employee": run["employee_id"]})
         return swept
+
+    def sweep_orphans(self) -> list[dict]:
+        """Cancel a stage whose WORK is closed: nothing it produces can land.
+
+        A work fans out into stages, and closing the work does not close the stages that had
+        not run yet. They stay `ready`, so the claim query keeps offering them, a body keeps
+        being dispatched, and the result has nowhere to go -- the work it feeds is `done`,
+        `failed` or `cancelled`.
+
+        Measured live 2026-11-14: **883 of the 2,106 ready stages were orphaned this way**
+        (874 research, 5 retro, 4 plan) -- so 42% of the board was work that could never
+        land, and the ledger's top refusal reason ("backing off after repeated failures") was
+        the AOS spending its dispatches on it. The doctor has named them since `cd8092e`; this
+        closes them, which is the other half of that check.
+
+        The rule is the graph's, not a guess: a stage exists to feed its parent, and a parent
+        that is closed consumes nothing. `cancelled` is the honest end state -- the work was
+        not done, it was made unnecessary.
+        """
+        out = []
+        with write_txn(self.conn):
+            rows = self.conn.execute(
+                "SELECT s.id, s.stage, s.title, w.status AS work_status FROM tasks s "
+                "JOIN tasks w ON w.id = s.parent_id "
+                "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') "
+                "AND w.status IN ('done','failed','cancelled')").fetchall()
+            for r in rows:
+                self._set(r["id"], "cancelled",
+                          f"its work is {r['work_status']}: nothing this stage produces can land",
+                          "kernel")
+                out.append({"task": r["id"], "stage": r["stage"], "work": r["work_status"]})
+        return out
 
     def release(self, run_id: str, status: str, note: str) -> dict:
         """A run ended without a valid result (contract breach, crash): the stage returns to ready."""

@@ -769,6 +769,45 @@ class ARetroMayNameACommand(ScriptWorkCase):
         self.assertTrue(self.k.work.pending_approval(child["id"]),
                         "a command runs only on a person's word")
 
+    def test_a_retro_action_that_declares_the_script_lane_without_a_command_is_refused(self):
+        """The shape the contract allowed and the kernel could not run -- on the loop's terminal step.
+
+        `WORK_ITEM` declares `command` optional, so `{"lane": "script"}` with no command validated,
+        and `submit_retro` then fell through to `_add_work(..., lane="script")`, which raises
+        "script work comes only from an approved operation" INSIDE the retro's transaction. The
+        whole retro rolled back -- the output, the stage, the proposals -- and the body that
+        followed the brief lost its work for one missing word.
+
+        The contract now refuses it where the body is written, naming the action.
+        """
+        from holon.core.contract import EnvelopeError, validate
+        with self.assertRaises(EnvelopeError) as caught:
+            validate("retro", {"summary": "s", "cause": "c",
+                               "actions": [{"title": "Tally the inbox kinds", "intent": "count them",
+                                            "lane": "script"}]})
+        self.assertIn("no command", str(caught.exception))
+        self.assertIn("Tally the inbox kinds", str(caught.exception),
+                      "the refusal names the action, so the steward can fix that one")
+
+    def test_a_retro_survives_an_action_naming_the_script_lane_without_a_command(self):
+        """The backstop: even if such an action reaches `submit_retro`, the retro is not destroyed.
+
+        The contract refuses the shape, so this cannot arrive from a body -- but `submit_retro` is
+        the last door before the work is created, and a door that raises inside the retro's
+        transaction takes the retro with it. Dropping the lane and letting a body do the work is
+        what a steward asks for by not naming a command.
+        """
+        run = self._retro_run().run
+        out = self.k.work.submit_retro(run["id"], {
+            "actions": [{"title": "Tally the inbox kinds", "intent": "count them", "lane": "script"}],
+            "summary": "the tally is deterministic, but no command was named"}, 0)
+        self.assertEqual(len(out["created"]), 1, f"the action created no work and the retro died: {out}")
+        child = self.k.work.get(out["created"][0])
+        self.assertNotEqual(child["lane"], "script",
+                            "a script work with no command would raise the moment it ran")
+        self.assertEqual(self.k.work.get(out["node"]["id"])["status"], "done",
+                         "the retro completed: its output is on the board")
+
     def test_the_price_is_asked_outside_the_retros_transaction(self):
         """The retro is ONE transaction, and it opens with the write lock held. The kernel's price
         for a command may consult the decision model, whose own failure path opens a nested
