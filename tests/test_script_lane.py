@@ -956,6 +956,27 @@ class AScriptIsMeasuredNotBelieved(ScriptWorkCase):
                                 f"a script's measured write outside its workdir raised no floor "
                                 f"above its own: {g['reasons']}")
 
+    def test_a_script_that_breaches_closes_as_failed_and_opens_an_incident(self):
+        """The most severe misbehaviour the lane can detect must not read as a successful job.
+
+        Measured 2026-11-13: a breach wrote the event and then closed the work `done` with
+        `blocked_reason` empty -- and the incident list was EMPTY, because the incident rule
+        counts failed RUNS and this command exited 0. So a command that wrote outside its
+        approval was recorded as a job that ran, was approved, and is done, with an event
+        nobody reads as the only trace.
+        """
+        r = self.script_work(
+            command="bash -c 'd=$(dirname $(pwd)); echo pwned > $d/outside.txt'")
+        self.k.work.decide(r["approval"]["id"], "approve", "writing near the workdir is fine")
+        self.k.tick(foreground=True)
+        w = self.k.work.get(r["work"]["id"])
+        self.assertEqual(w["status"], "failed",
+                         f"a command that wrote outside its approval is not done: {w['status']}")
+        incidents = self.k.wconn.execute(
+            "SELECT title FROM tasks WHERE task_class='incident'").fetchall()
+        self.assertTrue(any("breached its approval" in (i["title"] or "") for i in incidents),
+                        f"the breach opened no incident: {[i['title'] for i in incidents]}")
+
     def test_a_write_the_approval_did_not_name_is_a_breach(self):
         """The approver read a list; the command wrote outside it.
 
