@@ -165,3 +165,32 @@ the guard that catches it again. It is its own file because this file is read by
 starts work on the kernel, and the workspace truncates it at 65,536 bytes -- at 310 KB the oldest
 rows were cut without a word. `holon lint` (`ref.guard`) checks that every row names a test that
 exists, so a guard cannot be deleted silently.
+
+## Reading order for a new agent
+
+1. `docs/INTENT.md`: what Holon is and the laws.
+2. This file: the code map, the laws lint enforces, the regression ledger.
+3. `docs/BYLAWS.md` (departments, roles, configuration) and `docs/CONTRACT.md` (the harness
+   contract).
+4. The README of the adapter you touch (`adapters/<name>/README.md`), which records what the
+   real harness does.
+5. Any audit in `docs/design/` whose work list touches what you are changing: its §1 defects are
+   yours to fix (tests first, guard + ledger row); its §2 changes wait on a decision.
+6. In the operator's overlay (not public): `docs/STATUS.md` and the dated `docs/design/` records — the
+   deployment, the standing decisions and the design history.
+7. `TODO.md` (the register: what is open, what was decided, evidence for each verdict) and
+   `docs/decisions/` (AD-NNN records of the Chair's ratified direction changes).
+
+## Routing — blueprints
+
+| question | answer lives in |
+|---|---|
+| how to run the `goal-pipeline` loop: its steps and the rules the schema enforces | `docs/playbooks/goal-pipeline.md` |
+| what the operator is actually trying to achieve, in their own words | `genome show TL-0001` |
+| what is driving it, and which drives have no outlet yet | `genome find eros` / `genome view eros-unspent` |
+| which work serves the telos, and what is ready to be committed | `genome view initiatives-to-commit` |
+| which means are moving and which are behind | `genome view vectors-off-target` |
+| what is in the way | `genome view barriers-open` |
+| what we know, and how sure we are | `genome find finding` |
+| what the operator has ruled on, and what is still open | `genome q list` |
+| how the pipeline is run, step by step | docs/playbooks/goal-pipeline.md |
