@@ -677,7 +677,12 @@ class Reach(KernelCase):
             if not entry:
                 continue
             mode = entry.rsplit(":", 1)[1]
-            for p in (t for t in c[2:] if not t.startswith("u:")):
+            # A FLAG IS NOT A PATH. `setfacl -R -m u:<agent>:rwX <path>` puts "-m" in the
+            # argument list, and a parser that treats every non-`u:` argument as a path reads
+            # "-m" as a path the plan grants a WRITE on -- a finding about a file that does
+            # not exist. Measured 2026-11-14: the guard fired on `-m` itself the moment the
+            # plan's command order changed, which is a guard that cries wolf.
+            for p in (t for t in c[2:] if not t.startswith("u:") and not t.startswith("-")):
                 last[p] = mode                        # the last write is what setfacl leaves
         wrong = []
         for p, mode in last.items():

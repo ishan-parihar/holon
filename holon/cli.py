@@ -2296,9 +2296,25 @@ def cmd_isolation_apply(args, k):
                          "(read `holon isolation plan` first)")
     plan = isolation.setup_plan(k)
     failed = isolation.apply(plan)
-    _out(args, {"applied": len(plan["acl"]) - len(failed), "failed": failed},
-         f"applied {len(plan['acl']) - len(failed)} of {len(plan['acl'])}" + "".join(f"\nFAILED {f}" for f in failed))
-    return 1 if failed else 0
+    # THE EXIT CODE ANSWERS "IS THE BOUNDARY RIGHT?", NOT "DID EVERY SETFACL BYTE LAND?".
+    #
+    # A command that failed because the file is owned by the other user is EXPECTED: a tree the
+    # operator owns and the agent writes into holds both, and a recursive setfacl cannot succeed
+    # for either of them alone -- each user's pass sets what that user owns, and the two passes
+    # together are the boundary. Measured live 2026-11-14: 30 such failures, every apply, and
+    # the apply exited 1, so the operator was told the boundary was broken while it was complete.
+    # The VERIFICATION is the authority: it reads every granted path back and names the ones the
+    # ACL does not actually grant. Those are marked UNGUARDED, and only those fail the command.
+    ungranted = [f for f in failed if f.startswith("UNGUARDED: ")]
+    refused = [f for f in failed if not f.startswith("UNGUARDED: ")]
+    _out(args, {"applied": len(plan["acl"]) - len(refused), "refused_by_another_owner": len(refused),
+                "ungranted": ungranted, "root_owned_not_fenced": len(plan.get("root_owned_skipped") or [])},
+         f"applied {len(plan['acl']) - len(refused)} of {len(plan['acl'])}"
+         + (f"; {len(refused)} command(s) were refused on a path the OTHER user owns "
+            f"(each user's pass sets what that user owns; together they are the boundary)"
+            if refused else "")
+         + "".join(f"\nUNGUARDED {f[len('UNGUARDED: '):]}" for f in ungranted))
+    return 1 if ungranted else 0
 
 
 @command("mcp", "any", "serve the organization as MCP tools over stdio (for MCP-capable harnesses)", mutates=False)
