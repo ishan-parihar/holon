@@ -126,6 +126,53 @@ class TheDigestNamesWhatItAsks(KernelCase):
                          "and how to look at it")
 
 
+    def test_a_schedule_incident_names_the_schedule_not_its_id(self):
+        """The subject of the sentence is the thing to go and fix. A hash is not a thing.
+
+        Measured live 2026-11-13: the digest the Chair received carried 32 incident lines, and
+        12 of them read `incident: schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH keeps failing`. The
+        id was the subject. A schedule has no title column, so the name is built from what it
+        fires: WHO it wakes and WHEN.
+        """
+        from holon.core.db import write_txn
+        sc = self.k.schedules.add("wake", "0 7 * * *", employee_id=self.hod, stage="plan")
+        # a schedule that has failed enough times to open an incident
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE schedules SET failure_streak=? WHERE id=?",
+                                 (int(self.k.config["healing"]["schedule_failures_for_incident"]), sc["id"]))
+        self.k.triggers()
+        owed = self.k.pending_for_chair(0)
+        line = [x for x in owed if "keeps failing" in x]
+        self.assertTrue(line, f"the failing schedule reaches the Chair; owes={owed}")
+        line = line[0]
+        self.assertNotIn(sc["id"], line,
+                         "the digest names the schedule by what it does, not by its id")
+        self.assertRegex(line, r"(?i)(wake|job|scheduled)",
+                         "and says what kind of thing it is")
+        self.assertRegex(line, r"(?i)(day|hour|minute|week|month|on demand|weekday|morning|"
+                               r"evening|night|monday|tuesday|wednesday|thursday|friday|"
+                               r"saturday|sunday|UTC)",
+                         "and WHEN it fires, because the clock is what makes it actionable")
+
+    def test_an_incident_is_not_a_question(self):
+        """A channel rendering buttons must not offer to 'answer' an incident.
+
+        Measured live 2026-11-13: `digest_rows` classified **35 of 36** digest lines as
+        `question`, including 32 incidents. Every incident in the organisation would have
+        carried a reply affordance, promising the Chair an answer to a thing that needs
+        fixing, not answering.
+        """
+        rows = self.k.digest_rows(0)
+        for r in rows:
+            if r["text"].startswith(("incident:", "failed:", "lane breach")):
+                self.assertEqual(r["kind"], "incident",
+                                 f"an incident is not a question: {r['text'][:90]}")
+            if r["text"].startswith("approve?"):
+                self.assertEqual(r["kind"], "decision")
+            if r["text"].startswith("question on"):
+                self.assertEqual(r["kind"], "question")
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

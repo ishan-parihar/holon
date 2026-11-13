@@ -3395,6 +3395,32 @@ class Kernel:
         parts.append(f" (holon plan approve {e['id']})")
         return "".join(parts)
 
+    def _schedule_name(self, sid: str) -> str:
+        """A schedule, called by what it does rather than by its id.
+
+        Measured live 2026-11-13: the digest the Chair received carried 32 incident lines, and
+        12 of them read `incident: schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH keeps failing`. The
+        subject of the sentence -- the thing the Chair has to go and fix -- was a hash. The
+        schedule has no title column, so the name is built from what it does fire: WHO it wakes
+        and WHEN.
+
+        This is the same rule as `_cadence`'s: the Chair is authorising (or here, debugging) an
+        unattended job, and the two facts that decide the matter are the verb and the clock.
+        """
+        s = self.wconn.execute("SELECT kind, cron, stage, employee_id, template_id FROM schedules "
+                               "WHERE id=?", (sid,)).fetchone()
+        if not s:
+            return f"the schedule {sid}"
+        emp = (self.org.employee(s["employee_id"]).get("name") if s["employee_id"] else None)
+        when = self._cadence(s["cron"]).split(" (")[0] if s["cron"] else "on demand"
+        if s["kind"] == "wake" and emp:
+            who = f"{emp}'s {s['stage'] or ''} wake".replace("  ", " ").strip()
+        elif emp:
+            who = f"{emp}'s {s['stage'] or ''} job".replace("  ", " ").strip()
+        else:
+            who = (s["template_id"] or "the scheduled job").replace("-", " ")
+        return f"{who}, {when}"
+
     def _incident_line(self, e) -> str:
         """An incident, said once and with a subject.
 
@@ -3458,19 +3484,38 @@ class Kernel:
         # braces and nested parens, and a global count would reject the rows that do have an id.
         rows = []
         for line in self.pending_for_chair(since_seq):
+            # **FOUR KINDS, AND EACH ONE PROMISES ONLY WHAT IT CAN DELIVER.**
+            #
+            # Measured live 2026-11-13: the digest carried 36 lines, 32 of them incidents, and
+            # `digest_rows` classified **35 of 36 as `question`**. A channel rendering buttons
+            # from that put a "reply" affordance on every incident in the organisation. An
+            # incident is not a question -- it is something the AOS is telling you it needs
+            # fixed, and the honest button is "open it", not "answer it".
+            #
+            # The kinds, and the verb each carries:
+            #   decision -- a yes/no the Chair owes: `approve?` or `sampled for your review`
+            #   question -- an answer the Chair owes: a question on work, or one from a body
+            #   incident -- the AOS needs a fix: the verb is `task show` (open and read)
+            #   notice  -- nothing owed: the classifier being down, a digest line with no id
             row = {"text": line, "id": None, "kind": "notice", "action": None}
-            # the id character class is case-sensitive on purpose: a message id is
-            # `msg_01M5K…`, and a lowercase-only class silently drops the action from every row
-            # that names a message — the whole point of the structured twin.
             m = re.search(r"\((?:holon )?([a-zA-Z][a-zA-Z ]+?) ([a-zA-Z][a-zA-Z0-9_]{5,})\)$",
                           line.strip())
             if m:
                 row["id"] = m.group(2)
                 row["action"] = " ".join(x for x in (m.group(1).strip(), m.group(2)) if x)
-                row["kind"] = "decision" if line.startswith(("approve?", "sampled")) else "question"
-            elif line.startswith(("approve?", "question on", "failed:", "incident:", "lane breach")) \
-                    or re.match(r"^(question|request) from ", line):
-                row["kind"] = "decision" if line.startswith("approve?") else "question"
+                if line.startswith(("approve?", "sampled")):
+                    row["kind"] = "decision"
+                elif (line.startswith("question on")
+                      or re.match(r"^(question|request) from ", line)):
+                    row["kind"] = "question"
+                else:
+                    row["kind"] = "incident"
+            elif line.startswith("approve?") or line.startswith("sampled"):
+                row["kind"] = "decision"
+            elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
+                row["kind"] = "question"
+            elif line.startswith(("incident:", "lane breach")):
+                row["kind"] = "incident"
             rows.append(row)
         return rows
 
@@ -4148,9 +4193,10 @@ class Kernel:
                 out.append(i)
         for sc in self.wconn.execute("SELECT * FROM schedules WHERE enabled=1 AND failure_streak>=?",
                                      (int(h["schedule_failures_for_incident"]),)).fetchall():
-            r = self._incident(f"Incident: schedule {sc['id']} keeps failing",
-                               f"Schedule {sc['id']} ({sc['kind']} for {sc['employee_id']}) failed "
-                               f"{sc['failure_streak']} times in a row. See {self.home.runtime_dir / 'dispatch.log'}.")
+            r = self._incident(f"Incident: {self._schedule_name(sc['id'])} keeps failing",
+                               f"{self._schedule_name(sc['id']).capitalize()} failed "
+                               f"{sc['failure_streak']} times in a row. See "
+                               f"{self.home.runtime_dir / 'dispatch.log'}.")
             if r:
                 out.append(r)
         return out
