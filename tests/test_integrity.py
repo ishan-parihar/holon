@@ -799,6 +799,27 @@ class Doctor(KernelCase):
             clean = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
         self.assertEqual(clean, [], "a clean tree is not a finding")
 
+    def test_every_doctor_check_survives_a_populated_instance(self):
+        """One bad line in one check must not take the sensor down (2026-11-14).
+
+        `q = lambda sql, *a: w.execute(sql, a)` collects its parameters into a TUPLE, so a call that
+        passes a tuple binds a tuple: `graph.approval_stale` raised
+        `ProgrammingError: Error binding parameter 1: type 'tuple' is not supported` on every run,
+        and `holon doctor` -- the surface the heartbeat, the Chair and every agent read -- stopped
+        working entirely. It was committed and live for minutes before anything ran it, because no
+        test called `doctor.run` on a kernel with approvals in it.
+
+        `_doctor` calls `doctor.run` unprotected in the middle of the heartbeat's heal chain, so a
+        raise there also skips everything after it in that chain, the backup included. This guard is
+        the cheap half: prove the checks run. The expensive half -- isolating one from the chain -- is
+        recorded as still open.
+        """
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.plan_and_approve(work, writes=[])
+        findings = doctor.run(self.k)          # must not raise
+        self.assertTrue(findings, "a populated instance produces findings, or this proves nothing")
+
     def test_an_installed_package_has_no_tree_to_be_dirty(self):
         """A wheel has no `.git`, so the check must neither report nor raise."""
         from unittest import mock
