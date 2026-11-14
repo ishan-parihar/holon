@@ -281,6 +281,37 @@ class CancelledWorkLeavesNoLiveStage(KernelCase):
         self.assertIsNone(self.k.claim(None, self.hod, task_id=t["id"]),
                            "a cancelled work offers nothing to claim")
 
+    def test_a_claim_records_the_capability_closure_it_offered(self):
+        """The auditor's first question -- which bricks were exercised -- needs the closure as rows.
+
+        Nothing recorded it: the ledger says a stage ran, not which capabilities were on offer, and
+        reconstructing the answer from the briefs is not an answer. The rows are written in the
+        same transaction as the run, from the same call the brief renders, so the document and the
+        ledger cannot disagree.
+        """
+        # a capability layer to record: one unit pooled org-wide (the shape `pool_of = ["*"]`
+        # gives) and one pooled by eng, so the closure is more than the empty set a bare fixture has
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('surface-x','a surface','surface',"
+                             "'core','[]','exec','org','2.0.0','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, accepts, returns,"
+                             " effect) VALUES ('surface-x','probe','probe','a','b','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('surface-x','pool','*')")
+        self.k.wconn.commit()
+        t = self.add(dept="eng", task_class="demo")
+        c = self.k.claim("plan", self.hod)
+        rows = self.k.wconn.execute("SELECT unit, version FROM run_capabilities WHERE run_id=?",
+                                    (c.run["id"],)).fetchall()
+        self.assertTrue(rows, "a claim records the closure it offered")
+        # the units offered are the department's pooled units plus the org-wide surfaces
+        offered = {r["unit"] for r in rows}
+        self.assertIn("surface-x", offered, "an org-wide surface (pool_of = ['*']) is recorded")
+        self.assertEqual({r["version"] for r in rows}, {"2.0.0"},
+                         "the version rides along, so a re-version cannot rewrite history")
+        # and the version rides along, denormalised: the row records what was offered THEN
+        cols = [r[1] for r in self.k.wconn.execute("PRAGMA table_info(run_capabilities)")]
+        self.assertIn("version", cols, "the version is recorded so a re-version cannot rewrite history")
+
     def test_a_stage_left_behind_on_a_DONE_work_is_closed_by_the_sweep(self):
         """Cancel already sweeps. DONE did not — so a stage that never ran outlived its work.
 

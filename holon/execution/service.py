@@ -947,10 +947,36 @@ class Kernel:
         bdir = briefs.build(self.home, run, node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env)
+        # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
+        # were exercised today", and nothing could answer it: the ledger records that a stage ran,
+        # not which capabilities were on offer. The brief lists them, and reconstructing the answer
+        # from 2,231 briefs a day is not an answer. One insert per offered unit, in the same
+        # transaction as the run.
+        self._record_capabilities(run["id"], slug)
         if self.isolation:
             isolation.share_run_dir(bdir, self.isolation["agent_user"])
         self.work.set_run_paths(run["id"], str(bdir), str(bdir / "driver.log"))
         return Claimed(run=self.work.get_run(run["id"]), node=node, brief_dir=bdir, token=token, employee=emp)
+
+    def _record_capabilities(self, run_id: str, slug: str | None) -> None:
+        """Write the run's capability closure, so "what was exercised" is a query and not a
+        reconstruction.
+
+        The closure is the same call the brief renders (`units.capabilities_for`), so the rows and
+        the document cannot disagree: one predicate, two readers. The version is denormalised on
+        purpose -- the row records what was offered at that moment, and a later re-version must not
+        rewrite history.
+        """
+        from holon.bylaws import units as units_mod
+        try:
+            offered = units_mod.capabilities_for(self.work.conn, slug)
+        except Exception:               # a capability layer that cannot read must not stop a dispatch
+            return
+        if not offered:
+            return
+        self.work.conn.executemany(
+            "INSERT OR IGNORE INTO run_capabilities (run_id, unit, version) VALUES (?,?,?)",
+            [(run_id, u["slug"], u.get("version")) for u in offered])
 
     def _dept_secrets(self, slug: str | None) -> dict[str, str]:
         """G8: a department's secrets, resolved from 0600 key files into the run's environment at
@@ -2000,7 +2026,11 @@ class Kernel:
         """
         if not cron or lane not in ("fast", "full"):
             return
-        at_most = int(self.config["lanes"].get("max_body_firings_per_day") or 4)
+        # `or 4` made the one dial that can say "never wake a body on a schedule" impossible to
+        # set: 0 is falsy, so it silently became the default. Measured 2026-11-14. An absent key
+        # means the default; a PRESENT zero means zero.
+        raw = self.config["lanes"].get("max_body_firings_per_day")
+        at_most = 4 if raw is None else int(raw)
         if self._per_day(cron) <= at_most:
             return
         if allow_why and why:
@@ -4193,9 +4223,43 @@ class Kernel:
                 out.append({"incident": row["id"], "title": row["title"], "waived": True})
         return out
 
+    def incident_key(self, title: str) -> str:
+        """The identity of an incident's CAUSE, for the dedupe check (2026-11-14).
+
+        `_incident_open` compared titles byte for byte, so anything that changed the wording opened
+        a second incident for a cause that already had one. Measured on the live instance: every
+        large cluster was exactly doubled -- 415 `Incident: runs keep failing on X` beside 415
+        `research: Incident: runs keep failing on X` for the same job, 406 beside 406, 124 beside
+        124. A department prefix is a routing label, not a different cause, and so is the kind
+        label `Incident: `. Key on what is left.
+
+        This is the dedupe key only. The stored title is unchanged: it is what the Chair reads, and
+        the prefix is how the board groups an incident under its department.
+        """
+        k = (title or "").strip()
+        # a leading single-token slug ("research: ", "isolation.secrets: ") is a routing label; a
+        # head with a space in it is part of the sentence and stays. The slug comes first, because
+        # the kind label can sit behind it ("research: Incident: runs keep failing on X").
+        head, sep, rest = k.partition(": ")
+        if sep and head and " " not in head:
+            k = rest
+        for label in ("Incident: ",):
+            while k.startswith(label):
+                k = k[len(label):]
+        return " ".join(k.split()).lower()
+
     def _incident_open(self, title: str) -> bool:
-        return bool(self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND title=? AND status IN "
-                                       "('blocked','open','waiting','needs_input')", (title,)).fetchone())
+        """One open incident per CAUSE. The key is normalised (`incident_key`): an exact title
+        match let a prefix change double the stream, which the live instance still shows in its
+        history -- 415 incidents under one title and 415 under the same title with `research: `
+        in front."""
+        key = self.incident_key(title)
+        live = ("blocked", "open", "waiting", "needs_input")
+        for row in self.wconn.execute("SELECT title FROM tasks WHERE stage IS NULL AND "
+                                      "task_class='incident' AND status IN (?, ?, ?, ?)", live):
+            if self.incident_key(row["title"]) == key:
+                return True
+        return False
 
     def _resolve_failure_incidents(self) -> list[dict]:
         """Close a "runs keep failing on <task>" incident whose task stopped failing.

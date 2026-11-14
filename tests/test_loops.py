@@ -111,6 +111,25 @@ class Loops(KernelCase):
         work = self.k.work.get(incident[0]["incident"])
         self.assertEqual((work["task_class"], work["dept_id"]), ("incident", self.k.org.dept("executive")["id"]))
 
+    def test_a_cause_with_a_department_prefix_is_not_a_second_incident(self):
+        """The dedupe key is the CAUSE, not the title (2026-11-14).
+
+        `_incident_open` compared titles byte for byte, so a change of prefix opened a second
+        incident for a cause that already had one. Measured live: every large cluster was exactly
+        doubled -- 415 incidents under `Incident: runs keep failing on X` and 415 under
+        `research: Incident: runs keep failing on X`, for the same job.
+        """
+        plain = self.k._incident("Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN", "x")
+        self.assertIsNotNone(plain, "the first one is opened")
+        for title in ("research: Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN",
+                      "Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN",
+                      "engineering: Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN"):
+            self.assertIsNone(self.k._incident(title, "x"),
+                              f"a prefix made a second incident of one cause: {title}")
+        self.assertIsNotNone(self.k._incident(
+            "Incident: runs keep dying on tsk_01M77PNA4XRZYQJJ429GT57CFN", "x"),
+            "a different job is a different cause")
+
     def test_a_stage_whose_runs_keep_failing_opens_an_incident(self):
         self.install_fake_driver("fake", mode="garbage")  # e.g. a harness binary that rejects the driver's flags
         t = self.add("Doomed", dept="ops", task_class="restart")

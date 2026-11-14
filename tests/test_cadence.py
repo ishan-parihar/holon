@@ -131,6 +131,21 @@ class TheBoundHoldsWhenTheModelIsConfigured(CadenceCase):
                       "the refusal names the dial the operator can move")
         self.assertIn("--why", str(ctx.exception), "the message names the escape")
 
+    def test_a_bound_of_zero_means_zero(self):
+        """`0` is a value, not an absence (2026-11-14).
+
+        `int(self.config["lanes"].get("max_body_firings_per_day") or 4)` read a configured 0 as
+        falsy and substituted the default, so the strictest setting of the discipline -- "never wake
+        a body on a schedule" -- silently meant "up to four". The dial is the operator's, and the one
+        value that says no is the one that did not work.
+        """
+        self.k.config["lanes"]["max_body_firings_per_day"] = 0
+        with self.assertRaises(ValueError) as ctx:
+            self.operation("Rotate the logs", lane="full")
+        self.assertIn("bound", str(ctx.exception))
+        self.assertNotIn("4 a day is the bound", str(ctx.exception),
+                         "the default leaked into a bound the operator set to zero")
+
     def test_the_operator_can_move_the_bound(self):
         """A dial, not a constant: an operator who means 24 a day says so, and the same job is
         accepted with no `--why`."""
