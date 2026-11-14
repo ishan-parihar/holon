@@ -673,6 +673,38 @@ class DoctorDisarmedBody(KernelCase):
         self.assertIn("disabled", found[0]["message"].lower(), found[0]["message"])
         self.assertNotIn("no longer perform", found[0]["message"], found[0]["message"])
 
+    def test_a_ledger_row_naming_no_existing_test_fails_the_lint(self):
+        """`ref.guard` must ask whether a row's guard EXISTS, not whether it looks like one.
+
+        The docs were held to `defined`; the rows were held only to "contains a backticked
+        test-looking word". A row could therefore read as guarded while naming nothing that runs --
+        and the ledger is what the next agent reads to find out what stops a defect coming back.
+        Measured 2026-11-14: all 385 live rows name a real test, so this closes a gap in the check
+        rather than a hole in the ledger, and the mutation is what proves the check bites.
+        """
+        text = (ROOT / "docs" / "REGRESSION.md").read_text()
+        self.addCleanup(self._restore_ledger, text)
+        rows = text.splitlines()
+        for i, r in enumerate(rows):
+            if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
+                rows[i] = r.replace("`test_a_ledger_row_naming_no_existing_test_fails_the_lint`",
+                                    "`test_this_guard_does_not_exist_anywhere`")
+                break
+        else:
+            self.fail("the fixture row is gone: this guard proves nothing")
+        (ROOT / "docs" / "REGRESSION.md").write_text("\n".join(rows) + "\n")
+        findings = lint.run(self.k)
+        # a lint finding names its check under `rule`; a doctor finding under `check`
+        def name_of(f):
+            return f.get("rule") or f.get("check")
+        hit = [f for f in findings
+               if name_of(f) == "ref.guard" and "names no test that exists" in f.get("message", "")]
+        self.assertTrue(hit, "a row naming a test that does not exist is not a guard")
+
+    def _restore_ledger(self, text):
+        (ROOT / "docs" / "REGRESSION.md").write_text(text)
+
+
 class Doctor(KernelCase):
     def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
         """The heartbeat must not run untested code without saying so (2026-11-14).
