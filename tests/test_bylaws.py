@@ -100,6 +100,28 @@ class Bylaws(KernelCase):
         self.k.close()
         self.k = Kernel(self.home)
 
+    def test_the_dependency_walk_survives_a_cycle_and_emits_once(self):
+        """The closure is walked on every `cap fetch` and in every brief, and it must terminate.
+
+        The first version marked a node only when it EMITTED it, so a node sitting on the stack as
+        "pending" was unmarked -- and in a cycle A->B->A each traversal pushed A again, forever.
+        Measured 2026-11-14: `_walk({'a':['b'],'b':['a']}, 'a')` never returned (killed at 15 s).
+        A cycle `validate` refuses can still exist in a stale instance or a manifest edited after
+        the last sync, and the failure was a hung dispatch rather than an error.
+
+        The guard on the shape, not just the termination: each node once, dependencies first, the
+        start included for a closure and excluded for an impact.
+        """
+        from holon.bylaws.units import _walk
+        self.assertEqual(_walk({'a': ['b'], 'b': ['a']}, 'a'), ['b', 'a'],
+                         "a cycle terminates and emits each node once")
+        self.assertEqual(_walk({'a': ['b'], 'b': ['c'], 'c': []}, 'a'), ['c', 'b', 'a'],
+                         "a chain comes back dependencies first")
+        self.assertEqual(_walk({'a': ['b', 'c'], 'b': ['d'], 'c': ['d'], 'd': []}, 'a'),
+                         ['d', 'c', 'b', 'a'], "a diamond emits the shared dependency once")
+        self.assertEqual(_walk({'a': ['a']}, 'a'), ['a'], "a self-loop terminates")
+        self.assertEqual(_walk({}, 'a'), ['a'], "a lone node is its own closure")
+
     def test_sync_publishes_units_and_services_as_read_api_v4(self):
         out = self._sync()
         self.assertEqual((out["units"], out["services"]), (1, 1))
