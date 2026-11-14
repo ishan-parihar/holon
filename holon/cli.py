@@ -2332,6 +2332,39 @@ def cmd_capability_show(args, k):
         print(f"{key}: {v}")
 
 
+@command("cap integrity", "any", "the AD/RG coupling: every decision and regression record resolved to the "
+         "check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, "
+         "and the one number that matters -- how many records the system actually enforces",
+         arg("--unit", help="scope to one capability's records"))
+def cmd_cap_integrity(args, k):
+    from holon.integrity import integrity
+    results = integrity.run(k, unit=getattr(args, "unit", None))
+    rows = [{"id": r.record.id, "kind": r.record.kind, "state": r.state,
+             "check": r.record.check, "violations": r.violations, "detail": r.detail}
+            for r in results]
+    s = integrity.summarise(rows)
+    if args.json:
+        _out(args, {"summary": s, "results": rows})
+        raise SystemExit(1 if any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) else 0)
+    for st in ("VIOLATED", "UNBOUND", "DRIFTED", "UNDECLARED", "PROSE", "HOLDS"):
+        group = [r for r in rows if r["state"] == st]
+        if not group:
+            continue
+        print(f"\n{st} ({len(group)}):")
+        for r in group:
+            print(f"  {r['id']:<14} {r['check'] or '-'}")
+            for v in r["violations"][:3]:
+                print(f"      - {v}")
+            if r["detail"]:
+                print(f"      {r['detail']}")
+    st = s["states"]
+    print(f"\n{s['total']} records \u00b7 {st.get('HOLDS',0)} holding \u00b7 {st.get('VIOLATED',0)} violated "
+          f"\u00b7 {st.get('UNBOUND',0)} unbound \u00b7 {st.get('DRIFTED',0)} drifted "
+          f"\u00b7 {st.get('PROSE',0)} prose \u00b7 {st.get('UNDECLARED',0)} undeclared")
+    print(f"ENFORCED: {s['enforced']} of {s['total']} (the corpus's real size)")
+    raise SystemExit(1 if any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) else 0)
+
+
 @command("capability doctor", "any", "the capability layer's integrity check: every declared route "
          "that resolves, every pooled unit with a closed fence, and every first-party capability "
          "that nothing declares (the same finding lint reports, as a command a fleet can run)")
@@ -2351,6 +2384,17 @@ def cmd_capability_doctor(args, k):
     # and it is a ranked report a human reads. Naming the seam is the integration; merging two
     # different shapes would cost the fleet its gate.
     print("not answered here (the operational questions): holon cap audit --days 7")
+    # The AD/RG coupling is static integrity too -- does every recorded rule still have its check --
+    # so the doctor carries its count. The full per-record report is `cap integrity`; one line here
+    # keeps the per-tick gate honest about how much of the corpus is actually enforced.
+    try:
+        from holon.integrity import integrity as _ig
+        _rs = _ig.run(k, load_units=True)
+        _s = _ig.summarise([{"state": r.state} for r in _rs])
+        print(f"AD/RG coupling: {_s['enforced']} of {_s['total']} records enforced "
+              f"({_s['states'].get('UNDECLARED', 0)} undeclared) \u2014 holon cap integrity")
+    except Exception:
+        pass
     raise SystemExit(1 if out["problems"] else 0)
 
 
