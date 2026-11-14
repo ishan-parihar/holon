@@ -54,6 +54,37 @@ reads "no history" for every contact.
 
 **Size.** 31 literals, 31 files. No schema change. No new abstraction.
 
+**Executed 2026-11-14, in two layers.**
+
+*Layer 1 — the doubled home.* 43 occurrences across 30 files, all `~//home/ishanp` → `/home/ishanp`.
+Mechanical, and the whole class was dead: 0 of 31 literals resolved to anything real.
+
+*Layer 2 — the retired layout, which layer 1 exposed.* The migration had rewritten the ROOT and not
+the LAYOUT, so 41 paths kept the organism's pool names under the Holon root. A mapping table applied
+to 23 files (34 replacements): `foundations/relationship-crm` → `capabilities/crm` (5),
+`foundations/flight-ledger` → `capabilities/logbook` (1), `foundations/platform-infra` →
+`capabilities/infra` (16), `foundations/content-campaigns` → `capabilities/campaigns`,
+`relationship-intel` → `capabilities/crm` (3), `compass` → `capabilities/strategy` (3), and
+`mcp-venv` → `/home/ishanp/organism/mcp-venv` (6) — the venv is shared and lives in the organism.
+41 unresolved paths became 28.
+
+**What layer 2 found that neither layer was looking for.** `crm/core/depth.py` now resolves the
+logbook store, and the store opens — but `logbook_entries()` returns **0 for every contact**, because
+all **398 relational entries carry `contact_ref = None`**. The relational channel was migrated
+without its contact references, so the CRM's depth join has nothing to join against. The path was the
+first of two defects on that seam; this is the second, and it is a data-population question rather
+than a code one.
+
+**The 28 that remain** are organism-only machinery with no Holon capability equivalent:
+`$HOLON_HOME/{scripts,state,tdg,swarm/task-grid,tools/invariants,cron,logs,skills,data,.tmp-reddit,browser}`
+— plus three that are `infra`'s own data (`capabilities/infra/{data/error-patterns,data/mcp-units,
+skills/fixer-agent}`) and belong to the infra split (5f). The first group needs a ruling: each is
+either dead (delete the site) or a store that no capability has claimed.
+
+**Verified after.** 148 tests pass (the two failures are the pre-existing DeptSecrets and the setup
+test, which passes in isolation and in its class); crm, logbook, strategy and campaigns all run their
+own entry points; `cap audit` is unchanged.
+
 ---
 
 ## 2. `decision-log` — a write service with nowhere to write
