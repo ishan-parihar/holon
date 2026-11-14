@@ -164,8 +164,20 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
     # library — nothing is lost, only un-auto-loaded.
     names: list[str] | None = None
     if employee:
+        # The NAME rule is a naming convention, and the CATALOG reads a different one: `skill list
+        # --as head` maps a role to a skill by the skill's own frontmatter (`roles: [head,
+        # steward]`), while this export maps it by name (`holon-<role>`). Measured 2026-11-13:
+        # `holon-operator` and `holon-system-design` both declare `roles: [head, steward]`, so the
+        # catalog lists them for a head or a steward and NO run directory ever contained them --
+        # the only route to them was `holon skill invoke`, which an observe fence does not grant.
+        # So the export now asks the same question the catalog asks, and adds the name convention
+        # beside it: one set, two ways of being named, neither of them a secret.
+        held = set(employee["roles"])
+        by_frontmatter = {m["name"] for m in lib.catalog(dept)
+                          if held & set(m.get("roles") or [])}
         names = sorted({"holon-employee", "holon-collaboration", "holon-memory"}
-                      | {f"holon-{r}" for r in employee["roles"]}
+                      | {f"holon-{r}" for r in held}
+                      | by_frontmatter
                       | set(employee.get("skills") or []) | {skill})
     lib.export(d / "skills", variables, names=names, dept=dept)
     # The envelope's schema, written beside the brief rather than pointed at in the distribution.

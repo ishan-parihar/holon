@@ -316,19 +316,23 @@ class Skills(KernelCase):
     def test_a_head_still_carries_the_heads_skills(self):
         """The filter removes what the roles do not hold, never what they do: a head
         (head+planner+verifier) still sees the head skill, the planner skill and the verifier
-        skill. `holon-operator` is NOT in the head's set: the `mine` rule is by the skill's
-        name (holon-<role>), and no role is called `operator` — the operator skill's own
-        `roles:` tag ([head, steward]) governs `check`, not the export. The plan's text
-        claimed a head keeps it; this test corrects that claim, measured."""
+        skill, and nothing a role does not hold.
+
+        `holon-operator` and `holon-system-design` ARE in the head's set, and that is the fix, not
+        a regression: they declare `roles: [head, steward]`, and until 2026-11-14 the export asked
+        a DIFFERENT question from the catalog -- by skill NAME (`holon-<role>`) rather than by the
+        skill's own frontmatter -- so `skill list --as head` listed them and no run directory ever
+        contained them. The export and the catalog now ask one question."""
         self.add(dept="eng")
         c = self.k.claim("plan", self.hod)
         exported = sorted(p.name for p in (c.brief_dir / "skills").iterdir())
         for kept in ("holon-head", "holon-planner", "holon-verifier", "holon-employee",
-                     "holon-collaboration", "holon-memory"):
+                     "holon-collaboration", "holon-memory", "holon-operator",
+                     "holon-system-design"):
             self.assertIn(kept, exported, f"the head's run keeps {kept}")
         self.assertNotIn("holon-researcher", exported, "eng has no researcher role")
-        self.assertNotIn("holon-operator", exported,
-                         "no role is named operator: the export follows the mine rule, not the roles tag")
+        self.assertNotIn("holon-steward", exported,
+                         "the steward skill names the steward role, which a head does not hold")
 
     def test_the_operators_moves_reach_the_roles_the_export_names(self):
         """`holon-operator` was never exported, so the one skill that said how to change the
