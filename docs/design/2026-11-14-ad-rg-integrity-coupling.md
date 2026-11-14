@@ -204,6 +204,39 @@ which is a number nobody has today.
 
 ---
 
+## 6b. What the first four bindings proved
+
+Four records, four shapes. The corpus's rules are not one kind, and a coupling that handled only one
+would have reported the other three as prose by default:
+
+| record | shape | what the check does | result |
+|---|---|---|---|
+| CP-RG-008 | a data validator | runs `compass validate all-lineage`, returns its blocking findings | **VIOLATED** — 3 findings |
+| CP-RG-011 | a path equality | resolves both entry points' `DATA_DIR` and compares them | **HOLDS** |
+| CP-RG-013 | a numeric invariant | reads `drift_score`/`orphan_projections`, and requires a nonzero exit when either is set | **HOLDS** |
+| CP-RG-014 | an exit-code contract | reads `counts`, computes the exit the rule requires (0/1/2), compares | **HOLDS** |
+
+**Three of four hold, and that is the point.** A coupling that could only report violations would be a
+bug-hunting tool. A rule that HOLDS is the evidence the invariant is still true — the half of the
+report that tells an operator they can stop looking. After four bindings the corpus is **4 of 91
+enforced**, and the number moves for the right reason.
+
+**Two defects in my own checks, both caught by running them.**
+
+- CP-RG-011 pre-applied a `.parent` and then N more, resolving one level above the store and reporting
+  a violation on a pair that agrees. `os.path.dirname` applied N times to a *file* is N parents from
+  the file, not N+1.
+- CP-RG-014 read `findings`/`errors`, keys the report does not carry (`counts` and `worst_offenders`),
+  so it saw "no findings" and flagged a lint that was obeying its own rule exactly. The rule it states
+  is exit 0 (all OK) / 1 (WARNs only) / 2 (any ERROR), and the store had 20 WARNs and 0 ERRORs — so
+  exit 1 is correct and the check was wrong.
+
+Both are the failure mode this design is built against: a check that proves a proxy. The record said
+"exit by worst level"; the check verified "no findings were seen". Only running it against a store
+whose answer was known showed the difference.
+
+---
+
 ## 7. What this does not do
 
 - **It does not make the 83 AD records enforceable.** Most are choices; forcing a check onto a choice
