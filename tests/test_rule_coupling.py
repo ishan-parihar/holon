@@ -62,8 +62,12 @@ class Coupling(unittest.TestCase):
         holding = [k for k, v in rows.items() if v == "HOLDS"]
         if not holding:
             self.skipTest("no rule holds in this instance")
-        self.assertTrue(all(k.startswith(("CP-RG", "CP-AD")) for k in holding),
-                        f"a non-record id is being reported as holding: {holding}")
+        # The id must be a RECORD the corpus holds -- not one of a hardcoded prefix list. The first
+        # version asserted `CP-RG`/`CP-AD`, which is true only while strategy is the sole owner; the
+        # moment crm bound a rule, RI-RG-015 held and the guard failed on a correct system.
+        known = {r.id for r in rules.records(self.k.home.root)}
+        unknown = [h for h in holding if h not in known]
+        self.assertEqual(unknown, [], f"an id with no record is reported as holding: {unknown}")
 
     def test_a_broken_rule_module_is_not_indistinguishable_from_no_rule(self):
         """A module that fails to import registers nothing, so its records would read UNBOUND.
