@@ -1752,11 +1752,13 @@ class Kernel:
             title=title, intent=intent, command=command, slug=slug, workdir=workdir, floor=floor)
         reasons.extend(witness_reasons)
         if not workdir:
-            reasons.append("no workdir: the script runs in its run directory, so anything it writes "
-                           "is gone when the run ends — name one with --workdir if it must persist")
+            reasons.append("no workdir: the script runs in its run directory, and the run directory is "
+                           "kept unless `[retention] runs_days` is set and `holon gc` collects it — name "
+                           "one with --workdir if the files must outlive the instance's retention")
         elif not os.path.isdir(workdir):
             reasons.append(f"the workdir '{workdir}' does not exist: the command runs in its run "
-                           f"directory instead, and whatever it writes there is gone when the run ends")
+                           f"directory instead, which is kept until `holon gc` collects it — name an "
+                           f"existing --workdir if the files must persist")
         return floor, reasons
 
     def _script_witnesses(self, *, title: str, intent: str, command: str, slug: str | None,
