@@ -28,6 +28,7 @@ class F:
     items: "F | None" = None
     fields: dict = field(default_factory=dict)
     min_items: int = 0
+    max_items: int = 0              # 0 = no cap; a list over it is refused where the body is written
     max_chars: int | None = None
     required_if: tuple | None = None   # (other_field, value): required when other_field == value
     lo: int | None = None
@@ -97,7 +98,11 @@ SPECS: dict[str, dict[str, dict[str, F]]] = {
         "decompose": {
             "kind": F("str", required=True, enum=("decompose",)),
             "rationale": F("text", required=True), "grade": F("grade"),
-            "children": F("list", required=True, min_items=2, items=F("object", fields={
+            # 12 is a decomposition, not a fan-out: every child that names no lane is a full
+            # pipeline (2-6 sessions), so an unbounded list is the one place a body can multiply
+            # the organization's cost by writing a plan. Measured live: 923 of 944 works run
+            # `full`, and no budget bound is on by default.
+            "children": F("list", required=True, min_items=2, max_items=12, items=F("object", fields={
                 **WORK_ITEM, "assignee": F("str"), "risk": F("str", enum=vocab.RISKS), "workdir": F("str"),
                 "after": F("list", items=F("int", lo=0))})),
         },
@@ -197,6 +202,9 @@ def _check(path: str, v: Any, f: F, problems: list[str]) -> None:
             return
         if len(v) < f.min_items:
             problems.append(f"'{path}' must have at least {f.min_items} items")
+        if f.max_items and len(v) > f.max_items:
+            problems.append(f"'{path}' must have at most {f.max_items} items: it has {len(v)}. A child that "
+                            f"names no lane is a full pipeline, so an unbounded list is an unbounded bill")
         for i, x in enumerate(v):
             _check(f"{path}[{i}]", x, f.items, problems)
     elif t == "object":
@@ -473,6 +481,8 @@ def _schema(f: F) -> dict:
         s = {"type": "array", "items": _schema(f.items)}
         if f.min_items:
             s["minItems"] = f.min_items
+        if f.max_items:
+            s["maxItems"] = f.max_items
     else:
         s = _object(f.fields)
     if f.doc:

@@ -653,6 +653,54 @@ class BothRoutesPriceTheSameCommand(KernelCase):
         self.assertNotEqual(script, 3, "the price must follow the command, not a fixed value")
 
 
+class TheMultiplierIsPricedBeforeItIsApproved(ScriptWorkCase):
+    """The one result that creates work the kernel has not priced yet.
+
+    Every child that names no lane becomes a full pipeline (2-6 sessions), so a decomposition's own
+    size is the projected bill -- and the approver read none of it: no cap on `children`, no
+    projected count in the grade reasons, and every budget bound off by default. Measured live:
+    923 of 944 works run `full`, and one plan with 60 children is 120-360 sessions.
+    """
+
+    def _decompose(self, n=3):
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+                                      requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        return self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "one job, split",
+            "children": [{"title": f"Count {i}", "intent": "count the lines", "dept": "eng"}
+                         for i in range(n)]})
+
+    def test_a_decomposition_over_twelve_children_is_refused_where_the_body_is_written(self):
+        from holon.core.contract import EnvelopeError, validate
+        with self.assertRaises(EnvelopeError) as caught:
+            validate("plan", {"kind": "decompose", "rationale": "r",
+                              "children": [{"title": f"t{i}", "intent": "i"} for i in range(13)]})
+        self.assertIn("at most 12", str(caught.exception))
+
+    def test_the_approvers_approval_names_the_sessions_it_buys(self):
+        out = self._decompose(3)
+        reasons = self.k.work.plan_for_approval(out["approval"]["id"])["grade_reasons"]
+        self.assertIn("3 children", reasons, reasons)
+        self.assertIn("3 to 18 sessions", reasons,
+                      f"the multiplier the approval buys is not in the reasons: {reasons}")
+
+    def test_a_script_child_is_not_counted_as_a_body(self):
+        out = self._decompose(2)
+        # the shape above is two body children; add the script half in a second split
+        parent = self.k.work.add_work("Objective: two jobs", "two jobs", dept=None, source="chair",
+                                      requested_by="chair")
+        c = self.k.claim("plan", self.ceo)
+        out = self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "one is a command",
+            "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
+                          "command": "wc -l < in.txt", "dept": "eng"},
+                         {"title": "Explain the count", "intent": "explain the lines", "dept": "eng"}]})
+        reasons = self.k.work.plan_for_approval(out["approval"]["id"])["grade_reasons"]
+        self.assertIn("1 script (no body)", reasons, reasons)
+        self.assertIn("1 body-waking", reasons, reasons)
+
+
 class TheLawDescribesTheLaneAsItIs(ScriptWorkCase):
     """A law that under-sells the control is a law nobody maintains.
 
