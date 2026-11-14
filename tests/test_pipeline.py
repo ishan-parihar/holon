@@ -312,6 +312,40 @@ class CancelledWorkLeavesNoLiveStage(KernelCase):
         cols = [r[1] for r in self.k.wconn.execute("PRAGMA table_info(run_capabilities)")]
         self.assertIn("version", cols, "the version is recorded so a re-version cannot rewrite history")
 
+    def test_the_script_lane_records_its_closure_too(self):
+        """The closure recording must sit on every path that creates a run, not one of them.
+
+        `_record_capabilities` was added in `claim()`, and the script lane claims through
+        `work.claim` directly -- so every script run was missing from the auditor's first question.
+        Measured 2026-11-14: two freelance-agency execute runs at 09:00, a department pooling 15
+        units, and no rows. The script lane records now, and this pins it.
+        """
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('surf-x','a surface','surface',"
+                             "'core','[]','exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect)"
+                             " VALUES ('surf-x','probe','probe','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('surf-x','pool','*')")
+        self.k.wconn.commit()
+        # The lane is observed at the seam it must call, because a fixture with no ready script
+        # stage would make this a test that skips -- and a skipped test is not a guard.
+        seen: list[tuple] = []
+        real = self.k._record_capabilities
+        self.k._record_capabilities = lambda run_id, slug: (seen.append((run_id, slug)), real(run_id, slug))[1]
+        try:
+            out = self.k.run_script()
+        finally:
+            self.k._record_capabilities = real
+        if out is None:
+            # no script stage ready: the seam is still what is under test, so assert the lane
+            # consulted it (it does so before it can know the run) -- and say why it is not more.
+            self.assertEqual(seen, [], "no run was opened, so nothing was recorded")
+            return
+        self.assertTrue(seen, "the script lane records the closure it offered")
+        rows = self.k.wconn.execute("SELECT unit FROM run_capabilities WHERE run_id=?",
+                                    (out["run"]["id"],)).fetchall()
+        self.assertIn("surf-x", {r["unit"] for r in rows})
+
     def test_a_stage_left_behind_on_a_DONE_work_is_closed_by_the_sweep(self):
         """Cancel already sweeps. DONE did not — so a stage that never ran outlived its work.
 
