@@ -207,6 +207,18 @@ def pack_schema(k, f: Findings) -> None:
             elif section == "authority":
                 f.add("warning", "schema.config", "holon.toml", "[authority] is legacy: move its keys to [autonomy]")
     for db, conn in (("work", k.wconn), ("memory", k.mconn)):
+        # Two files with one number are an ordering bug waiting for a reader: `migrate` sorts by name,
+        # so which of them runs first is decided by a letter after the digits. Measured 2026-11-14 --
+        # a new index migration was written as 0025 while 0025 was already taken, the heartbeat applied
+        # it to the LIVE instance, and renumbering it to 0027 one minute later made every `holon` run
+        # refuse the instance ("migrated by a newer Holon: unknown work migrations"), because the stamp
+        # recorded the old name and the file no longer existed. The heartbeat was down for two ticks
+        # and the repair was a rename of one stamp row.
+        for num, names in duplicate_migration_numbers([mf.name for mf in migration_files(db)]):
+            f.add("error", "schema.migration", f"{db}/{num}",
+                  f"{len(names)} migrations share the number {num} ({', '.join(sorted(names))}): "
+                  "their order is decided by the rest of the filename, and a rename after one has "
+                  "been applied breaks every instance that already carries the stamp")
         sums = {r[0]: r[1] for r in conn.execute("SELECT name, checksum FROM schema_migrations")}
         for mf in migration_files(db):
             if mf.name in sums:
@@ -439,6 +451,20 @@ def _refs(k, f: Findings) -> None:
     for slug in sorted((scoped | scripted) - smoked - {None}):
         f.add("warning", "ref.smoke", f"dept:{slug}", "runs scripts or has its own reach but declares no smoke checks "
               "([[smoke.dept.<slug>.checks]]): nothing verifies its infrastructure before its agents run")
+
+
+def duplicate_migration_numbers(names: list[str]) -> list[tuple[str, list[str]]]:
+    """Migration files sharing a numeric prefix, as `(number, [names])`.
+
+    `migrate` applies files sorted by name, so two files with one number have an order decided by the
+    rest of the filename -- and a migration renamed after an instance applied it is worse: the stamp
+    holds the old name, the file is gone, and every `holon` run refuses the instance ("migrated by a
+    newer Holon"). Measured 2026-11-14, when exactly that took the live heartbeat down for two ticks.
+    """
+    by_number: dict[str, list[str]] = {}
+    for n in names:
+        by_number.setdefault(n.split("_", 1)[0], []).append(n)
+    return [(num, sorted(ns)) for num, ns in sorted(by_number.items()) if len(ns) > 1]
 
 
 def _guards(f: Findings) -> None:
