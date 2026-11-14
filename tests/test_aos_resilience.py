@@ -938,3 +938,28 @@ class ADepartmentIsRemovedThroughItsOnlyDoor(KernelCase):
             "SELECT count(*) FROM events WHERE entity='dept' AND to_status='removed'"
         ).fetchone()[0]
         self.assertEqual(ev, 1, "the removal is recorded on the event, not only in the row")
+
+
+class TheDoctorGatesOnWhatIsBrokenNotOnTheBacklog(KernelCase):
+    """A gate that fails for a backlog is a gate nobody reads.
+
+    Measured 2026-11-14: the doctor exited 1 with 27 problems, of which 1 was broken now (a declared
+    route whose binary is missing) and 26 were work to do (18 undeclared executables, 8 open fences).
+    It is the DAILY gate, and the healing config opens an incident at 3 consecutive schedule failures
+    -- so it would have paged the operator every three days for a to-do list, which is how an operator
+    learns to ignore pages. The backlog is still printed; it just does not wake anyone.
+    """
+
+    def test_the_backlog_is_not_a_gate(self):
+        from holon.cli import _DOCTOR_BACKLOG
+        self.assertIn("cap.undeclared", _DOCTOR_BACKLOG)
+        self.assertIn("fence.open", _DOCTOR_BACKLOG)
+        # a dead route is broken NOW: a department is offered a route it cannot run
+        self.assertNotIn("route.dead", _DOCTOR_BACKLOG)
+
+    def test_a_broken_route_still_fails_the_gate(self):
+        """The split must not weaken the gate: a declared route that cannot run is a real failure."""
+        from holon.cli import _DOCTOR_BACKLOG
+        self.assertNotIn("route.dead", _DOCTOR_BACKLOG,
+                         "a route whose command does not resolve must still fail the doctor")
+        self.assertNotIn("coupling.unavailable", _DOCTOR_BACKLOG)

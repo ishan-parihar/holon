@@ -127,14 +127,26 @@ class Org:
             " (SELECT id FROM tasks WHERE dept_id=?)", (d["id"],)).fetchone()[0]
         leftovers = {"live_employees": len(live), "head": 1 if heads else 0,
                      "tasks": tasks, "open_tasks": open_tasks, "schedules": scheds}
-        blocking = {k: v for k, v in leftovers.items() if v and k != "tasks"}
+        # `tasks` is the one survivable leftover: a department's finished work is its history, and
+        # removing the row does not orphan it -- the tasks keep their own record of what they were.
+        # Named here so a caller reading "not empty: {'schedules': 2}" is not left guessing whether
+        # the 40 historical tasks beside it were part of the refusal. They never are.
+        survivable = {"tasks"}
+        blocking = {k: v for k, v in leftovers.items() if v and k not in survivable}
         if blocking and not force:
             raise OrgError(
                 f"{d['slug']} is not empty: {blocking}. A department is a head, a staff, a scope and"
                 f" its work; removing the row alone would orphan them. Empty it first, or pass"
-                f" --force to state that the leftovers are intended (Chair only).")
+                f" --force to state that the leftovers are intended (Chair only)."
+                + (f" ({leftovers['tasks']} historical task(s) are not blocking; history stays.)"
+                   if leftovers["tasks"] else ""))
 
-        # the scope and the fence go with it: a scope naming a removed department is a dead grant
+        # The scope is NOT removed here, and the comment used to say it was -- "the scope and the
+        # fence go with it" -- while the code only read the roots into the return value. The kernel
+        # does not rewrite holon.toml: that file is the operator's, and a concurrent writer can hold
+        # it. What the kernel does is CLOSE the row and hand back the scope block's contents so the
+        # CLI can tell the operator exactly what to delete. Measured: a removed department with a
+        # surviving [scope.dept.<slug>] is a grant that outlives the thing it granted.
         with write_txn(self.conn):
             # the column's CHECK allows 'active'|'closed' only, so removal is a CLOSE with the
             # reason recorded -- not a new status value that would need a migration. The event and
