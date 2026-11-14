@@ -176,6 +176,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[checks]` | `timeout_s` | 600 | per check command |
 | `[lanes]` | `fast` | true | allow the fast lane (§10); off sends all work through the full pipeline |
 | `[lanes]` | `script_timeout_s` | 600 | how long the kernel lets a script operation run |
+| `[lanes]` | `max_body_firings_per_day` | 4 | how many times a day an operation may fire before a body-waking lane is refused. A body on every firing is the most expensive mistake the system can make: a `*/5` job is 288 sessions a day. The bound is the arithmetic, not the classifier's opinion, so it holds whether or not a decision model is configured; `--why` is the escape |
 | `[lanes]` | `external_p_max` | 0.5 | the decision model's probability that a job reaches outside the organization above which intake runs it full and an operation is floored at G3 |
 | `[classifier]` | `url`, `model`, `key_file` | "" (off) | the decision endpoint, the model for choice and yes/no questions, and the 0600 file its key is read from (§10) |
 | `[classifier]` | `noul_model` | "" | an optional cheaper yes/no-only model, used when every question is yes/no (the rubric judge) |

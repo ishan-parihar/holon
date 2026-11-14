@@ -256,7 +256,8 @@ DEFAULT_CONFIG = {
     # [checks.dept.<slug>] and [checks.class.<task_class>] add their own
     "checks": {"commands": [], "timeout_s": 600},
     # lanes (docs/BYLAWS.md §10): fast = one session for operation (G0) work; script = the kernel runs a command
-    "lanes": {"fast": True, "script_timeout_s": 600, "external_p_max": 0.5},
+    "lanes": {"fast": True, "script_timeout_s": 600, "external_p_max": 0.5,
+              "max_body_firings_per_day": 4},
     # a decision model for lane choice, rubric judging, failure triage and routing; empty url = off
     "classifier": dict(decisions.DEFAULTS),
     # the trust boundary (docs/BYLAWS.md §11): agents run as agent_user, through the runner, and reach the
@@ -1920,7 +1921,7 @@ class Kernel:
         if lane == "script" and not command:
             raise ValueError("the script lane runs an approved --command")
 
-    def _refuse_unattended_bodies(self, cron: str | None, lane: str | None, *, unclassified: bool,
+    def _refuse_unattended_bodies(self, cron: str | None, lane: str | None, *,
                                    why: str | None = None, allow_why: bool = True,
                                    steps: bool = False) -> None:
         """A job that fires often buys a body on every firing, so the kernel will not spend that
@@ -1928,22 +1929,31 @@ class Kernel:
 
         This applies to EVERY lane that wakes a body. The check used to sit inside the
         `lane is None` branch only, so naming the lane skipped it: with no decision model, a `*/5`
-        job asked for as `full` was accepted with no reason and no model — 288 bodies a day,
+        job asked for as `full` was accepted with no reason and no model -- 288 bodies a day,
         unattended. A named lane is an assertion, not a justification.
+
+        And it does NOT depend on the classifier having no opinion. The gate used to be
+        `unclassified`, so configuring a decision model turned the frequency bound OFF entirely: a
+        `*/5` full-lane job was accepted and dispatched 288 bodies a day. The frequency is a fact
+        about the cron, not a question the model answers, so the gate is the arithmetic -- and the
+        bound is the operator's dial (`[lanes] max_body_firings_per_day`).
 
         `--why` is the escape the message has always named, and now it works: the Chair saying why a
         body must do it is exactly the thing that was missing. The steps path keeps its own refusal
         (its message never offered the escape), so this only ever tightens that path.
         """
-        if not cron or lane not in ("fast", "full") or not unclassified or not self._fires_often(cron):
+        if not cron or lane not in ("fast", "full"):
+            return
+        at_most = int(self.config["lanes"].get("max_body_firings_per_day") or 4)
+        if self._per_day(cron) <= at_most:
             return
         if allow_why and why:
             return
         remedy = ("Configure [classifier], declare the steps the kernel can run on its own" if steps else
                   "Configure [classifier], give it as --command, or say --why an agent must do it")
-        raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
-                         f"({self._per_day(cron)} times a day): a {lane} lane would dispatch a body "
-                         f"on every firing. {remedy}")
+        raise ValueError(f"this operation fires on '{cron}' ({self._per_day(cron)} times a day) and a "
+                         f"{lane} lane would dispatch a body on every firing: {at_most} a day is the "
+                         f"bound ([lanes] max_body_firings_per_day). {remedy}")
 
     def add_operation(self, title: str, intent: str, *, dept: str, cron: str | None = None, event: str | None = None,
                     lane: str | None = None,
@@ -1983,7 +1993,7 @@ class Kernel:
             # body-waking kind means the operation wakes a body when its branch is taken.
             lane = "script" if all(s.get("kind") in vocab.STEP_KINDS_KERNEL
                                    for s in steps if isinstance(s, dict)) else "full"
-            self._refuse_unattended_bodies(cron, lane, unclassified=cls["lane"] is None, why=why,
+            self._refuse_unattended_bodies(cron, lane, why=why,
                                            allow_why=False, steps=True)
         elif cls["lane"] == "script" and not why:
             raise ValueError(f"this job looks deterministic (script, {cls['confidence']:.0%}): give it as a script "
@@ -2007,7 +2017,7 @@ class Kernel:
         # fires often buys a body on every firing, so the kernel will not spend that unattended
         # unless something has said a body is needed. It used to live inside the `lane is None`
         # branch only, so naming the lane skipped it entirely.
-        self._refuse_unattended_bodies(cron, lane, unclassified=cls["lane"] is None, why=why)
+        self._refuse_unattended_bodies(cron, lane, why=why)
         if why:
             notes.append(f"lane chosen by the Chair over the classifier: {why}")
         external = self._external(cls)
