@@ -459,8 +459,21 @@ def _guards(f: Findings) -> None:
     rows = [r for r in ledger.read_text().splitlines()
             if r.startswith("|") and not set(r) <= set("|-: ")][1:]
     for r in rows:
-        if not re.search(r"`test_\w+`", r):
+        named = set(re.findall(r"`(test_\w+)`", r))
+        if not named:
             f.add("error", "ref.guard", "docs/REGRESSION.md", f"ledger row has no guard test: {r[:80]}")
+            continue
+        # The docs above are held to `defined`; the rows were held only to "contains a backticked
+        # test-looking word", which a row could satisfy with a name that is not a test. Measured
+        # 2026-11-14: the live ledger's 385 rows all name a real test -- a first pass that grepped for
+        # module names anywhere in a row found 11 hits, and every one of them also carried a real
+        # backticked guard in its Guard column, so the finding was a false positive and there was no
+        # hole to close. The proxy is still the wrong check: it proves a row LOOKS guarded, and this
+        # proves one IS. That is the difference between a guard and a decoration, and the cost of
+        # asking is one set intersection.
+        if not (named & defined):
+            f.add("error", "ref.guard", "docs/REGRESSION.md",
+                  f"ledger row names no test that exists ({', '.join(sorted(named))}): {r[:80]}")
     # AGENTS.md is read by every agent that starts work on this kernel, and the workspace
     # truncates it at 65,536 bytes: a file over that budget loses its tail without a word. The
     # ledger used to live there -- at 310 KB the oldest 261 rows were cut, so an agent could not
