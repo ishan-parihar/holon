@@ -678,7 +678,7 @@ def run(k) -> list[dict]:
     stale_after = int((k.config.get("healing") or {}).get("approval_stale_hours", 6))
     for r in q("SELECT a.id, a.approver, a.created_at FROM tasks a WHERE a.stage='approve' "
                "AND a.status='ready' AND a.created_at < datetime('now', ?)",
-               (f"-{stale_after} hours",)):
+               f"-{stale_after} hours"):
         add("warning", "graph.approval_stale",
             f"approval {r[0]} has waited {stale_after}+h for {r[1] or 'an approver'}: a stalled work the "
             f"requester cannot see (holon task show {r[0]})")
