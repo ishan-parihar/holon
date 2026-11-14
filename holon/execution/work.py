@@ -483,8 +483,18 @@ class Work:
                 # 1, oldest first) was a stage on an incident closed eight days earlier. An agent
                 # that woke spent a whole body session on work that was already over. The work's
                 # own comment says it: "a stage left ready there is still claimable".
-                q += (" AND EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND w.status NOT IN "
-                      "('done','failed','cancelled'))")
+                # A retro is the one stage that CANNOT land, and exists to say so. `_finish`
+                # preserves it on a `done` or `failed` work on purpose (below), so the review of a
+                # failure survives the failure -- and then this guard, added by `cd8092e`, declared
+                # `failed` dead and the orphan reaper cancelled the stage. Measured live
+                # (2026-11-14): 8 failed works carried a retro child, every one cancelled, and zero
+                # retro runs existed on any failed parent. The one stage that exists to learn from a
+                # failure was the one stage that could never run. `cancelled` is still dead: that is
+                # the Chair stopping the work, not a result to review.
+                q += (" AND (EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND "
+                      "w.status NOT IN ('done','failed','cancelled')) OR (t.stage='retro' AND "
+                      "EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND "
+                      "w.status<>'cancelled')))")
                 q += " AND t.lane='script' AND t.stage='execute'" if kernel else \
                     " AND NOT (t.lane='script' AND t.stage='execute')"
                 q += " AND NOT (t.stage='verify' AND coalesce(t.blocked_reason,'') IN (?,?))"
@@ -1619,6 +1629,13 @@ class Work:
         The rule is the graph's, not a guess: a stage exists to feed its parent, and a parent
         that is closed consumes nothing. `cancelled` is the honest end state -- the work was
         not done, it was made unnecessary.
+
+        A RETRO is the exception, and the claim guard above already carries it: a retro on a
+        `done` or `failed` work is the review of that work, so it is work that CAN land. This
+        reaper cancelled it anyway -- it selected every closed parent alike -- so the fix for
+        "a stage that can never land" destroyed the one stage whose whole purpose is a closed
+        parent. `cancelled` is the one status that IS dead for a retro too: the Chair stopped
+        the work, and there is nothing to learn from a thing that was never allowed to finish.
         """
         out = []
         with write_txn(self.conn):
@@ -1626,7 +1643,8 @@ class Work:
                 "SELECT s.id, s.stage, s.title, w.status AS work_status FROM tasks s "
                 "JOIN tasks w ON w.id = s.parent_id "
                 "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') "
-                "AND w.status IN ('done','failed','cancelled')").fetchall()
+                "AND w.status IN ('done','failed','cancelled') "
+                "AND NOT (s.stage = 'retro' AND w.status <> 'cancelled')").fetchall()
             for r in rows:
                 self._set(r["id"], "cancelled",
                           f"its work is {r['work_status']}: nothing this stage produces can land",
