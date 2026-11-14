@@ -389,11 +389,35 @@ class TheBoundsAreSafe(TokenEconomy):
         cheapest one. The claim appeared in BYLAWS, in every brief and in a config comment, and a
         whole cost argument rested on it."""
         repo = Path(__file__).resolve().parents[1]
+        # the claim is banned in ANY phrasing, because the sentence can be rewritten
+        banned = ("cheapest lane is the default", "cheapest lane that does the job is the default",
+                  "the default lane is the cheapest", "defaults to the cheapest lane",
+                  "default is the cheapest")
         for rel in ("docs/BYLAWS.md", "holon/execution/briefs.py", "holon/execution/service.py",
-                    "holon/skills/holon-operator/SKILL.md"):
+                    "holon/skills/holon-operator/SKILL.md", "docs/INTENT.md", "docs/COMMANDS.md",
+                    "README.md", "holon/cli.py"):
             text = (repo / rel).read_text().lower()
-            self.assertNotIn("cheapest lane is the default", text, rel)
-            self.assertNotIn("cheapest lane that does the job is the default", text, rel)
+            for claim in banned:
+                self.assertNotIn(claim, text, f"{rel} claims {claim!r}: the default lane is full")
+
+    def test_no_doc_leaves_the_default_lane_implicit(self):
+        """The opposite half of that guard: a doc that says "work runs cheapest-first" and stops
+        tells a reader the kernel picks the cheapest lane, and it does not -- it defaults to `full`.
+        Every doc that carries the ladder names the default beside it.
+        """
+        repo = Path(__file__).resolve().parents[1]
+        for rel in ("README.md", "docs/BYLAWS.md", "docs/INTENT.md", "docs/COMMANDS.md"):
+            text = (repo / rel).read_text()
+            low = text.lower()
+            at = min((low.find(m) for m in ("cheapest-first", "cheapest first", "cheapest one that does the job")
+                      if low.find(m) >= 0), default=-1)
+            if at < 0:
+                continue
+            window = low[at:at + 900]
+            self.assertIn("no decision model", window,
+                          f"{rel} carries the lane ladder without saying what happens with no decision "
+                          f"model configured -- the kernel defaults to `full`, and a reader who is not told "
+                          f"that reads the ladder as a promise the code does not keep")
 
     def test_the_lane_the_kernel_actually_defaults_to_is_full(self):
         """The claim above is only worth making if it is true that the default is not the

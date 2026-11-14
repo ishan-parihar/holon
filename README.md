@@ -116,7 +116,7 @@ server (`holon mcp`, run-token authenticated). The full contract for harness aut
 
 ## How it works
 
-- **Lanes.** Work runs cheapest-first: a script the kernel runs, one fast session for operation
+- **Lanes.** Work runs cheapest-first, and the classifier picks the lane: with no decision model configured, one-off work lands in `full`. A script the kernel runs, one fast session for operation
   work, the full pipeline when it is needed. Each operation has a rubric, and its last verified
   run is its gold standard, shown to the next executor and its judge.
 - **Learning loops.** Every stage's learnings consolidate into employee memory; failures and
