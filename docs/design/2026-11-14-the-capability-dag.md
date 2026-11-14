@@ -490,6 +490,25 @@ references) and `studio` (0) were the two; `research-kb` (1), `outreach-mail` (1
 biggest (`identity` 51 files / 25 M, `crm` 26 / 9.3 M, `strategy` 16 / 6.4 M) are migrations in
 their own right rather than a pattern application.
 
+**The red-team that found the split's own defect.** The split removed the self-nested copies, and
+it removed the wrong one: the original channels live at `sub-systems/logbook/sub-systems/{activity,
+financial,nutrition,physiological,subjective}` (confirmed in the 01:27 backup), while the copy that
+survived sat at `sub-systems/logbook/logbook/sub-systems/` -- one level deeper, identical content. So
+the correctly-placed tree was deleted and the nested duplicate kept, which is exactly the pitfall of
+removing the source before proving the copy identical. Repaired by moving the channels back to
+`sub-systems/logbook/` and deleting the empty shell; the router (`sub-systems/logbook/AGENTS.md`) and
+the `financial/data/index.db` are in place, the brick still serves 7,984 entries, and the channel
+names in code are labels (a `--channel` choice list and a sync label map), not directory paths, so
+nothing else read the wrong path.
+
+**Two things the same pass found and did not fix.** `decision-log` declares `effect = "write"` and
+writes to `capabilities/kb/decisions` and `capabilities/data/outcomes.jsonl` -- neither directory
+exists, and its manifest's `roots` is `[]`, so the agent has no write grant either; the write is
+swallowed by an `except Exception: pass`. And `studio`'s sub-system still carries 256 K of data inside
+its brick (`brick/sub-systems/sourcehound-api-rd/data/`), so that sub-system is split in name only.
+Both are recorded here rather than fixed: the first is a live capability whose write target the
+operator must choose, and the second is a sub-system migration inside a migration.
+
 **Retired in the same change:** the self-nested copies the 2026-11-13 migration left behind
 (`bin/bin/`, `data/data/`, `skills/skills/`, `sub-systems/logbook/sub-systems/`) — 6.7 M of exact
 duplicates, verified by md5 before removal.
