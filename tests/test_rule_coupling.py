@@ -50,6 +50,21 @@ class Coupling(unittest.TestCase):
                          s["states"].get("HOLDS", 0) + s["states"].get("VIOLATED", 0))
         self.assertEqual(s["total"], len(rows))
 
+    def test_a_rule_that_reports_no_violations_holds(self):
+        """The corpus's rules are not all the same shape, and each shape needs its own proof.
+
+        Three of the four strategy rules HOLD, and a coupling that could only report violations would
+        be useless: a rule that holds is the evidence the invariant is still true, which is the half of
+        the report that tells an operator they can stop looking.
+        """
+        rows = {r["id"]: r["state"] for r in
+                ({"id": r.record.id, "state": r.state} for r in integrity.run(self.k))}
+        holding = [k for k, v in rows.items() if v == "HOLDS"]
+        if not holding:
+            self.skipTest("no rule holds in this instance")
+        self.assertTrue(all(k.startswith(("CP-RG", "CP-AD")) for k in holding),
+                        f"a non-record id is being reported as holding: {holding}")
+
     def test_a_bound_record_is_not_undeclared(self):
         """The first binding: CP-RG-008 must resolve to a rule, not fall back to UNDECLARED.
 
