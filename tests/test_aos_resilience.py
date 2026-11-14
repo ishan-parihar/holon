@@ -815,6 +815,53 @@ class AStageOfAClosedWorkIsNotClaimable(KernelCase):
                           "a stage whose work is closed is claimable: a body would be woken for "
                           "work that produces nothing")
 
+    def test_a_retro_on_a_failed_work_is_still_claimable(self):
+        """The one stage that CANNOT land is the one that exists to say why (2026-11-14).
+
+        `_finish` preserves a retro on a `done` or `failed` work on purpose: the review of a
+        failure has to survive the failure. Then `cd8092e` taught the claim query that a closed
+        parent is dead, and `sweep_orphans` cancelled every stage of a closed parent alike -- so
+        the review of a failure was cancelled by the machinery that was supposed to survive it.
+
+        Measured live: 8 failed works carried a retro child, all 8 cancelled, and zero retro runs
+        existed on any failed parent. The loop that turns a failure into a lesson had never once
+        run on a failure.
+
+        `cancelled` stays dead: the Chair stopped the work, and there is no result to review.
+        """
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='failed' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it failed")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        steward = self.k.org.hire(name="Re", title="Reviewer", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="the review",
+                                  status="active")["id"]
+        self.assertIsNotNone(self.k.claim("retro", steward),
+                             "a failed work's retro is claimable: it is the review of that failure")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        swept = {r["task"] for r in self.k.work.sweep_orphans()}
+        self.assertNotIn(retro["id"], swept,
+                         "the reaper cancelled the review of a failure: the one stage whose whole "
+                         "purpose is a closed parent")
+        self.assertEqual(self.k.work.get(retro["id"])["status"], "ready",
+                         "and the retro is still there to be claimed")
+
+    def test_a_retro_on_a_cancelled_work_is_still_dead(self):
+        """The other half: a work the Chair stopped has nothing to review."""
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it was stopped")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        steward = self.k.org.hire(name="Re", title="Reviewer", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="the review",
+                                  status="active")["id"]
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        self.assertIsNone(self.k.claim("retro", steward),
+                          "a cancelled work's retro is not work: nothing was allowed to finish")
+        swept = {r["task"] for r in self.k.work.sweep_orphans()}
+        self.assertIn(retro["id"], swept,
+                      "the reaper closes a retro whose work was cancelled")
+
     def test_the_doctor_names_a_stage_whose_work_is_closed(self):
         """The backstop: a route that leaves the residue is a finding, not a silence."""
         work = self.add(dept="eng")
