@@ -71,9 +71,20 @@ LANES = ("**Cheapest lane first, and the cheapest one has to be ASKED for.** **s
 
 
 def holon_command(home: Home) -> str:
-    """How an agent invokes the kernel from any shell. Prefers an installed `holon` command so a
-    harness can allowlist `holon` without allowlisting the Python interpreter."""
-    exe = "holon" if shutil.which("holon") else f"{shlex.quote(sys.executable)} -m holon"
+    """How an agent invokes the kernel from any shell, as an ABSOLUTE command.
+
+    It said `holon` when an installed launcher was on the *kernel's* PATH — and the agent's PATH is
+    not the kernel's. Measured 2026-11-14 inside the isolation: the runner's PATH is
+    `/usr/local/sbin:/usr/local/bin:/usr/bin`, the launcher lives in `~/.local/bin`, and
+    `command -v holon` finds nothing — so a brief that told a body to run `holon …` told it to run
+    a name that does not resolve, and the broker (which is the whole point: it authorizes by run
+    token) was never reached. Invoking the launcher by absolute path returns the live answer
+    (`rc=0`), and the agent can already execute the distribution's `bin/holon` and read its package,
+    so the absolute path is the whole fix: the agent gets the CLI without the kernel's authority,
+    because the CLI is a thin client that forwards to the broker.
+    """
+    found = shutil.which("holon")
+    exe = shlex.quote(found) if found else f"{shlex.quote(sys.executable)} -m holon"
     return f"{exe} --home {shlex.quote(str(home.root))}"
 
 
