@@ -463,6 +463,36 @@ class TheCostSensorSaysWhenItIsBlind(TokenEconomy):
         self.assertIn("dept:ops", found[0]["message"])
 
 
+class TheLaneMixIsReported(TokenEconomy):
+    """The lane mix is the one number that says how much of a department's work is token-less,
+    and nothing printed it: `holon metrics` skipped every entry without a `value` key, so the
+    number BYLAWS §10 promises was computed on every tick and read by nobody.
+
+    And two averages carried no sample size, so an operator's bound on either was read, matched,
+    and silently skipped -- `_metric_breaches` needs both `value` and `n`.
+    """
+
+    def _run(self, *args):
+        from holon import cli
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["--home", str(self.home.root), *args])
+        return buf.getvalue()
+
+    def test_the_metrics_output_names_the_lane_mix(self):
+        self.add("a body's work", dept="ops", lane="full", task_class="digest")
+        out = self._run("metrics", "--dept", self.dept)
+        self.assertIn("work by lane", out, f"the lane mix is not printed: {out}")
+        self.assertIn("full=1", out, f"the mix does not name the lane and its count: {out}")
+
+    def test_every_boundable_metric_carries_a_sample_size(self):
+        m = self.k.metrics(self.dept)
+        for name in ("gate_latency_h", "research_reuse"):
+            self.assertIn("n", m[name], f"{name} has no sample size, so a bound on it is silently skipped")
+
+
 class TheZeroSentinelIsScopedToTheKeyThatDocumentsIt(KernelCase):
     """`0` is the repo's "no cap" value for a maximum — but only for a bound that is not a RATE.
     The sentinel was applied to every `_max`, which silently redefined the four rate bounds that
