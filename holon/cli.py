@@ -418,8 +418,13 @@ def cmd_dept_remove(args, k):
     _out(args, d, f"{d['dept']} removed; left in place: {names}"
                   + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else ""))
     if d["scope_roots"]:
-        print(f"  note: [scope.dept.{d['dept']}] still names {len(d['scope_roots'])} root(s) in "
-              f"holon.toml -- remove that block, or the grant outlives the department")
+        # The grant outlives the department unless the operator deletes the block, so name the block
+        # and the roots rather than saying "a grant remains" -- the note is the only pointer they get.
+        print(f"  ACTION: delete [scope.dept.{d['dept']}] from holon.toml -- it still names "
+              f"{len(d['scope_roots'])} root(s), and a scope naming a removed department is a grant "
+              f"that outlives what it granted:")
+        for r in d["scope_roots"]:
+            print(f"    {r}")
 
 
 @command("dept list", "any", "departments", mutates=False)
@@ -2402,6 +2407,21 @@ def cmd_capability_doctor(args, k):
     # and it is a ranked report a human reads. Naming the seam is the integration; merging two
     # different shapes would cost the fleet its gate.
     print("not answered here (the operational questions): holon cap audit --days 7")
+    # Split the problems into BROKEN (a declared route that cannot run, a coupling that cannot load)
+    # and BACKLOG (work to do: executables nobody declared, fences nobody closed). The gate fails on
+    # the first and counts the second, because a daily page spent on a to-do list is a page the
+    # operator stops reading. The backlog is printed either way -- it is still work, and it still has
+    # an owner; it just does not wake anyone at 06:00.
+    _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
+    _backlog = [p for p in out["problems"] if p["kind"] in _DOCTOR_BACKLOG]
+    for p in _broken:
+        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
+    if _backlog:
+        from collections import Counter as _C
+        print(f"  backlog ({len(_backlog)}, not gating): "
+              + ", ".join(f"{k} x{v}" for k, v in sorted(_C(p['kind'] for p in _backlog).items())))
+    print(f"\n{out['declared']} declared capability(ies); {len(out['problems'])} problem(s) "
+          f"({len(_broken)} broken, {len(_backlog)} backlog)")
     # The AD/RG coupling is static integrity too -- does every recorded rule still have its check --
     # so the doctor carries its count AND its verdict. The full per-record report is `cap integrity`;
     # one line here keeps the per-tick gate honest about how much of the corpus is actually enforced.
@@ -2425,7 +2445,19 @@ def cmd_capability_doctor(args, k):
         print(f"AD/RG coupling: UNAVAILABLE ({type(e).__name__}: {e}) \u2014 holon cap integrity")
         out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
                                 "message": f"the AD/RG coupling could not run: {e}"})
-    raise SystemExit(1 if (out["problems"] or violated) else 0)
+        _broken.append(out["problems"][-1])
+    # VIOLATED is a recorded invariant the live store breaks -- the one thing this gate exists to
+    # catch. UNDECLARED is a gap in the corpus, which is the backlog's business, not a page.
+    raise SystemExit(1 if (_broken or violated) else 0)
+
+
+# What the doctor GATES on versus what it REPORTS. A gate that fails for a backlog is a gate nobody
+# reads: measured 2026-11-14, the doctor exited 1 with 27 problems of which only 1 was broken now
+# (a dead route) and 26 were work to do (18 undeclared, 8 open fences). It is the daily gate, and the
+# healing config opens an incident at 3 consecutive schedule failures -- so it would have paged the
+# operator every three days for a backlog, until the backlog cleared. A page means "something is
+# broken", and spending it on a to-do list is how an operator learns to ignore pages.
+_DOCTOR_BACKLOG = {"cap.undeclared", "fence.open"}
 
 
 @command("restore", "chair", "restore a backup into this instance (verifies its checksums first)", arg("path", path=True),
