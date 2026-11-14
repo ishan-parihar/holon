@@ -338,8 +338,18 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                     unhealthy = set()
             blocks = []
             for u in caps:
-                lines = [f"**{u['slug']}**" + (f" (kept true by {u['owner']})" if u["owner"] else "")
-                         + f" — {u['charter']}"]
+                head = (f"**{u['slug']}**" + (f" (kept true by {u['owner']})" if u["owner"] else "")
+                        + f" — {u['charter']}")
+                # WHAT IT RUNS ON, named because a capability whose substrate moved is a
+                # capability whose behaviour moved with it. Rendered only when there is something
+                # to say: a unit with no declared `consumes` gets no line, so this costs nothing
+                # on the 0-edge instance of 2026-11-14 and starts paying when the edges are real.
+                deps = u.get("deps") or []
+                if deps:
+                    head += ("\n  runs on: " + ", ".join(
+                        f"{d['unit']}" + (f" v{d['version']}" if d.get("version") else "")
+                        for d in deps))
+                lines = [head]
                 for s in u["services"]:
                     if posture == "observe" and s["effect"] == "write":
                         continue   # R-03: an observe stage runs no write route — do not offer it

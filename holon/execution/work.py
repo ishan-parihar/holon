@@ -1647,9 +1647,16 @@ class Work:
                 "AND w.status IN ('done','failed','cancelled') "
                 "AND NOT (s.stage = 'retro' AND w.status <> 'cancelled')").fetchall()
             for r in rows:
-                self._set(r["id"], "cancelled",
-                          f"its work is {r['work_status']}: nothing this stage produces can land",
-                          "kernel")
+                why = f"its work is {r['work_status']}: nothing this stage produces can land"
+                if r["stage_status"] == "claimed":
+                    # A CLAIMED stage may have a body mid-flight, and `_set` alone leaves its run
+                    # `running`: the body then meets `_begin_submit`'s "not claimed" refusal and
+                    # loses the session, and `sweep_leases` -- which resets nodes still `claimed` --
+                    # no longer sees it, so the run is later recorded as a timeout. `_abandon` is the
+                    # path that closes the run first, and it calls `_set` itself.
+                    self._abandon(self.get(r["id"]), why)
+                else:
+                    self._set(r["id"], "cancelled", why, "kernel")
                 out.append({"task": r["id"], "stage": r["stage"], "work": r["work_status"]})
         return out
 
