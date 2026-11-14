@@ -257,6 +257,59 @@ is inert: with no scope roots it can reach nothing.
 
 ---
 
+## 4c. Decisions 4 and 5, executed
+
+### Decision 4 (option B): a daily gate and a weekly report
+
+The audit answered four questions with four natural cadences, and one report cannot serve them. The
+split uses the seam the code already has — static integrity per tick, operational report per week:
+
+| run | command | cadence | why |
+|---|---|---|---|
+| daily gate | `holon capability doctor` | `0 6 * * *` | exits non-zero on a violated rule; a broken invariant fails here, not in a report |
+| weekly report | `holon cap audit --days 7` | `30 6 * * 1` | ranked, with counts; a human reads it and acts |
+
+Both are created as script-lane operations in `platform-ops` and both sit at the **approve** stage —
+a recurring plan needs the Chair's approval, which is the last step and not mine to take.
+
+**Why not one daily report.** Its numbers move while the operator reads them, and a report that moves
+teaches the reader to ignore it. The gate is the enforcement; the weekly report is the pressure.
+
+### Decision 5: the rule turned out not to be a `.gitignore`
+
+I attempted the recommended "track the rules, ignore the data" and measured why it cannot work as a
+rule, which is a better answer than shipping a list that lies:
+
+- A **split** capability separates with **one line**: `capabilities/*/store/`. `logbook`, `campaigns`
+  and `studio` are all `{brick, store}` — the brick is pure code and the store is pure data.
+- An **unsplit** capability cannot be separated by any rule that will not rot. `crm`'s top level is
+  `_allowlist bin core decisions ontology skills sub-systems` — code, records and 3,042 reference
+  yaml files **at the same level**. Excluding the data needs a per-tree list that grows with every
+  capability; a `.gitignore` of 23,586 files that still tracks `insights/data/journals/*.md` is not a
+  boundary.
+
+So the file states the rule — *the brick is versioned, the store is not* — and waits for the split,
+rather than shipping a list. **This is the evidence for completing the brick/store split (plan §5)
+rather than for a longer ignore file.**
+
+### A third tree, found while investigating
+
+`capability.roots` named **two** trees, neither of them where the capabilities live:
+
+| root | what it is | undeclared contributed |
+|---|---|---|
+| `agentic-utility` (29 GB, ~1,600 real .py) | the **source** tree of the browser/internet tools — `internet/sourcehound`, `internet/cloakctl`, the `-lyr` interaction surfaces | **0** |
+| `holon` (the distribution repo) | the kernel's own source | **0** |
+| `/home/ishanp/holon/capabilities` | **where the 25 declared units actually live** | 0 (it was not listed) |
+
+A config named "where capabilities live" that does not name where the capabilities live is the
+segregation defect in one line. **`capability.roots` now names the instance's capability tree.** The
+audit's undeclared count is unchanged (18) because those 18 are department scripts, not capability-root
+files — but the config is truthful now, and `agentic-utility` is recorded as a *source* tree rather
+than being silently treated as a capability root.
+
+---
+
 ## 5. What this does not do
 
 - **It does not declare the 34 sub-systems in the DAG.** That is a manifest change per sub-system, and
