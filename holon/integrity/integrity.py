@@ -41,7 +41,10 @@ def _run_one(rec: rules.Record, k) -> Result:
     if rec.check is None:
         return Result(rec, "UNDECLARED",
                       detail="no `Check:` field -- add one, or `Check: prose` if it claims no invariant")
-    if rec.check.strip() == rules.PROSE:
+    # `prose` compared case- and comment-insensitively. Measured: `Check: Prose` and `Check: PROSE`
+    # both fell through to a rule lookup and reported UNBOUND, so the first person to write the
+    # declaration in the obvious capitalisation would have filed a bug against a correct corpus.
+    if rec.check.split("#")[0].strip().lower() == rules.PROSE:
         return Result(rec, "PROSE", detail="declared prose: a choice, no invariant claimed")
     r = rules.get(rec.check)
     if r is None:
@@ -111,11 +114,14 @@ def run(k, unit: str | None = None, load_units: bool = True) -> list[Result]:
         load_all(k)
     recs = rules.records(k.home.root)
     if unit:
-        recs = [r for r in recs if f"/capabilities/{unit}/" in r.path]
+        # A path SEGMENT, not a substring: `--unit crm` must not also match a hypothetical
+        # `crm-archive`, and `--unit c` must match nothing rather than silently widening.
+        recs = [r for r in recs
+                if r.path.split("/capabilities/")[-1].split("/")[0] == unit]
     return [_run_one(r, k) for r in recs]
 
 
-def summarise(results: list[dict]) -> dict:
+def summarise(results) -> dict:
     """The number that matters: how many records are really enforced.
 
     The corpus's real size is bound-and-holding + bound-and-violated, not the file count. The
@@ -123,7 +129,7 @@ def summarise(results: list[dict]) -> dict:
     """
     states: dict[str, int] = {}
     for r in results:
-        s = r["state"] if isinstance(r, dict) else r.state
+        s = r.state if hasattr(r, "state") else r["state"]
         states[s] = states.get(s, 0) + 1
     return {"total": len(results), "states": states,
             "enforced": states.get("HOLDS", 0) + states.get("VIOLATED", 0)}

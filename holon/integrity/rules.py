@@ -144,17 +144,23 @@ def parse_record(text: str, path: str) -> Record | None:
     UNDECLARED rather than silently skipping it -- an absent field is indistinguishable from a
     rule nobody has got round to, and that is the state the whole design exists to make visible.
     """
-    m = _ID_RE.search(text)
+    # The frontmatter is the first `---` block and nothing else. The first version searched the
+    # whole file, so a record whose BODY said "Check: see the validator" would bind to that id --
+    # latent today (0 records carry a body Check: line, measured) and a silent rebinding the moment
+    # one does.
+    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    head = fm.group(1) if fm else text
+    m = _ID_RE.search(head)
     if not m:
         return None
     rid = m.group(1).strip()
     kind = "RG" if "-RG-" in rid else ("AD" if "-AD-" in rid else "other")
-    cm = _CHECK_RE.search(text)
-    fm = _FALSIFY_RE.search(text)
-    tm = _TITLE_RE.search(text)
+    cm = _CHECK_RE.search(head)
+    fmatch = _FALSIFY_RE.search(head)
+    tm = _TITLE_RE.search(head)
     return Record(id=rid, title=tm.group(1).strip() if tm else "",
                   check=_unquote(cm.group(1)) if cm else None,
-                  falsified_by=_unquote(fm.group(1)) if fm else "",
+                  falsified_by=_unquote(fmatch.group(1)) if fmatch else "",
                   path=path, kind=kind)
 
 
@@ -180,8 +186,20 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                     continue
                 if r:
                     out.append(r)
-    # one record can appear in a brick and its unmoved source; the id is the identity
+    # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
+    # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`
+    # order: when the copies disagree on `Check:` the disagreement is the finding, because binding one
+    # copy and not the other is exactly what this layer exists to surface. Measured before the fix: the
+    # copies agree today, so this is latent and the moment one is bound it becomes live.
     seen: dict[str, Record] = {}
     for r in out:
-        seen.setdefault(r.id, r)
+        prev = seen.get(r.id)
+        if prev is None:
+            seen[r.id] = r
+        elif prev.check != r.check:
+            # keep the bound one, so the report does not flip with the walk, and say both paths
+            winner = r if (r.check and not prev.check) else prev
+            seen[r.id] = Record(id=winner.id, title=winner.title, check=winner.check,
+                                falsified_by=winner.falsified_by or prev.falsified_by,
+                                path=f"{prev.path} ALSO {r.path}", kind=winner.kind)
     return sorted(seen.values(), key=lambda r: r.id)
