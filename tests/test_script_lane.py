@@ -459,6 +459,24 @@ class AMissingWorkdirIsNamed(ScriptWorkCase):
         r = self.script_work(workdir=str(self.tmp / "gone"))
         self.assertTrue(any("does not exist" in x for x in r["reasons"]), r["reasons"])
 
+    def test_the_price_reason_describes_the_risk_the_default_actually_has(self):
+        """The approver is told what happens to the files a command leaves behind, and the old text
+        said the opposite of the default.
+
+        Measured: `[retention] runs_days` defaults to 0, which switches collection off entirely, so
+        a run directory is KEPT and the files accumulate. The reason said the writes are "gone when
+        the run ends" -- so the approver was told the risk was 'gone in a moment' when the default
+        is 'kept forever'. The repo's own class: a message that names the fix must name the fix
+        that works.
+        """
+        gone = " ".join(self.script_work(workdir=str(self.tmp / "gone"))["reasons"])
+        kept = " ".join(self.script_work(workdir=None)["reasons"])
+        for text in (gone, kept):
+            self.assertIn("kept", text, f"the reason does not say the run directory is kept: {text}")
+            self.assertIn("gc", text, f"the reason does not name the command that collects it: {text}")
+            self.assertNotIn("gone when the run ends", text,
+                             f"the reason promises a deletion the default does not perform: {text}")
+
 
 class TheChairSeesWhatTheyApprove(ScriptWorkCase):
     """BYLAWS §10 says "the approver reads the command and the reasons". The Chair is the DEFAULT
