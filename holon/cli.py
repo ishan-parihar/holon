@@ -2096,14 +2096,14 @@ def cmd_cap_graph(args, k):
                               "services": g["services"].get(args.unit, []),
                               "consumes": g["consumes"].get(args.unit, []),
                               "used_by": g["used_by"].get(args.unit, []),
-                              "closure": units.closure(k, args.unit),
-                              "impact": units.impact(k, args.unit)}, indent=2, default=str))
+                              "closure": units.closure(k, args.unit, g),
+                              "impact": units.impact(k, args.unit, g)}, indent=2, default=str))
             return
         out = {"unit": args.unit, "scope": u["scope"], "version": u["version"],
                "services": g["services"].get(args.unit, []),
                "consumes": g["consumes"].get(args.unit, []),
                "used_by": g["used_by"].get(args.unit, []),
-               "closure": units.closure(k, args.unit), "impact": units.impact(k, args.unit)}
+               "closure": units.closure(k, args.unit, g), "impact": units.impact(k, args.unit, g)}
         _out(args, out, _render_unit(args, out))
         return
     if args.format == "json":
@@ -2161,8 +2161,8 @@ def cmd_cap_audit(args, k):
         or ["  no collisions"]
     out += ["", "MISSING (exists and no unit declares it -- adopt or acknowledge):"]
     out += [f"  {m['name']:<28} {m['dept'] or 'org'}" for m in a["missing"][:12]] or ["  none"]
-    out += ["", "STALE (no run in the window, and older than it):"]
-    out += [f"  {s['unit']}" for s in a["stale"][:12]] or ["  none"]
+    out += ["", "STALE (no run in the window -- the date is the unit's own last update):"]
+    out += [f"  {s['unit']:<16} updated {s['updated_at'][:16]}" for s in a["stale"][:12]] or ["  none"]
     _out(args, a, "\n".join(out))
 
 
@@ -2187,7 +2187,7 @@ def cmd_cap_fetch(args, k):
     if args.unit not in g["units"]:
         raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
     out = []
-    for slug in units.closure(k, args.unit):
+    for slug in units.closure(k, args.unit, g):
         u = g["units"][slug]
         out.append({"unit": slug, "scope": u["scope"], "version": u["version"],
                     "owner": u["owner"], "updated_at": u["updated_at"],
@@ -2206,7 +2206,7 @@ def cmd_cap_impact(args, k):
     g = units.graph(k)
     if args.unit not in g["units"]:
         raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
-    hits = units.impact(k, args.unit)
+    hits = units.impact(k, args.unit, g)
     _out(args, {"unit": args.unit, "impact": hits},
          f"{args.unit} is consumed by {len(hits)} unit(s):\n"
          + ("\n".join(f"  {h}  (v{g['units'][h]['version'] or '-'})" for h in hits) or "  nobody"))
