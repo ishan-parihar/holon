@@ -220,6 +220,43 @@ below the capability line.
 
 ---
 
+## 4b. The foundation, seeded
+
+The Chair's instruction was to seed and map the capability foundation before integrating it into
+routines. Executed:
+
+**Promoted (3).** `career-apply`, `community-loo-chat`, `freelance-engine` moved from draft to unit.
+`pioneer-research` was **not** promoted: `pioneer-qf` is not a department of this AOS any more, and its
+artifacts were removed in the same pass (the `[scope.dept.pioneer]` block, the five empty smoke checks,
+the draft, and the two dead symlinks `bin/qf` and `bin/qf-sync` that pointed into a retired tree).
+
+**Measured effect.** The audit's `undeclared` went **50 → 18** — the three units declare 32 executables
+between them, and the pioneer removal took the other 28 out of scope rather than leaving them counted
+against a department that no longer exists.
+
+**The dept linkage, kept explicit.** Each promoted unit has exactly one `pool_of` owner, so the DAG says
+who it belongs to without ambiguity:
+
+| unit | pooled by | consumes |
+|---|---|---|
+| `career-apply` | career-pipeline | `identity:candidate-profile` |
+| `community-loo-chat` | community-loo | — (it reads Telegram through the surface, not a unit) |
+| `freelance-engine` | freelance-agency | `infra:engine-lib` |
+
+The two `consumes` edges are not decoration: they are what `bos_apply.py` and `engine_apply.py`
+actually reach for (the candidate profile and the shared engine library), so `cap impact identity` now
+names `career-apply` and `cap impact infra` names `freelance-engine`. Before this, the three promoted
+units were isolated nodes — declared, pooled, and connected to nothing, which is the shape that scales
+badly.
+
+**One residual, stated rather than hidden.** The `pioneer` department row persists in the database
+(0 employees, 6 tasks, all cancelled or done, no scope roots). The kernel has no `dept remove` command
+— a department can be created, exported, imported and profiled, but not deleted — so removing the row
+is either a kernel change or a direct database edit, and neither is mine to do unasked. The department
+is inert: with no scope roots it can reach nothing.
+
+---
+
 ## 5. What this does not do
 
 - **It does not declare the 34 sub-systems in the DAG.** That is a manifest change per sub-system, and
