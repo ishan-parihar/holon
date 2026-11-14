@@ -522,6 +522,17 @@ def cmd_hr_set_driver(args, k):
     _out(args, e, f"{e['id']}  {e['name']} now runs on {e['driver']}")
 
 
+@command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "
+         "The authority table is the approval system's only policy store — a head with no row reads as no authority, "
+         "so every approval escalates past them to the CEO and the Chair.",
+         arg("employee"), arg("grade", type=int), arg("--reason", required=True))
+def cmd_hr_authority(args, k):
+    ref = args.employee if args.employee.startswith("emp:") else f"emp:{args.employee}"
+    k.org.set_authority(ref, "*", args.grade, args.reason)
+    e = k.org.employee(ref.removeprefix("emp:"))
+    _out(args, e, f"{e['id']}  {e['name']} may approve up to grade {args.grade} ({args.reason})")
+
+
 @command("hr pause", "chair", "pause an employee", arg("employee"), arg("--reason", required=True))
 def cmd_hr_pause(args, k):
     e = k.org.set_status(args.employee, "paused", args.reason)
@@ -2110,6 +2121,18 @@ def _render_unit(args, out: dict) -> str:
              f"  closure:  {' -> '.join(out['closure'])}",
              f"  impact:   {' -> '.join(out['impact'])}"]
     return "\n".join(lines)
+
+
+@command("cap store", "any", "where a capability's data lives ($HOLON_HOME/capabilities/<unit>/store) -- the "
+         "one rule that makes a brick relocatable: code in the distribution, data in the instance",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_store(args, k):
+    from holon.bylaws import units
+    p = units.store(k, args.unit)
+    _out(args, {"unit": args.unit, "store": str(p)},
+         f"{args.unit}'s store: {p}\n"
+         f"a brick resolves it from $HOLON_HOME, never from its own path: "
+         f"`$HOLON_HOME/capabilities/{args.unit}/store`")
 
 
 @command("cap fetch", "any", "a capability and everything it depends on: the unit, its services, and its "

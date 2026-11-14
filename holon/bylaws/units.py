@@ -269,6 +269,29 @@ def validate(k) -> list[str]:
     return problems
 
 
+def store(k, slug: str) -> Path:
+    """Where a capability's DATA lives: `$HOLON_HOME/capabilities/<slug>/store`.
+
+    **The one rule that makes a brick relocatable.** A brick is code and belongs in the
+    distribution; its store is data and belongs in the instance. A brick that names its own
+    absolute path cannot be published and run elsewhere -- the path is wrong, and the store it
+    opens is the old one. Measured 2026-11-14: 24 of 47 declared service commands carry an
+    absolute or `~` path, and `crm/bin/rel-intel` still names `~/organism/organism/foundations/
+    relationship-crm`, a tree the organism dissolved.
+
+    The resolver is deliberately dumb: one directory, derived from the instance root and the unit
+    name, created on demand. A capability that needs a different layout declares it in its manifest
+    (`store = "..."`), which is the escape hatch for a store that is not a directory (a single db
+    file) or that lives beside its department.
+    """
+    if not k.wconn.execute("SELECT 1 FROM units WHERE slug=?", (slug,)).fetchone():
+        raise ValueError(f"no unit {slug!r}")
+    # No mkdir: asking where a store WOULD be is not a write, and a resolver with a side effect
+    # turns every read into a mutation of the instance. The capability creates its own directory
+    # when it first writes.
+    return k.home.root / "capabilities" / slug / "store"
+
+
 def graph(k) -> dict:
     """The capability layer as a graph: every unit, its services, and its two edge sets.
 

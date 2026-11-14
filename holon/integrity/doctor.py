@@ -1196,4 +1196,41 @@ def run(k) -> list[dict]:
     if k.config["planner"].get("trust_harness_read_only"):
         add("warning", "config.read_only", "[planner] trust_harness_read_only = true: the kernel's read-only "
                                            "guard is skipped for harnesses that claim to enforce it")
+    return cap_repeats(out)
+
+
+PER_CHECK_CAP = 10
+
+
+def cap_repeats(findings: list[dict]) -> list[dict]:
+    """At most `PER_CHECK_CAP` findings per check, then one line saying how many were folded.
+
+    A report whose size tracks HISTORY rather than FINDINGS is a report nobody reads. Measured on the
+    live instance (2026-11-14): 1,334 lines and 329,769 bytes carrying **53 distinct messages** --
+    `incident.guard` alone emitted 1,274, one per closed incident that left no guard and no waiver,
+    because that check walks every such incident in the table. The heartbeat runs `holon doctor`
+    every `[healing] doctor_every_min`, so the report grew with the instance's age.
+
+    `_doctor` already caps what goes into an incident's body at ten messages per check; the CLI capped
+    nothing, so the surface a person and an agent actually read was the uncapped one. Capping here
+    fixes every consumer at once -- the CLI, MCP, and the heartbeat -- rather than each of them
+    remembering to.
+
+    The fold line keeps the count and names the remedy's surface, because "1,274 problems" with no
+    next step is the noise this replaces.
+    """
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f["check"]] = counts.get(f["check"], 0) + 1
+    out: list[dict] = []
+    seen: dict[str, int] = {}
+    for f in findings:
+        check = f["check"]
+        seen[check] = seen.get(check, 0) + 1
+        if seen[check] > PER_CHECK_CAP:
+            continue
+        if seen[check] == PER_CHECK_CAP and counts[check] > PER_CHECK_CAP:
+            f = {**f, "message": f"{f['message']}\n({counts[check] - PER_CHECK_CAP} more of this check are not "
+                                 f"shown: {check} is reported {counts[check]} times in total)"}
+        out.append(f)
     return out
