@@ -672,6 +672,16 @@ def run(k) -> list[dict]:
                "AND a.approver LIKE 'emp:%' AND NOT EXISTS (SELECT 1 FROM employees e WHERE 'emp:' || e.id = "
                "a.approver AND e.status IN ('active','probation'))"):
         add("error", "graph.approver", f"approval {r[0]} waits on {r[1]}, who is not active")
+    # An approval nobody picks up is invisible to every other check: the work behind it is stalled,
+    # the requester waits, and the only signal is a number in `holon status`. Measured 2026-11-14: one
+    # approval ready for 5.5 hours. Six hours is the line: past it the approver has had a working day.
+    stale_after = int((k.config.get("healing") or {}).get("approval_stale_hours", 6))
+    for r in q("SELECT a.id, a.approver, a.created_at FROM tasks a WHERE a.stage='approve' "
+               "AND a.status='ready' AND a.created_at < datetime('now', ?)",
+               (f"-{stale_after} hours",)):
+        add("warning", "graph.approval_stale",
+            f"approval {r[0]} has waited {stale_after}+h for {r[1] or 'an approver'}: a stalled work the "
+            f"requester cannot see (holon task show {r[0]})")
     # a ready stage nobody can claim waits forever: its assignee is out, or no one in reach performs it
     staff: dict[str | None, set[str]] = {}
     # an employee's record may narrow them to task classes (the class gate in the claim query):
