@@ -348,13 +348,18 @@ def audit(k, days: int = 7) -> dict:
     unrecorded = w.execute(
         "SELECT count(*) FROM runs r WHERE r.started_at >= ? AND NOT EXISTS"
         " (SELECT 1 FROM run_capabilities rc WHERE rc.run_id = r.id)", (floor,)).fetchone()[0]
+    # **HOW MANY PROPOSED UNITS WAIT.** A draft is the adoption queue made visible, and the audit
+    # is where the answer to "what is the layer missing" belongs. Until 2026-11-14 the four drafts
+    # were invisible to every query, so the Chair's promote queue had no count.
+    drafts = graph(k).get("drafts", [])
     return {"days": days, "exercised": exercised, "redundant": redundant,
-            "unrecorded": unrecorded, "recording_since": floor,
+            "unrecorded": unrecorded, "recording_since": floor, "drafts": drafts,
             "missing": [{"name": m["name"], "dept": m.get("dept")} for m in missing],
             "stale": stale,
             "counts": {"units": w.execute("SELECT count(*) FROM units").fetchone()[0],
                        "exercised": len(exercised), "redundant": len(redundant),
-                       "missing": len(missing), "stale": len(stale), "unrecorded": unrecorded}}
+                       "missing": len(missing), "stale": len(stale), "unrecorded": unrecorded,
+                       "drafts": len(drafts)}}
 
 
 def store(k, slug: str) -> Path:
@@ -420,7 +425,25 @@ def graph(k) -> dict:
     pooled: dict[str, list[str]] = {}
     for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='pool' ORDER BY slug"):
         pooled.setdefault(r["slug"], []).append(r["other"])
+    # **THE PROPOSALS ARE PART OF THE LAYER'S PICTURE, NOT A SEPARATE PILE.** A draft is a unit
+    # that does not exist yet, and until 2026-11-14 no query read the draft directory at all: four
+    # proposals sat on disk while `cap graph`, `cap audit` and `capability list` each answered from
+    # the tables alone, so an agent could not discover what was coming and the Chair's queue had no
+    # view. They are carried HERE rather than folded into `units`, because they are not in the
+    # registry -- a draft that renders as a unit reads as one, and the whole point of a draft is
+    # that it changes nothing until the Chair promotes it.
+    drafts = []
+    ddir = k.home.root / "bylaws" / "drafts"
+    if ddir.is_dir():
+        for f in sorted(ddir.glob("*.toml")):
+            try:
+                d = tomllib.loads(f.read_text())
+            except (tomllib.TOMLDecodeError, OSError):
+                continue
+            drafts.append({"slug": f.stem, "charter": d.get("charter", ""),
+                           "services": [s.get("id") for s in (d.get("services") or []) if s.get("id")]})
     return {"units": units, "services": services, "consumes": consumes, "pool": pooled,
+            "drafts": drafts,
             "used_by": {u: sorted(s2 for s2, outs in consumes.items() if u in outs)
                         for u in units}}
 
