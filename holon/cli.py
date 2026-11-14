@@ -1005,7 +1005,8 @@ def cmd_schedule_add(args, k):
 
 
 @command("operation add", "chair", "a recurring job, in the cheapest lane that does it reliably (script, fast, full); "
-         "the classifier enforces the lane and the operation goes to its approver", arg("title"),
+         "the classifier enforces the lane, and with no decision model configured the lane is full and the "
+         "approver reads why; the operation goes to its approver", arg("title"),
          arg("--intent", required=True, text=True, help="what each firing does: text, '-' for stdin, or @file"),
          arg("--dept", required=True),
          arg("--cron", help="5-field cron, e.g. '0 7 * * *'; or --on for an event trigger"),

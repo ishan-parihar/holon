@@ -278,7 +278,9 @@ sampled G0 work is only closed unverified after its checks pass.
 ## 10. Lanes, operations, rubrics and the decision model
 
 Every piece of work runs in a lane, and the organization uses the cheapest one that does the job
-reliably. Four agent sessions for a two-line change is the waste this removes.
+reliably. Four agent sessions for a two-line change is the waste this removes. **The kernel does not
+pick that lane by guessing**: the decision model decides, and with no decision model configured
+one-off work lands in `full` -- the most expensive lane -- until a person or a model says otherwise.
 
 | Lane | Who does it | Sessions | When |
 |---|---|---|---|
