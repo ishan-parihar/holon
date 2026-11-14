@@ -76,6 +76,13 @@ python3 -m unittest discover -s tests -t .
 python3 -m holon --home "$(mktemp -d)" lint --strict   # zero errors and zero warnings before you commit
 ```
 
+**A launcher that points at a checkout runs the working tree.** On an install whose `bin/holon`
+symlinks into a checkout, the heartbeat timer imports whatever is on disk — so an edit that has not
+been committed is live in production on the next tick, untested and unlinted, and a raise in it takes
+dispatch, retros, incidents and the backup down with it. `holon doctor` reports this as `code.dirty`
+(an error, so the loop opens an incident). Commit before you walk away, or point the launcher at a
+release.
+
 ## Working on the kernel without losing context
 
 - **CI** (`.github/workflows/ci.yml`) runs the same two commands on every push (Python 3.11 and
