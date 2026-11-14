@@ -321,7 +321,9 @@ class Rename(KernelCase):
         and the design records describe the system as it was found."""
         import pathlib
         repo = pathlib.Path(__file__).resolve().parents[1]
-        ledger = (repo / "AGENTS.md").read_text()
+        # the ledger moved out of AGENTS.md (over the workspace's instruction budget); its rows
+        # and their history live in docs/REGRESSION.md
+        ledger = (repo / "docs" / "REGRESSION.md").read_text()
         self.assertIn("routine", ledger,
                       "the ledger keeps the word it recorded; rewriting it would destroy "
                       "the audit trail the ledger exists to hold")

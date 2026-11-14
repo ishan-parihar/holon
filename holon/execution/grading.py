@@ -103,6 +103,17 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
 
     if env.get("kind") == "decompose":
         bump(2, "decomposition creates new work across the organization: floor G2")
+        # The multiplier, in the approver's own reasons. A decomposition is the one result that
+        # creates work the kernel has not priced yet: every child that names no lane becomes a full
+        # pipeline (2-6 sessions), so the plan's own size is the projected bill. Measured live:
+        # 923 of 944 works run `full`, and no budget bound is on by default, so the number the
+        # approver needs is the one thing nothing told them.
+        kids = [c for c in (env.get("children") or []) if isinstance(c, dict)]
+        if kids:
+            scripts = sum(1 for c in kids if c.get("lane") == "script" and (c.get("command") or "").strip())
+            bodies = len(kids) - scripts
+            reasons.append(f"{len(kids)} children: {scripts} script (no body) and {bodies} body-waking "
+                           f"({bodies} to {bodies * 6} sessions at 2-6 each) -- the multiplier this approval buys")
     if env.get("external_effects"):
         bump(2, f"external effects {env['external_effects'][:3]}: floor G2")
     workdir = Path(task["workdir"]).expanduser().resolve() if task.get("workdir") else None
