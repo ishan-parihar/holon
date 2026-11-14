@@ -2142,7 +2142,8 @@ def cmd_cap_audit(args, k):
     c = a["counts"]
     out = [f"the capability layer over {a['days']} day(s): {c['units']} units,"
            f" {c['exercised']} exercised, {c['redundant']} function collisions,"
-           f" {c['missing']} undeclared, {c['stale']} stale",
+           f" {c['missing']} undeclared, {c['stale']} stale"
+           + (f", {c['unrecorded']} run(s) with NO closure recorded" if c['unrecorded'] else ""),
            "",
            "EXERCISED (what earned its keep):"]
     out += [f"  {e['unit']:<16} {e['runs']:>3} run(s)  last {e['last'][:16]}"
