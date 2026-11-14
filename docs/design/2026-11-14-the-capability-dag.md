@@ -476,6 +476,20 @@ trying to say since Part I ("the store, not the code") is now a measured fact, n
 `crm`'s mentions — and both were repointed to the store. The `crm -> logbook` and `strategy -> logbook`
 edges declared earlier are what named them; the graph paid for itself on the first migration.
 
+**The second tree, the same pattern (studio).** `capabilities/studio/` held `bin/` (56 K),
+`core/` (20 K), `sub-systems/` (464 K) and `data/` (12 K) in one directory, and `bin/saas` resolved
+its store as `parent.parent / "data"`. After: `brick/` (34 files, 500 K) and `store/` (2 files,
+12 K), the CLI resolving `<brick>/../store` with `$STUDIO_STORE` as the override. No consumer read
+the studio's data by path, so the migration cost nothing beyond the tree. Measured: store in the
+agent's writes, brick in its reads, and `product list` returns the same three products.
+
+The survey that picked these two, and what it says about the rest: a capability splits cleanly when
+its code has no hard-coded capability paths and its data is small enough to move. `logbook` (0 path
+references) and `studio` (0) were the two; `research-kb` (1), `outreach-mail` (1), `infra` (1),
+`identity` (2), `strategy` (3), `crm` (4) and `campaigns` (4) each have a handful, and the three
+biggest (`identity` 51 files / 25 M, `crm` 26 / 9.3 M, `strategy` 16 / 6.4 M) are migrations in
+their own right rather than a pattern application.
+
 **Retired in the same change:** the self-nested copies the 2026-11-13 migration left behind
 (`bin/bin/`, `data/data/`, `skills/skills/`, `sub-systems/logbook/sub-systems/`) — 6.7 M of exact
 duplicates, verified by md5 before removal.
