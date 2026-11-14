@@ -349,7 +349,7 @@ def audit(k, days: int = 7) -> dict:
         "SELECT count(*) FROM runs r WHERE r.started_at >= ? AND NOT EXISTS"
         " (SELECT 1 FROM run_capabilities rc WHERE rc.run_id = r.id)", (floor,)).fetchone()[0]
     return {"days": days, "exercised": exercised, "redundant": redundant,
-            "unrecorded": unrecorded,
+            "unrecorded": unrecorded, "recording_since": floor,
             "missing": [{"name": m["name"], "dept": m.get("dept")} for m in missing],
             "stale": stale,
             "counts": {"units": w.execute("SELECT count(*) FROM units").fetchone()[0],
