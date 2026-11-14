@@ -310,6 +310,38 @@ than being silently treated as a capability root.
 
 ---
 
+## 4d. The dead route, installed
+
+`publishing:switchpost` was the doctor's one **broken** problem: the service declared `switchpost`, and
+`~/.local/bin/switchpost` was a symlink into `agentic-utility/interaction-surfaces/switchpost/target/
+release/switchpost` — a path that did not exist. The Rust binary had never been built on this machine,
+so every department pooling `publishing` was offered a route it could not run. It was the sole reason
+the daily gate exited non-zero after the backlog split, which is the split working: it left exactly one
+real failure standing in a field of 26 to-dos.
+
+**Installed from the GitHub release, not copied from the VPS.** Both were available — the VPS
+(`racknerd`) carries 0.7.0 — but the release artifact is built for a generic Linux x64 target while a
+VPS binary is built against that host's glibc, and this machine runs Arch. The release asset was
+verified before install:
+
+    computed  277503c2e041fec9d3d53fcc75c41f9e63851001a366745309fce2400548b6d9
+    published 277503c2e041fec9d3d53fcc75c41f9e63851001a366745309fce2400548b6d9   MATCH
+
+The dangling symlink was removed and the binary installed in its place. It runs: `switchpost 0.7.0`,
+the same version the VPS serves.
+
+**Measured after:** the doctor reports **0 broken**, 26 backlog. The gate now exits non-zero on one
+thing only — CP-RG-008's three lineage findings, which are data in the strategy store rather than code,
+and are the operator's to correct.
+
+**One residual the install does not close.** `switchpost providers` answers `No user registered`: the
+binary has no `~/.switchpost/` config on this machine. The doctor's route check tests *resolution*
+(`shutil.which`), which now passes — so the gate is clean and the service is installed. Publishing will
+still need `switchpost init` and a connected provider, which is a credential step this audit does not
+take.
+
+---
+
 ## 5. What this does not do
 
 - **It does not declare the 34 sub-systems in the DAG.** That is a manifest change per sub-system, and
