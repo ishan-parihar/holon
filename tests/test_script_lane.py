@@ -653,6 +653,26 @@ class BothRoutesPriceTheSameCommand(KernelCase):
         self.assertNotEqual(script, 3, "the price must follow the command, not a fixed value")
 
 
+class TheLawDescribesTheLaneAsItIs(ScriptWorkCase):
+    """A law that under-sells the control is a law nobody maintains.
+
+    Measured 2026-11-14: BYLAWS §10 said the kernel "cannot re-grade what the command actually
+    wrote" and that a command writing outside the reach without naming the path "is not caught" --
+    while the kernel has MEASURED a script's writes from the filesystem since 2026-11-12: the
+    before/after snapshot, the symlink walk, the G3 floor for a write outside the workdir, and the
+    breach that closes the work `failed` when the approver's declared list did not name it. A
+    reviewer auditing the lane read "not caught" and stopped looking.
+    """
+
+    def test_the_law_names_the_measurement_the_kernel_makes(self):
+        law = (Path(__file__).resolve().parents[1] / "docs" / "BYLAWS.md").read_text()
+        self.assertIn("MEASURES, not just reads", law,
+                      "the law does not say the kernel measures a script's writes")
+        self.assertNotIn("cannot re-grade what the command actually wrote", law,
+                         "the law still denies the measurement the kernel makes")
+        self.assertIn("declared_writes", law, "the law does not name the boundary the approver set")
+
+
 class ACommandGetsAnAllowlist(ScriptWorkCase):
     """The token-less lane ran with MORE privilege than any body.
 

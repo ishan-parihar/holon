@@ -344,14 +344,25 @@ answers:
 - the **decision model**, which may be off, rate-limited or down, and so is a witness the kernel
   cannot depend on — never the only one.
 
-**What the kernel does NOT do here.** A script's result declares no writes — there is no body to
-declare them — so the kernel cannot re-grade what the command actually wrote, the way it re-grades
-a body's declared writes against the reach. What it can do is read the command's own text, and it
-does: an absolute path outside the workdir and the department's roots, and a relative path that
-climbs out of the workdir, are priced at G3 and named in the reasons. That is a witness over the
-command's WORDS, not a measurement of its EFFECT. A command that writes outside the reach without
-naming the path (`cp` from a source into the reach, a computed path, a shell expansion) is not
-caught, and the honest statement of the limit is that one.
+**What the kernel MEASURES, not just reads.** A script's result declares no writes — there is no
+body to declare them — so the lane's safety rests on the kernel looking at the filesystem itself,
+and since 2026-11-12 it does. Before and after the run it snapshots the task's workdir, the
+department's reach, and the paths the price reads; afterwards it reports every file that was
+created, changed or removed, and **a measured write outside the task's workdir floors the work at
+G3** — the same rule a body's declared write gets, applied to the FACT instead of the claim. The
+approval's own `declared_writes` is the boundary: a measured write the approver did not name is a
+breach that closes the work `failed` and opens an incident. The scan follows symlinks, so a link
+out of the area is not a way around it, and a root whose mtime moved with nothing reported inside
+it is reported as the directory that changed. The summary names the roots it scanned, so a bounded
+measurement never reads as a whole one.
+
+**What the kernel does NOT do here.** The scan is capped (5,000 entries, 4 levels deep), so a
+command that writes past the cap leaves a partial list, and the summary says so. The price still
+reads the command's own WORDS: an absolute path outside the workdir and the department's roots,
+and a relative path that climbs out of the workdir, are priced at G3 and named in the reasons
+before the command ever runs. A write outside every scanned root — outside the task's workdir, the
+department's reach and the paths the price reads — is not measured, and the honest statement of the
+limit is that one.
 
 Two rules make the token-less path a proposal rather than a privilege:
 - **the author declares what the command touches** (`--write`), and the floor prices what they
