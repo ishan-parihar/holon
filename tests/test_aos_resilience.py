@@ -899,3 +899,42 @@ class AStageOfAClosedWorkIsNotClaimable(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ADepartmentIsRemovedThroughItsOnlyDoor(KernelCase):
+    """A department is a head, a staff, a scope and its work -- not a row.
+
+    `dept remove` is the only door, it is Chair-only, and it refuses a department that still holds
+    any of those things unless the Chair says the leftovers are intended. The three tests are the
+    three ways it can lie: reach it from the wrong principal, delete a live department, and leave the
+    scope behind.
+    """
+
+    def test_an_employee_cannot_remove_a_department(self):
+        """The autonomous-workflow gate: an agent cannot do this on its own judgement."""
+        from types import SimpleNamespace as N
+        from holon.cli import _allowed, manifest
+        cmd = [c for c in manifest() if c["command"] == "dept remove"][0]
+        c = N(actor=cmd["actor"], path=tuple(cmd["command"].split()))
+        self.assertTrue(_allowed(c, N(kind="chair")))
+        self.assertFalse(_allowed(c, N(kind="employee")),
+                         "an employee principal must not reach dept remove")
+        self.assertFalse(_allowed(c, N(kind="intake")))
+
+    def test_a_department_that_still_holds_people_refuses(self):
+        with self.assertRaises(Exception) as e:
+            self.k.org.remove_dept("eng", "a probe")
+        self.assertIn("not empty", str(e.exception))
+        self.assertIn("live_employees", str(e.exception),
+                      "the refusal must name what would be orphaned")
+
+    def test_removal_is_a_close_with_the_reason_recorded(self):
+        out = self.k.org.remove_dept("eng", "the probe is over", force=True)
+        self.assertTrue(out["removed"])
+        d = self.k.org.dept("eng")
+        self.assertEqual(d["status"], "closed",
+                         "the column's CHECK allows active|closed only; removal is a close")
+        ev = self.k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='dept' AND to_status='removed'"
+        ).fetchone()[0]
+        self.assertEqual(ev, 1, "the removal is recorded on the event, not only in the row")
