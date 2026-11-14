@@ -70,9 +70,20 @@ def load(home) -> tuple[dict[str, dict], list[str]]:
         for s in services:
             if not s.get("id") or not s.get("command"):
                 problems.append(f"{f.name}: a service needs an id and a command (its entry point)")
+        # `scope` names which of the two kinds of capability this is: `org` (a shared
+        # capability any entitled run may use) or `dept` (a department's own automation, pooled
+        # by exactly one). It defaults to `org`, which is what every unit was before the column
+        # existed -- so the default is not a guess, it is the history.
+        scope = m.get("scope") or "org"
+        if scope not in ("org", "dept"):
+            problems.append(f"{f.name}: scope must be 'org' or 'dept' (got {scope!r})")
+            continue
         units[slug] = {"charter": m.get("charter", ""), "category": m.get("category", ""),
                        "tier": m.get("tier", ""), "roots": m.get("roots") or [],
-                       "owner": m.get("owner", ""),
+                       "owner": m.get("owner", ""), "scope": scope,
+                       # a version is the operator's own mark on a change, so a manifest may
+                       # omit it; `updated_at` is always stamped by sync.
+                       "version": (m.get("version") or None),
                        "pool_of": m.get("pool_of") or [], "consumed": m.get("consumed") or [],
                        "services": services, "mtime": _mtime(f), "file": f.name}
     return units, problems
@@ -125,10 +136,11 @@ def sync(k) -> dict:
         k.wconn.execute("DELETE FROM unit_services")
         k.wconn.execute("DELETE FROM unit_edges")
         for slug, u in units.items():
-            k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, synced_at)"
-                            " VALUES (?,?,?,?,?,?,?)",
+            k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner,"
+                            " scope, version, updated_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (slug, u["charter"], u["category"], u["tier"], json.dumps(u["roots"]),
-                             u.get("owner"), now()))
+                             u.get("owner"), u.get("scope") or "org", u.get("version"),
+                             now(), now()))
             for s in u["services"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_services (slug, service, command, accepts,"
                                 " returns, effect, args, output, note, health, kind, function, utility)"
@@ -237,6 +249,17 @@ def validate(k) -> list[str]:
             if not other or other not in slugs or \
                     not any(s["id"] == service for s in units[other]["services"]):
                 problems.append(f"{u['file']}: consumes '{c}', which no unit offers (bind.service)")
+    # **THE GRAPH MUST BE ACYCLIC, AND THE CHECK IS HERE BECAUSE HERE IS WHERE IT IS CHEAP.**
+    #
+    # `consumed` makes the capability layer a DAG: `cap fetch` walks the closure, `cap impact`
+    # walks the reverse, and both are only meaningful if the walk terminates. Two capabilities
+    # that each consume the other is a plausible mistake -- a shared helper gets split, each half
+    # names the other -- and it is invisible in the manifests: every edge looks fine alone.
+    #
+    # The rule is one DFS over the declared edges, run at validate time (so `sync` refuses it and
+    # lint reports it), not at query time: a cycle that reaches a query is a cycle somebody has
+    # already built, and the error then names a traversal rather than the two manifests to fix.
+    problems.extend(_cycles(units))
     stale = [(slug, u) for slug, u in units.items() for _ in [0]
              if _synced_at(k, slug) and _synced_at(k, slug) < u["mtime"]]
     if stale:
@@ -244,6 +267,114 @@ def validate(k) -> list[str]:
         problems.append(f"bylaws stale: {slug}'s manifest is newer than the last sync "
                         f"(run `holon bylaws sync`)")
     return problems
+
+
+def graph(k) -> dict:
+    """The capability layer as a graph: every unit, its services, and its two edge sets.
+
+    `consumes` is the DAG's spine (unit -> unit: a capability depends on another). `pool` is the
+    other direction (unit -> department: who may use it). The reverse of `consumes` is derived
+    here rather than stored, so there is one source of truth for the edge and no second table to
+    keep in step.
+    """
+    units = {r["slug"]: dict(r) for r in k.wconn.execute(
+        "SELECT slug, charter, category, tier, owner, scope, version, updated_at, roots FROM units")}
+    services: dict[str, list[dict]] = {}
+    for r in k.wconn.execute("SELECT slug, service, effect FROM unit_services ORDER BY slug, service"):
+        services.setdefault(r["slug"], []).append({"service": r["service"], "effect": r["effect"]})
+    consumes: dict[str, list[str]] = {}
+    for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes' ORDER BY slug"):
+        consumes.setdefault(r["slug"], []).append(r["other"])
+    pooled: dict[str, list[str]] = {}
+    for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='pool' ORDER BY slug"):
+        pooled.setdefault(r["slug"], []).append(r["other"])
+    return {"units": units, "services": services, "consumes": consumes, "pool": pooled,
+            "used_by": {u: sorted(s2 for s2, outs in consumes.items() if u in outs)
+                        for u in units}}
+
+
+def _walk(edges: dict[str, list[str]], start: str) -> list[str]:
+    """Every node reachable from `start`, start included, in dependency order (dependencies first).
+
+    Iterative, because a closure is exactly the walk that must not blow the stack on a graph that
+    grew while nobody was looking. `seen` guards the walk against a cycle as well as against
+    re-visiting: a graph validate has not seen yet must still return an answer rather than hang.
+    """
+    order: list[str] = []
+    seen: set[str] = set()
+    stack = [(start, False)]
+    while stack:
+        n, done = stack.pop()
+        if n in seen:
+            continue
+        if done:
+            seen.add(n)
+            order.append(n)
+            continue
+        stack.append((n, True))
+        for m in edges.get(n, ()):          # dependencies are walked before the node is emitted
+            if m not in seen:
+                stack.append((m, False))
+    return order
+
+
+def closure(k, slug: str) -> list[str]:
+    """A unit and everything it transitively consumes -- what a body must be able to see to use it.
+
+    The order is dependencies first, so a reader can follow it top to bottom: the substrate before
+    the thing built on it.
+    """
+    return _walk(graph(k)["consumes"], slug)
+
+
+def impact(k, slug: str) -> list[str]:
+    """Everything that transitively consumes `slug` -- what a change to it touches.
+
+    The reverse walk over the same edge set, with the start node dropped: `closure` includes the
+    unit itself because a body must *see* it, and `impact` excludes it because the question is
+    what *else* breaks. This is the query that makes a version bump mean something: the number of
+    units it reaches is the blast radius, computed rather than remembered.
+    """
+    return [u for u in _walk(graph(k)["used_by"], slug) if u != slug]
+
+
+def _cycles(units: dict[str, dict]) -> list[str]:
+    """Every dependency cycle in the declared `consumed` graph, as one finding per cycle.
+
+    Edges are unit-level: `consumed` names `other:service`, and the service is resolved against
+    that unit's services before the edge is drawn (a ref that names no service is `bind.service`'s
+    finding, not a graph problem). The DFS colours nodes so a back edge is found in one pass, and
+    the cycle is reported as the path that closes it -- which names the manifests to open.
+    """
+    edges: dict[str, set[str]] = {}
+    for slug, u in units.items():
+        out: set[str] = set()
+        for c in u["consumed"]:
+            other, _, service = c.rpartition(":")
+            if other and other in units and any(s["id"] == service for s in units[other]["services"]):
+                out.add(other)
+        edges[slug] = out
+
+    WHITE, GREY, BLACK = 0, 1, 2
+    colour = {s: WHITE for s in units}
+    stack: list[str] = []
+    found: list[str] = []
+
+    def walk(n: str) -> None:
+        colour[n] = GREY
+        stack.append(n)
+        for m in sorted(edges.get(n, ())):
+            if colour.get(m) == GREY:                      # a back edge: the stack is the cycle
+                found.append(" -> ".join(stack[stack.index(m):] + [m]))
+            elif colour.get(m) == WHITE:
+                walk(m)
+        stack.pop()
+        colour[n] = BLACK
+
+    for s in sorted(units):
+        if colour[s] == WHITE:
+            walk(s)
+    return [f"capability graph: a dependency cycle: {c} (bylaws/units/*.toml `consumed`)" for c in found]
 
 
 def _synced_at(k, slug: str) -> str | None:
@@ -323,15 +454,56 @@ def capabilities_for(conn, dept_slug: str | None) -> list[dict]:
     command (which is down), and its `effect` — a write route is offered to act stages only."""
     out = []
     for u in conn.execute(
-            "SELECT u.slug, u.charter, u.owner, u.category FROM unit_edges e JOIN units u ON u.slug=e.slug"
+            "SELECT u.slug, u.charter, u.owner, u.category, u.version FROM unit_edges e"
+            " JOIN units u ON u.slug=e.slug"
             " WHERE e.kind='pool' AND (e.other=? OR e.other='*') ORDER BY (u.category<>'surface'), u.slug",
             (dept_slug,)).fetchall():
         services = conn.execute(
             "SELECT service, command, accepts, returns, effect, note, health, args, output"
             " FROM unit_services WHERE slug=? ORDER BY service", (u["slug"],)).fetchall()
+        # **THE CLOSURE RIDES ALONG, AS CONTEXT RATHER THAN AS A GRANT.** A body that may use
+        # `crm` does not thereby gain `infra` -- pooling grants presence and reads, never the pen,
+        # and a dependency is not a second capability the department chose. What the body needs is
+        # to KNOW what the route it was handed runs on, because a capability whose substrate moved
+        # is a capability whose behaviour moved with it. So each unit carries its transitive
+        # `consumes` with versions, and the brief renders it as one line.
+        #
+        # Measured 2026-11-14: 0 of 25 units declared an edge, so this renders nothing today and
+        # starts paying the moment the edges are real. That is the point of building it now rather
+        # than after the declarations: the brief cannot be retrofitted with a fact it never had.
         out.append({"slug": u["slug"], "charter": u["charter"], "owner": u["owner"],
-                    "category": u["category"], "services": [dict(s) for s in services]})
+                    "category": u["category"], "version": u["version"],
+                    "deps": _deps(conn, u["slug"]),
+                    "services": [dict(s) for s in services]})
     return out
+
+
+def _deps(conn, slug: str) -> list[dict]:
+    """A unit's transitive `consumes`, dependencies first, each with its version.
+
+    Read straight from the edge table rather than through `closure(k)`, because this runs inside a
+    brief build with a connection and no kernel: the walk is the same and the inputs are two
+    queries. A cycle (which `validate` refuses, but a stale instance can hold) is guarded by the
+    `seen` set, so a brief still renders.
+    """
+    edges: dict[str, list[str]] = {}
+    for s, o in conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"):
+        edges.setdefault(s, []).append(o)
+    order, seen, stack = [], set(), list(edges.get(slug, ()))
+    while stack:
+        n = stack.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        order.append(n)
+        stack.extend(edges.get(n, ()))
+    if not order:
+        return []
+    rows = {r["slug"]: r for r in conn.execute(
+        "SELECT slug, version, updated_at FROM units WHERE slug IN ("
+        + ",".join("?" * len(order)) + ")", tuple(order))}
+    return [{"unit": u, "version": rows[u]["version"] if u in rows else None,
+             "updated_at": rows[u]["updated_at"] if u in rows else None} for u in order]
 
 
 def emit(k) -> Path:

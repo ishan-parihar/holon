@@ -2063,6 +2063,89 @@ def cmd_audit_truncate(args, k):
                     f"\nthe withdrawal is event-{k.audit.last_seq()} on entity 'audit', by the Chair")
 
 
+@command("cap graph", "any", "the capability graph: every unit, its services, and its consumes/pool edges "
+         "(the registry as a graph rather than a directory)",
+         arg("--unit", metavar="SLUG", help="only this unit's edges, with its closure and impact"),
+         arg("--format", choices=("table", "mermaid", "json"), default="table"), mutates=False)
+def cmd_cap_graph(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit:
+        if args.unit not in g["units"]:
+            raise ValueError(f"no unit {args.unit!r} (try `holon cap graph` for the whole set)")
+        u = g["units"][args.unit]
+        out = {"unit": args.unit, "scope": u["scope"], "version": u["version"],
+               "services": g["services"].get(args.unit, []),
+               "consumes": g["consumes"].get(args.unit, []),
+               "used_by": g["used_by"].get(args.unit, []),
+               "closure": units.closure(k, args.unit), "impact": units.impact(k, args.unit)}
+        _out(args, out, _render_unit(args, out))
+        return
+    if args.format == "json":
+        _out(args, g, "")
+        return
+    if args.format == "mermaid":
+        lines = ["graph LR"]
+        for slug, outs in sorted(g["consumes"].items()):
+            for o in outs:
+                lines.append(f"  {slug} --> {o}")
+        for slug, ds in sorted(g["pool"].items()):
+            for d in ds:
+                lines.append(f"  {slug} -.-> {d}")
+        _out(args, {}, "\n".join(lines))
+        return
+    rows = [(s, g["units"][s]["scope"], g["units"][s]["version"] or "-",
+             len(g["services"].get(s, [])), len(g["consumes"].get(s, [])),
+             len(g["used_by"].get(s, []))) for s in sorted(g["units"])]
+    _out(args, {"units": len(rows)},
+         f"{len(rows)} units\n" + "\n".join(f"  {s:<16} {sc:<5} v{v:<8} {sv:>2} svc  "
+                                             f"{c:>2} consumes  {u:>2} used by"
+                                             for s, sc, v, sv, c, u in rows))
+
+
+def _render_unit(args, out: dict) -> str:
+    lines = [f"{out['unit']}  scope={out['scope']}  version={out['version'] or 'unversioned'}",
+             f"  consumes: {', '.join(out['consumes']) or 'nothing'}",
+             f"  used by:  {', '.join(out['used_by']) or 'nobody'}",
+             f"  closure:  {' -> '.join(out['closure'])}",
+             f"  impact:   {' -> '.join(out['impact'])}"]
+    return "\n".join(lines)
+
+
+@command("cap fetch", "any", "a capability and everything it depends on: the unit, its services, and its "
+         "transitive closure, each with its version and whether it is pooled by a department",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_fetch(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit not in g["units"]:
+        raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
+    out = []
+    for slug in units.closure(k, args.unit):
+        u = g["units"][slug]
+        out.append({"unit": slug, "scope": u["scope"], "version": u["version"],
+                    "owner": u["owner"], "updated_at": u["updated_at"],
+                    "services": g["services"].get(slug, []),
+                    "pooled_by": g["pool"].get(slug, [])})
+    _out(args, {"units": out},
+         "\n".join(f"{o['unit']:<16} v{o['version'] or '-':<8} {o['owner'] or '-':<16} "
+                    f"{len(o['services'])} svc  pooled by {', '.join(o['pooled_by']) or 'nobody'}"
+                    for o in out))
+
+
+@command("cap impact", "any", "what a change to a capability touches: everything that transitively consumes it",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_impact(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit not in g["units"]:
+        raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
+    hits = units.impact(k, args.unit)
+    _out(args, {"unit": args.unit, "impact": hits},
+         f"{args.unit} is consumed by {len(hits)} unit(s):\n"
+         + ("\n".join(f"  {h}  (v{g['units'][h]['version'] or '-'})" for h in hits) or "  nobody"))
+
+
 @command("bylaws sync", "chair", "regenerate the units tables from $HOLON_HOME/bylaws/units/*.toml "
          "(the only writer; refuses on a manifest that does not parse)")
 def cmd_bylaws_sync(args, k):

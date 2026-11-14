@@ -1640,7 +1640,8 @@ class Work:
         out = []
         with write_txn(self.conn):
             rows = self.conn.execute(
-                "SELECT s.id, s.stage, s.title, w.status AS work_status FROM tasks s "
+                "SELECT s.id, s.stage, s.title, s.status AS stage_status, w.status AS work_status "
+                "FROM tasks s "
                 "JOIN tasks w ON w.id = s.parent_id "
                 "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') "
                 "AND w.status IN ('done','failed','cancelled') "
