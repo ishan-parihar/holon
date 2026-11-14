@@ -79,3 +79,61 @@ class NamingTheLaneDoesNotSkipTheCadence(CadenceCase):
         a = self.operation("Email the digest", lane="full", why="the digest goes to the team by email")
         self.assertEqual(self.body_of(a)["lane"], "full")
         self.assertTrue(any("by email" in n for n in self.reasons_of(a)), self.reasons_of(a))
+
+class TheBoundHoldsWhenTheModelIsConfigured(CadenceCase):
+    """The half that made the rule a decoration: the gate was `unclassified`.
+
+    With no decision model the rule fired; configure one and the frequency bound was OFF, because
+    the gate asked whether the CLASSIFIER had an opinion rather than how often the job fires. So the
+    one configuration that can actually choose a lane had no bound at all: a `*/5` full-lane job was
+    accepted and dispatched 288 bodies a day, unattended, on a model's word.
+
+    The frequency is a fact about the cron, not a question the model answers.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from tests.fake_decisions import FakeDecisions
+
+        def says_full(state, questions):
+            """A confident classifier that says the job needs the FULL lane: the case the old gate
+            could not see, because it only asked whether the classifier had an opinion at all."""
+            out = {}
+            for qid, q in questions.items():
+                if q["type"] == "noul":
+                    out[qid] = {"type": "noul", "noul": 0.05}
+                else:
+                    out[qid] = {"type": "choice", "choice": "full", "confidence": 0.95,
+                                "probabilities": {"script": 0.02, "fast": 0.03, "full": 0.95}}
+            return out
+
+        self.primary = FakeDecisions()
+        self.primary.answer = says_full
+        self.addCleanup(self.primary.close)
+        (self.tmp / "c.key").write_text("sk-test\n")
+        self.home.config_file.write_text(
+            self.pipeline + "\n" + "[grading]\nnovelty_min_verified = 0\n"
+            "[autonomy]\nverify_sample_rate = 0\n"
+            '[classifier]\nurl = "{primary}"\nmodel = "m"\nkey_file = "{key}"\n'
+            "timeout_s = 5\nmin_confidence = 0.8\n".format(
+                primary=self.primary.url, key=self.tmp / "c.key"))
+        self.k.close()
+        from holon.execution.service import Kernel
+        self.k = Kernel(self.home)
+
+    def test_a_confident_classifier_does_not_waive_the_frequency_bound(self):
+        """The model answers the lane question with 0.95 confidence, and the job still fires 288
+        times a day: refused, with the bound and the escape named."""
+        with self.assertRaises(ValueError) as ctx:
+            self.operation("Rotate the logs", lane="full")
+        self.assertIn("288 times a day", str(ctx.exception))
+        self.assertIn("max_body_firings_per_day", str(ctx.exception),
+                      "the refusal names the dial the operator can move")
+        self.assertIn("--why", str(ctx.exception), "the message names the escape")
+
+    def test_the_operator_can_move_the_bound(self):
+        """A dial, not a constant: an operator who means 24 a day says so, and the same job is
+        accepted with no `--why`."""
+        self.k.config["lanes"]["max_body_firings_per_day"] = 300
+        a = self.operation("Rotate the logs", lane="full")
+        self.assertEqual(self.body_of(a)["lane"], "full")
