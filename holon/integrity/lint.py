@@ -1009,7 +1009,43 @@ CHAT_ANCHOR = re.compile(r"(telegram:|chat_id|getChat|channels\s*=)", re.I)
 # Where the scrub law applies: published surface, not the kernel's own vendored copies (which are
 # generated) and not live state (which doctor owns).
 SCRUB_FILES = ("AGENTS.md", "README.md", "TODO.md")
-SCRUB_PATHS = (("ARCHIVE", "archive"), ("DOCS", "docs"), ("TESTS", "tests"))
+# The law says "nothing personal lands in this repo", and the gate that enforces it has to be able
+# to SEE the places it lands. Measured 2026-11-13: `tools/` carried the operator's Notion workspace URL
+# and id, and `_kernel/` carried 291 tracked files, 145 MB of the operator's personal Notion dumps, a
+# 31 MB row cache and this host's absolute paths -- and neither was scanned. The 145 MB was invisible to
+# `holon lint --strict`, which read 1 error and 8 warnings while it sat in the tree.
+def _ignored_paths() -> set[str] | None:
+    """Files git ignores, as repo-relative paths. `None` when git cannot answer (an installed
+    package without its checkout), which means "filter nothing".
+
+    The scrub law is about the UNIVERSAL repo, so what it enforces it on is what the distribution
+    carries. A gitignored tree is the operator's own desk: measured 2026-11-13, `_kernel/` held
+    145 MB of the operator's Notion exports, and reporting those as leaks on every run would bury
+    the gate's real findings. A TRACKED file is scanned whatever `.gitignore` says: the tracked set
+    is the distribution, and an ignored path that is tracked is a leak, not a desk.
+    """
+    try:
+        import subprocess
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=DIST,
+                             capture_output=True, text=True, timeout=20)
+        if top.returncode != 0 or not top.stdout.strip():
+            return None
+        # DIST must BE the work tree: a subdirectory's paths are repo-relative and cannot be
+        # compared with the pack's, and a DIST that merely sits inside someone's checkout (a test
+        # fixture under a gitignored tmp) would have every file reported as ignored.
+        if str(DIST.resolve()) != str(Path(top.stdout.strip()).resolve()):
+            return None
+        out = subprocess.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard"],
+                             cwd=DIST, capture_output=True, text=True, timeout=20)
+        if out.returncode != 0:
+            return None
+        return {l for l in out.stdout.splitlines() if l}
+    except (OSError, ValueError):
+        return None
+
+
+SCRUB_PATHS = (("ARCHIVE", "archive"), ("DOCS", "docs"), ("TESTS", "tests"),
+               ("TOOLS", "tools"), ("KERNEL", "_kernel"))
 # Which tree this checkout is: the universal repo, or an operator's overlay. AGENTS.md law 10's own
 # seam ("two stacks, never one system") is not what this is; this is the *two copies of one stack*
 # the overlay section describes -- the same code, one branch public and one private. Marker
@@ -1075,7 +1111,18 @@ def pack_scrub(k, f: Findings) -> None:
     (gitignored, not the distribution)."""
     overlay = is_overlay()
     severity = "warning" if overlay else "error"
+    # A tree the distribution does not carry is not the distribution: `_kernel/` is the operator's
+    # audit working tree (gitignored, 145 MB, untracked as of 2026-11-13), and scanning it would
+    # report the operator's own scratch files as leaks on every run. The gate must SEE the tracked
+    # tree, not the operator's desk. `tracked_only` reads `git ls-files` when git can answer.
+    ignored = _ignored_paths()
+
+    def carries(rel: Path) -> bool:
+        return ignored is None or str(rel) not in ignored
+
     for p in DIST.rglob("*"):
+        if p.is_file() and not carries(_rel(p)):
+            continue
         if not p.is_file():
             continue
         rel_path = p.relative_to(DIST)
@@ -1101,6 +1148,8 @@ def pack_scrub(k, f: Findings) -> None:
             files += sorted(base.rglob("*"))
     for p in files:
         if not p.is_file() or p.suffix not in (".md", ".py", ".toml", ".cfg"):
+            continue
+        if not carries(_rel(p)):
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
         rel = _rel(p)
