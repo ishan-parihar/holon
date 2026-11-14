@@ -1848,6 +1848,13 @@ def cmd_metrics(args, k):
                      f"results, {b['runs_last_24h']}/{b['max_runs_per_dept_per_day'] or '∞'} started")
     lines.append("  cycle time (h) by stage    " + (", ".join(f"{s}={h}" for s, h in m["cycle_time_h_by_stage"].items())
                                                     or "-"))
+    # The lane mix is the one number that says how much of this department's work is token-less,
+    # and nothing printed it: `holon metrics` skipped every entry without a `value` key, so the
+    # number BYLAWS §10 promises was computed on every tick and read by nobody.
+    lines.append("  work by lane               " + (", ".join(f"{lane or 'unset'}={n}"
+                                                             for lane, n in sorted(m["work_by_lane"].items(),
+                                                                                   key=lambda kv: -kv[1]))
+                                                    or "-"))
     _out(args, m, "\n".join(lines))
 
 
@@ -1868,10 +1875,15 @@ def cmd_lint(args, k):
 
 
 @command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling)",
+         arg("--cold-start", action="store_true",
+             help="ask the other question: is this instance actually stood up (boundary, "
+                  "departments, people, a dispatch that landed), not merely consistent"),
          mutates=False)
 def cmd_doctor(args, k):
     from holon.integrity import doctor
-    findings = doctor.run(k)
+    # A cold install asks a different question, and the ordinary doctor cannot answer it: a
+    # fresh instance is CONSISTENT and EMPTY, so it reports clean. Measured 2026-11-14.
+    findings = doctor.cold_start(k) if args.cold_start else doctor.run(k)
     errors = [f for f in findings if f["severity"] == "error"]
     _out(args, {"errors": len(errors), "findings": findings},
          "\n".join(f"{f['severity'][:4].upper()} {f['check']:<22} {f['message']}" for f in findings)

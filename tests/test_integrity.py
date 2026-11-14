@@ -653,6 +653,30 @@ class Doctor(KernelCase):
         self.assertIn("isolation.off", dr.stdout + dr.stderr,
                         "the cold start says what is missing: agents run as the kernel's user")
 
+    def test_the_cold_start_profile_asks_the_other_question(self):
+        """`holon doctor` answers "is this consistent"; a cold install needs "is it stood up".
+
+        A fresh instance is consistent AND EMPTY: one department, no employee, no dispatch in
+        the ledger, the boundary off -- and `holon doctor` reports clean. Measured 2026-11-14.
+        So an operator who stops at the doctor's exit code has been told the install is clean,
+        which is true, and that the organisation runs, which is not.
+
+        The guard is the pair, end to end: the ordinary doctor says nothing about an empty
+        organisation, and the cold-start profile names every gap with the command that closes it.
+        """
+        from holon.integrity import doctor
+        plain = {f["check"] for f in doctor.run(self.k)}
+        cold = {f["check"] for f in doctor.cold_start(self.k)}
+        self.assertFalse(any(c.startswith("coldstart.") for c in plain),
+                         "the ordinary doctor does not ask the cold-start question")
+        # a KernelCase has employees and a dispatch history, so what is missing is the boundary
+        self.assertIn("coldstart.isolation", cold,
+                      "the cold-start profile names the boundary when it is not configured")
+        for f in doctor.cold_start(self.k):
+            if f["check"] == "coldstart.isolation":
+                self.assertIn("holon isolation plan", f["message"],
+                              "the finding names the command that closes it")
+
     def test_an_ungraded_task_cannot_take_the_fast_lane(self):
         """Measured 2026-11-03 while re-measuring G9. Live, the 52 approve-stage rows break
         down as 19 done, 7 cancelled and 26 ready (`status='ready'` is what the kernel counts,

@@ -329,6 +329,82 @@ def _notion_mirror(k, add) -> None:
             f"rows — {errors[0]['detail'][:180]}")
 
 
+def cold_start(k) -> list[dict]:
+    """Is this instance actually stood up, or merely installed?
+
+    `holon doctor` answers "is the state consistent". A cold install answers a different
+    question -- "is there an organisation here that can work?" -- and a green doctor on an
+    EMPTY instance says nothing about it: measured 2026-11-14, a fresh `holon init` reports
+    one department, zero employees and no findings but `isolation.off`. So an operator who
+    stops at the doctor's exit code has been told the install is clean, which is true, and
+    that the organisation runs, which is not.
+
+    Every check here is a fact the cold start has to produce before the first dispatch means
+    anything, and each one names the command that produces it.
+    """
+    out: list[dict] = []
+
+    def add(severity: str, check: str, message: str) -> None:
+        out.append({"severity": severity, "check": check, "message": message})
+
+    w = k.wconn
+    one = lambda sql, *a: w.execute(sql, a).fetchone()  # noqa: E731
+
+    # 1. the boundary: without it a body runs as the kernel user, with the Chair's reach
+    if not k.isolation:
+        add("error", "coldstart.isolation",
+            "the agent boundary is not configured ([isolation] agent_user is unset): bodies "
+            "would run as the kernel's own user. Run `holon isolation plan`, then "
+            "`sudo sh $HOLON_HOME/isolation/setup.sh`, then `holon isolation apply --force`")
+    elif not (k.home.root / "isolation" / "setup.sh").exists():
+        add("error", "coldstart.isolation",
+            "the boundary is configured but `isolation/setup.sh` was never written: run "
+            "`holon isolation plan` (as the kernel's user) and then the script, as root")
+
+    # 2. departments: a seat for every stage the schedules need
+    depts = one("SELECT count(*) FROM departments WHERE status='active'")
+    if not depts or not depts[0]:
+        add("error", "coldstart.departments",
+            "no active department: nothing to dispatch to. Import or create one "
+            "(`holon dept` / `holon venture import`)")
+
+    # 3. people: a stage nobody performs fires into a void
+    emps = one("SELECT count(*) FROM employees WHERE status IN ('active','probation')")
+    if not emps or not emps[0]:
+        add("error", "coldstart.employees",
+            "no active employee: every claim is refused for want of a body. Hire one "
+            "(`holon hr`), or the schedules will fire into nothing")
+
+    # 4. the timer: a kernel nobody ticks does nothing
+    if not (k.home.root / "execution" / "runtime").is_dir():
+        add("warning", "coldstart.runtime",
+            "the runtime directory is missing: has the kernel ever run here?")
+
+    # 5. the board: the dispatch path end to end. A cold instance that has never dispatched
+    #    has never been shown to work -- the ledger is the only proof, so name its absence.
+    row = one("SELECT count(*) FROM dispatches")
+    if not row or not row[0]:
+        add("warning", "coldstart.dispatches",
+            "the dispatch ledger is empty: the heartbeat has never run here, so nothing has "
+            "proved the tick reaches a body. Start the timer and wait one cadence "
+            "(`systemctl --user start holon-tick.timer`)")
+    else:
+        done = one("SELECT count(*) FROM dispatches WHERE outcome='dispatched'")
+        if not done or not done[0]:
+            add("error", "coldstart.dispatches",
+                f"{row[0]} wake(s) recorded and none dispatched: the tick runs but no work "
+                "reaches a body. `holon dispatches` names why each was refused")
+
+    # 6. the backup: the org exists nowhere else, so an uncovered tree is a missing copy
+    from holon.integrity import backup as _backup
+    unnamed = _backup.unnamed_trees(k)
+    if unnamed:
+        add("error", "coldstart.backup",
+            f"{', '.join(unnamed)}/ is instance state no backup rule carries: take a backup "
+            "before anything else writes there, or the tree is not in the copy")
+    return out
+
+
 def run(k) -> list[dict]:
     out: list[dict] = []
 
@@ -382,6 +458,22 @@ def run(k) -> list[dict]:
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _smoke_findings(k, add)
     _notion_mirror(k, add)
+    # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
+    # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
+    # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are
+    # blind, rather than reading "0.0" as "free". A department whose runs are PARTLY priced is not
+    # named: it has a sample, and the number is merely incomplete.
+    cost_window = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for r in q("SELECT t.dept_id, d.slug, count(*) AS n FROM runs r JOIN tasks t ON t.id=r.task_id "
+               "LEFT JOIN departments d ON d.id=t.dept_id "
+               "WHERE r.started_at>? AND r.cost IS NULL GROUP BY t.dept_id", cost_window):
+        total = q("SELECT count(*) FROM runs r JOIN tasks t ON t.id=r.task_id "
+                  "WHERE r.started_at>? AND t.dept_id=?", cost_window, r["dept_id"])[0]["count(*)"]
+        if total and total == r["n"]:
+            add("warning", "metrics.unpriced",
+                f"dept:{r['slug'] or r['dept_id']} has {r['n']} run(s) and not one carries a cost: "
+                "cost_per_verified_result has no sample, so its bound cannot fire (the harness "
+                "reports usage, or the driver does not: see `holon metrics --dept <slug>`)")
 
     # K-2: a closed incident with neither a registered guard nor a waiver
     for t in q("SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' AND stage IS NULL"):
@@ -392,6 +484,39 @@ def run(k) -> list[dict]:
         add("warning", "incident.guard",
                 f"{t['title']}: closed without a guard or a waiver — the fix leaves nothing that "
                 "re-checks it (a `guard` field on the fix's result, or `holon incident waive {t['id']}`)")
+
+    # U4 (bound invariants, 2026-11-14): the K-2 guard mechanism is the one surface that runs a
+    # Chair-authored check on every heartbeat, and it is fed by [checks.class] entries. An empty
+    # registry with no classes means the mechanism is switched off: no incident fix leaves a guard,
+    # and no invariant is enforced between releases. The corpus can be rich (89 design records,
+    # 373 ledger rows) while the runtime enforces nothing the Chair wrote.
+    classes = (k.config.get("checks") or {}).get("class") or {}
+    try:
+        guards = k.wconn.execute("SELECT count(*) FROM guards").fetchone()[0]
+    except Exception:
+        guards = 0
+    if not classes and not guards:
+        add("warning", "guards.empty",
+                "no [checks.class] entry and no registered guard: the heartbeat runs no Chair-authored "
+                "check, so every invariant is enforced only when a person or an agent remembers to look")
+    # U4: a bound record with no binding and no waiver is a decision nothing enforces. The corpus
+    # is docs/decisions/AD-*.md (front matter: status, binding, subject, waiver); a record that
+    # cannot be checked must say so in `waiver`, or the corpus grows a silent tail.
+    import re as _re
+    for f in sorted((k.home.root / "docs" / "decisions").glob("AD-*.md")) if (k.home.root / "docs" / "decisions").is_dir() else []:
+        head = f.read_text(errors="replace")[:2000]
+        if not head.startswith("---"):
+            continue
+        fm = head.split("---", 2)[1]
+        def _key(name):
+            m = _re.search(rf"^{name}:\s*(.*)$", fm, _re.M)
+            return (m.group(1).strip().strip('"').strip("'") if m else "")
+        if _key("status") != "active":
+            continue
+        if not _key("binding") and not _key("waiver"):
+            add("error", "ad.unbound", f.name,
+                    f"is active with no `binding` and no `waiver`: nothing enforces it. Bind it to a "
+                    f"[checks.class] entry (or a test) or record why it cannot be checked")
 
     # H-14: collection is the Chair's manual act — say so when configured retention is overdue
     r = k.config.get("retention", {})

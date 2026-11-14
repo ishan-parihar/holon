@@ -68,8 +68,20 @@ def unnamed_trees(k) -> list[str]:
     carried = set(instance_trees(k))
     for t in in_home_workdirs(k):
         carried.add(t)
-        carried.update(p.name for p in [Path(t)])
-    return [n for n in held if n not in carried and n not in RUNTIME_TREES]
+    out = []
+    for n in held:
+        if n in carried or n in RUNTIME_TREES:
+            continue
+        d = k.home.root / n
+        # AN EMPTY TREE HAS NOTHING TO LOSE. The digest and routine scratch directories are
+        # created by the operations that write into them, so a fresh instance holds them empty
+        # and a guard that names them cries wolf on every cold start -- measured 2026-11-14,
+        # where the cold-start profile reported `notes-digest/` as state no rule carries while
+        # it held no files at all.
+        if not any(d.rglob("*")):
+            continue
+        out.append(n)
+    return out
 
 # A body's harness home holds the body's own binaries (`aft/aft`, a ~100 MB AFT executable).
 # An adapter installer re-downloads them (`install_lib.pin_binary`), so they are not instance state:

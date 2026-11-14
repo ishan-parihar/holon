@@ -4486,6 +4486,13 @@ class Kernel:
                     "AND {where}")
         cost = q("SELECT sum(r.cost), sum(coalesce(r.tokens_in,0)+coalesce(r.tokens_out,0)) FROM runs r JOIN tasks t "
                  "ON t.id=r.task_id WHERE {where}")
+        # How many of those runs carry a price at all. A department where every run is unpriced has
+        # a BLIND sensor, and the metric that scores the whole token-less discipline read 0.0 on
+        # the live instance (2026-11-13: 0 of 530 runs priced) -- a number that reads as "free" and
+        # means "unmeasured". So: no sample when nothing is priced, and the count of unpriced runs
+        # beside it. `unpriced_runs` is the honest denominator's other half.
+        priced = q("SELECT count(*), sum(r.cost IS NOT NULL) FROM runs r JOIN tasks t ON t.id=r.task_id "
+                   "WHERE {where}")
         verified = q("SELECT count(*) FROM outputs o JOIN tasks t ON t.id=o.task_id WHERE o.verified=1 AND {where}")[0]
         # The denominator of the cost metric is the results the department produced that it can
         # stand behind: a BODY's result once a verifier verified it, and a SCRIPT's result once its
@@ -4549,13 +4556,17 @@ class Kernel:
                                  "counter": "rework_rate"},
             "rework_rate": {"value": ratio(execs[1] or 0, execs[0]), "n": execs[0], "counter": "first_pass_rate"},
             "gate_latency_h": {"value": round(gates[1], 2) if gates[1] is not None else None,
-                               "counter": "rejection_rate"},
+                               "n": gates[0], "counter": "rejection_rate"},
             "rejection_rate": {"value": ratio(gates[2] or 0, gates[0]), "n": gates[0], "counter": "gate_latency_h"},
             "cycle_time_h_by_stage": cycle,
             "backlog": {"ready_stages": backlog[0], "oldest_age_h": backlog_age_h},
-            "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "counter": "first_pass_rate"},
-            "cost_per_verified_result": {"value": ratio(cost[0] or 0, results), "tokens": cost[1] or 0,
-                                         "n": results, "counter": "verify_pass_rate"},
+            "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "n": terrain[0],
+                               "counter": "first_pass_rate"},
+            "cost_per_verified_result": {"value": ratio(cost[0] or 0, results) if (priced[1] or 0) else None,
+                                         "tokens": cost[1] or 0,
+                                         "n": results if (priced[1] or 0) else 0,
+                                         "unpriced_runs": (priced[0] or 0) - (priced[1] or 0),
+                                         "counter": "verify_pass_rate"},
             # of results the rubric judge passed that a verifier also checked, the share the verifier passed
             "rubric_agreement": {"value": ratio(judged[1] or 0, judged[0]), "n": judged[0],
                                  "counter": "verify_pass_rate"},
