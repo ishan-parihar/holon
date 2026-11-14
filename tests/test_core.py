@@ -591,6 +591,59 @@ class TheMetricsWindowIsIndexed(unittest.TestCase):
         self.assertNotIn("SCAN t", plan, f"the window query is a full scan: {plan}")
 
 
+class EveryIndexAMigrationDeclaresSurvivesTheMigrationSet(unittest.TestCase):
+    """A rebuild that recreates no index is a silent deletion, and nothing was watching (2026-11-14).
+
+    `0017_intake_source.sql` rebuilt `tasks` -- create `tasks_new`, copy, `DROP TABLE tasks`,
+    `ALTER ... RENAME` -- and recreated none of the five indexes `0001_init.sql` had declared.
+    SQLite drops an index with the table it belongs to, so every install that migrated past 0017
+    lost `idx_tasks_status`, `idx_tasks_dept`, `idx_tasks_assignee`, `idx_tasks_project` and
+    `idx_tasks_parent`. Measured on the live instance: `tasks` carried two indexes, the primary key
+    and the one added in 0024, and every board read was `SCAN tasks` plus a temp B-tree sort.
+
+    The guard is the CLASS, not the five names: whatever any migration declares for a table must
+    exist after the whole set has run. A future rebuild that forgets one fails here instead of
+    costing a linear scan on every dispatch for a year.
+    """
+
+    def test_every_index_any_migration_declares_exists_after_migrating(self):
+        import re
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        have = {(r[0], r[1]) for r in conn.execute(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index'")}
+        have_names = {n for n, _ in have}
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        declared: dict[str, str] = {}
+        for f in sorted((Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work").glob("*.sql")):
+            for m in re.finditer(r"CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?(\w+) ON (\w+)\b",
+                                 f.read_text()):
+                declared[m.group(1)] = m.group(2)
+        self.assertTrue(declared, "the fixture must find declared indexes, or this proves nothing")
+        # An index on a table a later migration dropped is dead text in an applied migration (law 6:
+        # never edit one), not a lost index. `0001` declares two on `plans`, which `0004_work_graph`
+        # folded into `tasks` and dropped. Only a LIVE table's indexes must survive.
+        live = {n: t for n, t in declared.items() if t in tables}
+        self.assertTrue(live, "no declared index has a live table: the fixture proves nothing")
+        missing = {f"{n} on {t}" for n, t in live.items() if n not in have_names}
+        self.assertEqual(missing, set(),
+                         "a migration declares an index the migrated database does not have -- a "
+                         "table rebuild dropped it and nothing recreated it")
+
+    def test_the_board_read_is_not_a_full_scan(self):
+        """The query the claim and the board both run, against the migrated schema."""
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        plan = " ".join(str(tuple(r)) for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE status='ready' AND stage IS NOT NULL "
+            "ORDER BY priority, created_at"))
+        self.assertNotIn("SCAN tasks", plan,
+                         f"the board read is a full scan plus a sort: {plan}")
+
+
 class TheReadApiVersionIsPublished(unittest.TestCase):
     """The contract a consumer reads must name the version the kernel ships.
 
