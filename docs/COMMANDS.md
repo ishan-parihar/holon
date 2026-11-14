@@ -105,6 +105,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon capability doctor` | any | the capability layer's integrity check: every declared route that resolves, every pooled unit with a closed fence, and every first-party capability that nothing declares (the same finding lint reports, as a command a fleet can run) |
 | `holon capability list` `--kind` `--function` `--utility` `--unit` `--owner` `--effect` `--dept` `--text` `--sort` | any | search the capability registry: every route this organization owns, by kind, function, utility, owner, unit or free text. The dimension an agentic loop sorts on (holon capability list --function publish --utility core) |
 | `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
+| `holon cap audit` `--days` `--json` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
+| `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
+| `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
+| `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
+| `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 
 ## knowledge
 
@@ -242,13 +247,3 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
-
-## unclassified: cap
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
-| `holon cap audit` `--days` `--json` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
-| `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
-| `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
-| `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |

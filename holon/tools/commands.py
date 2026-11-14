@@ -24,8 +24,11 @@ FAMILY_ORDER = [
      "dispatches", "post-execute", "audit"),
     ("a system (department)", "dept", "venture", "bylaws", "scope", "smoke"),
     # the capability registry: what this organization can do, searchable and sortable. It sits
-    # beside `bylaws` because a unit manifest IS the registry, and these are its readers.
-    ("capabilities", "capability"),
+    # beside `bylaws` because a unit manifest IS the registry, and these are its readers. `cap` is
+    # the graph view of the same registry -- closure, impact, the daily audit -- so it is named
+    # here beside `capability`, and a command group with no family is the reader's surprise the
+    # reference pack exists to prevent.
+    ("capabilities", "capability", "cap"),
     ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
     ("recurring work and objectives", "schedule", "operation", "objective"),
