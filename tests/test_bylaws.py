@@ -149,6 +149,31 @@ class Bylaws(KernelCase):
         self.assertEqual(U.graph(self.k)["consumes"]["a"], ['b'],
                          "the graph exposes unit slugs")
 
+    def test_a_draft_is_visible_to_the_graph_and_not_counted_as_a_unit(self):
+        """The adoption queue was invisible: four drafts sat on disk while every query read tables.
+
+        A draft is a unit that does not exist yet, so it must be VISIBLE (the Chair's queue has no
+        view otherwise) and NOT counted as a unit (a draft that renders as a unit reads as one, and
+        the whole point of a draft is that it changes nothing until promote). Both halves are
+        asserted: a graph that omitted the drafts fails the first, and one that folded them into
+        `units` fails the second.
+        """
+        from holon.bylaws import units as U
+        ddir = self.k.home.root / "bylaws" / "drafts"
+        ddir.mkdir(parents=True, exist_ok=True)
+        f = ddir / "zz-probe-draft.toml"
+        f.write_text('charter = "a probe draft"\n\n[[services]]\nid = "probe"\ncommand = "probe"\n')
+        try:
+            g = U.graph(self.k)
+            slugs = [d["slug"] for d in g["drafts"]]
+            self.assertIn("zz-probe-draft", slugs, "the graph names the draft")
+            self.assertNotIn("zz-probe-draft", g["units"],
+                             "and does not count it as a unit")
+            self.assertEqual(U.audit(self.k, days=1)["counts"]["drafts"], len(g["drafts"]),
+                             "the audit counts what the graph sees")
+        finally:
+            f.unlink(missing_ok=True)
+
     def test_the_stale_check_can_actually_fire(self):
         """A check that cannot fire is worse than no check: it buys confidence the rule cannot earn.
 

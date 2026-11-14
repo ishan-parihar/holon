@@ -2107,7 +2107,10 @@ def cmd_cap_graph(args, k):
         _out(args, out, _render_unit(args, out))
         return
     if args.format == "json":
-        _out(args, g, "")
+        # Print the document, do not route it through `_out` with an empty text: without `--json`
+        # as well, `_out` prints the text argument, which is "" -- so `--format json` alone emitted
+        # a blank line. The same fix the `--unit` branch already carries.
+        print(json.dumps(g, indent=2, default=str, ensure_ascii=False))
         return
     if args.format == "mermaid":
         lines = ["graph LR"]
@@ -2122,10 +2125,17 @@ def cmd_cap_graph(args, k):
     rows = [(s, g["units"][s]["scope"], g["units"][s]["version"] or "-",
              len(g["services"].get(s, [])), len(g["consumes"].get(s, [])),
              len(g["used_by"].get(s, []))) for s in sorted(g["units"])]
-    _out(args, {"units": len(rows)},
+    # The proposals, under the declared set: a draft is a unit that does not exist yet, and
+    # printing it as a row would make it read as one. Named, with its service count, so the
+    # Chair's queue is visible from the same command that shows the registry.
+    draft_lines = [f"  {d['slug']:<16} {'draft':<5} {'':<8} {len(d['services']):>2} svc  (proposed)"
+                   for d in g.get("drafts", [])]
+    _out(args, {"units": len(rows), "drafts": [d["slug"] for d in g.get("drafts", [])]},
          f"{len(rows)} units\n" + "\n".join(f"  {s:<16} {sc:<5} v{v:<8} {sv:>2} svc  "
                                              f"{c:>2} consumes  {u:>2} used by"
-                                             for s, sc, v, sv, c, u in rows))
+                                             for s, sc, v, sv, c, u in rows)
+         + ("\n\nPROPOSED (not in the registry; the Chair promotes them):" if draft_lines else "")
+         + ("\n" + "\n".join(draft_lines) if draft_lines else ""))
 
 
 def _render_unit(args, out: dict) -> str:
@@ -2151,6 +2161,7 @@ def cmd_cap_audit(args, k):
     out = [f"the capability layer over {a['days']} day(s): {c['units']} units,"
            f" {c['exercised']} exercised, {c['redundant']} function collisions,"
            f" {c['missing']} undeclared, {c['stale']} stale"
+           + (f", {c['drafts']} proposed" if c['drafts'] else "")
            + (f", {c['unrecorded']} run(s) with NO closure recorded"
               f" (recording began {a['recording_since'][:16]})" if c['unrecorded'] else ""),
            "",
@@ -2162,6 +2173,7 @@ def cmd_cap_audit(args, k):
         or ["  no collisions"]
     out += ["", "MISSING (exists and no unit declares it -- adopt or acknowledge):"]
     out += [f"  {m['name']:<28} {m['dept'] or 'org'}" for m in a["missing"][:12]] or ["  none"]
+    out += ["", "STATIC INTEGRITY (routes resolve, fences closed, everything declared): holon capability doctor"]
     out += ["", "STALE (no run in the window -- the date is the unit's own last update):"]
     out += [f"  {s['unit']:<16} updated {s['updated_at'][:16]}" for s in a["stale"][:12]] or ["  none"]
     _out(args, a, "\n".join(out))
@@ -2332,6 +2344,13 @@ def cmd_capability_doctor(args, k):
     for p in out["problems"]:
         print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
     print(f"\n{out['declared']} declared capability(ies); {len(out['problems'])} problem(s)")
+    # The two health views answer different questions and neither is complete alone: this one is
+    # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
+    # and it is a pass/fail a fleet can run on every tick. `cap audit` is the OPERATIONAL view --
+    # what ran, what is redundant, what nobody used, and whether the recording itself has a gap --
+    # and it is a ranked report a human reads. Naming the seam is the integration; merging two
+    # different shapes would cost the fleet its gate.
+    print("not answered here (the operational questions): holon cap audit --days 7")
     raise SystemExit(1 if out["problems"] else 0)
 
 
