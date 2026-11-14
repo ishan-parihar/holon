@@ -216,3 +216,161 @@ change. The 52 undeclared are the debt the design pays down, not new surface.
 The other agent's concurrent work in the same tree; whether every one of the 52 undeclared is a
 capability or a one-off (the `acknowledged` mechanism exists for the ones that are not, and the
 review is the Chair's); the pool suite's 13 remaining test failures.
+
+---
+
+# Part II — distribution purity and the daily infrastructure auditor
+
+Two requirements the first part did not carry, measured and designed here.
+
+## 7. The purity rule: a brick has no data in it
+
+**The requirement:** a general capability becomes part of the main repo, so it must carry no
+personal information and no non-general content.
+
+**The measurement — the capability tree mixes the two today:**
+
+| tree | code | data | what the data is |
+|---|---|---|---|
+| `identity/subjective/` | — | **11 M, 1,837 files** | the operator's own subjective record |
+| `logbook/data/` | 3 files, 617 lines | **14 M, 208 files** | the life logbook's evidence |
+| `identity/professional/` | 53 files, 15,164 lines | 1.5 M, 93 files | the operator's professional profile |
+| `identity/resumes/` | — | 268 K, 22 files | the operator's CVs |
+| `crm/_allowlist/` | — | 4 K, 1 file | the outbound policy |
+
+So the brick (code) and the store (data) live in **one directory**. A capability cannot be
+published to the repo without leaking its store, and the store cannot be versioned without
+committing personal data. This is the blocker the purity rule has to remove.
+
+**The design: two directories per capability, and the split is a lint.**
+
+```
+capabilities/<name>/
+  brick/        <- the CODE: bin/, core/, scripts/, skills/, manifest, tests      -> repo
+  store/        <- the DATA: data/, allowlist/, profiles, evidence                -> instance
+```
+
+Three rules make it hold:
+
+1. **A brick is publishable.** `brick/` holds code, the manifest, and the tests. It contains no
+   personal data by construction, and a lint fails the sync when a brick path resolves under a
+   store directory or names a person.
+2. **A store is instance-only.** `store/` is where the data lives, is never tracked, and is
+   carried by the backup (it already is — `capabilities` is one of the ten trees).
+3. **The manifest names both.** A unit's `roots` already point at the capability tree; the split
+   makes the *brick root* the repo-publishable path and the *store root* the runtime path. The
+   existing `roots`/`[scope]` machinery reads the brick for commands and the store for data —
+   one extra key (`store = "..."`) on the manifest, defaulting to `<root>/store`.
+
+**What this buys beyond purity:** the brick becomes independently testable. A capability's tests
+can run against a fixture store instead of the operator's real data — which is exactly why the
+pool suite has 13 failures today (its tests read the live store).
+
+**The cost, stated plainly:** this is a migration of five capability trees (identity, logbook, crm,
+research-kb, strategy), not a config change. It is the largest single item in this design and it
+should be scheduled on its own, after the graph (Part I) lands, because the graph is what makes the
+migration checkable — `cap fetch` names the store a brick reads.
+
+**Red team of the split.** A capability whose code reads its data through a relative path breaks
+when the two directories separate; the fix is one chokepoint per capability (a `store_path()`
+helper), which is also the thing that makes the capability testable. A capability that *is* its
+data (logbook: 617 lines over 14 M) still splits cleanly — the 617 lines are the brick and the 14 M
+is the store; the brick is small and general, the store is large and personal.
+
+## 8. The daily infrastructure auditor
+
+**The requirement:** a dedicated auditor, daily, that contrasts what the AOS executed during the
+day against the capability graph, names the redundant and the missing bricks, and files an audit
+report.
+
+**The measurement — what exists to audit with:**
+
+| signal | measured | where it lives |
+|---|---|---|
+| dispatches, last 24 h | **2,231** | `dispatches` (stage, employee, outcome, why) |
+| runs, last 24 h | **80** | `runs` (driver, tokens, cost, exit_code, brief_path) |
+| declared services | **46** | `unit_services` |
+| candidate duplicates by `function` | **browse ×3, govern ×3, measure ×5, message ×2, publish ×2** | `unit_services.function` |
+| undeclared executables | **52** | `cap.undeclared` (the doctor's own worklist) |
+| smoke health | cached in settings, not a table | `settings['smoke']` |
+| **which capability a run used** | **not recorded** | — |
+
+The one missing input is the important one: **the ledger records that a stage ran, not which brick
+it used.** The brief is on disk (`runs.brief_path`) and lists the closure offered, so "what was in
+scope" is reconstructible — but "what was invoked" is not, because `tool_calls` is a count.
+
+**The design: one column, then one role.**
+
+1. **Record the closure at dispatch** (one column on `runs`, or one row per run in a small
+   `run_capabilities` table). `capabilities_for` already computes the closure; writing it down at
+   dispatch is one insert, and it turns "in scope" from a reconstruction into a fact.
+2. **The auditor is a schedule, not a service.** It is a recurring job owned by `platform-ops`,
+   running the four queries below and filing its report as work. It is not new infrastructure — it
+   is a standing question the kernel can already answer once (1) exists.
+
+The four queries the auditor runs, and the decision each changes:
+
+| question | query | decision it changes |
+|---|---|---|
+| **What was exercised?** | closure per run, joined to dispatches | which bricks earned their keep this week |
+| **What is redundant?** | `GROUP BY function HAVING count > 1`, then read the pairs | merge two bricks, or record why they differ |
+| **What is missing?** | `cap.undeclared` + the stages that failed for want of a route | adopt a script, or write the missing brick |
+| **What is stale?** | units with no run in their closure for N days | retire a brick nobody uses |
+
+**Why this is a report and not a dashboard:** the auditor's output is a decision list — *merge
+these two, adopt these three, retire this one* — and a decision list is work, not a page. Filing
+it as work means the Chair's queue is the dashboard.
+
+**Red team of the auditor.**
+
+- *A report nobody reads is a cost.* The auditor must file at most a handful of items, ranked, with
+  the evidence inline. If it files fifty, it is a data dump and it will be ignored inside a week.
+- *Redundancy by `function` is a candidate generator, not a verdict.* `govern ×3` is
+  bylaws-sync / bylaws-emit / capability-lint — three distinct verbs that share a function label;
+  `measure ×5` is one family's five routes. The auditor's job is to *read the pairs* and rule, not
+  to report the count.
+- *Stale-by-absence punishes new bricks.* A brick added on Monday has no runs by Friday. The
+  staleness query must exclude units younger than the window.
+- *The closure write must not slow the dispatch path.* One insert per run against 2,231 dispatches
+  a day is nothing; the check is that it is in the same transaction as the run row.
+
+## 9. The migration, revised
+
+Part I's order stands; these are the additions and the reordering they force.
+
+1. **The graph** — `scope`, `version`, `updated_at`; the cycle check; `cap graph` / `cap fetch` /
+   `cap impact`; the closure in `capabilities_for`. *(Part I, steps 1–4 — unchanged, and now the
+   prerequisite for everything below.)*
+2. **The closure write** — record what each run had in scope. *(New, small, unblocks the auditor.)*
+3. **The auditor schedule** — the four queries as a recurring job owned by `platform-ops`. *(New;
+   a schedule and a prompt, not a service.)*
+4. **Declare the real edges** — the org units' `consumed` lists, reviewed by the owners. *(Part I,
+   step 5 — now informed by the auditor's first report.)*
+5. **The brick/store split** — five capability trees, one chokepoint each, the lint, then the
+   migration. *(New, the largest item; scheduled last because the graph makes it checkable.)*
+6. **Adopt the 52** — `draft` per coherent group, Chair promotes. *(Part I, step 6 — the long
+   tail.)*
+
+**The sequencing rule:** the graph first, because every later step is *checkable* only against the
+graph — the auditor's questions are graph queries, the purity lint names a store through the
+manifest, and the adoption target is the `cap.undeclared` count.
+
+## 10. Verdict, revised
+
+**The capability system needs four things, in this order: the graph, the closure write, the
+auditor, and the purity split.** The first three are small and compound — each one makes the next
+measurable. The fourth is the largest and the one that makes the distribution publishable, and it
+is scheduled last because it is the only one that cannot be verified without the graph.
+
+## Lean, revised
+
+Part I adds 3 columns, 1 cycle check, 3 queries and 1 query change. Part II adds 1 more column (or
+one small table), 1 schedule, 1 manifest key (`store`), 5 capability-tree migrations and 1 lint.
+Nothing is deleted by either part; the debt both pay down is the 52 undeclared and the 5 mixed
+trees.
+
+## Not checked, revised
+
+Part I's list, plus: whether `function` is the right redundancy key or a better one is derivable
+from the manifest; whether the auditor's report should be work or a document (this design says
+work); and how much of the 11 M `identity/subjective` is genuinely personal versus derived.
