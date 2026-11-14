@@ -358,11 +358,24 @@ def store(k, slug: str) -> Path:
     (`store = "..."`), which is the escape hatch for a store that is not a directory (a single db
     file) or that lives beside its department.
     """
-    if not k.wconn.execute("SELECT 1 FROM units WHERE slug=?", (slug,)).fetchone():
+    row = k.wconn.execute("SELECT roots FROM units WHERE slug=?", (slug,)).fetchone()
+    if not row:
         raise ValueError(f"no unit {slug!r}")
     # No mkdir: asking where a store WOULD be is not a write, and a resolver with a side effect
     # turns every read into a mutation of the instance. The capability creates its own directory
     # when it first writes.
+    #
+    # **THE STORE IS BESIDE THE BRICK, AND THE BRICK'S LOCATION IS THE MANIFEST'S, NOT OURS.**
+    # Deriving it from `$HOLON_HOME` alone assumes every capability lives at
+    # `$HOLON_HOME/capabilities/<slug>` -- true of every unit today, and the standard layout the
+    # design names. But the manifest's `roots` is the authoritative statement of where the code
+    # actually is (measured 2026-11-14: an instance moved to another root keeps its old absolute
+    # roots, so `$HOLON_HOME` and the real tree disagree, and a store derived from the former would
+    # be granted beside code that is not there). The first root is the brick; its `store` sibling
+    # is the data. The `$HOLON_HOME` path stays the fallback for a unit with no root.
+    roots = json.loads(row[0] or "[]")
+    if roots:
+        return Path(roots[0]) / "store"
     return k.home.root / "capabilities" / slug / "store"
 
 
