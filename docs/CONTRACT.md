@@ -11,7 +11,7 @@
 - [6a. Messages](#6a-messages)
 - [7. Adapters](#7-adapters)
 - [8. Native tools (MCP)](#8-native-tools-mcp)
-- [9. The read API (api_version 4)](#9-the-read-api-apiversion-4)
+- [9. The read API (api_version 5)](#9-the-read-api-apiversion-5)
 - [9a. External strategy stores (trajectory.db, logbook.db — dormant seam)](#9a-external-strategy-stores-trajectorydb-logbookdb--dormant-seam)
 - [10. policy.json and refusals (H3+H5)](#10-policyjson-and-refusals-h3h5)
 - [11. trajectory.json and usage (H4)](#11-trajectoryjson-and-usage-h4)
@@ -251,7 +251,7 @@ write), and the employee commands of the registry (`holon_memory_search`, `holon
 `holon_run_heartbeat`, …). The server inherits the harness's environment, so `HOLON_RUN_TOKEN` or
 `HOLON_KEY` authenticates every call exactly as on the CLI; chair-only commands are never exposed.
 
-## 9. The read API (api_version 4)
+## 9. The read API (api_version 5)
 
 Migrations `work/0008`, `work/0013` and `work/0015` publish SQL views over `work.db` that outside surfaces
 may `SELECT` from, opened **read-only** (`mode=ro`, law 3). Holon is the only writer. One view
