@@ -509,6 +509,23 @@ its brick (`brick/sub-systems/sourcehound-api-rd/data/`), so that sub-system is 
 Both are recorded here rather than fixed: the first is a live capability whose write target the
 operator must choose, and the second is a sub-system migration inside a migration.
 
+**The third and fourth trees, and the defect the third one carried.** `research-kb` split the same
+way (`brick/` 39 files, `store/` 31 maintenance logs, 268 K; the two scripts resolved
+`Path.home() / "/home/ishanp/..."` -- `Path.home()` with an absolute path is a no-op, so the `~/` was
+decoration). `campaigns` split into `brick/` (120 files, 840 K) and `store/` (127 files, 628 K), and
+it carried a defect worth naming: the code resolved its data with
+`os.path.expanduser("${CAMPAIGNS_POOL:-...}/data/campaigns")`, and **`expanduser` does not expand
+`${VAR:-default}`** -- that is shell syntax, and `expanduser` only resolves `~`. So the path was the
+literal string `${CAMPAIGNS_POOL:-...}/data/campaigns`, which exists nowhere, and `list_campaigns`
+returned **0** while the store held 24. The original had the same line, so the data layer had never
+resolved; the split is where it surfaced because the split is what made someone run the list and
+count. Fixed to `os.environ.get(...) or <default>` in the schema, the CLI wrapper and the bridge.
+
+**A second defect the same run found.** Two campaign files carry an unterminated quoted scalar in
+their frontmatter, and `split_frontmatter` raised on the first one -- so `campaigns list` died and
+took all 24 campaigns with it. The listing skips what it cannot parse now (23 list; one needs repair),
+because a tool that reports nothing at all is worse than one that reports what it can.
+
 **Retired in the same change:** the self-nested copies the 2026-11-13 migration left behind
 (`bin/bin/`, `data/data/`, `skills/skills/`, `sub-systems/logbook/sub-systems/`) — 6.7 M of exact
 duplicates, verified by md5 before removal.
