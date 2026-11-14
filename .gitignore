@@ -22,3 +22,4 @@ dist/
 # audit artefacts and working files: not the distribution. Measured 2026-11-13: 291 tracked files
 # and 145 MB of the operator's own dumps sat in the tree, invisible to every gate.
 _kernel/
+_wt/

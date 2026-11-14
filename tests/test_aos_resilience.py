@@ -815,6 +815,31 @@ class AStageOfAClosedWorkIsNotClaimable(KernelCase):
                           "a stage whose work is closed is claimable: a body would be woken for "
                           "work that produces nothing")
 
+    def test_a_claimed_stage_the_reaper_closes_has_its_run_closed_too(self):
+        """A reaped stage with a body in it must not leave the run dangling (2026-11-14).
+
+        `sweep_orphans` selected `ready` and `claimed` alike and cancelled both with `_set`, which
+        writes the stage's status and touches no run. A body mid-flight then meets
+        `_begin_submit`'s "not claimed" refusal and loses its session, and `sweep_leases` -- which
+        resets nodes still `claimed` -- no longer sees it, so the run is recorded as a timeout: the
+        loss is charged to the harness rather than to the reaper that caused it.
+        """
+        work = self.add(dept="eng")
+        stage = self._first_stage(work["id"])
+        run = self.k.claim(stage["stage"], self.hod)
+        self.assertEqual(run.run["status"], "running", "the fixture must have a body in flight")
+        # the work closes under the body: the shape a `_set`-only closure leaves behind
+        self.k.wconn.execute("UPDATE tasks SET status='done' WHERE id=?", (work["id"],))
+        swept = self.k.work.sweep_orphans()
+        self.assertIn(stage["id"], {r["task"] for r in swept},
+                      "the reaper must still reap a claimed stage on a closed work")
+        self.assertEqual(self.k.work.get(stage["id"])["status"], "cancelled")
+        closed = self.k.wconn.execute("SELECT status FROM runs WHERE id=?",
+                                      (run.run["id"],)).fetchone()[0]
+        self.assertEqual(closed, "abandoned",
+                         "the run was left running: its body loses the session and the loss is "
+                         "recorded as a timeout")
+
     def test_a_retro_on_a_failed_work_is_still_claimable(self):
         """The one stage that CANNOT land is the one that exists to say why (2026-11-14).
 
