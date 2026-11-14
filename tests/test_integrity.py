@@ -673,6 +673,69 @@ class DoctorDisarmedBody(KernelCase):
         self.assertIn("disabled", found[0]["message"].lower(), found[0]["message"])
         self.assertNotIn("no longer perform", found[0]["message"], found[0]["message"])
 
+    def test_the_doctor_report_is_capped_per_check_and_says_how_many_it_folded(self):
+        """A report whose size tracks history rather than findings is a report nobody reads.
+
+        Measured on the live instance: 1,334 lines and 329,769 bytes carrying 53 distinct messages,
+        because `incident.guard` emitted one warning per closed incident with no guard and no waiver
+        -- 1,274 of them -- on every heartbeat. The incident path already capped at ten per check;
+        the surface a person reads did not.
+        """
+        many = [{"severity": "warning", "check": "incident.guard", "message": f"row {i}"}
+                for i in range(doctor.PER_CHECK_CAP + 7)]
+        capped = doctor.cap_repeats(many)
+        self.assertEqual(len(capped), doctor.PER_CHECK_CAP,
+                         "a check is reported at most PER_CHECK_CAP times")
+        self.assertIn("7 more of this check are not shown", capped[-1]["message"],
+                      "and the fold line says how many were withheld")
+        self.assertIn("17 times in total", capped[-1]["message"])
+        few = [{"severity": "warning", "check": "a", "message": "one"},
+               {"severity": "warning", "check": "b", "message": "two"}]
+        self.assertEqual(doctor.cap_repeats(few), few, "a quiet report is left exactly as it is")
+
+    def test_the_doctor_run_actually_caps_its_own_report(self):
+        """The other half: the cap is WIRED, not merely correct.
+
+        A guard on `cap_repeats` alone would pass with the function deleted from `run` -- which is
+        the mutation that matters, because the defect was the uncapped surface, not the helper.
+        """
+        calls = []
+        real = doctor.cap_repeats
+
+        def spy(findings):
+            calls.append(len(findings))
+            return real(findings)
+
+        self.k.auth.init_chair_key()
+        with mock.patch.object(doctor, "cap_repeats", spy):
+            doctor.run(self.k)
+        self.assertTrue(calls, "doctor.run does not cap its report: the 1,334-line surface is back")
+        self.assertGreater(calls[0], 0, "and it capped a non-empty report")
+
+    def test_two_migrations_sharing_a_number_fail_the_lint(self):
+        """Ordering by the tail of a filename is not an ordering, and a rename after an apply breaks
+        every instance that already carries the stamp.
+
+        Measured 2026-11-14: an index migration was written as 0025 while 0025 was taken, the
+        heartbeat applied it to the LIVE instance within a minute (it imports the working tree), and
+        renumbering it to 0027 one minute later made every `holon` run refuse the instance with
+        "migrated by a newer Holon (unknown work migrations)". The repair was an UPDATE of one stamp
+        row. The collision is now a lint error, before any instance can apply it.
+        """
+        self.assertEqual(lint.duplicate_migration_numbers(
+            ["0025_units_scope_version.sql", "0026_run_capabilities.sql"]), [],
+            "distinct numbers are fine")
+        dupes = lint.duplicate_migration_numbers(
+            ["0025_units_scope_version.sql", "0025_restore_task_indexes.sql", "0026_x.sql"])
+        self.assertEqual(dupes, [("0025", sorted(["0025_restore_task_indexes.sql",
+                                                  "0025_units_scope_version.sql"]))],
+                         "one number, two files: the exact shape that took the live instance down")
+        # and the live tree carries none
+        findings = lint.run(self.k)
+        self.assertEqual([f for f in findings if "share the number" in f.get("message", "")], [],
+                         "this tree has colliding migration numbers")
+        self.assertEqual(lint.duplicate_migration_numbers([]), [], "no files, no collisions")
+
     def test_a_ledger_row_naming_no_existing_test_fails_the_lint(self):
         """`ref.guard` must ask whether a row's guard EXISTS, not whether it looks like one.
 
