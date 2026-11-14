@@ -452,6 +452,34 @@ plus a store (in the home, backed up, writable by the service that owns it). The
 brick's CLI and the kernel's CLI, both through the broker, and the data never leaves the home. That
 is the operational loop the requirement describes.
 
+## 11b. The split, executed on the first capability (logbook)
+
+The plan said the split was the largest item and should be scheduled last because the graph makes it
+checkable. It is now done on the capability the survey picked as cleanest, and the pattern is the
+deliverable — the other four trees are mechanical.
+
+**Measured before:** `capabilities/logbook/` held `bin/` (40 K), `core/` (136 K), `skills/` (32 K),
+`sub-systems/` (88 K) and `data/` (14 M, of which 6.7 M was a self-nested duplicate) in **one
+directory**. The brick resolved its store as `parent.parent / "data"` — the data was inside the code,
+so the code could not be published (it carried the data) and could not be relocated (the data stayed).
+
+**After:** `brick/` (27 files, 224 K — publishable) and `store/` (103 files, 6.6 M — the instance's
+data). The code resolves its store as `<brick>/../store`, with `$LOGBOOK_STORE` as the override for a
+fixture. The manifest declares `roots` (the brick) and `store` (the data), and `units.store()` reads
+the declaration rather than guessing a sibling.
+
+**What the split proved beyond the layout:** the grant. Measured from inside the isolation, the store
+is in the agent's **writes** and the brick is in its **reads** — the sentence the design had been
+trying to say since Part I ("the store, not the code") is now a measured fact, not an intention.
+
+**What it cost beyond the tree:** two consumers read the logbook db by path — `strategy`'s sync and
+`crm`'s mentions — and both were repointed to the store. The `crm -> logbook` and `strategy -> logbook`
+edges declared earlier are what named them; the graph paid for itself on the first migration.
+
+**Retired in the same change:** the self-nested copies the 2026-11-13 migration left behind
+(`bin/bin/`, `data/data/`, `skills/skills/`, `sub-systems/logbook/sub-systems/`) — 6.7 M of exact
+duplicates, verified by md5 before removal.
+
 ## 12. The migration, final
 
 Part II's order stands; Part III inserts one step and reorders two.
