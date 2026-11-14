@@ -280,8 +280,8 @@ def audit(k, days: int = 7) -> dict:
                  reader opens the pairs and rules, because `govern x3` is three distinct verbs
       missing    what exists and no unit declares (`cap.undeclared`), plus the stages refused for
                  want of a route
-      stale      units nobody has had in scope for `days` -- excluding units younger than the
-                 window, because a brick added on Monday has no runs by Friday
+      stale      units nobody has had in scope for `days` -- the reader sees each unit's own
+                 `updated_at`, because the table has no "added on" and a proxy for it is a lie
 
     The report is deliberately short: at most a handful of lines per question, ranked, with the
     count inline. A report nobody reads is a cost, and fifty rows is a data dump.
@@ -309,14 +309,23 @@ def audit(k, days: int = 7) -> dict:
                                       dept_roots)
 
     exercised_units = {e["unit"] for e in exercised}
+    # **THE EXCLUSION WAS DEAD, AND A CHECK THAT CANNOT FIRE IS WORSE THAN NONE.** It skipped a
+    # unit whose `updated_at` was newer than the window, to spare a brick added on Monday the
+    # accusation of being unused by Friday. But `sync` stamps `updated_at` on EVERY unit on EVERY
+    # run (measured 2026-11-14: all 25 carry the same second, the last sync), so after any sync
+    # every unit is "younger than the window" and the list is empty at every window -- 1 day and
+    # 365 days both report 0 stale. What it actually measured was "the registry itself is stale",
+    # which is a different question with a different owner.
+    #
+    # The signal it wanted -- when this unit was ADDED -- is not in the table, and `updated_at`
+    # is not a proxy for it. So the check asks only what the data supports: no run in the window.
+    # A unit added yesterday appears there, which is true and useful, and its `updated_at` is in
+    # the row so the reader can see how new it is rather than guessing.
     stale = []
     for r in w.execute("SELECT slug, updated_at, synced_at FROM units"):
         if r["slug"] in exercised_units:
             continue
-        born = r["updated_at"] or r["synced_at"] or ""
-        if born and born >= since:          # younger than the window: absence proves nothing
-            continue
-        stale.append({"unit": r["slug"], "since": born})
+        stale.append({"unit": r["slug"], "updated_at": r["updated_at"] or r["synced_at"] or ""})
     # **THE DENOMINATOR'S OWN CHECK.** A run that was dispatched and has no closure row means the
     # recording did not happen -- and without this, the auditor reads "0 exercised" as "nothing
     # ran" rather than "the recording broke". The absence is visible from the data, so it is
@@ -444,16 +453,17 @@ def _walk(edges: dict[str, list[str]], start: str) -> list[str]:
     return order
 
 
-def closure(k, slug: str) -> list[str]:
+def closure(k, slug: str, edges: dict | None = None) -> list[str]:
     """A unit and everything it transitively consumes -- what a body must be able to see to use it.
 
     The order is dependencies first, so a reader can follow it top to bottom: the substrate before
-    the thing built on it.
+    the thing built on it. `edges` lets a caller that already built the graph pass it in: the
+    command that prints a unit's closure and its impact was building the same graph three times.
     """
-    return _walk(graph(k)["consumes"], slug)
+    return _walk((edges if edges is not None else graph(k)["consumes"]), slug)
 
 
-def impact(k, slug: str) -> list[str]:
+def impact(k, slug: str, edges: dict | None = None) -> list[str]:
     """Everything that transitively consumes `slug` -- what a change to it touches.
 
     The reverse walk over the same edge set, with the start node dropped: `closure` includes the
@@ -461,7 +471,8 @@ def impact(k, slug: str) -> list[str]:
     what *else* breaks. This is the query that makes a version bump mean something: the number of
     units it reaches is the blast radius, computed rather than remembered.
     """
-    return [u for u in _walk(graph(k)["used_by"], slug) if u != slug]
+    g = edges if edges is not None else graph(k)
+    return [u for u in _walk(g["used_by"], slug) if u != slug]
 
 
 def _cycles(units: dict[str, dict]) -> list[str]:
@@ -578,6 +589,10 @@ def capabilities_for(conn, dept_slug: str | None) -> list[dict]:
     (`pool_of = ["*"]` — the browser, comms — so department-less work still sees them, C-G4),
     surfaces first. Each service carries its route `note` (which to prefer) and its `health`
     command (which is down), and its `effect` — a write route is offered to act stages only."""
+    # The edge table is read ONCE for the whole brief, not once per unit offered: `_deps` scanned
+    # it for every unit, so a brief offering 21 units did 21 scans and 21 IN queries to render a
+    # dependency line. One read, passed down.
+    edge_rows = list(conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"))
     out = []
     for u in conn.execute(
             "SELECT u.slug, u.charter, u.owner, u.category, u.version FROM unit_edges e"
@@ -599,12 +614,12 @@ def capabilities_for(conn, dept_slug: str | None) -> list[dict]:
         # than after the declarations: the brief cannot be retrofitted with a fact it never had.
         out.append({"slug": u["slug"], "charter": u["charter"], "owner": u["owner"],
                     "category": u["category"], "version": u["version"],
-                    "deps": _deps(conn, u["slug"]),
+                    "deps": _deps(conn, u["slug"], edge_rows),
                     "services": [dict(s) for s in services]})
     return out
 
 
-def _deps(conn, slug: str) -> list[dict]:
+def _deps(conn, slug: str, edges: list | None = None) -> list[dict]:
     """A unit's transitive `consumes`, dependencies first, each with its version.
 
     Read straight from the edge table rather than through `closure(k)`, because this runs inside a
@@ -617,10 +632,12 @@ def _deps(conn, slug: str) -> list[dict]:
     # `_walk` marked on emit and hung on one (measured 2026-11-14: `_walk({'a':['b'],'b':['a']})`
     # never returned). Two implementations of one traversal is how a fix lands in one and not the
     # other, so the brief now reads the edges and calls the same walk the kernel does.
-    edges: dict[str, list[str]] = {}
-    for s, o in conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"):
-        edges.setdefault(s, []).append(o.rpartition(":")[0] or o)   # `unit:service` -> unit
-    order = [u for u in _walk(edges, slug) if u != slug]
+    if edges is None:
+        edges = list(conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"))
+    adj: dict[str, list[str]] = {}
+    for s, o in edges:
+        adj.setdefault(s, []).append(o.rpartition(":")[0] or o)     # `unit:service` -> unit
+    order = [u for u in _walk(adj, slug) if u != slug]
     if not order:
         return []
     rows = {r["slug"]: r for r in conn.execute(

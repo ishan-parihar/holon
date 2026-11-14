@@ -149,6 +149,44 @@ class Bylaws(KernelCase):
         self.assertEqual(U.graph(self.k)["consumes"]["a"], ['b'],
                          "the graph exposes unit slugs")
 
+    def test_the_stale_check_can_actually_fire(self):
+        """A check that cannot fire is worse than no check: it buys confidence the rule cannot earn.
+
+        The first version skipped a unit whose `updated_at` was newer than the window, to spare a
+        brick added on Monday the accusation of being unused by Friday. But `sync` stamps
+        `updated_at` on EVERY unit on EVERY run -- measured 2026-11-14: all 25 carry the same
+        second, the last sync -- so after any sync every unit is "younger than the window" and the
+        list was empty at every window (1 day and 365 days both reported 0 stale). It measured
+        "the registry is stale", not "a unit is unused".
+
+        The unit is now reported whenever it has no run in the window, with its own `updated_at`
+        shown so the reader can see how new it is. The table has no "added on" column, and a proxy
+        for one is a lie.
+        """
+        from holon.bylaws import units as U
+        # a unit nobody has used, and one that has
+        for slug, ran in (("unused", False), ("used", True)):
+            self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner,"
+                                 " scope, version, updated_at, synced_at) VALUES (?, 'c', 'service',"
+                                 " 'core', '[]', 'exec', 'org', NULL, '2026-01-01T00:00:00.000000Z',"
+                                 " '2026-01-01T00:00:00.000000Z')", (slug,))
+            self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect)"
+                                 " VALUES (?, 'x', 'x', 'read')", (slug,))
+            if ran:
+                t = self.k.work.add_work("a task", "an intent", dept="eng")
+                emp = self.k.org.employees("eng")[0]["id"]
+                self.k.wconn.execute("INSERT INTO runs (id, task_id, kind, employee_id, driver,"
+                                     " attempt, lease_until, heartbeat_at, started_at, token_hash,"
+                                     " status) VALUES ('r1', ?, 'plan', ?, 'd1', 1, 'x', 'x', ?, 'h',"
+                                     " 'running')", (t["id"], emp, U.now()))
+                self.k.wconn.execute("INSERT INTO run_capabilities VALUES ('r1', ?, NULL)", (slug,))
+        self.k.wconn.commit()
+        stale = {s["unit"] for s in U.audit(self.k, days=7)["stale"]}
+        self.assertIn("unused", stale, "a unit with no run in the window is stale")
+        self.assertNotIn("used", stale, "a unit that ran is not stale")
+        self.assertIn("updated_at", U.audit(self.k, days=7)["stale"][0],
+                      "the reader sees the unit's own date, so a new unit is distinguishable")
+
     def test_sync_publishes_units_and_services_as_read_api_v4(self):
         out = self._sync()
         self.assertEqual((out["units"], out["services"]), (1, 1))
