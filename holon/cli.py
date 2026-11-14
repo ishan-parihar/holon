@@ -404,6 +404,24 @@ def cmd_dept_create(args, k):
                   + ", ".join(f"{s['slot']} ({'+'.join(s['roles'])})" for s in st["slots"]))
 
 
+@command("dept remove", "chair", "retire a department and everything it owns. A CRITICAL deletion: it "
+         "closes the department, its head and its staff, and it refuses when the department still "
+         "holds live people, a head, open work or schedules -- pass --force only when the leftovers "
+         "are intended. Chair-only: an agent under an autonomous workflow cannot remove a department "
+         "on its own judgement, and the refusal names what would be lost",
+         arg("dept"), arg("--reason", required=True, help="why it is going; recorded on the event"),
+         arg("--force", action="store_true",
+             help="the Chair's explicit word that the leftovers are intended"))
+def cmd_dept_remove(args, k):
+    d = k.org.remove_dept(args.dept, args.reason, force=args.force)
+    names = ", ".join(f"{n}={v}" for n, v in d["leftovers"].items() if v) or "nothing"
+    _out(args, d, f"{d['dept']} removed; left in place: {names}"
+                  + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else ""))
+    if d["scope_roots"]:
+        print(f"  note: [scope.dept.{d['dept']}] still names {len(d['scope_roots'])} root(s) in "
+              f"holon.toml -- remove that block, or the grant outlives the department")
+
+
 @command("dept list", "any", "departments", mutates=False)
 def cmd_dept_list(args, k):
     ds = k.org.depts()
