@@ -674,6 +674,42 @@ class DoctorDisarmedBody(KernelCase):
         self.assertNotIn("no longer perform", found[0]["message"], found[0]["message"])
 
 class Doctor(KernelCase):
+    def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
+        """The heartbeat must not run untested code without saying so (2026-11-14).
+
+        `~/.local/bin/holon` on the operator's host is a symlink into the checkout, and `bin/holon`
+        sets PYTHONPATH to the checkout root -- so the timer that fires every two minutes imports the
+        WORKING TREE, not a release. An edit that has not been committed, linted or tested is
+        therefore live in production within one tick, and nothing reported it. The measured case:
+        another session's uncommitted `_invariant_triggers` ran four shell commands per heartbeat and
+        `holon doctor` said nothing.
+
+        An ERROR and not a warning, because `_doctor` escalates only errors -- the shape of the 26
+        mute checks this audit found.
+        """
+        from unittest import mock
+        dirty = " M holon/execution/service.py\n?? scratch.txt\n"
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout=dirty, stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(len(found), 1, "a dirty tree the heartbeat runs is reported once")
+        self.assertEqual(found[0]["severity"], "error",
+                         "a warning would be one of the 26 nobody is woken for")
+        self.assertIn("1 uncommitted change", found[0]["message"], found[0]["message"])
+        self.assertIn("1 untracked file", found[0]["message"], found[0]["message"])
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="", stderr="")):
+            clean = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(clean, [], "a clean tree is not a finding")
+
+    def test_an_installed_package_has_no_tree_to_be_dirty(self):
+        """A wheel has no `.git`, so the check must neither report nor raise."""
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=self.tmp / "nowhere"):
+            doctor._code_dirty(lambda *a, **k: self.fail(f"a package with no .git reported: {a}"))
+
     def test_a_cold_started_instance_is_not_reported_as_a_stale_checkout(self):
         """A fresh, perfectly healthy cold start reported `code.root` on itself.
 

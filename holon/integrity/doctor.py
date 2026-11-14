@@ -208,6 +208,49 @@ def _aos_up(k, add, parts: dict, work: dict) -> None:
             "the AOS is not whole: " + "; ".join(down) + ". A reboot that comes back half-up is "
             "indistinguishable from one that came back whole until a person notices the work stopped.")
 
+def _code_dirty(add) -> None:
+    """The running kernel is a git working tree with uncommitted changes (2026-11-14).
+
+    The launcher on this host is a symlink into the checkout (`bin/holon` sets PYTHONPATH to the
+    checkout root), and the heartbeat timer runs it every two minutes. So an edit that has not been
+    tested, linted or committed is live in production within one tick -- and nothing said so. The
+    failure is silent in the direction that costs the most: a half-finished change imports cleanly,
+    runs, and if it raises, the tick dies and takes dispatch, retros, incidents and the backup with
+    it (`_metric_breaches` already records that a dead heartbeat is one plausible line away).
+
+    An ERROR, not a warning: `_doctor` escalates only errors, and a warning here is a warning nobody
+    reads -- the exact shape of the 26 mute checks this same audit found. It names the count and the
+    command, because the fix is the operator's: commit, or point the launcher at a release.
+
+    Untracked files are counted apart. They cannot shadow an import the kernel makes unless they sit
+    inside `holon/`, so the message says which of the two it is rather than crying wolf about a
+    scratch file.
+    """
+    import subprocess
+    root = _distribution_root()
+    if not (root / ".git").exists():
+        return          # an installed package, not a checkout: there is no tree to be dirty
+    try:
+        r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                           cwd=str(root), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return          # git missing or hung is not this check's finding
+    if r.returncode:
+        return
+    tracked = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("??")]
+    untracked = [ln for ln in r.stdout.splitlines() if ln.startswith("??")]
+    if not tracked and not untracked:
+        return
+    shadowing = [ln for ln in untracked if ln[3:].startswith("holon" + os.sep)]
+    add("error", "code.dirty",
+        f"the heartbeat runs this working tree ({root}) and it has {len(tracked)} uncommitted change"
+        f"{'' if len(tracked) == 1 else 's'}"
+        + (f" and {len(untracked)} untracked file{'' if len(untracked) == 1 else 's'}" if untracked else "")
+        + (f" ({len(shadowing)} of them inside hol/, so they can shadow an import)" if shadowing else "")
+        + " — an untested, unlinted edit is live in production on the next tick. Commit it, or point "
+          "the launcher at a release (`git status --porcelain` names them)")
+
+
 def _smoke_findings(k, add):
     """The smoke loop, guarded against the boundary's own dead runner (found on the live
     activation, 2026-10-26: with the boundary configured and the runner not serving, every
@@ -456,6 +499,7 @@ def run(k) -> list[dict]:
             add("warning", "code.root",
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
+    _code_dirty(add)
     _smoke_findings(k, add)
     _notion_mirror(k, add)
     # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
