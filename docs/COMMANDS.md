@@ -22,6 +22,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon org` | any | the org chart |
 | `holon hr activate` `--reason` <employee> | chair | activate an employee |
+| `holon hr authority` `--reason` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
 | `holon hr fire` `--reason` `--successor` <employee> | chair | retire an employee; memory passes to the successor |
 | `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` | chair | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
@@ -247,5 +248,6 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
+| `holon cap store` <unit> | any | where a capability's data lives ($HOLON_HOME/capabilities/<unit>/store) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
