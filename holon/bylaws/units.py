@@ -669,6 +669,19 @@ def emit(k) -> Path:
         lines.append(f"{u['charter']}\n")
         lines.append((f"owner: {u['owner']} · " if u["owner"] else "")
                      + f"pooled by: {', '.join(pool) or 'nobody'} · consumes: {', '.join(consumed) or 'nothing'}\n")
+        # WHERE THE DATA LIVES, because the registry is the one page a reader opens to find out and
+        # the manifest declares it without the view rendering it. Absent for a unit with no store
+        # (a pure-code capability has nothing to separate), so this adds a line only where there is
+        # one. The path is shown as the kernel resolves it, not as the manifest spells it.
+        store = (u["store"] if "store" in u.keys() else None)
+        if store is None:
+            roots = json.loads(u["roots"] or "[]")
+            store = str(Path(roots[0]) / "store") if roots else None
+        # ONLY WHEN THERE IS ONE. A capability that has not been split has no store directory, and
+        # naming the path it would have is a promise the tree does not keep -- measured: the first
+        # version printed "store (data)" for campaigns, crm, identity and infra, all still flat.
+        if store and Path(store).exists():
+            lines.append(f"store (data): `{store}`\n")
         for s in k.wconn.execute("SELECT * FROM unit_services WHERE slug=?", (u["slug"],)):
             lines.append(f"- **{u['slug']}:{s['service']}** — `{s['command']}`"
                          f" (accepts: {s['accepts'] or '?'}; returns: {s['returns'] or '?'}"
