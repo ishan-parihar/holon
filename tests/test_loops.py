@@ -812,3 +812,25 @@ class HandClosedIncidents(KernelCase):
         waived = [t.get("incident") for t in self.k.triggers()]
 
         self.assertNotIn(hand["id"], waived, "a hand-written incident is the Chair's to waive")
+
+
+class AuditHoldout(Loops):
+    """The holdout's whole promise: a sampled employee approval is recorded, and the Chair's verdict writes back."""
+
+    def test_a_sampled_approval_is_recorded_and_judged(self):
+        from unittest.mock import patch
+        t = self.add("Decide the queue", dept="ops", task_class="restart")
+        self.k.wconn.execute("UPDATE departments SET head_id=? WHERE id='ops'", (self.lead,)); self.k.wconn.commit()
+        self.k.org.set_authority(f"emp:{self.lead}", "*", 2, "the test's head signs the plan's grade")
+        approval = self.plan(t, self.maker)
+        self.k.work.actor = f"emp:{self.lead}"   # the work's actor is the decider; the approver is the same seat
+        with patch.object(self.k.org, "should_sample", return_value=True):
+            out = self.k.decide(approval["id"], "approve", "sound plan")
+        self.k.actor = "chair"
+        self.assertTrue(out.get("audit_sampled"), "a sampled approval says so in its result")
+        row = self.k.wconn.execute("SELECT approver FROM audit_samples WHERE task_id=?", (approval["id"],)).fetchone()
+        self.assertIsNotNone(row, "the holdout recorded the sample")
+        self.k.judge(approval["id"], "agree", "the plan was sound")
+        verdict = self.k.wconn.execute("SELECT verdict FROM audit_samples WHERE task_id=?",
+                                       (approval["id"],)).fetchone()["verdict"]
+        self.assertEqual(verdict, "agree", "the Chair's verdict writes back")

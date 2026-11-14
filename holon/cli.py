@@ -1041,7 +1041,13 @@ def cmd_operation_add(args, k):
                       workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
                       risk=args.risk, project_ref=args.project, deliver=args.deliver, steps=_steps_arg(args.steps))
     plan = k.work.plan_for_approval(a["id"])
-    _out(args, {"approval": a, "plan": plan}, _plan_text(k, a) + "\n\nOn approval the schedule starts.")
+    # Who signs: the chain's answer, named. "goes to its approver" without the name is what made a
+    # routed approval read as a request to the operator (the audit's finding 3, 2026-11-14).
+    appr = k.work.pending_approval(a["id"])
+    who = appr["approver"] if appr and appr.get("approver") else "chair"
+    who_name = k.org.employee(who.removeprefix("emp:"))["name"] if who.startswith("emp:") else who
+    _out(args, {"approval": a, "plan": plan},
+         _plan_text(k, a) + f"\n\nThe approver is {who} ({who_name}). On approval the schedule starts.")
 
 
 @command("operation fire", "kernel", "fire an event operation: the runtime that saw a matching event calls this "
