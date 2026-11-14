@@ -371,20 +371,30 @@ def _walk(edges: dict[str, list[str]], start: str) -> list[str]:
     """Every node reachable from `start`, start included, in dependency order (dependencies first).
 
     Iterative, because a closure is exactly the walk that must not blow the stack on a graph that
-    grew while nobody was looking. `seen` guards the walk against a cycle as well as against
-    re-visiting: a graph validate has not seen yet must still return an answer rather than hang.
+    grew while nobody was looking.
+
+    **The mark is set on PUSH, not on emit, and that is the whole of the cycle guard.** The first
+    version marked a node only when it was emitted (post-order), so a node sitting on the stack as
+    "pending" was not marked at all -- and in a cycle A->B->A each traversal pushed A again, forever.
+    Measured 2026-11-14: `_walk({'a':['b'],'b':['a']}, 'a')` did not return (killed at 15 s). A
+    graph `validate` refuses can still exist in a stale instance or a manifest edited after the last
+    sync, and `cap fetch` and the brief both walk it: the failure was a hung dispatch, not an error.
     """
     order: list[str] = []
     seen: set[str] = set()
     stack = [(start, False)]
     while stack:
         n, done = stack.pop()
-        if n in seen:
-            continue
         if done:
-            seen.add(n)
+            # No dedup here: the push guard above admits a node once, so its `(n, True)` marker is
+            # pushed once and this emits once. The first attempt deduped against `seen` -- which the
+            # push guard had already filled -- and so emitted nothing at all (measured: every walk
+            # returned `[]`). One guard, one job: `seen` keeps the walk finite, this stays trivial.
             order.append(n)
             continue
+        if n in seen:                       # marked on PUSH, not on emit
+            continue
+        seen.add(n)
         stack.append((n, True))
         for m in edges.get(n, ()):          # dependencies are walked before the node is emitted
             if m not in seen:
@@ -560,17 +570,15 @@ def _deps(conn, slug: str) -> list[dict]:
     queries. A cycle (which `validate` refuses, but a stale instance can hold) is guarded by the
     `seen` set, so a brief still renders.
     """
+    # ONE WALK, TWO READERS. This was a second copy of `_walk` -- and the two had already diverged
+    # where it mattered: the copy marked a node when it POPPED, so it survived a cycle, while
+    # `_walk` marked on emit and hung on one (measured 2026-11-14: `_walk({'a':['b'],'b':['a']})`
+    # never returned). Two implementations of one traversal is how a fix lands in one and not the
+    # other, so the brief now reads the edges and calls the same walk the kernel does.
     edges: dict[str, list[str]] = {}
     for s, o in conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"):
         edges.setdefault(s, []).append(o)
-    order, seen, stack = [], set(), list(edges.get(slug, ()))
-    while stack:
-        n = stack.pop()
-        if n in seen:
-            continue
-        seen.add(n)
-        order.append(n)
-        stack.extend(edges.get(n, ()))
+    order = [u for u in _walk(edges, slug) if u != slug]
     if not order:
         return []
     rows = {r["slug"]: r for r in conn.execute(
