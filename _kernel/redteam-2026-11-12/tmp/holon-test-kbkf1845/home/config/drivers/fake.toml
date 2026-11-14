@@ -1,8 +1,0 @@
-name = "fake"
-command = "/usr/bin/python3 /home/ishanp/Documents/github/my-projects/holon/tests/fake_agent.py"
-timeout_s = 60
-result = "file"
-
-[env]
-FAKE_MODE = "ok"
-PYTHONPATH = "/home/ishanp/Documents/github/my-projects/holon"

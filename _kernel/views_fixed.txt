@@ -1,5 +1,0 @@
-filters rewritten: 0
-
-sub-items disabled: 0
-
-errors: 0

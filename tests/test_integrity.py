@@ -327,6 +327,53 @@ class Lint(KernelCase):
                              f"AGENTS.md is {size} bytes: the workspace truncates it at "
                              f"{lint.INSTRUCTION_BUDGET_BYTES} and the cut is silent")
 
+    def test_the_scrub_pack_sees_the_directories_the_law_forbids(self):
+        """The law says "nothing personal lands in this repo"; the gate has to SEE the places it lands.
+
+        Measured 2026-11-13: `tools/` carried the operator's Notion workspace URL and id (tracked),
+        and `_kernel/` carried 291 tracked files, 145 MB of the operator's personal Notion dumps and
+        this host's absolute paths. `SCRUB_PATHS` scanned `archive/`, `docs/` and `tests/`, so the
+        145 MB was invisible to `holon lint --strict` -- 1 error, 8 warnings, and none of them the
+        tree. And the tree is now gitignored, which the pack must understand: a gitignored working
+        tree is not the distribution.
+        """
+        import subprocess
+        d = self.tmp / "dist"
+        (d / "docs").mkdir(parents=True)
+        (d / "tools").mkdir()
+        (d / "_kernel").mkdir()
+        home = "/home" + "/" + "oper" + "ator"
+        Path(d / "docs" / "a.md").write_text(f"reads {home}/work here\n")
+        Path(d / "tools" / "b.py").write_text(f"PATH = \"{home}/notion\"\n")
+        Path(d / "_kernel" / "c.md").write_text(f"dump from {home}/exports\n")
+        paths = (("DOCS", "docs"), ("TOOLS", "tools"), ("KERNEL", "_kernel"))
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d), mock.patch.object(lint, "SCRUB_PATHS", paths), \
+             mock.patch.object(lint, "_ignored_paths", return_value=set()):
+            lint.pack_scrub(None, f)
+        wheres = " ".join(x["where"] for x in f)
+        self.assertIn("docs/a.md", wheres)
+        self.assertIn("tools/b.py", wheres, "the scrub pack does not scan tools/")
+        self.assertIn("_kernel/c.md", wheres, "the scrub pack does not scan _kernel/")
+        # a gitignored tree is the operator's desk, not the distribution
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d), mock.patch.object(lint, "SCRUB_PATHS", paths), \
+             mock.patch.object(lint, "_ignored_paths", return_value={"_kernel/c.md"}):
+            lint.pack_scrub(None, f)
+        wheres = " ".join(x["where"] for x in f)
+        self.assertIn("tools/b.py", wheres, "the tools/ file must still be scanned")
+        self.assertNotIn("_kernel/c.md", wheres,
+                         "a gitignored working tree is not the distribution and is not scanned")
+
+    def test_the_shipped_scrub_paths_cover_the_directories_the_law_forbids(self):
+        """The paths above are the pack's own; these are the ones that ship."""
+        paths = [p for _, p in lint.SCRUB_PATHS]
+        self.assertIn("docs", paths)
+        self.assertIn("tests", paths)
+        self.assertIn("tools", paths, "the directory that carried a Notion workspace URL is not scanned")
+        self.assertIn("_kernel", paths, "the directory that carried 145 MB is not scanned")
+
+
     def test_a_doc_with_frontmatter_still_has_its_title_seen(self):
         """The corpus convention is YAML frontmatter (status/date/description) before the title;
         depth.doc must see through it, not demand the fence be the title."""

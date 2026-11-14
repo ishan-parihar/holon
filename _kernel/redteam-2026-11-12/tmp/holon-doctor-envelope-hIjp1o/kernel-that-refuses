@@ -1,3 +1,0 @@
-#!/bin/sh
-case "$*" in *doctor) echo '{"error":"holon doctor: [isolation] agent_user is not set"}'; exit 1;; esac
-echo '{}'
