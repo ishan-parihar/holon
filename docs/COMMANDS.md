@@ -109,6 +109,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
+| `holon cap integrity` `--unit` | any | the AD/RG coupling: every decision and regression record resolved to the check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, and the one number that matters -- how many records the system actually enforces |
 | `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 
 ## knowledge
