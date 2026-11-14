@@ -81,6 +81,10 @@ def load(home) -> tuple[dict[str, dict], list[str]]:
         units[slug] = {"charter": m.get("charter", ""), "category": m.get("category", ""),
                        "tier": m.get("tier", ""), "roots": m.get("roots") or [],
                        "owner": m.get("owner", ""), "scope": scope,
+                       # a capability whose store is not beside its brick SAYS SO, and the
+                       # resolver reads this rather than guessing a sibling: the logbook's split
+                       # put `store/` beside `brick/`, which a `<root>/store` rule would miss.
+                       "store": (m.get("store") or None),
                        # a version is the operator's own mark on a change, so a manifest may
                        # omit it; `updated_at` is always stamped by sync.
                        "version": (m.get("version") or None),
@@ -137,10 +141,11 @@ def sync(k) -> dict:
         k.wconn.execute("DELETE FROM unit_edges")
         for slug, u in units.items():
             k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner,"
-                            " scope, version, updated_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            " scope, version, store, updated_at, synced_at)"
+                            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (slug, u["charter"], u["category"], u["tier"], json.dumps(u["roots"]),
                              u.get("owner"), u.get("scope") or "org", u.get("version"),
-                             now(), now()))
+                             u.get("store"), now(), now()))
             for s in u["services"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_services (slug, service, command, accepts,"
                                 " returns, effect, args, output, note, health, kind, function, utility)"
@@ -367,9 +372,6 @@ def store(k, slug: str) -> Path:
     (`store = "..."`), which is the escape hatch for a store that is not a directory (a single db
     file) or that lives beside its department.
     """
-    row = k.wconn.execute("SELECT roots FROM units WHERE slug=?", (slug,)).fetchone()
-    if not row:
-        raise ValueError(f"no unit {slug!r}")
     # No mkdir: asking where a store WOULD be is not a write, and a resolver with a side effect
     # turns every read into a mutation of the instance. The capability creates its own directory
     # when it first writes.
@@ -382,8 +384,13 @@ def store(k, slug: str) -> Path:
     # roots, so `$HOLON_HOME` and the real tree disagree, and a store derived from the former would
     # be granted beside code that is not there). The first root is the brick; its `store` sibling
     # is the data. The `$HOLON_HOME` path stays the fallback for a unit with no root.
+    row = k.wconn.execute("SELECT roots, store FROM units WHERE slug=?", (slug,)).fetchone()
+    if not row:
+        raise ValueError(f"no unit {slug!r}")
+    if row[1]:                                  # the manifest declared it: that is the answer
+        return Path(row[1])
     roots = json.loads(row[0] or "[]")
-    if roots:
+    if roots:                                   # else the sibling of the first root (the brick's)
         return Path(roots[0]) / "store"
     return k.home.root / "capabilities" / slug / "store"
 
