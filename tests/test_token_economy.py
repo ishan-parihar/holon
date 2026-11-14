@@ -258,10 +258,20 @@ class TheEconomyIsBounded(TokenEconomy):
                                        workdir=str(self.tmp / "work"))
             self.k.work.decide(r["approval"]["id"], "approve", "fine")
             self.k.tick(foreground=True)
+        # Price ONE of the three runs. A department where no run carries a cost has a blind
+        # sensor, and the metric says so (value None) rather than reading 0.0 as "free" -- the
+        # live instance read 0.0 with 0 of 530 runs priced. With one price, the arithmetic is the
+        # test: the script lane's results are in the DENOMINATOR, so the number falls.
+        from holon.core.db import write_txn
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE runs SET cost=0.30 WHERE id=(SELECT id FROM runs LIMIT 1)")
         c = self.k.metrics(self.dept)["cost_per_verified_result"]
-        self.assertIsNotNone(c["value"], "a script-only department reads as no measurement at all")
+        self.assertIsNotNone(c["value"], "a priced department has a sample: the number is real")
         self.assertEqual(c["n"], 3, f"the script lane's results are not counted: {c}")
-        self.assertEqual(c["value"], 0.0, f"a token-less result is not free in the metric: {c}")
+        self.assertEqual(c["value"], 0.1,
+                         f"0.30 over three results is 0.10, and a token-less result is not free in "
+                         f"the metric: {c}")
+        self.assertEqual(c["unpriced_runs"], 2, f"the unpriced runs are counted apart: {c}")
 
     def test_a_script_is_not_a_repetition(self):
         """A scripted job repeated many times is the system working, not a body doing a script's job."""
@@ -402,6 +412,55 @@ class TheBoundsAreSafe(TokenEconomy):
         self.k.metrics(self.dept)
         groups = [s for s in seen if "FROM tasks" in s and "GROUP BY" in s]
         self.assertEqual(len(groups), 1, f"one pass over the work, not two: {groups}")
+
+
+class TheCostSensorSaysWhenItIsBlind(TokenEconomy):
+    """A bound on a number nothing measures is a bound that cannot fire.
+
+    Measured live (2026-11-13): **0 of 530 runs carried a cost** and 2 of 530 carried tokens, so
+    `cost_per_verified_result` read 0.0 -- a number that reads as "free" and means "unmeasured".
+    The metric now has no sample when nothing is priced, says how many runs were unpriced, and the
+    doctor names a department whose runs are all unpriced.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.verifier = self.k.org.hire(name="Vi", title="Verifier", dept="ops", job_description=JD,
+                                        roles=["verifier"], driver="fake", reason="r", status="active")["id"]
+
+    def _executed(self, usage=None):
+        """A whole pipeline: plan, execute, verify -- so the department HAS a result to divide by."""
+        t = self.add("Do the thing", dept="ops", task_class="demo")
+        self.plan_and_approve(t, planner=self.maker)
+        c = self.k.claim("execute", self.maker)
+        self.k.submit(c.run["id"], self.exec_env(usage=usage) if usage else self.exec_env())
+        v = self.k.claim("verify", self.verifier, task_id=t["id"])
+        self.assertIsNotNone(v, "the verify stage is claimable by the department's verifier")
+        self.k.submit(v.run["id"], {"verdict": "pass", "note": "criteria met"})
+        return t
+
+    def test_a_department_with_no_priced_run_has_no_cost_sample(self):
+        self._executed()
+        m = self.k.metrics(self.dept)["cost_per_verified_result"]
+        self.assertIsNone(m["value"],
+                          "an unpriced department reads 0.0, which means 'free' and not 'unmeasured'")
+        self.assertGreater(m["unpriced_runs"], 0, "the metric says how many runs carried no cost")
+
+    def test_a_priced_run_gives_the_metric_a_sample(self):
+        self._executed(usage={"tokens_in": 100, "tokens_out": 50, "cost": 0.25})
+        m = self.k.metrics(self.dept)["cost_per_verified_result"]
+        self.assertIsNotNone(m["value"], "a priced run is a sample: the number is real")
+        self.assertEqual(m["value"], 0.25, "the number is the price of the one verified result")
+        total = self.k.wconn.execute("SELECT count(*) FROM runs").fetchone()[0]
+        self.assertLess(m["unpriced_runs"], total,
+                        "and the runs that carry no cost are counted apart from the ones that do")
+
+    def test_the_doctor_names_a_department_whose_runs_are_all_unpriced(self):
+        from holon.integrity import doctor
+        self._executed()
+        found = [f for f in doctor.run(self.k) if f["check"] == "metrics.unpriced"]
+        self.assertTrue(found, "a department with no priced run is a blind sensor, and nobody is told")
+        self.assertIn("dept:ops", found[0]["message"])
 
 
 class TheZeroSentinelIsScopedToTheKeyThatDocumentsIt(KernelCase):

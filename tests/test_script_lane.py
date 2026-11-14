@@ -113,9 +113,10 @@ class ScriptChildOfADecomposition(ScriptWorkCase):
     expansion path — so the one declared way to ask for a script killed the whole approval."""
 
     def test_a_script_child_runs_for_free_and_does_not_kill_the_approval(self):
-        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+        eng = self.k.org.dept("eng")["id"]
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=eng, source="chair",
                                       requested_by="chair")
-        c = self.k.claim("plan", self.ceo)
+        c = self.k.claim("plan", self.hod)
         self.assertIsNotNone(c, "the plan stage is claimable")
         out = self.k.submit(c.run["id"], {
             "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
@@ -142,9 +143,10 @@ class ScriptChildOfADecomposition(ScriptWorkCase):
         to read it again.
         """
         from holon.capabilities.context import compile_context
-        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+        eng = self.k.org.dept("eng")["id"]
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=eng, source="chair",
                                       requested_by="chair")
-        c = self.k.claim("plan", self.ceo)
+        c = self.k.claim("plan", self.hod)
         out = self.k.submit(c.run["id"], {
             "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
             "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
@@ -254,9 +256,10 @@ class TheTwoRoutesPriceTheSameCommand(ScriptWorkCase):
     def _both_routes(self, command="mail -s x y@z.example", **kw):
         direct = self.script_work(command=command, **kw)
         # the same command as a decompose child of an objective the same head planned
-        parent = self.k.work.add_work("Objective: count things", "count things", dept=None,
+        eng = self.k.org.dept("eng")["id"]
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=eng,
                                        source="chair", requested_by="chair")
-        c = self.k.claim("plan", self.ceo)
+        c = self.k.claim("plan", self.hod)
         out = self.k.submit(c.run["id"], {
             "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
             "children": [{"title": "Count the inbox", "intent": "count the lines",
@@ -423,14 +426,19 @@ class ACommandMayOnlyBeFiledByItsOwnDepartment(ScriptWorkCase):
     def test_a_decompose_child_may_not_file_a_command_into_another_department(self):
         """The decompose route is the third door, and it carried the same gap: a planner's child
         that names another department priced the command there and seated that department's head."""
-        parent = self.k.work.add_work("Objective: count things", "count things", dept=None, source="chair",
+        eng = self.k.org.dept("eng")["id"]
+        parent = self.k.work.add_work("Objective: count things", "count things", dept=eng, source="chair",
                                       requested_by="chair")
-        c = self.k.claim("plan", self.ceo)
+        c = self.k.claim("plan", self.hod)
+        out = self.k.submit(c.run["id"], {
+            "kind": "decompose", "rationale": "the count is a command; the rest needs a body",
+            "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
+                          "command": "wc -l < in.txt", "dept": "ops"},
+                         {"title": "Explain the count", "intent": "explain the lines", "dept": "eng"}]})
+        # the child is created when the plan is APPROVED, and the price -- which asks the department
+        # question -- is computed before that transaction opens, so the refusal costs no work
         with self.assertRaises(ValueError) as caught:
-            self.k.submit(c.run["id"], {
-                "kind": "decompose", "rationale": "the count is a command",
-                "children": [{"title": "Count the inbox", "intent": "count the lines", "lane": "script",
-                              "command": "wc -l < in.txt", "dept": "ops"}]})
+            self.k.approve(out["approval"]["id"], "counting is fine")
         self.assertIn("own department", str(caught.exception))
 
 
@@ -521,9 +529,10 @@ class AModelBeingDownMustNotCostAPlan(KernelCase):
         self.k = type(self.k)(self.home)
 
     def _decompose(self):
-        self.k.work.add_work("Objective: count things", "count things", dept=None,
+        eng = self.k.org.dept("eng")["id"]
+        self.k.work.add_work("Objective: count things", "count things", dept=eng,
                              source="chair", requested_by="chair")
-        c = self.k.claim("plan", self.ceo)
+        c = self.k.claim("plan", self.hod)
         return self.k.submit(c.run["id"], {
             "kind": "decompose", "rationale": "r",
             "children": [{"title": "Count the inbox", "intent": "count the lines",

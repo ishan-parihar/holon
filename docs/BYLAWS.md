@@ -572,8 +572,20 @@ sudo sh $HOLON_HOME/isolation/setup.sh     # root: the agent user, its runner se
 #                                            record the kernel reads (no config to copy by hand)
 holon isolation apply --force                          # you: the ACLs (--force: it rewrites every one)
 python3 install.py --systemd                           # writes and starts holon-broker
-holon doctor                                           # the isolation checks
+holon isolation plan                                   # the read-back: doctor's isolation checks
+holon doctor --cold-start                              # is the ORGANIZATION stood up, not just
+#                                                        installed? (below)
+holon backup --to <dir>                                # it exists nowhere else
 ```
+
+**The two questions, and why they are two commands.** `holon doctor` asks "is this state
+consistent"; `holon doctor --cold-start` asks "is there an organisation here that can work". A
+fresh instance is consistent *and empty*: one department, no employee, no dispatch in the
+ledger, the boundary off — and `holon doctor` reports clean. Measured 2026-11-14. So an
+operator who stops at `doctor`'s exit code has been told the install is clean, which is true,
+and that the organisation runs, which is not. The cold-start profile names each gap and the
+command that closes it: the boundary, a department per pool, an employee per stage, and a
+dispatch that actually landed.
 
 The root script records the account it creates in `$HOLON_HOME/isolation/agent-user`, so the
 kernel adopts it when `holon.toml` is silent — an `[isolation]` block you write always wins, and

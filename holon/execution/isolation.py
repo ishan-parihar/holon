@@ -937,7 +937,7 @@ def setup_plan(k) -> dict:
                 bits = "r-x" if mode == "r-x" else ("--x" if mode == "x" else mode.replace("X", "x"))
                 if p.stat().st_uid == agent_uid:
                     # THE AGENT OWNS IT, so the AGENT grants it (only the owner may setfacl).
-                    # Measured live 2026-11-14: `adapters/operant/home` is the agent's own tree,
+                    # Measured live 2026-11-14: a harness home under `adapters/` is the agent's own tree,
                     # and the operator's grant on it was refused.
                     agent_repairs.append(["setfacl", "-R", "-m", f"u:{agent}:{bits}", str(p)])
                 else:

@@ -281,13 +281,27 @@ Onboarding runbook — instance ready at {home} (export HOLON_HOME={home}).
          --driver <harness> --jd @<file> --reason "founding head"
 3. First work:
      holon task add "<what must be true>" --intent "<why>" --dept <slug>
-4. Run it: holon tick    (with --systemd: systemctl --user enable --now holon-tick.timer)
-5. Steer it: holon status shows your queue; approve with holon plan approve <id> --note "…",
+4. THE BOUNDARY — REQUIRED BEFORE ANY BODY RUNS. Agents as their own OS user through a
+   broker, so a confused body cannot read the Chair's key or another department's tree:
+     holon isolation plan              (writes the root script to
+                                        $HOLON_HOME/isolation/setup.sh)
+     sudo sh $HOLON_HOME/isolation/setup.sh      (as root: the user, the runner, the grants
+                                                  only root may set)
+     holon isolation apply --force     (the fence, and the read-back that proves it)
+   This is not hardening: without it every body runs as the kernel's own user with the
+   Chair's reach, and every isolation guard in the tree is decorative. With --systemd the
+   broker unit is written only when this step has been done.
+5. Run it: holon tick    (with --systemd: systemctl --user enable --now holon-tick.timer)
+6. Steer it: holon status shows your queue; approve with holon plan approve <id> --note "…",
    or reject with what to change. holon metrics --dept <slug> is the feedback; holon lint &&
    holon doctor are the health checks. Every command: holon help
-6. Optional hardening: holon isolation plan — agents as their own OS user through a broker
-   (the doctor warns until it is done; the root script lands durably at
-   $HOLON_HOME/isolation/setup.sh, and rerunning the command regenerates it).""")
+7. Prove it is stood up, not merely installed:
+     holon doctor --cold-start        (the boundary, departments, people, a dispatch that
+                                       landed -- a green `holon doctor` on an EMPTY instance
+                                       says nothing about any of them)
+   then take a backup, because the organization exists nowhere else:
+     holon backup --to <dir>          (carries every instance tree; a restore is the only
+                                       way back)""")
     if webhook_url:
         print(f"""
 Notion webhooks: in the integration's Webhooks tab, subscribe
