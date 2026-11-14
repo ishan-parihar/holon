@@ -249,6 +249,6 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap audit` `--days` `--json` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
-| `holon cap store` <unit> | any | where a capability's data lives ($HOLON_HOME/capabilities/<unit>/store) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
+| `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |

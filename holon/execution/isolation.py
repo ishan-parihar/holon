@@ -501,6 +501,25 @@ def reach(k) -> dict:
         rows = k.wconn.execute(
             "SELECT DISTINCT u.slug FROM unit_edges e JOIN units u ON u.slug = e.slug"
             " WHERE e.kind='pool' AND e.other='*'").fetchall()
+    # **A POOLED CAPABILITY'S STORE IS THE PEN; ITS BRICK IS NOT.** The pooling predicate above
+    # enumerates the units a department may use, and until now every one of them was a read: the
+    # pooling doc says "presence and reads, never the pen", and measured 2026-11-14 that left 26
+    # services declared `effect = write` with nowhere to write -- `touch capabilities/crm/.probe`
+    # from inside the isolation was denied. The design's resolution is the brick/store split: the
+    # brick is code and stays read-only, the store is the capability's data and is writable by the
+    # service whose whole purpose is to maintain it.
+    #
+    # Gated on the store existing, because a grant on a directory that is not there is a promise
+    # the boundary cannot keep: the split is a migration, and until a capability's data has moved
+    # into `capabilities/<slug>/store` there is nothing to grant. The mechanism is here so the
+    # migration only has to move files -- and re-running the plan is what applies it.
+    for row in rows:
+        # The store is beside the brick, and the brick's location is the manifest's `roots` -- the
+        # same rule `units.store()` applies. One rule, one resolver: two derivations of the same
+        # path is how a grant lands beside code that is not there.
+        store = units_mod.store(k, str(row[0]))
+        if store.is_dir():
+            writes.add(store)
     for row in rows:
         for s in k.wconn.execute("SELECT command, health FROM unit_services WHERE slug=?",
                                  (row[0],)).fetchall():

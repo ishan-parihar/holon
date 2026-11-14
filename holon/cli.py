@@ -2166,16 +2166,16 @@ def cmd_cap_audit(args, k):
     _out(args, a, "\n".join(out))
 
 
-@command("cap store", "any", "where a capability's data lives ($HOLON_HOME/capabilities/<unit>/store) -- the "
-         "one rule that makes a brick relocatable: code in the distribution, data in the instance",
+@command("cap store", "any", "where a capability's data lives (its `store` sibling, beside the brick the "
+         "manifest names) -- the one rule that makes a brick relocatable: code in the distribution, "
+         "data in the instance",
          arg("unit", metavar="SLUG"), mutates=False)
 def cmd_cap_store(args, k):
     from holon.bylaws import units
     p = units.store(k, args.unit)
     _out(args, {"unit": args.unit, "store": str(p)},
          f"{args.unit}'s store: {p}\n"
-         f"a brick resolves it from $HOLON_HOME, never from its own path: "
-         f"`$HOLON_HOME/capabilities/{args.unit}/store`")
+         "a brick resolves it from the manifest's root, never from its own hard-coded path")
 
 
 @command("cap fetch", "any", "a capability and everything it depends on: the unit, its services, and its "
