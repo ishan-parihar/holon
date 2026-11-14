@@ -517,6 +517,50 @@ class TheLaneMixIsReported(TokenEconomy):
             self.assertIn("n", m[name], f"{name} has no sample size, so a bound on it is silently skipped")
 
 
+class ABreachWithNoStewardStillSpeaks(TokenEconomy):
+    """The sensor had exactly one actuator, and a department without a steward has none.
+
+    `_metric_breaches` has one consumer, `_department_retros`, and that loop skipped every
+    department where no employee performs the `retro` stage. So a department whose only employee is
+    a maker, or whose steward is paused, could sit out of bounds forever while every surface read
+    quiet. A breach with no steward is an incident -- the path doctor's own findings take -- and the
+    department's trail says so for free.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # a department whose only employee cannot perform the retro stage: the sensor runs, the
+        # actuator does not exist
+        self.k.org.create_dept("solo", "Solo", "One maker, no steward")
+        self.k.org.hire(name="So", title="Maker", dept="solo", job_description=JD, slot="maker",
+                        driver="fake", reason="r", status="active")
+        self.solo = "solo"
+
+    def test_a_breach_in_a_stewardless_department_opens_an_incident(self):
+        for i in range(31):
+            self.add(f"digest {i}", dept=self.solo, lane="full", task_class="digest")
+        self.k.config["metrics"]["min_samples"] = 1
+        out = self.k._department_retros()
+        mine = [o for o in out if o["dept"] == self.solo]
+        self.assertTrue(mine, f"the stewardless department was skipped entirely: {out}")
+        self.assertTrue(mine[0].get("stewardless"), mine)
+        incidents = [w for w in self.k.work.list(kind="work", limit=200)
+                     if w["task_class"] == "incident" and "no steward" in w["title"]]
+        self.assertTrue(incidents, "the breach with no actuator opened nothing at all")
+        self.assertEqual(self.k.work.get(incidents[0]["id"])["status"], "open")
+
+    def test_the_departments_own_trail_says_so(self):
+        self.add("the last thing", dept=self.solo, lane="full", task_class="digest")
+        for i in range(31):
+            self.add(f"digest {i}", dept=self.solo, lane="full", task_class="digest")
+        self.k.config["metrics"]["min_samples"] = 1
+        self.k._department_retros()
+        notes = [r["note"] for r in self.k.wconn.execute(
+            "SELECT note FROM events WHERE entity='task' AND note LIKE '%no steward%'")]
+        self.assertTrue(notes, "the department's trail does not say why nothing was reviewed")
+        self.assertIn("repeat_count", notes[0], f"the note does not name the breach: {notes[0]}")
+
+
 class TheZeroSentinelIsScopedToTheKeyThatDocumentsIt(KernelCase):
     """`0` is the repo's "no cap" value for a maximum — but only for a bound that is not a RATE.
     The sentinel was applied to every `_max`, which silently redefined the four rate bounds that

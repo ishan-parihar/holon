@@ -4372,11 +4372,33 @@ class Kernel:
         c = self.config["cadence"]
         out = []
         for d in self.org.depts():
-            if not any("retro" in e["stages"] for e in self.org.employees(d["id"])):
-                continue
+            stewards = [e for e in self.org.employees(d["id"]) if "retro" in e["stages"]]
             props = self.work.messages(to_refs=[f"dept:{d['slug']}"], kind="proposal", unacked=True, limit=500)
             props = [m for m in props if m["to_ref"] == f"dept:{d['slug']}"]
             breaches = self._metric_breaches(d["slug"])
+            if not stewards:
+                # The sensor has no actuator in this department. `_metric_breaches` has exactly one
+                # consumer, and this loop skipped every department where no employee performs the
+                # `retro` stage: so a department whose only employee is a maker, or whose steward is
+                # paused, could sit out of bounds forever while every surface read quiet. A breach
+                # with no steward is an INCIDENT -- the path doctor's own findings take -- and the
+                # department's own trail says so, which costs nothing.
+                if breaches:
+                    last = self.wconn.execute(
+                        "SELECT id FROM tasks WHERE dept_id=? AND stage IS NULL ORDER BY created_at DESC LIMIT 1",
+                        (d["id"],)).fetchone()
+                    if last:
+                        with write_txn(self.wconn):
+                            self.work._event("task", last["id"], None, None,
+                                             "out of bounds with no steward to review it: "
+                                             + "; ".join(breaches)[:600], actor="kernel")
+                    self._incident(f"Department out of bounds and no steward: {d['slug']}",
+                                   "No employee in this department performs the retro stage, so a metric "
+                                   "breach had no actuator: the sensor ran, the review was skipped, and "
+                                   "nothing was opened. " + "; ".join(breaches))
+                    out.append({"dept_retro": None, "dept": d["slug"], "proposals": len(props),
+                                "breaches": breaches, "stewardless": True})
+                continue
             if len(props) < int(c["dept_retro_min_proposals"]) and not breaches:
                 continue
             last_row = self.wconn.execute("SELECT id, max(created_at) FROM tasks WHERE stage IS NULL "
