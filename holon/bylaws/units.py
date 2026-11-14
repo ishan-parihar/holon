@@ -379,9 +379,15 @@ def graph(k) -> dict:
     services: dict[str, list[dict]] = {}
     for r in k.wconn.execute("SELECT slug, service, effect FROM unit_services ORDER BY slug, service"):
         services.setdefault(r["slug"], []).append({"service": r["service"], "effect": r["effect"]})
+    # **`consumes` STORES A REF, `pool` STORES A SLUG, AND THE COLUMN IS ONE COLUMN.** Measured
+    # 2026-11-14: the edges read `('campaigns', 'crm:rel-intel')` -- `other` is `unit:service`,
+    # because `sync` writes the manifest's `consumed` entry verbatim. Treating it as a unit slug
+    # made `cap fetch campaigns` die with `KeyError: 'strategy:compass'` and made every `impact`
+    # answer "consumed by 0": the walk was looking for a node named `strategy:compass` and never
+    # found one. The ref is normalized to its unit here, so the graph is over units, as designed.
     consumes: dict[str, list[str]] = {}
     for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes' ORDER BY slug"):
-        consumes.setdefault(r["slug"], []).append(r["other"])
+        consumes.setdefault(r["slug"], []).append(r["other"].rpartition(":")[0] or r["other"])
     pooled: dict[str, list[str]] = {}
     for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='pool' ORDER BY slug"):
         pooled.setdefault(r["slug"], []).append(r["other"])
@@ -600,7 +606,7 @@ def _deps(conn, slug: str) -> list[dict]:
     # other, so the brief now reads the edges and calls the same walk the kernel does.
     edges: dict[str, list[str]] = {}
     for s, o in conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"):
-        edges.setdefault(s, []).append(o)
+        edges.setdefault(s, []).append(o.rpartition(":")[0] or o)   # `unit:service` -> unit
     order = [u for u in _walk(edges, slug) if u != slug]
     if not order:
         return []

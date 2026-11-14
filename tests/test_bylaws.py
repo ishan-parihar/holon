@@ -122,6 +122,33 @@ class Bylaws(KernelCase):
         self.assertEqual(_walk({'a': ['a']}, 'a'), ['a'], "a self-loop terminates")
         self.assertEqual(_walk({}, 'a'), ['a'], "a lone node is its own closure")
 
+    def test_a_consumes_edge_is_read_as_a_unit_not_as_a_ref(self):
+        """`unit_edges.other` holds `unit:service` for `consumes` and a bare slug for `pool`.
+
+        The column is one column, so a reader that assumes one shape is wrong for the other.
+        Measured 2026-11-14: `cap fetch campaigns` died with `KeyError: 'strategy:compass'` and
+        every `cap impact` answered "consumed by 0" -- the walk was looking for a node named
+        `strategy:compass`. The closure and the impact are over UNITS, so the ref is normalized to
+        its unit before the walk.
+        """
+        from holon.bylaws import units as U
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('a','c','service','core','[]',"
+                             "'exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('b','c','service','core','[]',"
+                             "'exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect) VALUES"
+                             " ('b','svc','b','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('a','consumes','b:svc')")
+        self.k.wconn.commit()
+        self.assertEqual(U.closure(self.k, 'a'), ['b', 'a'],
+                         "the closure walks to the unit, not to the ref string")
+        self.assertEqual(U.impact(self.k, 'b'), ['a'],
+                         "the impact finds the consumer through the ref")
+        self.assertEqual(U.graph(self.k)["consumes"]["a"], ['b'],
+                         "the graph exposes unit slugs")
+
     def test_sync_publishes_units_and_services_as_read_api_v4(self):
         out = self._sync()
         self.assertEqual((out["units"], out["services"]), (1, 1))
