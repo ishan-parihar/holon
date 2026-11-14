@@ -241,3 +241,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
+
+## unclassified: cap
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
+| `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
+| `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
