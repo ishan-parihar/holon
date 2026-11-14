@@ -736,6 +736,62 @@ class Kernel:
                     out.append(r)
         return out
 
+    def _invariant_triggers(self) -> list[dict]:
+        """U3 (bound invariants, 2026-11-14): a decision that names a [checks.class] runs on the
+        heartbeat like a guard. A guard is registered by an incident's fix; an invariant is registered
+        by the record that states it — so a lesson the organization wrote down is enforced from the
+        moment it is written, not from the next incident. This is the same loop as _guard_triggers
+        with a second source; a violation mints an incident whose title names the record, and the
+        guard stays registered until the record is retired."""
+        import re as _re
+        from holon.integrity.lint import DIST as _dist_path
+        out = []
+        d = _dist_path / "docs" / "decisions"
+        if not d.is_dir():
+            return out
+        for f in sorted(d.glob("AD-*.md")):
+            head = f.read_text(errors="replace")[:2000]
+            if not head.startswith("---"):
+                continue
+            fm = head.split("---", 2)[1]
+            def _key(name):
+                m = _re.search(rf"^{name}:\s*(.*)$", fm, _re.M)
+                return (m.group(1).strip().strip('"').strip("'") if m else "")
+            if _key("status") != "active":
+                continue
+            binding, subject = _key("binding"), _key("subject")
+            if not binding or binding.startswith("test:"):
+                continue          # a suite test is the release gate, not the heartbeat's
+            cmds = ((self.config.get("checks") or {}).get("class") or {}).get(binding, {}).get("commands", [])
+            if not cmds:
+                # A binding whose class is gone is a corpus defect, not a runtime incident: the doctor's
+                # ad.dead_binding reports it, and minting an incident per record per tick would make the
+                # incident stream the noise the binding exists to remove.
+                continue
+            code, tail = 0, ""
+            for cmd in cmds:
+                c, tt = self._exec(cmd, str(self.home.root), {}, 120)
+                code, tail = (code or c, tt or tail)
+            # The other half of the loop: an invariant that holds again closes the incident its
+            # violation opened, the same way the doctor's sweep closes a check that reads clean. Without
+            # this the incident waits for a body to investigate a cause that is already gone, and the
+            # queue fills with incidents nobody can fix.
+            if not code:
+                for t_ in self.wconn.execute(
+                        "SELECT id FROM tasks WHERE task_class='incident' AND status='open' AND title=?",
+                        (f"Incident: invariant {f.stem[:6]} violated",)).fetchall():
+                    self.work._finish(self.work.get(t_[0]), "done",
+                                      "the bound invariant holds again (the check reads clean)", actor="kernel")
+                continue
+            if code:
+                r = self._incident(f"Incident: invariant {f.stem[:6]} violated",
+                                   f"The decision {f.name} ({subject}) is violated: [checks.class.{binding}] "
+                                   f"exited {code} in {self.home.root}:\n```\n{tail.strip()[-400:]}\n```\n"
+                                   f"Restore the invariant, and the check passing again closes this.")
+                if r:
+                    out.append(r)
+        return out
+
     # ── authority: narrowing applies at once, widening needs the approver the autonomy policy names ──
     def _approver_dept(self, approver: str) -> str | None:
         return self.org.employee(approver[4:])["dept"] if approver.startswith("emp:") else None
@@ -3721,6 +3777,7 @@ class Kernel:
         out += self._resolve_failure_incidents()
         out += self._build_regression()
         out += self._guard_triggers()
+        out += self._invariant_triggers()
         out += self._probation_reviews()
         out += self._department_retros()
         out += self._doctor()
