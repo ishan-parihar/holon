@@ -970,7 +970,12 @@ class Kernel:
         from holon.bylaws import units as units_mod
         try:
             offered = units_mod.capabilities_for(self.work.conn, slug)
-        except Exception:               # a capability layer that cannot read must not stop a dispatch
+        except sqlite3.Error:
+            # The one expected failure: an instance whose migrations have not run has no
+            # `run_capabilities` to write to. A blanket `except Exception` hid every other fault
+            # behind the same silence, and an audit table that silently stops recording reads as
+            # "nothing ran" rather than "the recording broke" -- which is the worse of the two.
+            # `cap audit` counts the runs with no rows, so the gap is visible from the data.
             return
         if not offered:
             return

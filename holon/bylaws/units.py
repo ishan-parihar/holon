@@ -312,12 +312,30 @@ def audit(k, days: int = 7) -> dict:
         if born and born >= since:          # younger than the window: absence proves nothing
             continue
         stale.append({"unit": r["slug"], "since": born})
+    # **THE DENOMINATOR'S OWN CHECK.** A run that was dispatched and has no closure row means the
+    # recording did not happen -- and without this, the auditor reads "0 exercised" as "nothing
+    # ran" rather than "the recording broke". The absence is visible from the data, so it is
+    # reported rather than inferred from an exception nobody logged.
+    # Bounded by the moment recording began: the migration that created the table, not the window.
+    # Without the bound, every run that predates the table counts as a gap forever and the number
+    # trains the reader to ignore it (measured 2026-11-14: 130 "unrecorded" on a table created an
+    # hour earlier, all of them legitimately older than the recording).
+    # The stored name carries its extension (`0026_run_capabilities.sql`); matching without it
+    # finds nothing, `began` is None, and the bound silently does not apply -- measured: 130
+    # "unrecorded" persisted after the first fix because the lookup missed by three characters.
+    began = w.execute("SELECT applied_at FROM schema_migrations"
+                      " WHERE name LIKE '0026_run_capabilities%'").fetchone()
+    floor = max(since, began[0]) if began and began[0] else since
+    unrecorded = w.execute(
+        "SELECT count(*) FROM runs r WHERE r.started_at >= ? AND NOT EXISTS"
+        " (SELECT 1 FROM run_capabilities rc WHERE rc.run_id = r.id)", (floor,)).fetchone()[0]
     return {"days": days, "exercised": exercised, "redundant": redundant,
+            "unrecorded": unrecorded,
             "missing": [{"name": m["name"], "dept": m.get("dept")} for m in missing],
             "stale": stale,
             "counts": {"units": w.execute("SELECT count(*) FROM units").fetchone()[0],
                        "exercised": len(exercised), "redundant": len(redundant),
-                       "missing": len(missing), "stale": len(stale)}}
+                       "missing": len(missing), "stale": len(stale), "unrecorded": unrecorded}}
 
 
 def store(k, slug: str) -> Path:
