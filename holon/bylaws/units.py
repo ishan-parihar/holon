@@ -37,7 +37,6 @@ import os
 import re
 import shutil
 import tomllib
-from datetime import datetime, timezone
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -287,7 +286,13 @@ def audit(k, days: int = 7) -> dict:
     The report is deliberately short: at most a handful of lines per question, ranked, with the
     count inline. A report nobody reads is a cost, and fifty rows is a data dump.
     """
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    # **THE SAME FORMAT AS EVERY STORED STAMP.** `.isoformat()` on an aware UTC datetime writes a
+    # `+00:00` suffix, while the kernel's `now()` writes `Z` -- and a lexicographic comparison of
+    # the two decides a same-second boundary on the suffix: `'...:00.000000Z' >= '...:00.123456+00:00'`
+    # is False, and `'...:00.500000Z' >= '...:00.123456+00:00'` is also False, because `Z` (0x5A)
+    # sorts below `+` (0x2B). The staleness check is exactly that boundary, so the window is built
+    # in the stored format rather than converted afterwards.
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     w = k.wconn
     exercised = [{"unit": r["unit"], "runs": r["n"], "last": r["last"]} for r in w.execute(
         "SELECT rc.unit, count(DISTINCT rc.run_id) n, max(r.started_at) last"

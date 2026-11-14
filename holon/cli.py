@@ -2091,6 +2091,14 @@ def cmd_cap_graph(args, k):
         if args.unit not in g["units"]:
             raise ValueError(f"no unit {args.unit!r} (try `holon cap graph` for the whole set)")
         u = g["units"][args.unit]
+        if args.format == "json":         # --format applies to one unit too, not only the whole set
+            print(json.dumps({"unit": args.unit, "scope": u["scope"], "version": u["version"],
+                              "services": g["services"].get(args.unit, []),
+                              "consumes": g["consumes"].get(args.unit, []),
+                              "used_by": g["used_by"].get(args.unit, []),
+                              "closure": units.closure(k, args.unit),
+                              "impact": units.impact(k, args.unit)}, indent=2, default=str))
+            return
         out = {"unit": args.unit, "scope": u["scope"], "version": u["version"],
                "services": g["services"].get(args.unit, []),
                "consumes": g["consumes"].get(args.unit, []),
