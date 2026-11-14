@@ -2426,6 +2426,11 @@ class Kernel:
         if got is None:
             return None
         node, run = got
+        # THE SCRIPT LANE CLAIMS THROUGH `work.claim` DIRECTLY, SO IT MISSED THE CLOSURE.
+        # `_record_capabilities` lives in `claim()` -- and this path never goes through it, so every
+        # script run was absent from the auditor's first question. Measured 2026-11-14: two
+        # freelance-agency execute runs at 09:00, a department pooling 15 units, and no rows.
+        self._record_capabilities(run["id"], self._dept_slug(node["dept_id"]))
         cmd = self.work.approved_plan(node["parent_id"])["output"]["body"]["command"]
         # And the same rule for the ONE-OFF form. Measured 2026-11-12: a script stage whose
         # command was `/home/ishanp/organism/.../scripts/inbox-scanner.py` — a file that no
