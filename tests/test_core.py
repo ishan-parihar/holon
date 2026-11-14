@@ -569,6 +569,33 @@ class Migrations(unittest.TestCase):
         conn.close()
 
 
+class TheReadApiVersionIsPublished(unittest.TestCase):
+    """The contract a consumer reads must name the version the kernel ships.
+
+    Measured 2026-11-13: CONTRACT §9 said "the read API (api_version 4)" and BYLAWS §14 said "read
+    API v4" while the kernel's own migration set `api_version = '5'` and `api_services` carried
+    `kind`, `function` and `utility` -- columns §9 did not list. The contract also says "a consumer
+    refuses an api_version it does not know", so the one promise that crosses the trust boundary was
+    the stale side, and lint accepts 1-5 so lint did not catch it.
+    """
+
+    def test_the_contract_names_the_version_the_migrations_publish(self):
+        root = Path(__file__).resolve().parents[1]
+        shipped = []
+        for f in sorted((root / "holon" / "migrations" / "work").glob("*.sql")):
+            for m in re.finditer(r"UPDATE\s+api_meta\s+SET\s+value='(\d+)'", f.read_text(), re.I):
+                shipped.append(int(m.group(1)))
+        self.assertTrue(shipped, "no migration publishes an api_version: the fixture is wrong")
+        version = max(shipped)
+        contract = (root / "docs" / "CONTRACT.md").read_text()
+        self.assertIn(f"The read API (api_version {version})", contract,
+                      f"the kernel publishes api_version {version} and CONTRACT §9 names another: "
+                      "a consumer that refuses an unknown version refuses this one")
+        bylaws = (root / "docs" / "BYLAWS.md").read_text()
+        self.assertNotIn("read API v" + str(version - 1), bylaws,
+                         "BYLAWS §14 still names the previous version")
+
+
 class MemoryBehaviour(KernelCase):
     def test_exact_duplicate_reinforces_and_near_duplicate_supersedes(self):
         m = self.k.memory

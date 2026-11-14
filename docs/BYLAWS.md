@@ -687,8 +687,9 @@ channels an MCP mount, a tunnel — rather than a foundation service. A surface 
 `text`) and `health` (a command probing the route's liveness). Lint requires `effect` and
 `note` on every surface service. `pool_of = ["*"]` pools a surface **org-wide**: every
 entitled brief, including department-less work (C-G4). `holon bylaws sync` publishes all of
-this as read API v4 (`api_units` gains `owner`; `api_services` gains the contract; the new
-`api_pool` view lists the pool edges — `"*"` among them — for a runtime to index, R-04).
+this as read API v5 (`api_units` gains `owner`, `function` and `utility`; `api_services` gains
+`kind` and the contract columns; the new `api_pool` view lists the pool edges — `"*"` among them —
+for a runtime to index, R-04).
 
 **Completeness: a capability nobody declared.** Every rule above asks whether a
 DECLARATION is correct — does its route resolve, does its pool name a real department,
