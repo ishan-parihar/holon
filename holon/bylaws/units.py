@@ -38,6 +38,7 @@ import re
 import shutil
 import tomllib
 from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.core.db import now, write_txn
@@ -267,6 +268,56 @@ def validate(k) -> list[str]:
         problems.append(f"bylaws stale: {slug}'s manifest is newer than the last sync "
                         f"(run `holon bylaws sync`)")
     return problems
+
+
+def audit(k, days: int = 7) -> dict:
+    """The daily infrastructure audit: what the capability layer did, and what it should do about it.
+
+    Four questions, each with a decision attached -- a report that only counts is a dashboard, and
+    a dashboard is not work:
+
+      exercised  which bricks were in scope for a run, and how often (the `run_capabilities` rows)
+      redundant  which services share a `function` -- a candidate generator, NOT a verdict: the
+                 reader opens the pairs and rules, because `govern x3` is three distinct verbs
+      missing    what exists and no unit declares (`cap.undeclared`), plus the stages refused for
+                 want of a route
+      stale      units nobody has had in scope for `days` -- excluding units younger than the
+                 window, because a brick added on Monday has no runs by Friday
+
+    The report is deliberately short: at most a handful of lines per question, ranked, with the
+    count inline. A report nobody reads is a cost, and fifty rows is a data dump.
+    """
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    w = k.wconn
+    exercised = [{"unit": r["unit"], "runs": r["n"], "last": r["last"]} for r in w.execute(
+        "SELECT rc.unit, count(DISTINCT rc.run_id) n, max(r.started_at) last"
+        " FROM run_capabilities rc JOIN runs r ON r.id = rc.run_id"
+        " WHERE r.started_at >= ? GROUP BY rc.unit ORDER BY n DESC", (since,))]
+    redundant = [{"function": r["function"], "services": r["who"].split(",")} for r in w.execute(
+        "SELECT function, group_concat(slug || ':' || service) who FROM unit_services"
+        " WHERE function IS NOT NULL AND function <> '' GROUP BY function"
+        " HAVING count(*) > 1 ORDER BY count(*) DESC")]
+
+    dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
+                  for r in (k.scope(d["slug"]).get("roots") or [])]
+    missing = undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                      dept_roots)
+
+    exercised_units = {e["unit"] for e in exercised}
+    stale = []
+    for r in w.execute("SELECT slug, updated_at, synced_at FROM units"):
+        if r["slug"] in exercised_units:
+            continue
+        born = r["updated_at"] or r["synced_at"] or ""
+        if born and born >= since:          # younger than the window: absence proves nothing
+            continue
+        stale.append({"unit": r["slug"], "since": born})
+    return {"days": days, "exercised": exercised, "redundant": redundant,
+            "missing": [{"name": m["name"], "dept": m.get("dept")} for m in missing],
+            "stale": stale,
+            "counts": {"units": w.execute("SELECT count(*) FROM units").fetchone()[0],
+                       "exercised": len(exercised), "redundant": len(redundant),
+                       "missing": len(missing), "stale": len(stale)}}
 
 
 def store(k, slug: str) -> Path:

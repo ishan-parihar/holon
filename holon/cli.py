@@ -2129,6 +2129,34 @@ def _render_unit(args, out: dict) -> str:
     return "\n".join(lines)
 
 
+@command("cap audit", "any", "the daily infrastructure audit: which bricks were exercised, which look "
+         "redundant, which are missing, and which nobody has used -- each with the decision it implies",
+         arg("--days", type=int, default=7, help="the window (default 7)"),
+         arg("--json", action="store_true"), mutates=False)
+def cmd_cap_audit(args, k):
+    from holon.bylaws import units
+    a = units.audit(k, args.days)
+    if args.json:
+        _out(args, a)
+        return
+    c = a["counts"]
+    out = [f"the capability layer over {a['days']} day(s): {c['units']} units,"
+           f" {c['exercised']} exercised, {c['redundant']} function collisions,"
+           f" {c['missing']} undeclared, {c['stale']} stale",
+           "",
+           "EXERCISED (what earned its keep):"]
+    out += [f"  {e['unit']:<16} {e['runs']:>3} run(s)  last {e['last'][:16]}"
+            for e in a["exercised"][:12]] or ["  nothing ran"]
+    out += ["", "REDUNDANT (same function -- read the pairs, then rule):"]
+    out += [f"  {r['function']:<12} {', '.join(r['services'])}" for r in a["redundant"][:10]] \
+        or ["  no collisions"]
+    out += ["", "MISSING (exists and no unit declares it -- adopt or acknowledge):"]
+    out += [f"  {m['name']:<28} {m['dept'] or 'org'}" for m in a["missing"][:12]] or ["  none"]
+    out += ["", "STALE (no run in the window, and older than it):"]
+    out += [f"  {s['unit']}" for s in a["stale"][:12]] or ["  none"]
+    _out(args, a, "\n".join(out))
+
+
 @command("cap store", "any", "where a capability's data lives ($HOLON_HOME/capabilities/<unit>/store) -- the "
          "one rule that makes a brick relocatable: code in the distribution, data in the instance",
          arg("unit", metavar="SLUG"), mutates=False)
