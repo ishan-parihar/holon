@@ -374,3 +374,125 @@ trees.
 Part I's list, plus: whether `function` is the right redundancy key or a better one is derivable
 from the manifest; whether the auditor's report should be work or a document (this design says
 work); and how much of the 11 M `identity/subjective` is genuinely personal versus derived.
+
+---
+
+# Part III — operationalization: the brick runs anywhere, the store stays home
+
+**The requirement:** a capability must be able to operationalize its own artifacts — its databases
+— inside `$HOLON_HOME`; the data stays in the home while the harness does the work; and the CLI
+must be available to the agents that operationalize it.
+
+**Three measurements, and the third is the blocker.**
+
+**1. The agent has no `holon` on its PATH — but the broker path already works.**
+The isolated runner's PATH is `/usr/local/sbin:/usr/local/bin:/usr/bin`; the global launcher lives
+at `~/.local/bin/holon`, which is the *operator's* PATH. Measured from inside the isolation:
+`command -v holon` → nothing. But invoking the launcher by absolute path with `HOLON_BROKER` set
+returns a real answer — `rc=0`, the live org status — because the CLI is a thin client that
+forwards to the broker, and the broker authorizes by run token. **The mechanism exists; only the
+name is missing.** And the agent can already execute the distribution's `bin/holon` and read its
+package (measured: `BIN_EXEC_OK`, `PKG_READ_OK`), so the grant is a PATH entry, not a new reach.
+
+**2. The store is inside the home, but the agent cannot write it.**
+The capability databases live in the capability trees — `capabilities/memory/memory.db`,
+`capabilities/logbook/data/logbook.db`, `capabilities/strategy/.../trajectory.db` — and the scope
+grants those trees as **read** roots (pooling grants "presence and reads, never the pen"). Measured
+from inside the isolation: `touch capabilities/crm/.probe` → **Permission denied**. So **26 services
+declared `effect = write` cannot write their own store** when an agent runs them. The write lands
+nowhere, or the operator does it by hand.
+
+The kernel's own databases are a separate case and already handled: `memory.db` is inside
+`capabilities/memory/`, which *is* a granted read root — and the agent still cannot read it
+(measured: `cannot open`), because the isolation's named deny overrides the directory grant. **The
+deny-by-name mechanism works; the write grant is what is missing.**
+
+**3. The bricks hard-code where they live, so they cannot be relocated.**
+Of 47 declared services, **24 carry an absolute or `~` path** — `/home/ishanp/holon/capabilities/…`
+(the instance), `/home/ishanp/organism/mcp-venv/bin/python` (the organism's shared venv), and in
+`crm/bin/rel-intel` still `~/organism/organism/foundations/relationship-crm` (the retired source).
+A brick that names its own absolute path cannot be published to the repo and run on another
+machine: the path is wrong, and the store it opens is the old one.
+
+## 11. The design: three moves, one of which is already half-built
+
+**1. One PATH entry for the kernel CLI.** Add the distribution's launcher directory to the agent's
+PATH (or a symlink in a granted directory). That is the whole change: the CLI already forwards to
+the broker when `HOLON_BROKER` is set, and the broker already refuses anything that is not an agent
+command. **The agent gets the CLI without getting the kernel's authority** — the same way it gets a
+capability's CLI without getting the capability's data.
+
+**2. A store resolver, so a brick never names its own path.** One helper in the kernel:
+
+```python
+store(name) -> Path      # $HOLON_HOME/capabilities/<name>/store
+```
+
+Every brick imports it (or reads `$HOLON_HOME` and appends its own relative path), and the 24
+hard-coded commands become `$HOLON_HOME`-relative. This is the change that makes a brick
+**relocatable**: the same code runs against the operator's store here and a fixture store in a
+test. It is also what makes the capability testable at all — the pool suite's 13 failures are tests
+reading the live store.
+
+**3. The write grant follows the brick/store split.** This is the convergence with Part II, and it
+is why the split is worth doing first:
+
+| path | agent's grant | why |
+|---|---|---|
+| `capabilities/<name>/brick/` | **read-only, always** | code is not the agent's to change |
+| `capabilities/<name>/store/` | **write, when its department pools the capability** | the capability's own data, which its service exists to maintain |
+| the kernel's own DBs (`memory.db`, `work.db`) | **denied by name** | already works; keep it |
+
+Without the split the grant is all-or-nothing on the capability tree — either the agent can edit
+the code or it cannot write the data. With the split the grant is exactly "the store, not the
+code", which is the sentence the architecture has been trying to say since Part I.
+
+**What this buys.** A capability becomes a brick (code, relocatable, testable against a fixture)
+plus a store (in the home, backed up, writable by the service that owns it). The agent can run the
+brick's CLI and the kernel's CLI, both through the broker, and the data never leaves the home. That
+is the operational loop the requirement describes.
+
+## 12. The migration, final
+
+Part II's order stands; Part III inserts one step and reorders two.
+
+1. **The graph** — `scope`, `version`, `updated_at`; the cycle check; `cap graph` / `cap fetch` /
+   `cap impact`; the closure in `capabilities_for`. *(Part I, 1–4.)*
+2. **The closure write** — record what each run had in scope. *(Part II.)*
+3. **The auditor schedule** — the four queries as a recurring job. *(Part II.)*
+4. **The PATH entry + the store resolver** — the agent can run `holon` through the broker, and no
+   brick names its own path. *(Part III, 1–2 — small, and unblocks 5 and 6.)*
+5. **The brick/store split, with the grant** — five capability trees, one chokepoint each, the
+   lint, the migration, and the write grant on the store. *(Part II §7 + Part III §3 — the largest
+   item, and now the one that makes 6 possible.)*
+6. **Declare the real edges** — the org units' `consumed` lists, reviewed by the owners. *(Part I,
+   5.)*
+7. **Adopt the 52** — `draft` per coherent group, Chair promotes. *(Part I, 6.)*
+
+**The sequencing rule, restated:** the graph first, because every later step is checkable only
+against it; the PATH and the store resolver second, because they are small and they unblock the
+split; the split third, because it is the largest and the one that makes the adoption safe (a brick
+that cannot find its store cannot be adopted).
+
+## 13. Verdict, final
+
+**The capability system needs five things: the graph, the closure write, the auditor, the
+operational path (CLI + store resolver), and the brick/store split with its grant.** The first
+three make the system *legible*; the last two make it *operable*. Both halves are required for the
+capability layer to compound — legible without operable is a registry nobody can act on, and
+operable without legible is the 52 undeclared scripts again, faster.
+
+## Lean, final
+
+Part I adds 3 columns, 1 cycle check, 3 queries, 1 query change. Part II adds 1 column (or one
+small table), 1 schedule, 1 manifest key, 5 tree migrations, 1 lint. Part III adds 1 PATH entry, 1
+helper, and the grant that the split already implies. Nothing is deleted by any part; the debt they
+pay down is the 52 undeclared, the 5 mixed trees, and the 24 hard-coded commands.
+
+## Not checked, final
+
+Parts I–II's lists, plus: whether the write grant should be per-service or per-store (this design
+says per-store, because the store is the capability's and the service is its only writer); whether
+the operator's own `~/.local/bin/holon` should become a distribution-managed symlink (out of scope
+here); and how the broker's command allow-list treats a capability CLI that shells out to `holon`
+(observed: it forwards, but the nesting is not audited).
