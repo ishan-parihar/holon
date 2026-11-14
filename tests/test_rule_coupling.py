@@ -65,6 +65,29 @@ class Coupling(unittest.TestCase):
         self.assertTrue(all(k.startswith(("CP-RG", "CP-AD")) for k in holding),
                         f"a non-record id is being reported as holding: {holding}")
 
+    def test_a_broken_rule_module_is_not_indistinguishable_from_no_rule(self):
+        """A module that fails to import registers nothing, so its records would read UNBOUND.
+
+        UNBOUND means "no module registers this id" -- a gap in the corpus. A module that raises on
+        import is a bug in the layer, and the two are different instructions to a person. Measured
+        before the fix: a checks.py importing a nonexistent name was swallowed, and every record in
+        that capability read as unwritten.
+        """
+        k = self.k
+        rec = rules.Record(id="X-AD-1", title="t", check="crm.some_rule", falsified_by="",
+                           path="/home/ishanp/holon/capabilities/crm/decisions/x.md", kind="AD")
+        plain = integrity._run_one(rec, k)
+        self.assertIn("no module registers", plain.detail)
+
+        integrity.LOAD_ERRORS["crm"] = "checks.py: ModuleNotFoundError: No module named x"
+        try:
+            broken = integrity._run_one(rec, k)
+        finally:
+            integrity.LOAD_ERRORS.clear()
+        self.assertIn("failed to import", broken.detail,
+                      "a broken module must say so, not read as an unwritten rule")
+        self.assertNotEqual(plain.detail, broken.detail)
+
     def test_a_bound_record_is_not_undeclared(self):
         """The first binding: CP-RG-008 must resolve to a rule, not fall back to UNDECLARED.
 

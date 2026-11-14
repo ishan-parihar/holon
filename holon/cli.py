@@ -2385,17 +2385,29 @@ def cmd_capability_doctor(args, k):
     # different shapes would cost the fleet its gate.
     print("not answered here (the operational questions): holon cap audit --days 7")
     # The AD/RG coupling is static integrity too -- does every recorded rule still have its check --
-    # so the doctor carries its count. The full per-record report is `cap integrity`; one line here
-    # keeps the per-tick gate honest about how much of the corpus is actually enforced.
+    # so the doctor carries its count AND its verdict. The full per-record report is `cap integrity`;
+    # one line here keeps the per-tick gate honest about how much of the corpus is actually enforced.
+    #
+    # THE VERDICT MUST REACH THE EXIT CODE. The first wiring printed this line and then raised on
+    # `out["problems"]` alone, so a VIOLATED rule was reported and the doctor still exited 0 -- the
+    # same defect fixed in the compass CLI (a FAIL verdict with exit 0), one level up. And the
+    # `except Exception: pass` around it meant a broken coupling printed nothing at all: a broken
+    # rule module read the same as a healthy corpus. Both are closed here.
+    violated = 0
     try:
         from holon.integrity import integrity as _ig
         _rs = _ig.run(k, load_units=True)
         _s = _ig.summarise([{"state": r.state} for r in _rs])
+        violated = _s["states"].get("VIOLATED", 0)
         print(f"AD/RG coupling: {_s['enforced']} of {_s['total']} records enforced "
-              f"({_s['states'].get('UNDECLARED', 0)} undeclared) \u2014 holon cap integrity")
-    except Exception:
-        pass
-    raise SystemExit(1 if out["problems"] else 0)
+              f"({_s['states'].get('VIOLATED', 0)} violated, "
+              f"{_s['states'].get('UNDECLARED', 0)} undeclared) \u2014 holon cap integrity")
+    except Exception as e:
+        # A coupling that cannot run is a problem, not an absence: report it as one.
+        print(f"AD/RG coupling: UNAVAILABLE ({type(e).__name__}: {e}) \u2014 holon cap integrity")
+        out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
+                                "message": f"the AD/RG coupling could not run: {e}"})
+    raise SystemExit(1 if (out["problems"] or violated) else 0)
 
 
 @command("restore", "chair", "restore a backup into this instance (verifies its checksums first)", arg("path", path=True),
