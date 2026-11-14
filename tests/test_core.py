@@ -588,12 +588,20 @@ class TheReadApiVersionIsPublished(unittest.TestCase):
         self.assertTrue(shipped, "no migration publishes an api_version: the fixture is wrong")
         version = max(shipped)
         contract = (root / "docs" / "CONTRACT.md").read_text()
-        self.assertIn(f"The read API (api_version {version})", contract,
+        heading = [l for l in contract.splitlines() if l.startswith("## 9.")]
+        self.assertTrue(heading, "CONTRACT has no section 9")
+        self.assertIn(f"api_version {version})", heading[0],
                       f"the kernel publishes api_version {version} and CONTRACT §9 names another: "
-                      "a consumer that refuses an unknown version refuses this one")
-        bylaws = (root / "docs" / "BYLAWS.md").read_text()
-        self.assertNotIn("read API v" + str(version - 1), bylaws,
-                         "BYLAWS §14 still names the previous version")
+                      f"a consumer that refuses an unknown version refuses this one ({heading[0]!r})")
+        # and no surviving mention of an older version anywhere: a doc that titles v5 and links v4
+        # is the same lie with a newer title
+        for doc in ("docs/CONTRACT.md", "docs/BYLAWS.md"):
+            text = (root / doc).read_text()
+            self.assertNotIn(f"api_version {version - 1}", text,
+                             f"{doc} still names api_version {version - 1}")
+            for m in re.finditer(r"read API v(\d+)", text):
+                self.assertEqual(int(m.group(1)), version,
+                                 f"{doc} names read API v{m.group(1)}: the kernel publishes v{version}")
 
 
 class MemoryBehaviour(KernelCase):
