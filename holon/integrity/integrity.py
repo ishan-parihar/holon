@@ -45,8 +45,14 @@ def _run_one(rec: rules.Record, k) -> Result:
         return Result(rec, "PROSE", detail="declared prose: a choice, no invariant claimed")
     r = rules.get(rec.check)
     if r is None:
+        # If the capability that should own this rule failed to import, say so: "no module
+        # registers this id" and "the module is broken" are different instructions to a person, and
+        # only the second one is a bug in the layer rather than a gap in the corpus.
+        broken = [f"{cap}: {err}" for cap, err in LOAD_ERRORS.items()
+                  if f"/capabilities/{cap}/" in rec.path]
         return Result(rec, "UNBOUND",
-                      detail=f"no module registers {rec.check!r}")
+                      detail=(f"the rule module failed to import -- {broken[0]}" if broken
+                              else f"no module registers {rec.check!r}"))
     # DRIFT: the rule's own docstring must name what the record says it falsifies. A check that
     # proves a proxy is worse than none, because it buys confidence the rule cannot earn.
     # Whitespace-normalized, because a docstring wraps at the author's line length and the
@@ -66,24 +72,43 @@ def _run_one(rec: rules.Record, k) -> Result:
     return Result(rec, "HOLDS")
 
 
+# Rule modules that failed to import, by capability. A broken module registers nothing, so every
+# record naming its rules would otherwise report UNBOUND -- "no module registers this id" -- when
+# the truth is "the module is broken". Measured: a checks.py importing a nonexistent name raises
+# ModuleNotFoundError, the loader swallowed it, and the corpus read as less complete than it is.
+LOAD_ERRORS: dict[str, str] = {}
+
+
+def load_all(k) -> list[str]:
+    """Import every capability's `checks.py` so its rules register. Returns the errors.
+
+    An error is returned rather than raised, because one broken module must not stop the other
+    capabilities' rules from running -- but it is returned rather than swallowed, because a rule
+    module that does not load is the difference between "no rule was written" and "the rule is
+    broken", and the report must be able to say which.
+    """
+    LOAD_ERRORS.clear()
+    root = k.home.root / "capabilities"
+    if not root.is_dir():
+        return []
+    for d in sorted(root.iterdir()):
+        if not d.is_dir():
+            continue
+        for cand in (d / "brick" / "checks.py", d / "checks.py"):
+            if not cand.is_file():
+                continue
+            try:
+                rules.load_unit_rules(cand)
+            except Exception as e:
+                LOAD_ERRORS[d.name] = f"{cand}: {type(e).__name__}: {e}"
+            break
+    return list(LOAD_ERRORS.items())
+
+
 def run(k, unit: str | None = None, load_units: bool = True) -> list[Result]:
     """Run every record's check. `unit` scopes to one capability's records and rules."""
     if load_units:
-        # Every capability's checks.py, so an id in any record can resolve. A module that raises on
-        # import is skipped with its name recorded rather than taking the whole pass down.
-        root = k.home.root / "capabilities"
-        if root.is_dir():
-            for d in sorted(root.iterdir()):
-                if d.is_dir() and (d / "brick" / "checks.py").is_file():
-                    try:
-                        rules.load_unit_rules(d / "brick" / "checks.py")
-                    except Exception:
-                        pass
-                elif d.is_dir() and (d / "checks.py").is_file():
-                    try:
-                        rules.load_unit_rules(d / "checks.py")
-                    except Exception:
-                        pass
+        load_all(k)
     recs = rules.records(k.home.root)
     if unit:
         recs = [r for r in recs if f"/capabilities/{unit}/" in r.path]
