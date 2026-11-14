@@ -569,6 +569,28 @@ class Migrations(unittest.TestCase):
         conn.close()
 
 
+class TheMetricsWindowIsIndexed(unittest.TestCase):
+    """Every metric is a window over ONE department, and `_department_retros` runs the whole set for
+    every department on every heartbeat -- twice.
+
+    The indexes were `(status, stage, priority, created_at)` and `(dept_id, status)`: neither leads
+    on the window, so each of the ~10 queries walked the department's rows and filtered them, and
+    with D departments that is 20 D walks per tick. The window is now the leading column pair, so
+    the scan is a range -- and the plan is the proof, not a claim.
+    """
+
+    def test_the_window_query_is_a_range_scan_on_the_department_and_the_clock(self):
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        plan = " ".join(str(tuple(r)) for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT count(*) FROM tasks t WHERE t.created_at>'2026-01-01' "
+            "AND t.dept_id='x'"))
+        self.assertIn("idx_tasks_dept_created", plan,
+                      f"the window query does not use its index: {plan}")
+        self.assertNotIn("SCAN t", plan, f"the window query is a full scan: {plan}")
+
+
 class TheReadApiVersionIsPublished(unittest.TestCase):
     """The contract a consumer reads must name the version the kernel ships.
 

@@ -1,0 +1,12 @@
+-- Every metric in `metrics()` is a window over ONE department: `created_at > ? AND dept_id = ?`
+-- (and often `stage = ?` beside it). The indexes were `idx_tasks_board(status, stage, priority,
+-- created_at)` and `idx_tasks_dept(dept_id, status)` -- neither leads on the window, so each query
+-- walked the department's rows and filtered them, and `_department_retros` runs the whole set for
+-- EVERY department on EVERY heartbeat (twice: once for the thirty-day breach, once for the evidence
+-- since the department's last review). With D departments that is 20 D scans per tick, growing with
+-- the square of the department count -- the loop that must never be the thing that breaks.
+--
+-- The window is the leading column pair, so the scan is a range and not a walk. Measured on the
+-- live instance's shape (2026-11-13: 944 works, 2106 stages, 530 runs), the count queries go from
+-- a full scan of the department's rows to a range of the window's.
+CREATE INDEX IF NOT EXISTS idx_tasks_dept_created ON tasks(dept_id, created_at);
