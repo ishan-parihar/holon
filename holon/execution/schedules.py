@@ -184,6 +184,10 @@ def staffing_note(conn: sqlite3.Connection, dept_id: str | None, lane: str, home
 
 KINDS = vocab.SCHEDULE_KINDS
 
+# How late a schedule may be claimed before the lateness is called a MISSED window rather than the
+# heartbeat's ordinary cadence. See `Schedules._missed`.
+_MISS_FLOOR = timedelta(minutes=10)
+
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -384,6 +388,13 @@ class Schedules:
             armed = _parse(s["next_run_at"])
         except (TypeError, ValueError):
             return 0  # an unparseable next fire is schedule.stalled's finding, not this one's
+        # THE FLOOR: A MISS IS A GAP, NOT A GRANULARITY. Without it, a cron whose period is shorter
+        # than the heartbeat's counts windows the heartbeat could never have served — a `* * * * *`
+        # schedule on a two-minute tick recorded 2 missed windows and wrote an audit-chain EVENT on
+        # every tick (720 a day, `missed` up 2 880 a day), and the counter stopped meaning downtime.
+        # Ten minutes is above any plausible tick interval and below any window worth calling missed.
+        if at - armed < _MISS_FLOOR:
+            return 0
         return max(0, Cron(s["cron"]).count_after(armed, at))
 
     def record_outcome(self, sid: str, ok: bool) -> None:
