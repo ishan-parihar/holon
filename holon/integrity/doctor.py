@@ -497,28 +497,18 @@ def run(k) -> list[dict]:
     # same as a healthy corpus for as long as that was true. Resolution goes through `units.store`,
     # which derives the store from the manifest's own root, so a unit that moves is followed; a path
     # that is still missing is a finding rather than a silent skip.
-    # `logbook` resolves through `units.store` (its manifest declares the brick/store split, so the
-    # store is `<unit>/store`). `strategy` does NOT: its manifest declares no store and its root is
-    # the module directory, so `units.store` derives `<unit>/store`, which is not where the
-    # trajectory store lives -- it is in a sub-system's `data/`. The home property carries that one.
-    for name, slug, fallback in (("trajectory.db", "strategy", k.home.trajectory_db),
-                                 ("logbook.db", "logbook", k.home.logbook_db)):
-        path = fallback
-        if slug == "logbook":
-            try:
-                from holon.bylaws import units as _units
-                path = _units.store(k, slug)
-            except Exception:
-                pass
-        # `units.store` answers with the store DIRECTORY, and `connect()` on a directory reports
-        # "disk I/O error" -- which this check then printed as "logbook.db exists but does not declare
-        # an api_version". Measured 2026-11-15: a missing database inside an existing store read as a
-        # schema finding, the opposite of what happened. A directory names its database file.
-        if path.is_dir():
-            path = path / name
+    # **THE STORES THIS CHECK READS ARE THE KERNEL'S OWN PATH LAYER.** `paths.trajectory_db` and
+    # `paths.logbook_db` are what `context.py` and the brief builder open, so a store the kernel cannot
+    # read is exactly the one worth checking. Resolution used to go through `units.store` with a
+    # per-slug branch for `logbook` -- the branch was standing in for a missing manifest declaration,
+    # and the branch is what a third unit would have grown. The manifests now declare their stores
+    # (`strategy` and `memory` gained a `store = "..."` line), so `units.store` answers for every unit
+    # too; this check asks the path layer instead, because that is the copy every reader goes through.
+    for name, path in (("trajectory.db", k.home.trajectory_db),
+                       ("logbook.db", k.home.logbook_db)):
         if not path.exists():
             add("warning", "extstore.missing",
-                f"{name} is the declared store of the `{slug}` unit and does not exist at {path}; "
+                f"{name} is a declared store of the instance and does not exist at {path}; "
                 "every reader of it reads an absence as an empty answer")
             continue
         try:
