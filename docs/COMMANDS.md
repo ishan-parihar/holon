@@ -178,6 +178,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon automation adopt` `--backend` `--unit` `--purpose` `--dept` `--owner` `--cadence` `--health` | chair | record a foreign automation (a systemd timer or a crontab entry) so the registry can see it, report on it, and disable it — it keeps its own clock |
 | `holon automation list` `--tier` `--dept` `--state` | any | every automation on this machine, one row each, the native and the adopted tiers sorted together — the one call that answers 'what runs here?' |
 | `holon automation reconcile` | chair | observe every adopted unit and write what was seen: the only writer of last_seen, because an agent cannot run systemctl and the registry must not claim what it has not looked at |
+| `holon automation retire` <ref> | chair | remove an adopted row: the inverse `adopt` never had, so a mistaken adoption was permanent and only a hand edit of the store could undo it |
 | `holon automation scan` | chair | every foreign unit this machine has, registered or not: a dry run, because a purpose is a human's sentence |
 | `holon automation show` <ref> | any | one automation in full: its row, its clock, its last outcomes, and where its log is read from |
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |

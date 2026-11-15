@@ -19,7 +19,9 @@ from holon.integrity import doctor
 from tests.helpers import KernelCase
 
 
-class TheRegistry(KernelCase):
+class Recurring(KernelCase):
+    """The fixture every class here needs: an approved recurring plan and its armed schedule."""
+
     def _recurring(self, title="Daily digest", command=None):
         w = self.add(title, dept="eng", task_class="digest")
         approval = self.plan(w, writes=[], assignee=self.dev1, lane="script" if command else None,
@@ -27,6 +29,9 @@ class TheRegistry(KernelCase):
         plan_id = self.k.work.needs(approval["id"])[0]
         self.k.approve(approval["id"], note="ok", recurring=True)
         return self.k.schedules.add("recurring", "0 9 * * *", template_id=plan_id)
+
+
+class TheRegistry(Recurring):
 
     def test_every_schedule_is_a_row_with_no_second_store(self):
         """The native half is DERIVED. A copy would drift from `schedules` on the first change, which
@@ -93,13 +98,78 @@ class TheRegistry(KernelCase):
         self.assertEqual(row["state"], "unknown", "it says it does not know, not that it is dead")
 
 
-class TheDoctorsEstateChecks(KernelCase):
+class TheAdoptContract(Recurring):
+    def test_a_department_slug_resolves_to_the_id_the_table_references(self):
+        """`--dept` takes the slug — the convention every other command uses — and `dept_id`
+        references `departments(id)`. Passing the slug straight through raised a raw
+        `IntegrityError: FOREIGN KEY constraint failed` on the registry's own documented flag."""
+        dept = self.k.wconn.execute("SELECT id, slug FROM departments WHERE slug='eng'").fetchone()
+        if not dept:
+            self.skipTest("no eng department in this fixture")
+        r = automations.adopt(self.k, backend="systemd-user", unit="dept-linked.timer",
+                              purpose="Belongs to eng", dept=dept[1])
+        self.assertEqual(r["dept"], dept[0], "the id is stored, not the slug")
+
+    def test_an_unknown_department_names_the_ones_that_exist(self):
+        """A refusal that names the fix must name the fix that works — the same rule the hire note
+        follows. A foreign-key error names nothing."""
+        with self.assertRaises(ValueError) as caught:
+            automations.adopt(self.k, backend="systemd-user", unit="bad-dept.timer",
+                              purpose="No such department", dept="never-existed")
+        msg = str(caught.exception)
+        self.assertIn("no department", msg)
+        self.assertIn("departments:", msg)
+
+    def test_retire_removes_the_row_and_keeps_the_history(self):
+        """`adopt` had no inverse, so a mistaken adoption was permanent and only a hand edit of the
+        store could undo it — the thing the registry exists to end."""
+        r = automations.adopt(self.k, backend="systemd-user", unit="retire-me.timer",
+                              purpose="Goes away")
+        self.assertEqual(automations.retire(self.k, r["ref"])["retired"], True)
+        self.assertEqual([x for x in automations.list_all(self.k, tier="adopted")
+                          if x["ref"] == r["ref"]], [])
+        notes = [e["note"] for e in self.k.work.events(r["ref"], 10)]
+        self.assertIn("retired", " ".join(n for n in notes if n))
+
+    def test_retire_refuses_a_native_schedule_and_names_the_verb(self):
+        """A native schedule is retired through its own lifecycle, and the refusal says so rather
+        than deleting a row it does not own."""
+        s = self._recurring("Native that stays")
+        with self.assertRaises(ValueError) as caught:
+            automations.retire(self.k, s["id"])
+        self.assertIn("schedule disable", str(caught.exception))
+
+    def test_reconcile_if_due_does_nothing_while_the_answer_is_fresh(self):
+        """The automatic caller shares its threshold with the check, so it cannot disagree with it.
+        A reconcile on every tick would be a subprocess per adopted row per two minutes."""
+        automations.adopt(self.k, backend="systemd-user", unit="fresh-due.timer", purpose="Just seen")
+        with mock.patch.object(automations, "_systemctl_show", return_value="active"):
+            automations.reconcile(self.k)
+        with mock.patch.object(automations, "reconcile",
+                               side_effect=AssertionError("reconciled while fresh")) as never:
+            self.assertIsNone(automations.reconcile_if_due(self.k))
+            never.assert_not_called()
+
+
+class TheDoctorsEstateChecks(Recurring):
     def test_a_never_observed_row_is_reported(self):
         automations.adopt(self.k, backend="systemd-user", unit="never-seen.timer", purpose="Unwatched")
         found = [f for f in doctor.run(self.k) if f["check"] == "automation.unseen"]
         self.assertEqual(len(found), 1, "the registry must not report an assumption as a fact")
         self.assertIn("never-seen.timer", found[0]["message"])
         self.assertIn("reconcile", found[0]["message"], "the finding names the fix")
+
+    def test_an_hour_without_an_observation_is_stale(self):
+        """The grace is the OBSERVATION's cadence, not the automation's. The first version used a
+        flat 24 hours, so a one-minute timer reconciled six hours ago read as healthy."""
+        automations.adopt(self.k, backend="systemd-user", unit="hour-old.timer", purpose="Unwatched")
+        stale = (datetime.now(timezone.utc) - automations.UNSEEN_GRACE
+                 - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        self.k.wconn.execute("UPDATE adopted_automations SET last_seen='active', last_seen_at=? "
+                             "WHERE unit=?", (stale, "hour-old.timer"))
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.unseen"
+                 and "hour-old.timer" in f["message"]]
+        self.assertEqual(len(found), 1)
 
     def test_a_recently_observed_row_is_silent(self):
         """The calibration: the same check must stay quiet on a row it has just seen, or it cries
@@ -110,6 +180,17 @@ class TheDoctorsEstateChecks(KernelCase):
         found = [f for f in doctor.run(self.k) if f["check"] == "automation.unseen"
                  and "fresh.timer" in f["message"]]
         self.assertEqual(found, [])
+
+    def test_a_native_schedule_matching_an_adopted_purpose_is_reported(self):
+        """The design says the check spans the TIERS. Comparing adopted rows to adopted rows misses
+        the exact case the registry exists for: a Holon schedule beside the unit that replaced it."""
+        self._recurring("Same job as the unit")
+        automations.adopt(self.k, backend="systemd-user", unit="dupe-cross.timer",
+                          purpose="Same job as the unit")
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.duplicate"
+                 and "dupe-cross.timer" in f["message"]]
+        self.assertEqual(len(found), 1, "one purpose across two tiers is one finding")
+        self.assertRegex(found[0]["message"], r"sch_")
 
     def test_two_automations_with_one_purpose_are_reported(self):
         """The exact shape the registry exists to catch: the same job in two schedulers, each
@@ -126,24 +207,24 @@ class TheDoctorsEstateChecks(KernelCase):
         ledger, no isolation. It is work, and the registry says so instead of adopting it quietly."""
         from pathlib import Path
         d = Path.home() / ".config" / "systemd" / "user"
-        made = False
-        if d.is_dir():
-            unit = d / "zz-doctest-holon.timer"
-            try:
-                unit.write_text("[Timer]\n# runs /home/ishanp/bin/holon tick\n")
-                made = True
-            except OSError:
-                made = False
-        if not made:
-            self.skipTest("no writable user unit directory in this environment")
+        if not d.is_dir():
+            self.skipTest("no user unit directory in this environment")
+        timer, service = d / "zz-doctest-holon.timer", d / "zz-doctest-holon.service"
         try:
-            automations.adopt(self.k, backend="systemd-user", unit=unit.name, purpose="Parked work")
+            # THE COMMAND LIVES IN THE SERVICE. The first version wrote it into the TIMER, where
+            # `ExecStart` never appears, so the guard passed a shape that does not occur and stayed
+            # silent on the real one — measured: loo-events-notify.timer names no `holon`,
+            # loo-events-notify.service names the command.
+            timer.write_text("[Timer]\nOnUnitActiveSec=10min\n")
+            service.write_text("[Service]\nExecStart=/home/ishanp/bin/holon tick\n")
+            automations.adopt(self.k, backend="systemd-user", unit=timer.name, purpose="Parked work")
             found = [f for f in doctor.run(self.k) if f["check"] == "automation.mis-tiered"
-                     and unit.name in f["message"]]
-            self.assertEqual(len(found), 1)
+                     and timer.name in f["message"]]
+            self.assertEqual(len(found), 1, "the SERVICE unit is read, so the check fires")
             self.assertIn("kernel's tier", found[0]["message"])
         finally:
-            unit.unlink(missing_ok=True)
+            timer.unlink(missing_ok=True)
+            service.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

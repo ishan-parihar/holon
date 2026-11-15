@@ -410,6 +410,22 @@ class Schedules(KernelCase):
         self.k.schedules.take_due()
         self.assertEqual(self.k.schedules.get(s["id"])["missed"], 0)
 
+    def test_a_cron_faster_than_the_tick_is_not_a_missed_window(self):
+        """A miss is a GAP, not a granularity. Without a floor, a `* * * * *` schedule on a
+        two-minute tick recorded 2 missed windows and wrote an audit-chain EVENT on every tick —
+        720 a day, `missed` up 2 880 a day — and the counter stopped meaning downtime. Verified
+        against the real `_missed`: `* * * * *` at +2 min was 2, the same delay on a `*/5` was 0."""
+        from holon.execution.schedules import _MISS_FLOOR, _iso
+        from datetime import timedelta
+        armed = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=30)
+        every_min = {"next_run_at": _iso(armed), "cron": "* * * * *"}
+        every_five = {"next_run_at": _iso(armed), "cron": "*/5 * * * *"}
+        self.assertEqual(self.k.schedules._missed(every_min, armed + timedelta(minutes=2)), 0,
+                         "one tick late is not an outage")
+        self.assertEqual(self.k.schedules._missed(every_five, armed + timedelta(minutes=2)), 0)
+        self.assertGreater(self.k.schedules._missed(every_min, armed + _MISS_FLOOR * 3), 0,
+                           "and a real gap still counts")
+
     def test_one_broken_recurring_row_does_not_end_the_heartbeat(self):
         """The recurring branch was the only unguarded one. `_fire_recurring` resolves a plan and
         its parent through `work.get`, which raises on a missing row — so a single bad schedule

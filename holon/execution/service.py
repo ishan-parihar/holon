@@ -2944,6 +2944,15 @@ class Kernel:
     def tick(self, foreground: bool = False) -> dict:
         """Idempotent heartbeat; call it from any timer (systemd, cron, a harness scheduler)."""
         salvaged = self._salvage()
+        # The adopted estate, observed on the same heartbeat that observes everything else. It had no
+        # automatic caller at all — `reconcile` was a manual command — so every adopted row went stale
+        # an hour after anyone last ran it and the doctor's `automation.unseen` fired on every tick.
+        # Best-effort by contract: a probe that cannot run must not take the heartbeat with it.
+        try:
+            from holon.execution import automations
+            automations.reconcile_if_due(self)
+        except Exception:
+            pass
         swept = self.work.sweep_leases()
         # BEFORE anything claims: a stage whose work is already closed can never land, and a
         # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:

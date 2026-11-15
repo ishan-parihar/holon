@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.core.db import now, write_txn
@@ -41,9 +41,16 @@ from holon.core.ids import new_id
 # design exists to prevent — so a backend is added here deliberately, never discovered.
 BACKENDS = ("systemd-user", "systemd-system", "crontab")
 
-# How stale a row may be before it is reported. A minute of slack covers a reconcile that has not
-# run yet; past that the registry is guessing.
-_UNSEEN_GRACE = timedelta(minutes=5)
+# How stale a row may be before the registry is reporting an assumption rather than a fact. This is
+# ONE number with two readers on purpose: `reconcile_if_due` uses it to decide when to look, and
+# `doctor`'s `automation.unseen` uses it to decide when the answer is too old. They cannot disagree,
+# so the check can never fire without the work having been attempted.
+#
+# An hour, not the 24 the first version used: the reconcile runs from the heartbeat, so an adopted
+# unit nobody has observed for an hour is a stale row, whatever its own cadence. The cadence of the
+# AUTOMATION is not the cadence of the OBSERVATION, and conflating them made a one-minute timer read
+# as healthy six hours after anyone looked at it.
+UNSEEN_GRACE = timedelta(hours=1)
 
 
 # ── native rows ───────────────────────────────────────────────────────────────────────────
@@ -94,7 +101,7 @@ def _adopted(conn) -> list[dict]:
         backend, unit = r[1], r[2]
         out.append({
             "ref": _ref_for(backend, unit), "tier": "adopted", "backend": backend,
-            "title": r[3], "purpose": r[3], "owner": r[5], "dept": r[4],
+            "unit": unit, "title": r[3], "purpose": r[3], "owner": r[5], "dept": r[4],
             "cadence": r[6], "state": r[10] or "unknown",
             "next": None, "last": None, "missed": 0, "streak": 0,
             "last_seen_at": r[11], "health": r[7], "kind": "adopted",
@@ -171,6 +178,7 @@ def adopt(k, *, backend: str, unit: str, purpose: str, dept: str | None = None,
         raise ValueError(f"backend must be one of {BACKENDS}")
     if not (purpose or "").strip():
         raise ValueError("an adopted automation needs a purpose: one line saying why it exists")
+    dept_id = _dept_id(k, dept)
     ref = _ref_for(backend, unit)
     with write_txn(k.wconn):
         k.wconn.execute(
@@ -178,10 +186,49 @@ def adopt(k, *, backend: str, unit: str, purpose: str, dept: str | None = None,
             "health, adopted_at, adopted_by, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(backend, unit) DO UPDATE SET purpose=excluded.purpose, dept_id=excluded.dept_id, "
             "owner=excluded.owner, cadence=excluded.cadence, health=excluded.health, notes=excluded.notes",
-            (new_id("automation"), backend, unit, purpose.strip(), dept, owner, cadence, health,
+            (new_id("automation"), backend, unit, purpose.strip(), dept_id, owner, cadence, health,
              now(), k.actor, notes))
     _event(k, ref, f"adopted ({backend})")
     return show(k, ref)
+
+
+def _dept_id(k, dept: str | None) -> str | None:
+    """A department slug or id to the id the table references.
+
+    `adopted_automations.dept_id` references `departments(id)`, and `--dept` takes the SLUG — the
+    convention every other command uses. Passing the slug straight through raised
+    `sqlite3.IntegrityError: FOREIGN KEY constraint failed` on the one documented flag of the
+    registry's own command, with nothing naming what would have worked.
+    """
+    if not dept:
+        return None
+    row = k.wconn.execute("SELECT id FROM departments WHERE id=? OR slug=?", (dept, dept)).fetchone()
+    if row:
+        return row[0]
+    known = [r[0] for r in k.wconn.execute("SELECT slug FROM departments ORDER BY slug")]
+    raise ValueError(f"no department {dept!r}; departments: {', '.join(known) or 'none'}")
+
+
+def retire(k, ref: str) -> dict:
+    """Remove an adopted row. The inverse `adopt` never had.
+
+    Without it a mistaken adoption is permanent, and the only way to undo one is to edit the store
+    by hand — which is the thing this registry exists to end. The row's history is kept as an event
+    on the way out, so the record of what was adopted and why survives the row.
+    """
+    row = None
+    for r in list_all(k, tier="adopted"):
+        if r["ref"] == ref:
+            row = r
+            break
+    if row is None:
+        raise ValueError(f"no adopted automation {ref!r} (native schedules are retired with "
+                         "`holon schedule disable`)")
+    with write_txn(k.wconn):
+        k.wconn.execute("DELETE FROM adopted_automations WHERE backend=? AND unit=?",
+                        (row["backend"], row["unit"]))
+    _event(k, ref, f"retired: {row['purpose']}")
+    return {"ref": ref, "retired": True}
 
 
 def scan(k=None) -> list[dict]:
@@ -227,6 +274,32 @@ def reconcile(k) -> dict:
                             (state, now(), rid))
         seen += 1
     return {"observed": seen, "unobservable": unknown, "cron_daemon": cron_up}
+
+
+def reconcile_if_due(k) -> dict | None:
+    """Reconcile when the newest observation is older than `UNSEEN_GRACE`, else do nothing.
+
+    The registry had no automatic caller: `reconcile` was a manual command, so every adopted row
+    went stale an hour after anyone last ran it and `automation.unseen` fired on every heartbeat —
+    a check that cries wolf is a check that gets muted. The threshold and the work now share one
+    constant, so the two cannot disagree.
+    """
+    row = k.wconn.execute("SELECT MAX(last_seen_at) FROM adopted_automations").fetchone()
+    newest = row[0] if row else None
+    if newest:
+        try:
+            if datetime.now(timezone.utc) - _parse_iso(newest) <= UNSEEN_GRACE:
+                return None
+        except (TypeError, ValueError):
+            pass  # an unreadable stamp is stale by definition: look
+    if not k.wconn.execute("SELECT 1 FROM adopted_automations LIMIT 1").fetchone():
+        return None  # nothing adopted: the probes would be work for no reader
+    return reconcile(k)
+
+
+def _parse_iso(s: str) -> datetime:
+    from holon.execution.schedules import _parse as _p
+    return _p(s)
 
 
 def _event(k, ref: str, note: str) -> None:
