@@ -2635,8 +2635,6 @@ def cmd_capability_doctor(args, k):
         _out(args, out)
         _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
         raise SystemExit(1 if (_broken or _coupling_bad) else 0)
-    for p in out["problems"]:
-        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
     # The two health views answer different questions and neither is complete alone: this one is
     # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
     # and it is a pass/fail a fleet can run on every tick. `cap audit` is the OPERATIONAL view --
@@ -2649,9 +2647,16 @@ def cmd_capability_doctor(args, k):
     # the first and counts the second, because a daily page spent on a to-do list is a page the
     # operator stops reading. The backlog is printed either way -- it is still work, and it still has
     # an owner; it just does not wake anyone at 06:00.
+    #
+    # **EACH PROBLEM IS PRINTED ONCE.** The text arm used to loop over `out["problems"]` and then loop
+    # over `_broken` again, so every broken problem appeared twice -- measured on a scratch home with
+    # one dead route, `route.dead` printed two identical lines. A list that repeats its most important
+    # row trains the reader to skim it, which is the opposite of what a gate's output is for.
     _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
     _backlog = [p for p in out["problems"] if p["kind"] in _DOCTOR_BACKLOG]
     for p in _broken:
+        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
+    for p in _backlog:
         print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
     if _backlog:
         from collections import Counter as _C

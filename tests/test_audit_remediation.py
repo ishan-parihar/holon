@@ -11,6 +11,7 @@ proxy for it. They live in their own file because they cross module boundaries (
   4. the UTC stamper must convert, or a local datetime is written labelled `Z`
 """
 
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -141,6 +142,51 @@ class TheStamperConverts(unittest.TestCase):
         got = gc._iso(datetime(2026, 1, 1, 12, 0, tzinfo=ist))
         self.assertEqual(got, "2026-01-01T06:30:00.000000Z")
         self.assertTrue(got.endswith("Z"))
+
+
+class TheDoctorPrintsEachProblemOnce(unittest.TestCase):
+    """The text arm printed the whole problem list and then the broken subset again.
+
+    Measured on a scratch home with one dead route: `route.dead` appeared on two identical lines, so
+    the gate's most important row was the one a reader had learned to skip. The fix prints `_broken`
+    once and `_backlog` once, and this asserts the property rather than the layout.
+    """
+
+    MANIFEST = """slug = "demo"
+owner = "platform-ops"
+pool_of = ["platform-ops"]
+scope = "org"
+roots = ["{root}/capabilities/demo/brick"]
+category = "utility"
+tier = 1
+charter = "a scratch unit"
+
+[[services]]
+id = "dead-route"
+command = "/nonexistent/binary --flag"
+effect = "read"
+"""
+
+    def test_a_dead_route_is_printed_once(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "bylaws" / "units").mkdir(parents=True)
+            (root / "capabilities" / "demo" / "brick" / "bin").mkdir(parents=True)
+            (root / "bylaws" / "units" / "demo.toml").write_text(
+                self.MANIFEST.format(root=root))
+            env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+            r = subprocess.run(
+                [sys.executable, "-m", "holon", "--home", str(root), "capability", "doctor"],
+                capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 1, "a dead route is a broken problem and must gate")
+            lines = [l for l in r.stdout.splitlines() if "route.dead" in l]
+            self.assertEqual(len(lines), 1,
+                             f"the dead route printed {len(lines)} times:\n" + r.stdout)
+            # and the backlog, which is printed in full and then summarised, must not be doubled either
+            summary = [l for l in r.stdout.splitlines() if l.strip().startswith("backlog (")]
+            self.assertLessEqual(len(summary), 1, f"the backlog summary printed twice:\n" + r.stdout)
 
 
 if __name__ == "__main__":
