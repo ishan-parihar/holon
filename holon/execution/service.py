@@ -2357,7 +2357,8 @@ class Kernel:
             runs = self.wconn.execute(
                 "SELECT count(*), sum(status='done'), sum(status='failed') FROM tasks WHERE stage IS NULL AND "
                 "requested_by=?", (f"recurring:{plan['id']}",)).fetchone()
-            out.append({"schedule": s["id"], "enabled": bool(s["enabled"]), "cron": s["cron"], "plan": plan["id"],
+            out.append({"id": s["id"], "schedule": s["id"], "work": plan["parent_id"],
+                        "enabled": bool(s["enabled"]), "cron": s["cron"], "plan": plan["id"],
                         "title": self.work.get(plan["parent_id"])["title"].removeprefix("Operation: "),
                         "lane": body.get("lane") or "full", "command": body.get("command"),
                         "rubric": body.get("rubric") or [], "next_run_at": s["next_run_at"],

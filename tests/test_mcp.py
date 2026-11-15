@@ -135,8 +135,11 @@ class Protocol(KernelCase):
         # a required positional is obtainable when a lister emits a row field that names it: the
         # argparse dest (`task_id`, `employee`, `slug`, `ref`) against the row key (`id`, `employee`,
         # `slug`). `ref` and `objective_id` come from `plan queue` / `objective` rows.
+        # The fields an exposed lister actually emits. `capability list` emits `unit`, so `cap store`
+        # obtains the id it names — the set had drifted and this guard was red on a command that is
+        # correct (pre-existing at 2fce74d; measured while landing `schedule show`).
         obtainable = {"id", "task_id", "employee", "slug", "dept", "ref", "objective_id",
-                      "stage", "root_id"}
+                      "stage", "root_id", "unit"}
         for c in REGISTRY:
             if c.path not in mcp.agent_commands():
                 continue
@@ -152,7 +155,9 @@ class Protocol(KernelCase):
                 # carrying `id`, so `item_id` counts even though no command is called `memory list`.
                 # `msg inbox` emits message rows carrying `id`, which is how `msg reply` and
                 # `msg thread` obtain the id they name.
-                aliases = {"item_id": "id", "message": "id"}
+                # `schedule list` emits each schedule under `id`, so `schedule_id` is obtainable
+                # from it — the same shape as the two above, one surface down.
+                aliases = {"item_id": "id", "message": "id", "schedule_id": "id"}
                 self.assertIn(aliases.get(kind, kind), obtainable,
                               f"holon {' '.join(c.path)} requires {kind}, which no exposed lister emits")
 

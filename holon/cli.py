@@ -924,6 +924,46 @@ def cmd_run_show(args, k):
     _out(args, {"run": r, "stage": k.work.get(r["task_id"]), "output": k.work.output(r["task_id"])})
 
 
+@command("run log", "any", "a run's own log, head and tail with the elision named: the read that "
+         "answers 'what actually happened?' without leaving the kernel",
+         arg("run_id"), arg("--tail", type=int, default=200, help="lines of tail (default 200)"),
+         arg("--head", type=int, default=40, help="lines of head, for the command and cwd (default 40)"),
+         mutates=False)
+def cmd_run_log(args, k):
+    """There was no command that read a run's log.
+
+    `run show` returns the row and its output and never opens `log_path`, and no verb in the
+    registry reads a run's output — so an agent debugging a failure had to read `log_path` out of
+    the row and then guess a filesystem read, which inside the isolation boundary it cannot do at
+    all: the broker runs `cli.main` and nothing else.
+
+    Head and tail rather than the whole file: the command and its cwd are at the top and the
+    harness's own summary is at the bottom, which is what a reader needs. The elision is NAMED, so
+    a reader never mistakes a truncated log for the whole one.
+    """
+    run = k.work.get_run(args.run_id)
+    path = run.get("log_path")
+    if not path:
+        _out(args, {"run": args.run_id, "log": None, "why": "this run has no log path"},
+             f"run {args.run_id} has no log path")
+        return 0
+    p = Path(path)
+    if not p.exists():
+        # Say which of the two it is. "No log" reads as "the run said nothing"; the truth here is
+        # "the record was collected", which is a different fact and a different remedy.
+        _out(args, {"run": args.run_id, "log": str(p), "why": "the log file is not there (collected, or never written)"},
+             f"run {args.run_id}: the log {p} is not there (collected by gc, or never written)")
+        return 1
+    lines = p.read_text(errors="replace").splitlines()
+    head = lines[:args.head]
+    tail = lines[-args.tail:] if args.tail else []
+    omitted = max(0, len(lines) - len(head) - len(tail))
+    text = "\n".join(head + ([f"... [{omitted} lines omitted] ..."] if omitted else []) + tail)
+    _out(args, {"run": args.run_id, "log": str(p), "lines": len(lines), "omitted": omitted,
+                "failure_class": run.get("failure_class"),
+                "failure_evidence": run.get("failure_evidence"), "text": text}, text)
+
+
 @command("run heartbeat", "employee", "extend a run's lease on long work", arg("run_id"))
 def cmd_run_heartbeat(args, k):
     _own_run(args, k, args.run_id)
@@ -1069,7 +1109,11 @@ def cmd_operation_add(args, k):
     appr = k.work.pending_approval(a["id"])
     who = appr["approver"] if appr and appr.get("approver") else "chair"
     who_name = k.org.employee(who.removeprefix("emp:"))["name"] if who.startswith("emp:") else who
-    _out(args, {"approval": a, "plan": plan},
+    # The caller gets the WORK id back, not only the approval: the schedule does not exist until the
+    # approval applies (`_apply_operation`), so a schedule id cannot be returned here — but the work
+    # id can, and `operation list` carries it, which is what makes "create then inspect" one call
+    # instead of a list-and-grep.
+    _out(args, {"approval": a, "plan": plan, "work": a["id"]},
          _plan_text(k, a) + f"\n\nThe approver is {who} ({who_name}). On approval the schedule starts.")
 
 
@@ -1248,7 +1292,10 @@ def cmd_operation_import(args, k):
 @command("operation list", "any", "operations: lane, schedule, firings and outcomes", mutates=False)
 def cmd_operation_list(args, k):
     rs = k.operations()
-    _out(args, rs, "\n".join(f"{r['schedule']}  {'on ' if r['enabled'] else 'off'} {r['lane']:<6} {r['cron']:<14} "
+    # The row leads with the id a caller can pass to the next command. It used to lead with the same
+    # id under the key `schedule`, with no `id` at all — so an agent that had just created an
+    # operation had no handle to name it by, and had to list-and-grep to find its own work.
+    _out(args, rs, "\n".join(f"{r['id']}  {'on ' if r['enabled'] else 'off'} {r['lane']:<6} {r['cron']:<14} "
                              f"{r['title']}  ({r['fired']} fired, {r['done']} done, {r['failed']} failed)"
                              for r in rs) or "no operations")
 
@@ -1356,6 +1403,46 @@ def cmd_schedule_list(args, k):
                                + (f" stage={r['stage']}" if r["stage"] else "") for r in rows) or "no schedules")
 
 
+@command("schedule show", "any", "one automation in full: its row, its next fire, its last fire, and the last "
+         "outcomes it produced — the single-target read that 'why didn't my job run?' needs",
+         arg("schedule_id"), arg("--dispatches", type=int, default=5,
+                                 help="how many recent dispatches to include (default 5)"), mutates=False)
+def cmd_schedule_show(args, k):
+    """The one read an agent needs to answer "why didn't my job run?".
+
+    There was none. `schedule` was {add, list, enable, cron, disable}: no `show`, and `list` takes
+    no filter. So the answer cost a full 87-row dump plus a client-side grep, and the dispatch
+    ledger could only be filtered by `--limit/--dept`, never by the schedule the caller cared about.
+    """
+    s = k.schedules.get(args.schedule_id)  # raises NotFound with the id in the message
+    row = dict(s)
+    # The name the operator reads. A schedule points at a plan or an employee, and the raw id is
+    # not the thing a person recognises; the title is on the plan's parent work.
+    title = None
+    if row.get("template_id"):
+        try:
+            plan = k.work.get(row["template_id"])
+            title = k.work.get(plan["parent_id"])["title"]
+        except Exception:
+            title = None
+    row["title"] = title
+    row["dispatches"] = [dict(r) for r in k.wconn.execute(
+        "SELECT id, outcome, why, run_id, spawned_at, finished_at FROM dispatches "
+        "WHERE schedule_id=? ORDER BY spawned_at DESC LIMIT ?", (args.schedule_id, args.dispatches))]
+    # The failure streak is on the row already; the LAST OUTCOME is the one thing a reader wants
+    # first, so it is named rather than left to be inferred from the list.
+    row["last_outcome"] = row["dispatches"][0]["outcome"] if row["dispatches"] else None
+    _out(args, row, "\n".join(
+        [f"{row['id']}  {row['kind']} '{row['cron'] or row.get('event') or ''}' "
+         f"{'on' if row['enabled'] else 'off'}",
+         f"  title      {title or '(no plan)'}",
+         f"  next fire  {row['next_run_at'] or 'NEVER — this row cannot fire'}",
+         f"  last fire  {row['last_run_at'] or 'never'}",
+         f"  streak     {row['failure_streak']}   missed {row['missed']}"]
+        + [f"  {d['spawned_at'][:19]}  {d['outcome'] or 'open':<10} {d['why'] or ''}"
+           for d in row["dispatches"]]))
+
+
 @command("schedule enable", "chair", "enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter)",
          arg("schedule_id"), arg("--force", action="store_true",
                                    help="the Chair's explicit word: light it though its lane is unstaffed"))
@@ -1369,12 +1456,14 @@ def cmd_schedule_enable(args, k):
          "cron was fixed at insert, so the only fix was to disable and re-create the schedule, "
          "losing its history", arg("schedule_id"), arg("cron"))
 def cmd_schedule_cron(args, k):
+    # Prose on stdout, and its REFUSAL on stdout too — the one verb an agent cannot parse, and the
+    # one whose whole job is to correct a clock. `holon: <error>` on stdout is read as data by any
+    # caller that splits the stream.
     try:
-        k.schedules.set_cron(args.schedule_id, args.cron)
+        row = k.schedules.set_cron(args.schedule_id, args.cron)
     except ValueError as e:
-        print(f"holon: {e}")
-        return 1
-    print(f"{args.schedule_id} now runs {args.cron}")
+        raise ValueError(str(e)) from None
+    _out(args, row, f"{args.schedule_id} now runs {args.cron}")
     return 0
 
 
@@ -1665,11 +1754,21 @@ def cmd_memory_context(args, k):
 # ── bylaws and governance ─────────────────────────────────────────────────
 @command("charter authority", "any", "who may approve which grade (--set-for: Chair only)",
          arg("--set-for", help="approver to set: chair or emp:<id>"), arg("--task-class", default="*"),
-         arg("--max-grade", default="G1"), arg("--reason", default="set by the Chair"))
+         arg("--max-grade", default="G1"), arg("--reason", default="set by the Chair"),
+         mutates=False)
 def cmd_charter_authority(args, k):
     if args.set_for:
+        # The one write on an otherwise-read command. `--mode ro` refused the WHOLE command before
+        # this (the mutates default), so a read-only agent could not read the authority table at
+        # all — the fix is to refuse the write HERE, not to let it through. An unguarded write on a
+        # read-only connection surfaces as a raw `sqlite3.OperationalError` from deep inside
+        # `set_authority`, which reads as a kernel fault rather than as the door doing its job.
+        # The permission check comes FIRST: an employee who is refused for being an employee must
+        # be told that, not that the connection is read-only. Both refuse; only one is the reason.
         if args.principal.kind != "chair":
             raise PermissionError("only the Chair sets authority")
+        if k.readonly:
+            raise PermissionError("--mode ro: the authority table is read-only here; drop --mode ro to set it")
         r = k.set_authority(args.set_for, args.task_class, int(args.max_grade.upper().lstrip("G")), args.reason)
         if not r["applied"]:
             print(f"widening needs approval: proposal {r['proposal']} -> {r['approver']}", file=sys.stderr)
@@ -2172,9 +2271,11 @@ def _render_unit(args, out: dict) -> str:
 
 @command("cap audit", "any", "the daily infrastructure audit: which bricks were exercised, which look "
          "redundant, which are missing, and which nobody has used -- each with the decision it implies",
-         arg("--days", type=int, default=7, help="the window (default 7)"),
-         arg("--json", action="store_true"), mutates=False)
+         arg("--days", type=int, default=7, help="the window (default 7)"), mutates=False)
 def cmd_cap_audit(args, k):
+    # `--json` is the global flag now (it is repeatable after the subcommand), so this command no
+    # longer declares its own copy — a second one would shadow the global and mean something
+    # different depending on where the caller put it.
     from holon.bylaws import units
     a = units.audit(k, args.days)
     if args.json:
@@ -2335,7 +2436,7 @@ def cmd_capability_list(args, k):
 
 
 @command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "
-         "and the note that says which to prefer", arg("id"))
+         "and the note that says which to prefer", arg("id"), mutates=False)
 def cmd_capability_show(args, k):
     from holon.bylaws import units
     r = units.one(k, args.id)
@@ -2358,7 +2459,7 @@ def cmd_capability_show(args, k):
 @command("cap integrity", "any", "the AD/RG coupling: every decision and regression record resolved to the "
          "check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, "
          "and the one number that matters -- how many records the system actually enforces",
-         arg("--unit", help="scope to one capability's records"))
+         arg("--unit", help="scope to one capability's records"), mutates=False)
 def cmd_cap_integrity(args, k):
     from holon.integrity import integrity
     results = integrity.run(k, unit=getattr(args, "unit", None))
@@ -2390,7 +2491,8 @@ def cmd_cap_integrity(args, k):
 
 @command("capability doctor", "any", "the capability layer's integrity check: every declared route "
          "that resolves, every pooled unit with a closed fence, and every first-party capability "
-         "that nothing declares (the same finding lint reports, as a command a fleet can run)")
+         "that nothing declares (the same finding lint reports, as a command a fleet can run)",
+         mutates=False)
 def cmd_capability_doctor(args, k):
     from holon.bylaws import units
     out = units.doctor(k)
@@ -2669,8 +2771,10 @@ def cmd_ad_show(args, k):
     from holon.capabilities import ad
     r = ad.show(k, args.id)
     if r is None:
-        print(f"nothing carries the id {args.id!r}")
-        return
+        # A MISS IS A FAILURE. This printed to stdout and returned None, which `main` turns into
+        # exit 0 — so an agent read a successful lookup of nothing, in `--json` mode too. The
+        # resolver's own sibling (`capability show`) raises, and this now matches it.
+        raise ValueError(f"nothing carries the id {args.id!r}")
     if r["kind"] == "findings":
         _out(args, r, "\n".join(f"- [{row['area']}] {row['defect'][:400]}" for row in r["rows"]))
     else:
@@ -2703,7 +2807,11 @@ def cmd_kb_list(args, k):
          arg("tokens", nargs=argparse.REMAINDER, help="the verb's own arguments"))
 def cmd_kb_run(args, k):
     from holon.capabilities import kb
-    print(kb.run(k, args.principal, args.slug, args.verb, args.tokens), end="")
+    # The verb's text is the deliverable, so it is the TEXT rendering of the row — but it goes
+    # through `_out`, so `--json` gives a caller a field it can parse instead of raw prose on
+    # stdout (which is what `print(..., end="")` did, in both modes).
+    text = kb.run(k, args.principal, args.slug, args.verb, args.tokens)
+    _out(args, {"text": text}, text)
 
 
 @command("kb blueprint draft", "employee", "draft a blueprint from a base; it seeds nothing until the Chair promotes it",
@@ -2730,6 +2838,27 @@ def cmd_kb_promote(args, k):
 
 
 # ── parser and dispatch ───────────────────────────────────────────────────
+def _global_parent() -> argparse.ArgumentParser:
+    """The global flags, repeatable after the subcommand.
+
+    They were root-only, so `holon schedule list --json` was a USAGE ERROR (exit 2) and only
+    `holon --json schedule list` worked — a form nothing documented and no agent guessed. The
+    flags an agent reaches for are exactly the ones it puts last.
+
+    `default=SUPPRESS` on every copy is the load-bearing part: a subparser's default is written
+    into the namespace when the flag is absent, so without SUPPRESS a subcommand would silently
+    reset a `--json` given BEFORE it. `main` fills the real defaults afterwards.
+    """
+    g = argparse.ArgumentParser(add_help=False)
+    g.add_argument("--home", default=argparse.SUPPRESS, help="instance root (default: $HOLON_HOME)")
+    g.add_argument("--token", default=argparse.SUPPRESS, help="a run token (default: $HOLON_RUN_TOKEN)")
+    g.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                   help="machine-readable output")
+    g.add_argument("--mode", choices=["ro", "rw"], default=argparse.SUPPRESS,
+                   help="`ro`: open the instance's databases read-only")
+    return g
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization")
     p.add_argument("--home", help="instance root (default: $HOLON_HOME)")
@@ -2750,10 +2879,11 @@ def build_parser() -> argparse.ArgumentParser:
         for i in range(len(c.path) - 1):
             key = c.path[: i + 1]
             if key not in groups:
-                gp = groups[key[:-1]].add_parser(key[-1], help=f"{key[-1]} commands")
+                gp = groups[key[:-1]].add_parser(key[-1], help=f"{key[-1]} commands",
+                                                 parents=[_global_parent()])
                 groups[key] = gp.add_subparsers(dest="_".join(key) + "_cmd", required=True)
             parent = groups[key]
-        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help)
+        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help, parents=[_global_parent()])
         for a, kw in c.args:
             # the registry's own metadata (`path`, `shell`) is for the manifest, not for argparse
             sp.add_argument(*a, **{k: v for k, v in kw.items() if k not in ARG_META})
@@ -2825,6 +2955,12 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     from holon.execution.security import AuthError
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
     args = build_parser().parse_args(argv)
+    # The globals are repeatable after the subcommand (`_global_parent`), and they carry
+    # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns
+    # the real defaults, so an absent flag is filled here rather than at each reader.
+    for _k, _v in (("home", None), ("token", None), ("json", False), ("mode", "rw")):
+        if not hasattr(args, _k):
+            setattr(args, _k, _v)
     cmd: Command = args._command
     if broker is None and os.environ.get("HOLON_BROKER"):  # an agent under isolation: the broker decides
         if cmd.path == ("mcp",):

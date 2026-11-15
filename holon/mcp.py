@@ -238,12 +238,21 @@ def tools() -> list[dict]:
     return out
 
 
-def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+def _run_cli(argv: list[str], readonly: bool = False) -> tuple[int, str, str]:
+    """Run one command as the kernel.
+
+    `readonly` is the MCP half of the read-only door. It was missing: `cli.main(["--json", *argv])`
+    opened `Kernel(readonly=False)`, so every read a mounted employee made went through the WRITE
+    door and took the migration path — the one thing `--mode ro` exists to prevent, defeated on the
+    transport employees actually use. The direct path already opens `readonly=True` (:183); this is
+    the same door for the tool path, and the caller passes it from the command's own class.
+    """
     from holon import cli
     out, err = io.StringIO(), io.StringIO()
+    argv = ["--json", *(["--mode", "ro"] if readonly else []), *argv]
     with redirect_stdout(out), redirect_stderr(err):
         try:
-            rc = cli.main(["--json", *argv])
+            rc = cli.main(argv)
         except SystemExit as e:  # argparse usage errors
             rc = e.code if isinstance(e.code, int) else 2
     return rc, out.getvalue(), err.getvalue()
@@ -300,7 +309,7 @@ def call(name: str, arguments: dict) -> tuple[bool, str]:
                 opts += [a[0], str(item)]
         else:
             opts += [a[0], str(v)]
-    rc, out, err = _run_cli(argv + opts)
+    rc, out, err = _run_cli(argv + opts, readonly=not cmd.mutates)
     if rc == 3:
         return False, out.strip() or "nothing to do"
     return rc != 0, out.strip() or err.strip() or f"exit {rc}"

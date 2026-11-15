@@ -373,7 +373,8 @@ UNMIRRORED = {
         "tool_calls": "usage detail; metrics aggregates cost per verified result",
         "duration_s": "usage detail; metrics shows cycle time by stage",
         "harness_build": "kernel regression analysis groups judgments by it (H10)",
-        "failure_class": "why the run failed, read from its own log (holon run show)"},
+        "failure_class": "why the run failed, read from its own log (holon run show)",
+        "failure_evidence": "the line the class was read from; it rides with failure_class"},
 }
 TABLES = {"departments": "departments", "employees": "employees", "work": "tasks", "runs": "runs"}
 
