@@ -35,6 +35,10 @@ from typing import Callable
 _REGISTRY: dict[str, "Rule"] = {}
 # Which module each id came from, so a violation can name the file that should carry the fix.
 _SOURCES: dict[str, str] = {}
+# Record files under `decisions/`/`regressions/` that parsed to nothing. Module state for the same
+# reason `integrity.LOAD_ERRORS` is: a caller that asks for the corpus must be able to see the part
+# of it that could not be read, or the count silently shrinks to match the tree.
+UNPARSED: list[str] = []
 
 PROSE = "prose"
 
@@ -111,10 +115,16 @@ def load_unit_rules(path: str | Path) -> list[str]:
 
 # --------------------------------------------------------------------------- the records
 
-_CHECK_RE = re.compile(r"^Check:\s*(.+?)\s*$", re.M)
-_FALSIFY_RE = re.compile(r"^Falsified-by:\s*(.+?)\s*$", re.M)
-_ID_RE = re.compile(r'^ID:\s*"?([^"\n]+?)"?\s*$', re.M)
-_TITLE_RE = re.compile(r'^Title:\s*"?([^"\n]+?)"?\s*$', re.M)
+_CHECK_RE = re.compile(r"^Check:\s*(.+?)\s*$", re.M | re.I)
+_FALSIFY_RE = re.compile(r"^Falsified-by:\s*(.+?)\s*$", re.M | re.I)
+# **CASE-INSENSITIVE, AND THE DENOMINATOR DEPENDS ON IT.** Measured 2026-11-15: 121 record files on
+# the instance, 108 carrying `ID:` and 13 carrying lowercase `id:`. Those 13 returned None from
+# `parse_record` and were dropped by `if r:` in `records()` -- not UNDECLARED, not counted, not
+# mentioned. Nine ids vanished from the report entirely, `CAM-RG-002` (a Critical regression) among
+# them, so "6 of 91 enforced" was a ratio over a number nobody could check. A record that fails to
+# parse is the corpus's own defect, and the count must say so rather than shrink.
+_ID_RE = re.compile(r'^id:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
+_TITLE_RE = re.compile(r'^title:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
 
 
 def _unquote(v: str) -> str:
@@ -170,7 +180,13 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
     Both directory names are scanned wherever they appear (`<unit>/decisions`,
     `<unit>/core/regressions`, and a brick's copy), because the records were migrated from a
     layout that nested them inconsistently and the corpus is the union of all of them.
+
+    A file in one of those directories that parses to nothing is a DEFECT, not an absence: measured
+    2026-11-15, 13 of 121 files carried lowercase `id:` and were dropped in silence, taking nine
+    ids out of the report. They are collected in `UNPARSED` so the count can be checked against the
+    tree instead of shrinking to match it.
     """
+    UNPARSED.clear()
     out: list[Record] = []
     root = Path(home) / "capabilities"
     if not root.is_dir():
@@ -183,9 +199,12 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                 try:
                     r = parse_record(f.read_text(errors="ignore"), str(f))
                 except OSError:
+                    UNPARSED.append(str(f))
                     continue
                 if r:
                     out.append(r)
+                else:
+                    UNPARSED.append(str(f))
     # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
     # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`
     # order: when the copies disagree on `Check:` the disagreement is the finding, because binding one

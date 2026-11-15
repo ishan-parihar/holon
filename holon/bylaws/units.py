@@ -489,8 +489,20 @@ def closure(k, slug: str, edges: dict | None = None) -> list[str]:
     The order is dependencies first, so a reader can follow it top to bottom: the substrate before
     the thing built on it. `edges` lets a caller that already built the graph pass it in: the
     command that prints a unit's closure and its impact was building the same graph three times.
+
+    **`edges` IS THE GRAPH, EXACTLY AS `impact` TAKES IT.** The two functions had one parameter name
+    and two meanings -- this one wanted `graph()["consumes"]`, that one wanted `graph()` -- so every
+    caller that passed the graph got `_walk` over a dict whose keys are `units`/`services`/`consumes`
+    and whose `.get(slug)` is always empty. Measured 2026-11-15 at all three call sites in `cli.py`:
+    `cap graph --unit crm` printed `consumes: infra, logbook` and `closure: crm` on adjacent lines,
+    and `cap fetch campaigns` returned the unit alone. A parameter that means two things is a silent
+    wrong answer; a caller passing the wrong shape now gets a refusal that names the fix.
     """
-    return _walk((edges if edges is not None else graph(k)["consumes"]), slug)
+    g = edges if edges is not None else graph(k)
+    if "consumes" not in g:
+        raise ValueError("closure() takes the graph (as impact() does), not its 'consumes' map; "
+                         "pass graph(k) or nothing at all")
+    return _walk(g["consumes"], slug)
 
 
 def impact(k, slug: str, edges: dict | None = None) -> list[str]:

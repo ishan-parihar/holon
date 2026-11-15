@@ -24,7 +24,11 @@ DISPATCH_LIVENESS_HOURS = 2
 
 
 def _iso(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # `astimezone`, like `schedules._iso` and `db.now`. This was the one copy of three that omitted
+    # it: a local-aware datetime formatted without the conversion carries a `Z` that names the wrong
+    # instant, and the run-directory walk produces exactly that (`datetime.fromtimestamp` returns
+    # local time), so a retention cutoff lands hours from the one the caller computed.
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def plan(k) -> dict:
