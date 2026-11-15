@@ -124,6 +124,24 @@ class TheRunCarriesItsCause(KernelCase):
         self.assertEqual(row["failure_class"], "permission",
                          "the run row does not say why it failed")
 
+    def test_the_deciding_line_is_kept_beside_the_class(self):
+        """`_close_run` discarded it: `cls, _evidence = classify_log(...)`. That was survivable only
+        while the log file survived, and `gc` collects the run directory of closed work — so the
+        class outlived the evidence and became an assertion nobody could check. The line the class
+        was read from now rides on the row (0030)."""
+        run_id = self._failed_run(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        evidence = self.k.work.get_run(run_id)["failure_evidence"]
+        self.assertTrue(evidence, "the evidence is on the row, not only in the log")
+        self.assertIn("Permission denied", evidence)
+        # and it survives the log being collected: this is the whole point of keeping it
+        log = self.k.work.get_run(run_id)["log_path"]
+        if log and Path(log).exists():
+            Path(log).unlink()
+        self.assertEqual(self.k.work.get_run(run_id)["failure_class"], "permission")
+        self.assertIn("Permission denied", self.k.work.get_run(run_id)["failure_evidence"])
+
     def test_the_run_command_shows_the_cause_too(self):
         """`holon run show` is what the native `holon_run` tool calls: the class has to be on that
         answer, or the agent still has to read the log itself."""

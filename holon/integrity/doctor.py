@@ -993,6 +993,28 @@ def run(k) -> list[dict]:
                 "not resolve on this machine: its next firing is refused and the schedule is turned "
                 "off by the kernel — fix the command or disable the row")
 
+    # WHY A RUN FAILED, AND WHETHER ANYONE CAN STILL TELL. Measured 2026-11-15:
+    # `grep -cE "failure_class|failure_streak|backed_off" integrity/doctor.py` returned 0. The class
+    # is written on every failed run and nothing ever read it, so "the job fails nightly" had no
+    # surface at all: the incident generator opens an incident for a streak, but a single failure a
+    # day, forever, is not a streak and was reported nowhere.
+    _runq = ("SELECT failure_class, failure_evidence, log_path FROM runs "
+             "WHERE status IN ('failed','timeout')")
+    _unexplained = q(f"{_runq} AND (failure_class='unknown' OR failure_class IS NULL) "
+                     "AND (failure_evidence IS NULL OR failure_evidence='')")
+    if _unexplained:
+        add("warning", "failure.undiagnosable",
+            f"{len(_unexplained)} failed run(s) carry no cause and no evidence: the log was gone "
+            "before the class was read, or it said nothing. `holon run log <id>` reads what is left")
+    _lost = q(f"{_runq} AND failure_class IS NOT NULL AND "
+              "failure_evidence IS NULL AND log_path IS NOT NULL")
+    _gone = [r for r in _lost if not Path(r[2]).exists()]
+    if _gone:
+        add("warning", "failure.evidence_lost",
+            f"{len(_gone)} failed run(s) have a cause class but no evidence and no log: the run "
+            "directory was collected, so the class can no longer be checked (migration 0030 keeps "
+            "the deciding line beside the class from now on)")
+
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
     # surface was invisible to it. Measured on the live instance: 7 active employees and 0 wake

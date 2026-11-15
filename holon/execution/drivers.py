@@ -370,8 +370,14 @@ def execute(cmd: str, cwd: str, env: dict, timeout_s: float, alive=None, alive_e
         except subprocess.TimeoutExpired:
             if time.monotonic() >= deadline:
                 os.killpg(proc.pid, signal.SIGKILL)  # the shell and the harness it started
-                stdout, _ = proc.communicate()
-                exit_code, stderr = 124, f"driver timed out after {timeout_s}s"
+                stdout, partial = proc.communicate()
+                exit_code = 124
+                # APPEND, DO NOT OVERWRITE. The kill discards the harness's own last words, and
+                # those are exactly what the `deadline` and `no_output` classes need to tell a
+                # hung harness from a silent one. `stderr = "driver timed out"` erased them, so
+                # the two classes the timeout exists to distinguish were indistinguishable after
+                # the fact — the record said "timed out" and nothing about what it was doing.
+                stderr = (partial or "") + f"\ndriver timed out after {timeout_s}s"
                 break
             if alive and alive() is False:
                 os.killpg(proc.pid, signal.SIGTERM)

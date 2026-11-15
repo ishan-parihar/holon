@@ -590,8 +590,14 @@ class Work:
             # separately: the 2026-11-06 terrain audit read 362 of them by hand to find four
             # causes behind 341 failures. The class is written here, once, so the ledger, the
             # native tool and the incident all answer the same way.
-            cls, _evidence = failure.classify_log(run.get("log_path"))
-            self.conn.execute("UPDATE runs SET failure_class=? WHERE id=?", (cls, run_id))
+            cls, evidence = failure.classify_log(run.get("log_path"))
+            # The evidence is kept beside the class (0030). It was discarded here — `cls, _evidence`
+            # — which was survivable only while the log file survived. `gc` collects the run
+            # directory of closed work, so the class outlives the log it was read from, and from
+            # then on the class is an assertion nobody can check. Bounded to 2000 characters: it is
+            # a diagnostic pointer, not a second transcript.
+            self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
+                              (cls, (evidence or "")[:2000] or None, run_id))
         self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None)
         return run
 
@@ -614,8 +620,9 @@ class Work:
         counts: dict[str, int] = {}
         with write_txn(self.conn):
             for r in rows:
-                cls, _evidence = failure.classify_log(r["log_path"])
-                self.conn.execute("UPDATE runs SET failure_class=? WHERE id=?", (cls, r["id"]))
+                cls, evidence = failure.classify_log(r["log_path"])
+                self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
+                                  (cls, (evidence or "")[:2000] or None, r["id"]))
                 counts[cls] = counts.get(cls, 0) + 1
         return {"classified": len(rows), "classes": counts}
 
