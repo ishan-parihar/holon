@@ -66,11 +66,12 @@ def _native(k) -> list[dict]:
     """
     out = []
     for s in k.schedules.list():
-        title, lane, command = None, None, None
+        title, lane, command, plan_id, work_id = None, None, None, None, None
         if s["template_id"]:
             try:
                 plan = k.work.get(s["template_id"])
-                work = k.work.get(plan["parent_id"])
+                plan_id = plan["id"]
+                work_id = work["id"] if (work := k.work.get(plan["parent_id"])) else None
                 title = work["title"].removeprefix("Operation: ")
                 body = (k.work.output(plan["id"]) or {"body": {}})["body"]
                 lane, command = body.get("lane"), body.get("command")
@@ -91,6 +92,11 @@ def _native(k) -> list[dict]:
             "missed": s.get("missed") or 0, "streak": s["failure_streak"] or 0,
             "last_seen_at": None, "health": None, "kind": s["kind"],
             "lane": lane, "command": command,
+            # The job this row fires. Both the doctor's duplicate check and the reader's eye need it:
+            # without it, two schedules off ONE plan read as two jobs, and a job's identity is its
+            # plan (a wake schedule's is the employee it wakes, carried in the title).
+            "plan": plan_id, "work": work_id,
+            "workdir": (k.work.get(work_id) or {}).get("workdir") if work_id else None,
             "log": "holon run log <run_id>  (runtime/runs/<run_id>/driver.log)",
         })
     return out

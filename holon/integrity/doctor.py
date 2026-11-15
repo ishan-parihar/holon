@@ -712,9 +712,15 @@ def run(k) -> list[dict]:
     for r in q("SELECT w.id FROM tasks w WHERE w.status='blocked' AND NOT EXISTS (SELECT 1 FROM task_needs n "
                "JOIN tasks d ON d.id=n.needs_id WHERE n.task_id=w.id AND d.status<>'done')"):
         add("error", "graph.stuck", f"work {r[0]} is blocked though everything it needs is done")
+    # The SAME liveness rule the claim query uses (work.py): a stage is dead only if it CANNOT be
+    # claimed. A retro on a `done` or `failed` work is the review of that work and is claimable by
+    # design -- `_finish` preserves it on purpose -- so this check called the loop's own terminal step
+    # dead and reported it as an error. Measured 2026-11-15: 52 such stages, every one a false error,
+    # because the two halves of the kernel disagreed about whether a retro can outlive its work.
+    # `cancelled` is still dead: the Chair stopped that work and there is no result to review.
     for r in q("SELECT s.id, s.stage, w.status FROM tasks s JOIN tasks w ON w.id=s.parent_id "
                "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') AND w.status IN "
-               "('done','failed','cancelled')"):
+               "('done','failed','cancelled') AND NOT (s.stage = 'retro' AND w.status <> 'cancelled')"):
         add("error", "graph.stage_dead", f"stage {r[0]} ({r[1]}) is {r[2]} and still waits for a body: "
                                          f"its work is closed, so nothing it produces lands anywhere")
     for r in q("SELECT a.id, a.approver FROM tasks a WHERE a.stage='approve' AND a.status IN ('ready','claimed') "
@@ -1078,20 +1084,66 @@ def run(k) -> list[dict]:
 
     # Two automations, one job. The exact shape this registry exists to catch: a Holon schedule and
     # a systemd unit doing the same thing, each looking healthy in its own scheduler.
-    _seen_purpose: dict[str, list[str]] = {}
+    #
+    # KEYED ON THE JOB, NOT ON THE WORDS — AND ONE JOB AT TWO CLOCK TIMES IS BY DESIGN.
+    #
+    # The first version keyed on the title, and on the live instance that produced 5 groups of which
+    # 4 were FALSE POSITIVES: the daily quotes run at 00:30 AND 15:30 off ONE approved plan, and the
+    # script picks its theme from the hour (`day-start` before noon, `day-end` after). That is the
+    # intended shape — one job, two fires — not a duplicate. A check that flags the design's own
+    # pattern cries wolf, and a check that cries wolf is a check that gets muted.
+    #
+    # So a duplicate is either the SAME job at the SAME clock time, or the same purpose on TWO
+    # DIFFERENT jobs. Measured live 2026-11-15: of the 5 groups the title key named, exactly one
+    # (`reddit job-lead scan`, two different plans) is a real duplicate; `company-kb-regrade`,
+    # `daily quotes`, `wake uma` and `wake tess` were all one job or one employee with two rows.
     try:
         _both = _auto.list_all(k)
-    except Exception:
+    except sqlite3.OperationalError:
+        # NARROW, for the same reason as the import above: a bare `except Exception` here swallowed a
+        # KeyError from my own check and silently disabled all three estate checks at once — the
+        # registry reported nothing and nothing said why. A missing table is the only absence to
+        # absorb; a bug in `list_all` must reach the reader.
         _both = _adopted
+
+    # (a) the same job twice at the same clock time — a literal repeat
+    _same_firing: dict[tuple, list[str]] = {}
+    # (b) the same purpose on two different jobs — one job done twice
+    _by_purpose: dict[str, dict] = {}
     for r in _both:
+        # A NATIVE schedule's job is its plan — two rows off one plan are one job at two clock
+        # times, which is the design. A wake schedule's job is the employee it wakes (its title
+        # already reads "wake <name>"). An ADOPTED unit IS its own job: it is a separate unit file
+        # nothing else accounts for, so two of them with one purpose are two jobs doing one thing.
+        if r["tier"] == "adopted":
+            job = r["ref"]
+        else:
+            job = r.get("plan") or r["title"]
+        clock = (r.get("cadence") or "").strip()
+        if job:
+            _same_firing.setdefault((job, clock), []).append(r["ref"])
+        elif r["tier"] == "adopted":
+            # A foreign unit IS its job; it has no plan to collapse behind, so it can only repeat
+            # itself at the same clock.
+            _same_firing.setdefault((r["ref"], clock), []).append(r["ref"])
         key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
         if key:
-            _seen_purpose.setdefault(key, []).append(r["ref"])
-    for key, refs in _seen_purpose.items():
+            entry = _by_purpose.setdefault(key, {"jobs": set(), "refs": []})
+            entry["refs"].append(r["ref"])
+            if job:
+                entry["jobs"].add(job)
+
+    for (job, clock), refs in _same_firing.items():
         if len(refs) > 1:
             add("warning", "automation.duplicate",
-                f"{len(refs)} adopted automations declare the same purpose ({key!r}): {', '.join(refs)}"
-                " — one of them is probably redundant")
+                f"{len(refs)} automations are the same job ({job}) at the same clock time "
+                f"({clock or 'no clock'}): {', '.join(refs)} — one of them is redundant")
+    for key, entry in _by_purpose.items():
+        if len(entry["jobs"]) > 1:
+            add("warning", "automation.duplicate",
+                f"{len(entry['jobs'])} different jobs declare the same purpose ({key!r}): "
+                f"{', '.join(entry['refs'])} — one job is probably being done twice. If both are "
+                "wanted, rename one's purpose so the difference is visible")
 
     # Work in the wrong tier: a systemd unit that calls the kernel is an operation wearing a unit
     # file, and it has no approval, no ledger and no isolation.

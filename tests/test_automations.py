@@ -192,6 +192,26 @@ class TheDoctorsEstateChecks(Recurring):
         self.assertEqual(len(found), 1, "one purpose across two tiers is one finding")
         self.assertRegex(found[0]["message"], r"sch_")
 
+    def test_one_job_at_two_clock_times_is_not_a_duplicate(self):
+        """THE DESIGN'S OWN PATTERN, AND THE FIRST VERSION FLAGGED IT. The daily quotes are ONE
+        approved plan fired at 00:30 AND 15:30; the script picks `day-start` before noon and
+        `day-end` after, so two fires are the whole point. Keying on the title reported it as a
+        duplicate — and on the live instance 4 of the 5 groups it named were this shape."""
+        row = self._recurring("One job, two fires")   # -> the schedule row
+        self.k.schedules.add("recurring", "30 15 * * *", template_id=row["template_id"])
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.duplicate"
+                 and "one job, two fires" in f["message"]]
+        self.assertEqual(found, [], "one job at two clock times is by design")
+
+    def test_two_plans_with_one_purpose_are_reported(self):
+        """And the case it exists for: the SAME job approved twice, under two plans."""
+        self._recurring("Same job twice")
+        self._recurring("Same job twice")
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.duplicate"
+                 and "same job twice" in f["message"]]
+        self.assertEqual(len(found), 1)
+        self.assertIn("different jobs", found[0]["message"])
+
     def test_two_automations_with_one_purpose_are_reported(self):
         """The exact shape the registry exists to catch: the same job in two schedulers, each
         looking healthy in its own."""
