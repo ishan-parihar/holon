@@ -1007,6 +1007,15 @@ def _registered_keys(k) -> set:
     return out
 
 
+@command("automation retire", "chair", "remove an adopted row: the inverse `adopt` never had, so a "
+         "mistaken adoption was permanent and only a hand edit of the store could undo it",
+         arg("ref", help="the adopted ref, e.g. sys:foo.timer"))
+def cmd_automation_retire(args, k):
+    from holon.execution import automations
+    out = automations.retire(k, args.ref)
+    _out(args, out, f"{out['ref']} retired (its history stays in the audit trail)")
+
+
 @command("automation reconcile", "chair", "observe every adopted unit and write what was seen: the only "
          "writer of last_seen, because an agent cannot run systemctl and the registry must not claim "
          "what it has not looked at")
@@ -1049,8 +1058,12 @@ def cmd_run_log(args, k):
              f"run {args.run_id}: the log {p} is not there (collected by gc, or never written)")
         return 1
     lines = p.read_text(errors="replace").splitlines()
-    head = lines[:args.head]
     tail = lines[-args.tail:] if args.tail else []
+    # THE TWO SLICES MUST NOT OVERLAP. `lines[:head]` and `lines[-tail:]` each run off their own end,
+    # so a file shorter than head+tail was printed TWICE with no marker — measured on the live
+    # instance: 587 of 713 run logs (82%, median 88 lines) are under the default 240, and a 4-line
+    # log came back as 8. The head is clamped to what the tail leaves, so every line is shown once.
+    head = lines[:max(0, min(args.head, len(lines) - len(tail)))]
     omitted = max(0, len(lines) - len(head) - len(tail))
     text = "\n".join(head + ([f"... [{omitted} lines omitted] ..."] if omitted else []) + tail)
     _out(args, {"run": args.run_id, "log": str(p), "lines": len(lines), "omitted": omitted,
@@ -2566,9 +2579,18 @@ def cmd_cap_integrity(args, k):
     # about the corpus's size on the same tree -- which is the defect this layer exists to remove,
     # one level down. A file that tried to be a record and did not parse is part of the denominator.
     unparsed = list(rules.UNPARSED)
+    # **A `--unit` RUN ANSWERS FOR THAT UNIT, INCLUDING ITS UNPARSED FILES.** `records()` walks the
+    # whole tree and `UNPARSED` is module state, so the list arrives instance-wide: measured 2026-11-15,
+    # `cap integrity --unit crm` printed another unit's broken file and exited 1 for a unit whose own
+    # corpus was clean. Filter the list to the unit's own tree, which is the question the caller asked.
+    _unit = getattr(args, "unit", None)
+    if _unit:
+        unparsed = [p for p in unparsed if f"/capabilities/{_unit}/" in p.replace(os.sep, "/")]
     bad = any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) or bool(unparsed)
+    _ruleless = rules.undeclared_rules()
     if args.json:
-        _out(args, {"summary": s, "results": rows, "unparsed": unparsed})
+        _out(args, {"summary": s, "results": rows, "unparsed": unparsed,
+                    "rules_without_a_declared_record": _ruleless})
         raise SystemExit(1 if bad else 0)
     for st in ("VIOLATED", "UNBOUND", "DRIFTED", "UNDECLARED", "PROSE", "HOLDS"):
         group = [r for r in rows if r["state"] == st]
@@ -2588,6 +2610,13 @@ def cmd_cap_integrity(args, k):
           + (f" \u00b7 {len(unparsed)} unparsed" if unparsed else ""))
     for f in unparsed:
         print(f"  unparsed: {f}")
+    if _ruleless:
+        # Reported, not gated. A rule that names no record has no claim to contradict, so
+        # `_run_one`'s DRIFTED check cannot apply to it -- but the corpus's bookkeeping should still
+        # say which rules are unaccounted for, the same way it says which records are unbound.
+        print(f"\nRULES WITH NO DECLARED RECORD ({len(_ruleless)}):")
+        for rid in _ruleless:
+            print(f"  {rid}")
     print(f"ENFORCED: {s['enforced']} of {s['total']} (the corpus's real size)")
     raise SystemExit(1 if bad else 0)
 

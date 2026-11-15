@@ -142,7 +142,8 @@ class FalsifiesIsAnAssertion(unittest.TestCase):
             res = integrity._run_one(rec, None)
             self.assertEqual(res.state, "DRIFTED",
                              "the rule claims a different record than the one it guards")
-            self.assertIn("X-AD-999", res.detail)
+            self.assertIn("x-ad-999", res.detail.lower(),
+                          "the detail names the record the rule actually claims")
         finally:
             rules._REGISTRY.pop("audit.demo_for_another", None)
             rules._SOURCES.pop("audit.demo_for_another", None)
@@ -159,6 +160,21 @@ class FalsifiesIsAnAssertion(unittest.TestCase):
         finally:
             rules._REGISTRY.pop("audit.demo_own", None)
             rules._SOURCES.pop("audit.demo_own", None)
+
+    def test_an_empty_id_does_not_mint_the_next_line(self):
+        """`id:` with no value must be a defect, not a record named after whatever follows."""
+        self.assertIsNone(rules.parse_record("---\nid:\ntitle: t\n---\n", "p"),
+                          "an empty value must not run into the next line")
+
+    def test_a_quoted_or_commented_id_is_cleaned(self):
+        for raw, want in (("'X-AD-333'", "X-AD-333"),
+                          ("X-AD-444 # minted 2026-11-15", "X-AD-444"),
+                          ('"X-AD-1"', "X-AD-1")):
+            self.assertEqual(rules._clean_id(raw), want, raw)
+
+    def test_a_falsifier_written_as_a_sentence_still_names_its_record(self):
+        """A prose falsifier is a claim like any other; failing to read it is a false DRIFTED."""
+        self.assertEqual(rules.ID_IN_PROSE_RE.findall("guards CP-RG-008 only"), ["CP-RG-008"])
 
 
 class OneNameOneShape(unittest.TestCase):
