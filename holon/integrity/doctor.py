@@ -1015,6 +1015,67 @@ def run(k) -> list[dict]:
             "directory was collected, so the class can no longer be checked (migration 0030 keeps "
             "the deciding line beside the class from now on)")
 
+    # ── the adopted estate ───────────────────────────────────────────────────────────────────
+    # The registry records foreign units so one call can see every automation on the machine. These
+    # are the three things it can be wrong about, and none of them is visible from inside either
+    # scheduler: a unit nobody has looked at, two automations that do the same job, and work parked
+    # in the wrong tier.
+    try:
+        from holon.execution import automations as _auto
+        _adopted = _auto.list_all(k, tier="adopted")
+    except Exception:
+        _adopted = []  # a pre-0031 instance has no table; the migration is what creates it
+    _stale = []
+    for r in _adopted:
+        if not r["last_seen_at"]:
+            _stale.append(f"{r['ref']} (never observed)")
+            continue
+        try:
+            seen = _parse_next(r["last_seen_at"])
+        except (TypeError, ValueError):
+            _stale.append(f"{r['ref']} (unreadable last_seen_at)")
+            continue
+        if _now - seen > _auto._UNSEEN_GRACE + timedelta(hours=24):
+            _stale.append(f"{r['ref']} (last seen {r['last_seen_at'][:19]})")
+    if _stale:
+        add("warning", "automation.unseen",
+            f"{len(_stale)} adopted automation(s) have not been observed recently — the registry is "
+            "reporting an assumption, not a fact: " + "; ".join(_stale[:6])
+            + ("; and more" if len(_stale) > 6 else "")
+            + ". Run `holon automation reconcile` (it must run as the kernel's user: an agent cannot "
+              "execute systemctl)")
+
+    # Two automations, one job. The exact shape this registry exists to catch: a Holon schedule and
+    # a systemd unit doing the same thing, each looking healthy in its own scheduler.
+    _seen_purpose: dict[str, list[str]] = {}
+    for r in _adopted:
+        key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
+        if key:
+            _seen_purpose.setdefault(key, []).append(r["ref"])
+    for key, refs in _seen_purpose.items():
+        if len(refs) > 1:
+            add("warning", "automation.duplicate",
+                f"{len(refs)} adopted automations declare the same purpose ({key!r}): {', '.join(refs)}"
+                " — one of them is probably redundant")
+
+    # Work in the wrong tier: a systemd unit that calls the kernel is an operation wearing a unit
+    # file, and it has no approval, no ledger and no isolation.
+    for r in _adopted:
+        if r["backend"] == "crontab":
+            continue
+        unit_file = Path.home() / ".config" / "systemd" / "user" / r["ref"].split(":", 1)[-1]
+        if not unit_file.is_file():
+            continue
+        try:
+            body = unit_file.read_text(errors="replace")
+        except OSError:
+            continue
+        if "holon " in body or "/holon/" in body:
+            add("warning", "automation.mis-tiered",
+                f"adopted automation {r['ref']} runs a `holon` command: that is WORK, and work belongs "
+                "in the kernel's tier (an approved operation with a ledger, a lane and isolation), "
+                "not in a unit file nobody approves")
+
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
     # surface was invisible to it. Measured on the live instance: 7 active employees and 0 wake

@@ -251,3 +251,13 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
+
+## unclassified: automation
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon automation list` `--tier` `--dept` `--state` | any | every automation on this machine, one row each, the native and the adopted tiers sorted together — the one call that answers 'what runs here?' |
+| `holon automation show` <ref> | any | one automation in full: its row, its clock, its last outcomes, and where its log is read from |
+| `holon automation adopt` `--backend` `--unit` `--purpose` `--dept` `--owner` `--cadence` `--health` | chair | record a foreign automation (a systemd timer or a crontab entry) so the registry can see it, report on it, and disable it — it keeps its own clock |
+| `holon automation scan` | chair | every foreign unit this machine has, registered or not: a dry run, because a purpose is a human's sentence |
+| `holon automation reconcile` | chair | observe every adopted unit and write what was seen: the only writer of last_seen, because an agent cannot run systemctl and the registry must not claim what it has not looked at |

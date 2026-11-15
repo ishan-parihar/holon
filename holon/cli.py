@@ -924,6 +924,100 @@ def cmd_run_show(args, k):
     _out(args, {"run": r, "stage": k.work.get(r["task_id"]), "output": k.work.output(r["task_id"])})
 
 
+@command("automation list", "any", "every automation on this machine, one row each, the native and the "
+         "adopted tiers sorted together — the one call that answers 'what runs here?'",
+         arg("--tier", choices=["native", "adopted"], help="only one tier"),
+         arg("--dept", help="only one department's automations"),
+         arg("--state", help="only rows in this state (on/off/active/inactive/failed/unknown)"),
+         mutates=False)
+def cmd_automation_list(args, k):
+    from holon.execution import automations
+    rows = automations.list_all(k, tier=args.tier, dept=args.dept, state=args.state)
+    _out(args, rows, "\n".join(
+        f"{r['ref']:<38} {r['tier']:<8} {r['backend']:<15} "
+        f"{(r['cadence'] or '-'):<14} {r['state']:<8} "
+        f"{(r['last_seen_at'] or r['last'] or '-')[:19]:<19} {r['title'] or ''}"
+        for r in rows) or "no automations")
+
+
+@command("automation show", "any", "one automation in full: its row, its clock, its last outcomes, "
+         "and where its log is read from", arg("ref"), mutates=False)
+def cmd_automation_show(args, k):
+    from holon.execution import automations
+    r = automations.show(k, args.ref)
+    if r["tier"] == "native":
+        rows = [f"{r['ref']}  {r['kind']} '{r['cadence'] or ''}' {r['state']}",
+                f"  title      {r['title']}",
+                f"  next fire  {r['next'] or 'NEVER — this row cannot fire'}",
+                f"  last fire  {r['last'] or 'never'}",
+                f"  streak     {r['streak']}   missed {r['missed']}",
+                f"  log        {r['log']}"]
+        for d in r.get("dispatches") or []:
+            rows.append(f"  {(d['spawned_at'] or '')[:19]}  {d['outcome'] or 'open':<10} {d['why'] or ''}")
+    else:
+        rows = [f"{r['ref']}  adopted ({r['backend']}) {r['state']}",
+                f"  purpose    {r['purpose']}",
+                f"  owner      {r['owner'] or '-'}   dept {r['dept'] or '-'}",
+                f"  cadence    {r['cadence'] or '-'}",
+                f"  observed   {r['last_seen_at'] or 'never — `automation reconcile` has not run'}",
+                f"  log        {r['log']}"]
+    for e in r.get("events") or []:
+        if e.get("note"):
+            rows.append(f"  {(e['ts'] or '')[:19]}  {e['note']}")
+    _out(args, r, "\n".join(rows))
+
+
+@command("automation adopt", "chair", "record a foreign automation (a systemd timer or a crontab entry) so "
+         "the registry can see it, report on it, and disable it — it keeps its own clock",
+         arg("--backend", required=True, choices=["systemd-user", "systemd-system", "crontab"]),
+         arg("--unit", required=True, help="the unit name, or the cronline verbatim"),
+         arg("--purpose", required=True, text=True, help="one line: why this exists"),
+         arg("--dept", help="the department this belongs to"), arg("--owner", help="chair | emp:<id>"),
+         arg("--cadence", help="its clock, if not readable from the unit"),
+         arg("--health", help="a command whose exit is its health (optional)"))
+def cmd_automation_adopt(args, k):
+    from holon.execution import automations
+    r = automations.adopt(k, backend=args.backend, unit=args.unit, purpose=args.purpose,
+                          dept=args.dept, owner=args.owner, cadence=args.cadence, health=args.health)
+    _out(args, r, f"{r['ref']} adopted ({args.backend}): {r['purpose']}")
+
+
+@command("automation scan", "chair", "every foreign unit this machine has, registered or not: a dry run, "
+         "because a purpose is a human's sentence", mutates=False)
+def cmd_automation_scan(args, k):
+    from holon.execution import automations
+    rows = automations.scan()
+    registered = _registered_keys(k)
+    for r in rows:
+        r["registered"] = f"{r['backend']}:{r['unit']}" in registered
+    _out(args, rows, "\n".join(
+        f"{'[adopted]' if r['registered'] else '[new    ]'} "
+        f"{r['backend']:<13} {r['unit']:<44} {r['description'] or ''}"
+        for r in rows) or "no foreign units found")
+
+
+def _registered_keys(k) -> set:
+    """What the registry already holds, in the same shape `scan` reports, so the two can be diffed."""
+    from holon.execution import automations
+    out = set()
+    for r in automations.list_all(k, tier="adopted"):
+        if r["backend"] == "crontab":
+            continue  # a crontab row's unit is the cronline itself; `automation list` names it
+        out.add(f"{r['backend']}:{r['ref'].split(':', 1)[-1]}")
+    return out
+
+
+@command("automation reconcile", "chair", "observe every adopted unit and write what was seen: the only "
+         "writer of last_seen, because an agent cannot run systemctl and the registry must not claim "
+         "what it has not looked at")
+def cmd_automation_reconcile(args, k):
+    from holon.execution import automations
+    out = automations.reconcile(k)
+    _out(args, out, f"observed {out['observed']} adopted automation(s); "
+                    f"{out['unobservable']} could not be reached; "
+                    f"cron daemon: {'running' if out['cron_daemon'] else 'NOT RUNNING'}")
+
+
 @command("run log", "any", "a run's own log, head and tail with the elision named: the read that "
          "answers 'what actually happened?' without leaving the kernel",
          arg("run_id"), arg("--tail", type=int, default=200, help="lines of tail (default 200)"),
