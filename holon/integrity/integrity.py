@@ -70,10 +70,21 @@ def _run_one(rec: rules.Record, k) -> Result:
     # docstring guards `X-RG-001` reported nothing at all, and the record it claimed to protect was
     # exactly the one left UNDECLARED. This is the check that makes the field an assertion.
     _norm = lambda t: " ".join(t.split()).lower()
-    _claims = [c.strip() for c in _re.split(r"[,;]\s*", r.falsifies or "") if c.strip()]
-    if _claims and rec.id not in _claims:
+    # A falsifier is written by hand, so it arrives in whatever shape the author types: `X-RG-001`,
+    # `X-RG-001, X-RG-002`, backticked, with a trailing period, on separate lines. Measured 2026-11-15:
+    # an exact-string compare after a `[,;]` split reported DRIFTED -- a false alarm on a CORRECT
+    # record -- for `'X-RG-001.'`, `` '`X-RG-001`' ``, `'X-RG-001\\nX-RG-002'`, `'guards X-RG-001
+    # only'` and lowercase `'x-rg-001'`. The claim list is normalised the same way an id is, and the
+    # comparison is case-insensitive like the four field regexes above it.
+    _claims = [_norm(rules._clean_id(c)) for c in _re.split(r"[,;\n]\s*", r.falsifies or "")]
+    _claims = [c for c in _claims if c]
+    # A falsifier written as a sentence ("guards X-RG-001 only") still names an id, and failing to see
+    # it is a false DRIFTED on a correct record. Any id-shaped token in the field is a claim.
+    _claims += [_norm(m) for m in rules.ID_IN_PROSE_RE.findall(r.falsifies or "")]
+    if _claims and _norm(rec.id) not in _claims:
         return Result(rec, "DRIFTED",
-                      detail=f"{rec.check} declares it falsifies {', '.join(_claims)}, not {rec.id}")
+                      detail=f"{rec.check} declares it falsifies {', '.join(sorted(set(_claims)))}, "
+                             f"not {rec.id}")
     if rec.falsified_by and r.docstring and _norm(rec.falsified_by) not in _norm(r.docstring):
         return Result(rec, "DRIFTED",
                       detail=f"{rec.check} does not restate: {rec.falsified_by.strip()[:70]}")

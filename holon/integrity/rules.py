@@ -43,6 +43,20 @@ UNPARSED: list[str] = []
 PROSE = "prose"
 
 
+def undeclared_rules() -> list[str]:
+    """Rules registered with no `falsifies` declaration, id-sorted.
+
+    `_run_one` reads `falsifies` and reports DRIFTED when the record it is bound to is not the record
+    the rule names -- but the decorator defaults the field to `""`, so a rule that declares nothing
+    has no claim to contradict and the guard's condition is simply false. Measured 2026-11-15: a rule
+    registered with no `falsifies`, bound to an unrelated Critical regression, whose record carried no
+    `Falsified-by` either, reported HOLDS and `ENFORCED: 1 of 1`. That is the same write-only field
+    the guard was written to replace, one level up. Nothing here fails on it -- a rule may
+    legitimately guard several records and name them in its docstring -- but the report says so.
+    """
+    return sorted(rid for rid, r in _REGISTRY.items() if not (r.falsifies or "").strip())
+
+
 @dataclass(frozen=True)
 class Rule:
     id: str
@@ -115,20 +129,28 @@ def load_unit_rules(path: str | Path) -> list[str]:
 
 # --------------------------------------------------------------------------- the records
 
-_CHECK_RE = re.compile(r"^Check:\s*(.+?)\s*$", re.M | re.I)
-_FALSIFY_RE = re.compile(r"^Falsified-by:\s*(.+?)\s*$", re.M | re.I)
+_CHECK_RE = re.compile(r"^Check:[ \t]*(.+?)[ \t]*$", re.M | re.I)
+_FALSIFY_RE = re.compile(r"^Falsified-by:[ \t]*(.+?)[ \t]*$", re.M | re.I)
 # **CASE-INSENSITIVE, AND THE DENOMINATOR DEPENDS ON IT.** Measured 2026-11-15: 121 record files on
 # the instance, 108 carrying `ID:` and 13 carrying lowercase `id:`. Those 13 returned None from
 # `parse_record` and were dropped by `if r:` in `records()` -- not UNDECLARED, not counted, not
 # mentioned. Nine ids vanished from the report entirely, `CAM-RG-002` (a Critical regression) among
 # them, so "6 of 91 enforced" was a ratio over a number nobody could check. A record that fails to
 # parse is the corpus's own defect, and the count must say so rather than shrink.
-_ID_RE = re.compile(r'^id:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
-_TITLE_RE = re.compile(r'^title:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
+#
+# **`[ \t]*`, NOT `\s*`, BEFORE THE VALUE.** `\s` matches a newline, so `id:` with an empty value let
+# the regex run into the NEXT line and mint it as the id: measured 2026-11-15, `id:\\ntitle: t`
+# produced `id='title: t'`. An empty value is a defect in the record, and it must not silently become
+# whatever is written below it.
+_ID_RE = re.compile(r'^id:[ \t]*"?([^"\n]+?)"?[ \t]*$', re.M | re.I)
+_TITLE_RE = re.compile(r'^title:[ \t]*"?([^"\n]+?)"?[ \t]*$', re.M | re.I)
 # The filename convention: every record on the instance is named `<PREFIX>-AD-<n>-…` or
 # `<PREFIX>-RG-<n>-…` (measured 2026-11-15: 121 of 121). It is the one property a record has that no
 # note does, so it is the first of the two candidate tests in `_is_record_candidate`.
 _ID_STEM_RE = re.compile(r"^[A-Z]{2,6}-(?:AD|RG)-\d+")
+# An id written inside prose: `guards X-RG-001 only`, `see RI-AD-038 and CP-RG-008`. The record ids in
+# this corpus are always `<PREFIX>-AD-<n>` or `<PREFIX>-RG-<n>`, so the shape is unambiguous.
+ID_IN_PROSE_RE = re.compile(r"\b[A-Z]{2,6}-(?:AD|RG)-\d+\b")
 
 
 def _unquote(v: str) -> str:
@@ -139,6 +161,18 @@ def _unquote(v: str) -> str:
     reason (the strings differed) and would have made every rule look drifted.
     """
     return v.strip().strip('"').strip("'").strip()
+
+
+def _clean_id(v: str) -> str:
+    """An id as the record meant it: no quotes, no trailing comment, no trailing punctuation.
+
+    Measured 2026-11-15: `id: 'AD-333'` kept its single quotes and degraded `kind` to `other`;
+    `id: AD-444 # minted 2026-11-15` carried the comment into the id, so the report could not match
+    the record by the id a reader would type. Both are the same file the corpus means.
+    """
+    s = _unquote(v)
+    s = s.split("#", 1)[0].strip()          # a trailing comment is not part of the id
+    return s.strip("`").strip().rstrip(".,;")
 
 
 @dataclass(frozen=True)
@@ -194,7 +228,7 @@ def parse_record(text: str, path: str) -> Record | None:
     m = _ID_RE.search(head)
     if not m:
         return None
-    rid = m.group(1).strip()
+    rid = _clean_id(m.group(1))
     kind = "RG" if "-RG-" in rid else ("AD" if "-AD-" in rid else "other")
     cm = _CHECK_RE.search(head)
     fmatch = _FALSIFY_RE.search(head)
