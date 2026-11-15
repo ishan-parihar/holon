@@ -303,10 +303,14 @@ def audit(k, days: int = 7) -> dict:
         "SELECT rc.unit, count(DISTINCT rc.run_id) n, max(r.started_at) last"
         " FROM run_capabilities rc JOIN runs r ON r.id = rc.run_id"
         " WHERE r.started_at >= ? GROUP BY rc.unit ORDER BY n DESC", (since,))]
+    # **A COLLISION IS ACROSS UNITS, NOT ACROSS SERVICES.** The grouping counted rows, so two services
+    # inside ONE unit sharing a `function` read as redundancy -- measured 2026-11-15, all five reported
+    # groups were single-unit, so the report's headline redundancy number was non-zero and never meant
+    # anything. The question is "which two units both claim this job", which is `count(DISTINCT slug)`.
     redundant = [{"function": r["function"], "services": r["who"].split(",")} for r in w.execute(
         "SELECT function, group_concat(slug || ':' || service) who FROM unit_services"
         " WHERE function IS NOT NULL AND function <> '' GROUP BY function"
-        " HAVING count(*) > 1 ORDER BY count(*) DESC")]
+        " HAVING count(DISTINCT slug) > 1 ORDER BY count(*) DESC")]
 
     dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
                   for r in (k.scope(d["slug"]).get("roots") or [])]
