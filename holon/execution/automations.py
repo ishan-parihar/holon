@@ -50,6 +50,9 @@ BACKENDS = ("systemd-user", "systemd-system", "crontab")
 # unit nobody has observed for an hour is a stale row, whatever its own cadence. The cadence of the
 # AUTOMATION is not the cadence of the OBSERVATION, and conflating them made a one-minute timer read
 # as healthy six hours after anyone looked at it.
+#
+# PUBLIC because it has two readers in two modules, and a leading underscore on a name another
+# module imports is a lie about the encapsulation that does not exist here.
 UNSEEN_GRACE = timedelta(hours=1)
 
 

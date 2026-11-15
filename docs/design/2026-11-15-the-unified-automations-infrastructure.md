@@ -357,3 +357,36 @@ silent overwrite of the old one's history.
 - It does not give the agent a way to change a foreign unit's schedule. `adopt` records;
   `enable`/`disable` on an adopted row is a Chair action, because the agent cannot reach
   `systemctl`.
+
+---
+
+# As built — what the surface actually became
+
+The v2 section names `holon automation list|show|adopt|reconcile`. Five more verbs exist, each
+because the four could not do the job alone.
+
+| Verb | Why it exists beyond v2 |
+|---|---|
+| `automation scan` | `adopt` needs a unit name, and nothing enumerated what to adopt. A dry run, because a purpose is a human's sentence (the unit's own `Description=` is the cheapest honest one). |
+| `automation retire` | `adopt` had no inverse, so a mistaken row was permanent and only a hand edit of the store could undo it — the thing the registry exists to end. |
+| `schedule command` | `schedule.dead` says "fix the command or disable the row", and the CLI could only do the second: the command lives in the approved plan's OUTPUT body and nothing rewrote an output. Three enabled schedules kept firing at scripts that had already moved into `~/holon/departments/`. |
+| `schedule show` (extended) | It returned `command: None` and `workdir: None` on a schedule whose whole problem was a command — a read that omits the thing the question is about answers a different question. |
+| `events --id` | Already existed; the debug contract needed no new verb. |
+
+## Tier 3, retired
+
+`cronie` is installed on this host and **disabled** — no cron daemon runs, so the three crontab
+entries were dead letters (the openbot routine log empty since 2026-11-12, the pioneer-qf resume
+last logged 2026-10-23). They are now adopted rows whose `last_seen` is `DEAD (no cron daemon)`,
+which is the honest answer: the registry does not run them, and it says why they do not run.
+
+## What the checks found once they could read
+
+- `automation.mis-tiered` read the `.timer` file, where `ExecStart` never appears. Fixed to read the
+  service unit. It now reports one real case: `loo-events-notify.timer` is a department job running
+  outside the kernel's ledger. Left for the operator — moving it changes a live community system.
+- The heartbeat is exempt. `holon-tick.timer` runs `holon tick`, which is what fires every other
+  schedule; putting the clock inside the thing it drives is not a tier error, it is the design.
+- `automation.duplicate` spans the tiers now, and reports 5 real duplicates: 4 copies of
+  `company-kb-regrade` (one enabled, three disabled), 2 `reddit job-lead scan`, 2 `daily quotes`,
+  2 `wake uma`, 2 `wake tess`.
