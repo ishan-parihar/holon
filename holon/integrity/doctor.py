@@ -1106,6 +1106,12 @@ def run(k) -> list[dict]:
         body = _unit_command_text(r)
         if body is None:
             continue
+        # THE HEARTBEAT IS THE ONE UNIT THAT CANNOT BE INSIDE THE KERNEL. `holon-tick.timer` runs
+        # `holon tick`, which is what fires every other schedule — putting the clock inside the thing
+        # it drives is not a tier error, it is the only way the design can work. Flagging it made the
+        # check fire on the kernel's own bootstrap on every run, which is how a check gets muted.
+        if r["backend"] == "systemd-user" and r["ref"] == "sys:holon-tick.timer":
+            continue
         if "holon " in body or "/holon/" in body:
             add("warning", "automation.mis-tiered",
                 f"adopted automation {r['ref']} runs a `holon` command: that is WORK, and work belongs "

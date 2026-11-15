@@ -426,6 +426,22 @@ class Schedules(KernelCase):
         self.assertGreater(self.k.schedules._missed(every_min, armed + _MISS_FLOOR * 3), 0,
                            "and a real gap still counts")
 
+    def test_a_missed_window_is_recorded_on_the_row_and_in_the_trail(self):
+        """Both halves, because a reader that only had the column could not say WHEN the clock was
+        down, and one that only had the event would have to parse."""
+        from holon.execution.schedules import _iso
+        from datetime import timedelta
+        self._recurring()
+        s = self.k.schedules.list()[0]
+        # arm it three days in the past: the heartbeat slept through three daily windows
+        armed = datetime.now(timezone.utc) - timedelta(days=3)
+        self.k.wconn.execute("UPDATE schedules SET next_run_at=? WHERE id=?", (_iso(armed), s["id"]))
+        self.k.tick()
+        row = self.k.schedules.get(s["id"])
+        self.assertEqual(row["missed"], 3, "the row counts the windows")
+        notes = [e["note"] or "" for e in self.k.work.events(s["id"], 20)]
+        self.assertTrue(any("missed 3 window" in n for n in notes), f"the trail says when: {notes}")
+
     def test_one_broken_recurring_row_does_not_end_the_heartbeat(self):
         """The recurring branch was the only unguarded one. `_fire_recurring` resolves a plan and
         its parent through `work.get`, which raises on a missing row — so a single bad schedule

@@ -11,6 +11,12 @@ from datetime import datetime, timedelta, timezone
 _RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]  # day-of-week 7 = Sunday, as 0
 
 
+# The ceiling on `count_after`: a safety valve, not a policy. It is a MODULE constant with no
+# operator control on purpose — it exists only so a pathological expression over a multi-year gap
+# stops rather than spinning, and every value of it that is reachable in practice is zero.
+COUNT_CAP = 100_000
+
+
 class CronError(ValueError):
     pass
 
@@ -105,9 +111,9 @@ class Cron:
         Counted by walking `next_after`, which skips whole days and hours rather than minutes,
         so an on-time firing costs one step. The cap is a guard, not a semantic: a cron whose
         gaps are longer than the span returns 0 without walking, and a pathological expr that
-        matches every minute of a multi-year gap stops at `_COUNT_CAP` rather than spinning.
+        matches every minute of a multi-year gap stops at `COUNT_CAP` rather than spinning.
         """
-        cap = 100_000
+        cap = COUNT_CAP
         n, t, cursor = 0, None, start
         while n < cap:
             try:
