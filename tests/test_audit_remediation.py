@@ -176,6 +176,29 @@ class FalsifiesIsAnAssertion(unittest.TestCase):
         """A prose falsifier is a claim like any other; failing to read it is a false DRIFTED."""
         self.assertEqual(rules.ID_IN_PROSE_RE.findall("guards CP-RG-008 only"), ["CP-RG-008"])
 
+    def test_an_off_convention_record_is_reported_not_swallowed(self):
+        """Three states, not two: a record that is neither counted nor a broken record must be seen.
+
+        Measured 2026-11-15: a record whose filename carries no id and whose block declares no
+        `id:`/`Check:`/`Falsified-by:` (its `Check:` mangled to `chek:`) was dropped with no row
+        anywhere -- the shrink-to-match-the-tree defect, one naming convention over. It is reported
+        (UNRECOGNISED) rather than gated, because paging the 06:00 gate for a prose page in
+        `decisions/` is the defect the first version had.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "2026-11-15-a-decision.md").write_text(
+                "---\ntitle: d\nstatus: draft\nchek: prose\n---\n")
+            (dec / "README.md").write_text("---\ntitle: idx\nstatus: active\n---\n")
+            (dec / "X-RG-020.md").write_text("---\nid: X-RG-020\nCheck: prose\n---\n")
+            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-020"])
+            self.assertEqual(rules.UNPARSED, [], "neither file is a BROKEN record, so neither gates")
+            self.assertEqual({Path(p).name for p in rules.UNRECOGNISED},
+                             {"2026-11-15-a-decision.md", "README.md"},
+                             "and both are visible rather than absent")
+
 
 class OneNameOneShape(unittest.TestCase):
     """Finding 9: `closure` wanted the consumes map, `impact` wanted the graph."""
