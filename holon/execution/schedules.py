@@ -189,6 +189,20 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _parse(s: str) -> datetime:
+    """The inverse of `_iso`, tolerant of the shapes a schedule row can actually hold.
+
+    `_iso` writes microseconds and a `Z`; a row written by an older build, or by a hand edit,
+    may not carry them. `fromisoformat` takes `Z` from 3.11 (the distribution's floor) but not
+    a missing offset, so a naive stamp is read as UTC — which is what every writer means.
+    """
+    t = str(s).strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    dt = datetime.fromisoformat(t)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 class Schedules:
     def __init__(self, conn: sqlite3.Connection, actor: str = "chair", home=None):
         self.conn = conn
@@ -323,16 +337,54 @@ class Schedules:
 
     def take_due(self, at: datetime | None = None) -> list[dict]:
         """Atomically advance every due schedule to its next fire time and return them.
-        Event triggers have no clock — they fire through `holon operation fire`, never by time."""
+        Event triggers have no clock — they fire through `holon operation fire`, never by time.
+
+        The advance is computed from `at`, so a clock that was down across several windows fires
+        ONCE and jumps forward: the windows in between are skipped. Until this counted them, a
+        daily schedule behind a three-day outage was indistinguishable from one that ran every
+        day — `last_run_at` was `now` either way, and the only trace of the outage was a tick
+        stamp written by a different process.
+
+        The skipped windows are written as an event on the schedule (and counted on the row, so
+        `schedule.missed` can read a number rather than parse prose). This does NOT replay them:
+        a missed window is recorded, never caught up. A workstation that was asleep is not a
+        workstation that owes work.
+        """
         at = at or datetime.now(timezone.utc)
         due = []
         with write_txn(self.conn):
             for s in self.conn.execute("SELECT * FROM schedules WHERE enabled=1 AND event IS NULL AND next_run_at <= ?",
                                         (_iso(at),)).fetchall():
-                self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=? WHERE id=?",
-                                  (_iso(at), _iso(Cron(s["cron"]).next_after(at)), s["id"]))
+                missed = self._missed(s, at)
+                self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=?, missed=missed+? WHERE id=?",
+                                  (_iso(at), _iso(Cron(s["cron"]).next_after(at)), missed, s["id"]))
+                if missed:
+                    # The event is the durable half; the column is the queryable half. Both are
+                    # written here because a reader that only had the column could not say WHEN
+                    # the clock was down, and one that only had the event would have to parse.
+                    self.work._event("schedule", s["id"], None, None,
+                                     f"missed {missed} window(s) while the clock was down "
+                                     f"(the heartbeat did not tick between {_iso(_parse(s['next_run_at']))} "
+                                     f"and {_iso(at)}); not replayed", actor="kernel")
                 due.append(dict(s))
         return due
+
+    def _missed(self, s, at: datetime) -> int:
+        """How many of this schedule's windows were due between its recorded next fire and `at`.
+
+        The schedule was armed for `s['next_run_at']`, and `take_due` only selects rows whose
+        `next_run_at <= at` — so the firing now being served IS that armed window, and every match
+        strictly after it and up to `at` went unfired. That is `count_after(armed, at)`.
+
+        An on-time firing is therefore 0: `next_after` starts one minute past its argument, so a
+        schedule claimed within its own minute counts nothing. A `*/5` job claimed six minutes
+        late counts 1 (the 5-minute mark it slept through).
+        """
+        try:
+            armed = _parse(s["next_run_at"])
+        except (TypeError, ValueError):
+            return 0  # an unparseable next fire is schedule.stalled's finding, not this one's
+        return max(0, Cron(s["cron"]).count_after(armed, at))
 
     def record_outcome(self, sid: str, ok: bool) -> None:
         with write_txn(self.conn):

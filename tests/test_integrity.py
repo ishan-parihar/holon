@@ -1190,6 +1190,65 @@ class Doctor(KernelCase):
         self.assertIn("120s budget", msg,
                       f"the finding names the budget the check was given: {msg}")
 
+    # ── the clock columns had no reader ──────────────────────────────────────────────────────
+    # Measured 2026-11-15: `grep next_run_at|last_run_at integrity/doctor.py` returned nothing.
+    # Every schedule check is about whether the work CAN be done; none is about whether the row
+    # will ever fire. These are that missing reader.
+
+    def _armed(self, cron="0 9 * * *", **cols):
+        """An enabled recurring schedule, with `cols` written straight onto the row."""
+        w = self.add("Daily digest", dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1)
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok as a daily template", recurring=True)
+        s = self.k.schedules.add("recurring", cron, template_id=plan_id)
+        if cols:
+            sets = ", ".join(f"{k}=?" for k in cols)
+            self.k.wconn.execute(f"UPDATE schedules SET {sets} WHERE id=?", (*cols.values(), s["id"]))
+        return s
+
+    def test_a_schedule_with_no_next_fire_is_stalled(self):
+        s = self._armed(next_run_at=None)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "an enabled schedule that can never fire is reported")
+        self.assertEqual(found[0]["severity"], "error")
+
+    def test_a_schedule_long_past_its_own_cadence_is_stalled(self):
+        from datetime import datetime, timedelta, timezone
+        stale = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        s = self._armed(cron="0 9 * * *", next_run_at=stale)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a daily schedule three days past its fire is stalled")
+        # the calibration: one minute past a */5 is a live clock, and must stay silent
+        soon = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        ok = self._armed(cron="*/5 * * * *", next_run_at=soon)
+        quiet = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and ok["id"] in f["message"]]
+        self.assertEqual(quiet, [], "a */5 one minute late is within its own grace")
+
+    def test_a_schedule_whose_command_is_gone_is_dead(self):
+        """The pre-flight the heartbeat only did at fire time. `lint` resolves every enabled
+        operation's command and never runs in the tick or the doctor, so this is that check,
+        ahead of the firing it was written to prevent."""
+        w = self.add("Dead digest", dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1, lane="script",
+                             command="/home/ishanp/definitely-not-here-1451.py")
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok", recurring=True)
+        s = self.k.schedules.add("recurring", "0 9 * * *", template_id=plan_id)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.dead" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a schedule pointing at a missing script is reported")
+        self.assertIn("definitely-not-here", found[0]["message"])
+
+    def test_a_schedule_with_no_approved_output_is_dead(self):
+        """The row `schedule.dead` exists for that the INNER JOIN in the staffing check drops:
+        no output row, so the plan resolves to nothing and the schedule has nothing to run."""
+        s = self._armed()
+        plan_id = self.k.wconn.execute(
+            "SELECT template_id FROM schedules WHERE id=?", (s["id"],)).fetchone()[0]
+        self.k.wconn.execute("DELETE FROM outputs WHERE task_id=?", (plan_id,))
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.dead" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a schedule with no approved output is reported")
+
 
 class Operations(KernelCase):
     def test_the_heartbeat_backs_the_instance_up(self):

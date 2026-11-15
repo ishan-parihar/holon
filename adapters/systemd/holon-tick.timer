@@ -2,10 +2,20 @@
 Description=Holon heartbeat (every 2 minutes)
 
 [Timer]
-OnBootSec=2min
+# `OnActiveSec` is relative to the timer's OWN activation, so it re-arms every two minutes from
+# install time — which is what a heartbeat wants. `OnBootSec=2min` was the shipped value and is
+# in the past on a workstation that booted hours ago: the timer loaded, fired once and sat
+# "active (elapsed)" with an empty NextElapse, so nothing scheduled ever ran.
+#
+# NO `Persistent=true`, and this is the correction of a claim this design once made. systemd
+# applies `Persistent=` only to `OnCalendar=` timers: on a monotonic timer like this one it is
+# inert — it reads as catch-up-after-downtime and provides none. The kernel's own record of a
+# missed window is `schedules.missed` (migration 0029) plus the event `take_due` writes, which is
+# honest about what happened rather than implying systemd replayed it. Add `OnCalendar=*:0/2`
+# beside these if you want systemd's calendar semantics; do not add `Persistent=` alone.
+OnActiveSec=2min
 OnUnitActiveSec=2min
 AccuracySec=15s
-Persistent=true
 
 [Install]
 WantedBy=timers.target
