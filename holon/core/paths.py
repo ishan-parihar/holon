@@ -82,7 +82,7 @@ class Home:
     # `doctor`'s `extstore.version` check `continue`d past both, so it could never fire.
     #
     # These stay filesystem properties because `context._logbook(home, ...)` has no kernel. The
-    # authoritative resolution is `bylaws.units.store(k, slug)`; `doctor` uses that, so a unit that
+    # authoritative resolution is `bylaws.units.store(k, slug)`; `doctor`'s extstore check uses this layer, not the resolver, so a unit that
     # moves its store again is followed there rather than silently absent.
     @property
     def trajectory_db(self) -> Path:
