@@ -100,7 +100,7 @@ def command(path: str, actor: str, help_: str, *args, mutates: bool = True):
     return deco
 
 
-def manifest() -> list[dict]:
+def manifest(include_globals: bool = False) -> list[dict]:
     """The registry as a client reads it: every command, its actor class, its help, and its
     arguments with their types.
 
@@ -108,12 +108,21 @@ def manifest() -> list[dict]:
     remote surface builds a form from (the dashboard's console). The two are the same declaration
     read twice — not two lists, which is what lets a remote surface derive its surface from here
     instead of hand-maintaining a twin of it.
+
+    `include_globals` prepends the manifest's own first row: the four flags every command inherits
+    (see `GLOBALS_ROW`). Only `holon help --json` passes it, because only that surface is read by
+    someone composing an invocation. Every other consumer wants the 158 things an agent can RUN —
+    the reference, the lint that keeps the reference honest, the console's form — and a synthetic
+    row would be a command that cannot be invoked, which is exactly what those checks exist to
+    refuse.
     """
-    return [{"command": " ".join(c.path), "actor": c.actor, "mutates": c.mutates, "help": c.help,
-             "offerable": _offerable(c),
-             "options": [a[0] for a, _ in c.args if a and a[0].startswith("-")],
-             "positionals": [a[0] for a, _ in c.args if a and not a[0].startswith("-")],
-             "args": [s for s in (_arg_schema(a, kw) for a, kw in c.args) if s]} for c in REGISTRY]
+    return ([GLOBALS_ROW] if include_globals else []) + [
+        {"command": " ".join(c.path), "actor": c.actor, "mutates": c.mutates, "help": c.help,
+         "offerable": _offerable(c),
+         "options": [a[0] for a, _ in c.args if a and a[0].startswith("-")],
+         "positionals": [a[0] for a, _ in c.args if a and not a[0].startswith("-")],
+         "args": [s for s in (_arg_schema(a, kw) for a, kw in c.args) if s]}
+        for c in REGISTRY]
 
 
 # Commands a remote surface may not offer, each with its reason. Short and closed, like
@@ -182,12 +191,56 @@ def _arg_schema(a: tuple, kw: dict) -> dict | None:
             "required": (positional and kw.get("nargs") not in ("?", argparse.REMAINDER))
                         or bool(kw.get("required")),
             "choices": list(kw["choices"]) if kw.get("choices") else None,
-            "default": kw.get("default"),
+            # SUPPRESS is argparse's own "no default" marker, not a value: publishing it hands a
+            # caller the literal string `==SUPPRESS==` to send back. `main` fills the real default.
+            "default": None if kw.get("default", None) is argparse.SUPPRESS else kw.get("default"),
             "metavar": kw.get("metavar") or a[-1].lstrip("-"),
             "help": kw.get("help") if isinstance(kw.get("help"), str) else None,
             "freeform": kw.get("nargs") == argparse.REMAINDER,
             "path": bool(kw.get("path")), "shell": bool(kw.get("shell")),
             "text": bool(kw.get("text"))}
+
+
+# ── parser and dispatch ───────────────────────────────────────────────────
+# The four flags every command takes, declared once. `_global_parent()` builds them into a
+# subparser and `manifest()` publishes them, so the reference cannot describe a flag the parser
+# does not accept or accept one the reference omits.
+#
+# They were invisible in the manifest: a reader of `holon help --json` saw `options` naming only a
+# command's OWN flags, so `--json` — the one flag an agent needs to parse any answer, and the one
+# `holon-employee`'s skill tells a body to add — appeared in 0 of 158 entries. A caller composing
+# an invocation from the manifest could not discover it at all.
+GLOBAL_ARGS = (
+    (("--home",), {"default": argparse.SUPPRESS, "metavar": "HOME",
+                   "help": "instance root (default: $HOLON_HOME)"}),
+    (("--token",), {"default": argparse.SUPPRESS, "metavar": "TOKEN",
+                    "help": "a run token (default: $HOLON_RUN_TOKEN)"}),
+    (("--json",), {"action": "store_true", "default": argparse.SUPPRESS,
+                   "help": "machine-readable output"}),
+    (("--mode",), {"choices": ["ro", "rw"], "default": argparse.SUPPRESS,
+                   "help": "`ro`: open the instance's databases read-only (a command that must "
+                           "write is refused by name)"}),
+)
+
+
+# The manifest's own first row. Every real command inherits these four flags, so a manifest that
+# named them only per-command would be 158 copies of one declaration, and a manifest that omitted
+# them would send a caller to the parser to learn the flag it needs on every call. One row, first,
+# says it once: the flags are the same for every command below it.
+#
+# The `_` prefix is the marker that this is the manifest's own scaffolding and not a command:
+# `manifest()` excludes it unless asked, so every consumer that lists what an agent can RUN keeps
+# the 158 real commands and only `holon help --json` carries the flags they all take.
+GLOBALS_ROW = {
+    "command": "_globals",
+    "actor": "any",
+    "mutates": False,
+    "offerable": False,
+    "help": "the flags every command accepts, before or after the subcommand",
+    "options": [a[0] for a, _ in GLOBAL_ARGS],
+    "positionals": [],
+    "args": [s for s in (_arg_schema(a, kw) for a, kw in GLOBAL_ARGS) if s],
+}
 
 
 # The actor classes a chat channel may offer the Chair as a button (2026-10-23). `chair` is the
@@ -229,6 +282,32 @@ def _out(args, data, text: str | None = None) -> None:
         print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
     else:
         print(text if text is not None else json.dumps(data, indent=2, default=str, ensure_ascii=False))
+
+
+def _grade(text: str) -> int:
+    """A grade, as `0`-`4` or `g0`-`g4`.
+
+    The value set lives in `vocab.GRADE_NAMES` and was published nowhere: `plan grade <ref> major`
+    died with `ValueError: invalid literal for int() with base 10: 'MAJOR'` — a leaked Python
+    message naming no valid value — and `hr authority <emp> major` answered `invalid int value:
+    'major'`, which names the type and not the domain. An argparse `type` is the one place the
+    parser itself can name the set, so it does.
+    """
+    t = str(text).strip()
+    # a grade's own name is accepted too: `major` is what the help text calls grade 3, so a parser
+    # that rejected it while printing it as the answer read as a contradiction.
+    for g_, n in vocab.GRADE_NAMES.items():
+        if t.lower() == n:
+            return g_
+    try:
+        g = int(t.upper().removeprefix("G"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"unknown grade {text!r}: " + ", ".join(f"{n}={g_}" for g_, n in vocab.GRADE_NAMES.items()))
+    if g not in vocab.GRADE_NAMES:
+        raise argparse.ArgumentTypeError(
+            f"grade {g} is out of range: " + ", ".join(str(g_) for g_ in sorted(vocab.GRADE_NAMES)))
+    return g
 
 
 def _line(t: dict) -> str:
@@ -415,16 +494,20 @@ def cmd_dept_create(args, k):
 def cmd_dept_remove(args, k):
     d = k.org.remove_dept(args.dept, args.reason, force=args.force)
     names = ", ".join(f"{n}={v}" for n, v in d["leftovers"].items() if v) or "nothing"
-    _out(args, d, f"{d['dept']} removed; left in place: {names}"
-                  + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else ""))
+    # The grant outlives the department unless the operator deletes the block, so name the block
+    # and the roots rather than saying "a grant remains" -- the note is the only pointer they get.
+    # It goes in the TEXT half, not after `_out`: a caller that asked for `--json` and read stdout
+    # had this sentence appended after the object, so `json.loads` failed on a command that
+    # succeeded. The roots are already in `d["scope_roots"]`, so the JSON loses nothing.
+    note = ""
     if d["scope_roots"]:
-        # The grant outlives the department unless the operator deletes the block, so name the block
-        # and the roots rather than saying "a grant remains" -- the note is the only pointer they get.
-        print(f"  ACTION: delete [scope.dept.{d['dept']}] from holon.toml -- it still names "
-              f"{len(d['scope_roots'])} root(s), and a scope naming a removed department is a grant "
-              f"that outlives what it granted:")
-        for r in d["scope_roots"]:
-            print(f"    {r}")
+        note = (f"\n  ACTION: delete [scope.dept.{d['dept']}] from holon.toml -- it still names "
+                f"{len(d['scope_roots'])} root(s), and a scope naming a removed department is a grant "
+                f"that outlives what it granted:\n"
+                + "\n".join(f"    {r}" for r in d["scope_roots"]))
+    _out(args, d, f"{d['dept']} removed; left in place: {names}"
+                  + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else "")
+                  + note)
 
 
 @command("dept list", "any", "departments", mutates=False)
@@ -548,7 +631,10 @@ def cmd_hr_set_driver(args, k):
 @command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "
          "The authority table is the approval system's only policy store — a head with no row reads as no authority, "
          "so every approval escalates past them to the CEO and the Chair.",
-         arg("employee"), arg("grade", type=int), arg("--reason", required=True))
+         arg("employee"), arg("grade", type=_grade,
+                               help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
+                                   + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
+         arg("--reason", required=True))
 def cmd_hr_authority(args, k):
     ref = args.employee if args.employee.startswith("emp:") else f"emp:{args.employee}"
     k.org.set_authority(ref, "*", args.grade, args.reason)
@@ -854,16 +940,20 @@ def cmd_plan_reject(args, k):
     _out(args, out, f"rejected {out['approval']['id']}; work {out['work']['id']} -> {out['work']['status']}")
 
 
-@command("plan grade", "chair", "regrade a pending plan (reroutes it)", arg("ref"), arg("grade"),
+@command("plan grade", "chair", "regrade a pending plan (reroutes it)", arg("ref"),
+         arg("grade", type=_grade,
+             help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
+                  + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
          arg("--note", required=True))
 def cmd_plan_grade(args, k):
-    a = k.regrade(args.ref, int(args.grade.upper().lstrip("G")), args.note)
+    a = k.regrade(args.ref, args.grade, args.note)
     _out(args, a, f"{a['id']} regraded to {GRADE[a['grade']]} → {a['approver']}")
 
 
 @command("claim", "employee", "claim the next ready stage you may do (exit 3 if none)",
          AS, arg("--stage", choices=list(vocab.STAGES), help="only this stage (default: any of your roles' stages)"),
-         arg("--driver"), arg("--task", help="only this work or stage"))
+         arg("--driver", help="the harness driver to run the stage with; `holon drivers` lists them"),
+         arg("--task", help="only this work or stage"))
 def cmd_claim(args, k):
     me = _me(args, k, required=args.principal.kind != "chair")
     c = k.claim(args.stage, me, args.driver, args.task)
@@ -1966,7 +2056,8 @@ def _skill_dept(args, k) -> str | None:
     return k.org.employee(me)["dept"] if me else None
 
 
-@command("skill list", "any", "skills available (an employee's own with --as)", AS, arg("--dept"), arg("--role"),
+@command("skill list", "any", "skills available (an employee's own with --as)", AS, arg("--dept"),
+         arg("--role", choices=list(vocab.ROLES), help="only skills for this role"),
          mutates=False)
 def cmd_skill_list(args, k):
     dept = _skill_dept(args, k)
@@ -2955,7 +3046,9 @@ def cmd_mcp(args, k):
 
 @command("help", "any", "this command registry (--json: the manifest agents read)", mutates=False)
 def cmd_help(args, k):
-    m = manifest()
+    # `include_globals`: this is the one surface whose reader is composing a call rather than
+    # choosing a command, so it is the one that needs the flags every call takes.
+    m = manifest(include_globals=True)
     _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m))
 
 
@@ -2977,7 +3070,10 @@ def cmd_ad_find(args, k):
     from holon.capabilities import ad
     hits = ad.find(k, " ".join(args.query))
     if not hits:
-        print("no findings, decisions or records match; `holon ad index` builds the index")
+        # `_out`, not `print`: a caller that asked for `--json` and got this sentence on stdout had
+        # to treat a prose line as a failed parse, while every other empty result on this CLI
+        # answers `[]`. One shape for "nothing matched", whatever the surface.
+        _out(args, hits, "no findings, decisions or records match; `holon ad index` builds the index")
         return
     _out(args, hits, "\n".join(f"- [{h['source']}] {h['text']}" for h in hits))
 
@@ -3067,17 +3163,53 @@ def _global_parent() -> argparse.ArgumentParser:
     reset a `--json` given BEFORE it. `main` fills the real defaults afterwards.
     """
     g = argparse.ArgumentParser(add_help=False)
-    g.add_argument("--home", default=argparse.SUPPRESS, help="instance root (default: $HOLON_HOME)")
-    g.add_argument("--token", default=argparse.SUPPRESS, help="a run token (default: $HOLON_RUN_TOKEN)")
-    g.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
-                   help="machine-readable output")
-    g.add_argument("--mode", choices=["ro", "rw"], default=argparse.SUPPRESS,
-                   help="`ro`: open the instance's databases read-only")
+    for a, kw in GLOBAL_ARGS:
+        g.add_argument(*a, **kw)
     return g
 
 
+def _meaningful_default(d) -> bool:
+    """Whether a default is worth printing. `None`, `False`, `""` and SUPPRESS are argparse's own
+    "nothing here" values: printing them says only that the flag exists."""
+    return not (d is None or d is False or d == "" or d is argparse.SUPPRESS)
+
+
+class _DefaultsFormatter(argparse.HelpFormatter):
+    """Print an argument's default when it has one, and only when it changes the answer.
+
+    `ArgumentDefaultsHelpFormatter` appends `(default: None)` to every optional and
+    `(default: False)` to every flag — 355 lines of noise to carry the dozen defaults a caller
+    actually needs. A default is worth printing only when omitting the flag yields something the
+    caller did not ask for. Measured: `holon skill show --help` printed the positional as bare
+    `file` while the manifest carried `"default": "SKILL.md"` — the text projection lost a default
+    the JSON had, so a caller who omitted `file` got a file it never named.
+    """
+
+    def _get_help_string(self, action):
+        text = super()._get_help_string(action)
+        if not text or not _meaningful_default(action.default) or "default" in text:
+            return text
+        return f"{text} (default: {action.default})"
+
+
+def _group_help(key: tuple) -> str:
+    """A group's one-line help: what it is, and what is inside it.
+
+    A group parser was built with `help=f"{key[-1]} commands"` and no description, so
+    `holon kb --help` rendered `blueprint   blueprint commands` — indistinguishable from a leaf that
+    does something called "blueprint commands". The three commands under it (`draft`, `check`,
+    `promote`) sit at depth 3, reachable only by a caller who guesses `blueprint` is a group at all.
+    Naming the children in the line that names the group closes that: the choice list is where the
+    reader already is.
+    """
+    kids = [c.path[len(key)] for c in REGISTRY
+            if len(c.path) == len(key) + 1 and c.path[:len(key)] == key]
+    return f"{key[-1]} commands: {', '.join(kids)}" if kids else f"{key[-1]} commands"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization")
+    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
+                                formatter_class=_DefaultsFormatter)
     p.add_argument("--home", help="instance root (default: $HOLON_HOME)")
     p.add_argument("--token", help="a run token (default: $HOLON_RUN_TOKEN)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
@@ -3096,14 +3228,24 @@ def build_parser() -> argparse.ArgumentParser:
         for i in range(len(c.path) - 1):
             key = c.path[: i + 1]
             if key not in groups:
-                gp = groups[key[:-1]].add_parser(key[-1], help=f"{key[-1]} commands",
+                gp = groups[key[:-1]].add_parser(key[-1], help=_group_help(key),
+                                                 description=_group_help(key),
+                                                 formatter_class=_DefaultsFormatter,
                                                  parents=[_global_parent()])
                 groups[key] = gp.add_subparsers(dest="_".join(key) + "_cmd", required=True)
             parent = groups[key]
-        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help, parents=[_global_parent()])
+        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help,
+                               formatter_class=_DefaultsFormatter, parents=[_global_parent()])
         for a, kw in c.args:
             # the registry's own metadata (`path`, `shell`) is for the manifest, not for argparse
-            sp.add_argument(*a, **{k: v for k, v in kw.items() if k not in ARG_META})
+            kw = {k: v for k, v in kw.items() if k not in ARG_META}
+            # argparse formats a help string only for an action that has one, so an argument declared
+            # with a default and no help is silent in `--help` however good the formatter is. State
+            # the default here, where the argument is declared: it is the one thing a caller cannot
+            # infer from the flag's name.
+            if not kw.get("help") and _meaningful_default(kw.get("default")):
+                kw["help"] = f"default: {kw['default']}"
+            sp.add_argument(*a, **kw)
         sp.set_defaults(_command=c)
     return p
 
