@@ -19,6 +19,7 @@ warns (a check proving the wrong thing is a defect, but not a broken build), and
 
 from __future__ import annotations
 
+import re as _re
 from dataclasses import dataclass, field
 
 from . import rules
@@ -62,7 +63,17 @@ def _run_one(rec: rules.Record, k) -> Result:
     # record's sentence does not. Measured on the first bound record: the text matched exactly and
     # the comparison still reported DRIFTED, because the docstring had a newline in the middle of
     # the phrase. A drift check that fires on a correct pair trains the reader to ignore drift.
+    #
+    # **AND `falsifies` MUST BE READ, NOT MERELY WRITTEN.** It was the only field in the layer that
+    # nothing consumed (measured 2026-11-15: two writes, zero reads), so a rule registered against
+    # the wrong record could not be caught -- constructed case: a rule declaring `X-AD-009` whose
+    # docstring guards `X-RG-001` reported nothing at all, and the record it claimed to protect was
+    # exactly the one left UNDECLARED. This is the check that makes the field an assertion.
     _norm = lambda t: " ".join(t.split()).lower()
+    _claims = [c.strip() for c in _re.split(r"[,;]\s*", r.falsifies or "") if c.strip()]
+    if _claims and rec.id not in _claims:
+        return Result(rec, "DRIFTED",
+                      detail=f"{rec.check} declares it falsifies {', '.join(_claims)}, not {rec.id}")
     if rec.falsified_by and r.docstring and _norm(rec.falsified_by) not in _norm(r.docstring):
         return Result(rec, "DRIFTED",
                       detail=f"{rec.check} does not restate: {rec.falsified_by.strip()[:70]}")

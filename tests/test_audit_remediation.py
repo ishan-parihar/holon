@@ -1,0 +1,119 @@
+"""Guards from the 2026-11-15 red-team pass: the four places the layer could lie about itself.
+
+Each test here is the falsifier for one finding, written so it fails on the defect rather than on a
+proxy for it. They live in their own file because they cross module boundaries (`rules`, `integrity`,
+`bylaws.units`, `integrity.gc`) and belong to no single suite.
+
+  1. a record file the parser cannot read must be COUNTED, not dropped -- the denominator is the
+     number every other claim in the report is a ratio over
+  2. `falsifies=` must be read, or a rule registered against the wrong record is undetectable
+  3. `closure` and `impact` must take the same shape for the same parameter name
+  4. the UTC stamper must convert, or a local datetime is written labelled `Z`
+"""
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from holon.bylaws import units
+from holon.integrity import gc, integrity, rules
+
+
+class TheDenominatorIsTheCorpus(unittest.TestCase):
+    """Finding 1: 13 of 121 record files carried lowercase `id:` and were dropped in silence."""
+
+    def test_a_lowercase_id_field_still_parses(self):
+        r = rules.parse_record('---\nid: X-RG-001\nTitle: "t"\nCheck: prose\n---\n', "p")
+        self.assertIsNotNone(r, "a lowercase `id:` is the same field")
+        self.assertEqual(r.id, "X-RG-001")
+
+    def test_a_record_file_that_parses_to_nothing_is_collected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "no-id-here.md").write_text("---\nTitle: \"t\"\n---\n")
+            (dec / "good.md").write_text("---\nID: X-RG-002\nCheck: prose\n---\n")
+            got = rules.records(root)
+            self.assertEqual([r.id for r in got], ["X-RG-002"])
+            self.assertEqual(len(rules.UNPARSED), 1,
+                             "the file that did not parse is named, not dropped")
+            self.assertTrue(rules.UNPARSED[0].endswith("no-id-here.md"))
+
+    def test_the_live_corpus_reports_the_files_it_could_not_read(self):
+        home = Path("/home/ishanp/holon")
+        if not (home / "capabilities").is_dir():
+            self.skipTest("no instance on this machine")
+        parsed = rules.records(home)
+        total = len(parsed) + len(rules.UNPARSED)
+        self.assertEqual(len(rules.UNPARSED), 0,
+                         f"the corpus has {len(rules.UNPARSED)} file(s) that parse to nothing; "
+                         "they are not counted as records, so the ratio lies")
+        self.assertEqual(len(parsed), total)
+
+
+class FalsifiesIsAnAssertion(unittest.TestCase):
+    """Finding 3: two writes, zero reads -- the field could not catch a mis-registered rule."""
+
+    def test_a_rule_naming_another_record_is_drifted(self):
+        @rules.rule("audit.demo_for_another", falsifies="X-AD-999")
+        def _r(k):
+            """two plus two is four."""
+            return []
+        try:
+            rec = rules.Record(id="X-RG-001", title="t", check="audit.demo_for_another",
+                               falsified_by="two plus two is four", path="p", kind="RG")
+            res = integrity._run_one(rec, None)
+            self.assertEqual(res.state, "DRIFTED",
+                             "the rule claims a different record than the one it guards")
+            self.assertIn("X-AD-999", res.detail)
+        finally:
+            rules._REGISTRY.pop("audit.demo_for_another", None)
+            rules._SOURCES.pop("audit.demo_for_another", None)
+
+    def test_a_rule_naming_its_own_record_is_not_drifted_by_the_claim(self):
+        @rules.rule("audit.demo_own", falsifies="X-RG-001")
+        def _r(k):
+            """two plus two is four."""
+            return []
+        try:
+            rec = rules.Record(id="X-RG-001", title="t", check="audit.demo_own",
+                               falsified_by="two plus two is four", path="p", kind="RG")
+            self.assertEqual(integrity._run_one(rec, None).state, "HOLDS")
+        finally:
+            rules._REGISTRY.pop("audit.demo_own", None)
+            rules._SOURCES.pop("audit.demo_own", None)
+
+
+class OneNameOneShape(unittest.TestCase):
+    """Finding 9: `closure` wanted the consumes map, `impact` wanted the graph."""
+
+    def test_a_raw_consumes_map_is_refused_loudly(self):
+        with self.assertRaises(ValueError) as cm:
+            units.closure(None, "a", {"a": ["b"]})
+        self.assertIn("graph", str(cm.exception))
+
+    def test_the_graph_is_walked_dependencies_first(self):
+        g = {"consumes": {"a": ["b"], "b": ["c"]}, "used_by": {"c": ["b"], "b": ["a"]}}
+        # `_walk` is post-order: the deepest node is emitted first. For `closure` that is the
+        # documented "dependencies first" (the substrate before the thing built on it). For `impact`
+        # the same walk over `used_by` yields the most distant consumer first, which is a legitimate
+        # order for a list whose readers test membership -- so the assertion is the set, not the
+        # sequence, and only `closure` has a documented order worth pinning.
+        self.assertEqual(units.closure(None, "a", g), ["c", "b", "a"])
+        self.assertEqual(sorted(units.impact(None, "c", g)), ["a", "b"])
+
+
+class TheStamperConverts(unittest.TestCase):
+    """Finding 27: `gc._iso` was the one copy of three that omitted `astimezone`."""
+
+    def test_a_local_aware_datetime_is_written_as_utc(self):
+        ist = timezone(timedelta(hours=5, minutes=30))
+        got = gc._iso(datetime(2026, 1, 1, 12, 0, tzinfo=ist))
+        self.assertEqual(got, "2026-01-01T06:30:00.000000Z")
+        self.assertTrue(got.endswith("Z"))
+
+
+if __name__ == "__main__":
+    unittest.main()

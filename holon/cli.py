@@ -2394,12 +2394,44 @@ def cmd_cap_integrity(args, k):
 def cmd_capability_doctor(args, k):
     from holon.bylaws import units
     out = units.doctor(k)
+    # **THE COUPLING IS COMPUTED BEFORE EITHER ARM PRINTS.** The `--json` arm used to `_out()` and
+    # `raise` on `out["problems"]` alone, which meant (a) a fleet running `--json` got exit 1 for the
+    # 26-item backlog the text arm deliberately does not gate on, and (b) the JSON never carried the
+    # AD/RG verdict at all -- VIOLATED, UNBOUND and a broken rule module were invisible to the only
+    # consumers that parse. Two dispatch arms with different gate semantics for one command is the
+    # same defect as a verdict that does not reach the exit code, one level down.
+    from holon.integrity import integrity as _ig
+    from holon.integrity import rules as _rules
+    coupling: dict = {"available": False}
+    _coupling_bad = 0
+    try:
+        _rs = _ig.run(k, load_units=True)
+        _s = _ig.summarise([{"state": r.state} for r in _rs])
+        # The gate's own contract, the same one `cap integrity` uses: VIOLATED and UNBOUND are a
+        # promise the system cannot keep. DRIFTED warns -- a check proving the wrong thing is a
+        # defect, but not a broken build -- and it is printed, not swallowed. The doctor used to
+        # raise on VIOLATED alone, so a record naming a rule no module registers (or a rule module
+        # that failed to import) read as a clean layer on the daily tick: measured 2026-11-15, exit 0
+        # with two UNBOUND records and a non-empty LOAD_ERRORS.
+        _coupling_bad = (_s["states"].get("VIOLATED", 0) + _s["states"].get("UNBOUND", 0)
+                         + len(_rules.UNPARSED))
+        coupling = {"available": True, **_s, "unbound": _s["states"].get("UNBOUND", 0),
+                    "drifted": _s["states"].get("DRIFTED", 0),
+                    "load_errors": dict(_ig.LOAD_ERRORS), "unparsed": list(_rules.UNPARSED)}
+    except Exception as e:
+        # A coupling that cannot run is a problem, not an absence: report it as one.
+        coupling = {"available": False,
+                    "error": f"{type(e).__name__}: {e}"}
+        out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
+                                "message": f"the AD/RG coupling could not run: {e}"})
+        _coupling_bad = 1
     if args.json:
+        out = {**out, "coupling": coupling}
         _out(args, out)
-        raise SystemExit(1 if out["problems"] else 0)
+        _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
+        raise SystemExit(1 if (_broken or _coupling_bad) else 0)
     for p in out["problems"]:
         print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
-    print(f"\n{out['declared']} declared capability(ies); {len(out['problems'])} problem(s)")
     # The two health views answer different questions and neither is complete alone: this one is
     # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
     # and it is a pass/fail a fleet can run on every tick. `cap audit` is the OPERATIONAL view --
@@ -2420,35 +2452,25 @@ def cmd_capability_doctor(args, k):
         from collections import Counter as _C
         print(f"  backlog ({len(_backlog)}, not gating): "
               + ", ".join(f"{k} x{v}" for k, v in sorted(_C(p['kind'] for p in _backlog).items())))
-    print(f"\n{out['declared']} declared capability(ies); {len(out['problems'])} problem(s) "
-          f"({len(_broken)} broken, {len(_backlog)} backlog)")
     # The AD/RG coupling is static integrity too -- does every recorded rule still have its check --
     # so the doctor carries its count AND its verdict. The full per-record report is `cap integrity`;
     # one line here keeps the per-tick gate honest about how much of the corpus is actually enforced.
-    #
-    # THE VERDICT MUST REACH THE EXIT CODE. The first wiring printed this line and then raised on
-    # `out["problems"]` alone, so a VIOLATED rule was reported and the doctor still exited 0 -- the
-    # same defect fixed in the compass CLI (a FAIL verdict with exit 0), one level up. And the
-    # `except Exception: pass` around it meant a broken coupling printed nothing at all: a broken
-    # rule module read the same as a healthy corpus. Both are closed here.
-    violated = 0
-    try:
-        from holon.integrity import integrity as _ig
-        _rs = _ig.run(k, load_units=True)
-        _s = _ig.summarise([{"state": r.state} for r in _rs])
-        violated = _s["states"].get("VIOLATED", 0)
-        print(f"AD/RG coupling: {_s['enforced']} of {_s['total']} records enforced "
-              f"({_s['states'].get('VIOLATED', 0)} violated, "
-              f"{_s['states'].get('UNDECLARED', 0)} undeclared) \u2014 holon cap integrity")
-    except Exception as e:
-        # A coupling that cannot run is a problem, not an absence: report it as one.
-        print(f"AD/RG coupling: UNAVAILABLE ({type(e).__name__}: {e}) \u2014 holon cap integrity")
-        out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
-                                "message": f"the AD/RG coupling could not run: {e}"})
-        _broken.append(out["problems"][-1])
-    # VIOLATED is a recorded invariant the live store breaks -- the one thing this gate exists to
-    # catch. UNDECLARED is a gap in the corpus, which is the backlog's business, not a page.
-    raise SystemExit(1 if (_broken or violated) else 0)
+    if coupling["available"]:
+        _cs = coupling.get("states", {})
+        print(f"AD/RG coupling: {coupling['enforced']} of {coupling['total']} records enforced "
+              f"({_cs.get('VIOLATED', 0)} violated, {coupling['unbound']} unbound, "
+              f"{coupling['drifted']} drifted, {_cs.get('UNDECLARED', 0)} undeclared, "
+              f"{len(coupling['unparsed'])} unparsed) \u2014 holon cap integrity")
+        for cap, err in sorted(coupling["load_errors"].items()):
+            print(f"  coupling.load    {cap:<34} the rule module failed to import: {err}")
+    else:
+        # A coupling that cannot run is a problem, not an absence: say so in the verdict's own voice.
+        print(f"AD/RG coupling: UNAVAILABLE ({coupling['error']}) \u2014 holon cap integrity")
+    # VIOLATED is a recorded invariant the live store breaks; UNBOUND is a record naming a rule
+    # nothing registers, or a rule module that will not load; an unparsed record file is the corpus's
+    # own count being wrong. All three are "the layer cannot keep a promise it says it keeps". A
+    # DRIFTED record is a check proving the wrong thing, which is a defect to fix, not a build break.
+    raise SystemExit(1 if (_broken or _coupling_bad) else 0)
 
 
 # What the doctor GATES on versus what it REPORTS. A gate that fails for a backlog is a gate nobody
