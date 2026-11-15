@@ -459,8 +459,30 @@ def run(k) -> list[dict]:
 
     # the dormant strategy seam (R-6, CONTRACT §9a): a present store must declare a version the
     # kernel knows; an absent one is fine (the bundle's joins fail open and log it)
-    for name, path in (("trajectory.db", k.home.trajectory_db), ("logbook.db", k.home.logbook_db)):
+    #
+    # **AN ABSENT STORE IS REPORTED WHEN THE UNIT DECLARES ONE.** The loop used to `continue` on a
+    # missing path, which made it a check that could never fire: both hard-coded paths stopped
+    # resolving when the brick/store split moved them (measured 2026-11-15), and the check read the
+    # same as a healthy corpus for as long as that was true. Resolution goes through `units.store`,
+    # which derives the store from the manifest's own root, so a unit that moves is followed; a path
+    # that is still missing is a finding rather than a silent skip.
+    # `logbook` resolves through `units.store` (its manifest declares the brick/store split, so the
+    # store is `<unit>/store`). `strategy` does NOT: its manifest declares no store and its root is
+    # the module directory, so `units.store` derives `<unit>/store`, which is not where the
+    # trajectory store lives -- it is in a sub-system's `data/`. The home property carries that one.
+    for name, slug, fallback in (("trajectory.db", "strategy", k.home.trajectory_db),
+                                 ("logbook.db", "logbook", k.home.logbook_db)):
+        path = fallback
+        if slug == "logbook":
+            try:
+                from holon.bylaws import units as _units
+                path = _units.store(k, slug)
+            except Exception:
+                pass
         if not path.exists():
+            add("warning", "extstore.missing",
+                f"{name} is the declared store of the `{slug}` unit and does not exist at {path}; "
+                "every reader of it reads an absence as an empty answer")
             continue
         try:
             conn = connect(path, readonly=True)
@@ -906,6 +928,70 @@ def run(k) -> list[dict]:
                     f"enabled script schedule {r[0]} ({r[3].removeprefix('Operation: ')}) names workdir "
                     f"{wd!r}, which does not exist: the kernel will run its command in the run "
                     "directory instead (F6, 2026-10-25)")
+
+    # THE CLOCK COLUMNS HAD NO READER AT ALL. Measured while red-teaming this design (2026-11-15):
+    # `grep next_run_at|last_run_at integrity/doctor.py` returned nothing. Every schedule check
+    # above is about whether the work CAN be done — staffing, a workdir, a wake — and none is
+    # about whether the row will ever fire. So an enabled schedule with `next_run_at` NULL (the
+    # outside-reach import path writes one) or days in the past was invisible to every guard, and
+    # the "this job runs daily" claim was unverifiable.
+    #
+    # The query reads `schedules` DIRECTLY, not through the JOIN above: that one is INNER, so a
+    # schedule whose plan or output row is missing — the exact state `schedule.dead` exists to
+    # name — is silently dropped by it. A check that can only see healthy rows is not a check.
+    from holon.execution.cron import Cron, CronError
+    from holon.execution.schedules import _parse as _parse_next
+    _now = datetime.now(timezone.utc)
+    for r in q("SELECT id, cron, next_run_at, last_run_at, missed, failure_streak FROM schedules "
+               "WHERE enabled=1 AND event IS NULL"):
+        sid, cron, nxt, last, missed, streak = r[0], r[1], r[2], r[3], r[4], r[5]
+        if not nxt:
+            add("error", "schedule.stalled",
+                f"enabled schedule {sid} ('{cron}') has no next fire: it can never fire, and nothing "
+                "else reports it (`holon schedule cron <id> \"<cron>\"` recomputes it from now)")
+            continue
+        try:
+            grace = Cron(cron).period_after(_parse_next(nxt)) * 2
+        except (CronError, ValueError, TypeError):
+            continue  # an unparseable clock is not this check's finding; lint owns the expr
+        if _parse_next(nxt) < _now - grace:
+            add("error", "schedule.stalled",
+                f"enabled schedule {sid} ('{cron}') was due at {nxt} and is still 'next': the clock "
+                f"is not advancing it (over {grace} past its own cadence). The heartbeat has either "
+                "stopped (`heartbeat.stale`) or this row is one the tick cannot process")
+        if missed:
+            add("warning", "schedule.missed",
+                f"schedule {sid} ('{cron}') slept through {missed} window(s) since {last or 'never'}: "
+                "the heartbeat was not ticking. The windows are recorded, not replayed")
+        if streak:
+            add("warning", "schedule.failing",
+                f"schedule {sid} ('{cron}') has failed {streak} firing(s) in a row")
+
+    # THE PRE-FLIGHT THE HEARTBEAT ONLY DOES AT FIRE TIME. `_fire_recurring` refuses a command that
+    # does not resolve — but only once the schedule is DUE, so a dead command costs a firing before
+    # anyone is told. `lint` already resolves every enabled operation's command (`ref.command`), and
+    # it is not in `tick`'s triggers and not here, so the check existed and never ran where it
+    # matters. This is that check, over the same rows, ahead of the fire.
+    from holon.execution.service import command_resolves
+    for r in q("SELECT s.id, s.cron, w.title, o.body FROM schedules s "
+               "LEFT JOIN tasks p ON p.id = s.template_id LEFT JOIN tasks w ON w.id = p.parent_id "
+               "LEFT JOIN outputs o ON o.task_id = p.id WHERE s.kind='recurring' AND s.enabled=1"):
+        sid, cron, title, body_raw = r[0], r[1], r[2] or r[0], r[3]
+        if not body_raw:
+            add("error", "schedule.dead",
+                f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) has no approved output: "
+                "there is nothing for it to run (the firing now refuses, but the row stays armed)")
+            continue
+        try:
+            body = json.loads(body_raw) or {}
+        except (json.JSONDecodeError, TypeError):
+            continue
+        cmd = body.get("command") or ""
+        if cmd and not command_resolves(cmd):
+            add("error", "schedule.dead",
+                f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) runs `{cmd}`, which does "
+                "not resolve on this machine: its next firing is refused and the schedule is turned "
+                "off by the kernel — fix the command or disable the row")
 
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
