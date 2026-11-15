@@ -75,6 +75,21 @@ def _parse_ledger(text: str) -> list[dict]:
     return out
 
 
+def _frontmatter(text: str) -> str:
+    """The YAML block between the file's first `---` and the next one.
+
+    **THE OLD SPLIT READ THE WRONG SPAN.** `text.split("---")[0]` on a file that *starts* with `---`
+    is the empty string before it, so no frontmatter key ever parsed and every decision was indexed by
+    its filename stem. Measured 2026-11-15: the index held `AD-001-the-outbound-gate-is-fail-closed`
+    while the file declares `id: AD-001`, so `ad show AD-001` answered "nothing carries the id" for a
+    corpus of six decisions that were all present and all misnamed. The id is what a reader types.
+    """
+    if not text.startswith("---"):
+        return text[:600]
+    end = text.find("\n---", 3)
+    return text[3:end] if end > 0 else text[:600]
+
+
 def _parse_decisions(dist: Path) -> list[dict]:
     """AD-NNN records under docs/decisions/: id, status, title, supersedes, file."""
     out = []
@@ -83,8 +98,7 @@ def _parse_decisions(dist: Path) -> list[dict]:
         return out
     for f in sorted(d.glob("*.md")):
         text = f.read_text(errors="replace")
-        fm = dict(re.findall(r"^(\w+):\s*(.+)$", text.split("---")[0] if "---" in text else text[:600],
-                             re.M))
+        fm = dict(re.findall(r"^(\w+):\s*(.+)$", _frontmatter(text), re.M))
         out.append({
             "id": fm.get("id") or f.stem,
             "status": fm.get("status", "active"),
