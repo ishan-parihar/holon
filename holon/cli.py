@@ -2647,7 +2647,23 @@ def cmd_cap_integrity(args, k):
     # corpus was clean. Filter the list to the unit's own tree, which is the question the caller asked.
     _unit = getattr(args, "unit", None)
     if _unit:
+        # **A NAMED UNIT THAT DOES NOT EXIST IS AN ERROR, NOT AN EMPTY CORPUS.** Measured 2026-11-15:
+        # `--unit nosuchunit` printed "0 records ... ENFORCED: 0 of 0" and exited 0, while
+        # `capability show` raises `no such capability: …` for the same slug. A false green on a named
+        # unit is worse than a refusal, and two answers to one bad slug is the defect.
+        _row = k.wconn.execute("SELECT roots FROM units WHERE slug=?", (_unit,)).fetchone()
+        if not _row:
+            raise SystemExit(f"no such unit {_unit!r} (try `holon cap graph`)")
         unparsed = [p for p in unparsed if f"/capabilities/{_unit}/" in p.replace(os.sep, "/")]
+        # A unit whose records live OUTSIDE `<home>/capabilities/<slug>/` has no corpus here at all --
+        # `records()` walks `capabilities/` only. The live instance has one: `oss-growth`, rooted at
+        # `/home/ishanp/Documents/github/my-projects/oss-growth`. Say so rather than reporting a clean
+        # empty one, which is the "no data" vs "no store" lie the extstore fix removed.
+        if not rows and not unparsed and _row[0] and "/capabilities/" not in _row[0]:
+            raise SystemExit(
+                f"unit {_unit!r} keeps its records outside capabilities/ ({_row[0][:60]}...); the "
+                "AD/RG corpus is scanned under <home>/capabilities only, so there is nothing to "
+                "enforce for it here")
     bad = any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) or bool(unparsed)
     _ruleless = rules.undeclared_rules()
     if args.json:
@@ -2672,13 +2688,6 @@ def cmd_cap_integrity(args, k):
           + (f" \u00b7 {len(unparsed)} unparsed" if unparsed else ""))
     for f in unparsed:
         print(f"  unparsed: {f}")
-    if rules.UNRECOGNISED:
-        # Reported, not gated: a prose page in `decisions/` is not a defect in the corpus, and a record
-        # that is off-convention in both its filename and its fields is invisible without this line. The
-        # reader decides which of the two it is.
-        print(f"\nUNRECOGNISED IN A RECORD DIRECTORY ({len(rules.UNRECOGNISED)}):")
-        for f in rules.UNRECOGNISED:
-            print(f"  {f}")
     if _ruleless:
         # Reported, not gated. A rule that names no record has no claim to contradict, so
         # `_run_one`'s DRIFTED check cannot apply to it -- but the corpus's bookkeeping should still

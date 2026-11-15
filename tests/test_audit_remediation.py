@@ -176,28 +176,50 @@ class FalsifiesIsAnAssertion(unittest.TestCase):
         """A prose falsifier is a claim like any other; failing to read it is a false DRIFTED."""
         self.assertEqual(rules.ID_IN_PROSE_RE.findall("guards CP-RG-008 only"), ["CP-RG-008"])
 
-    def test_an_off_convention_record_is_reported_not_swallowed(self):
-        """Three states, not two: a record that is neither counted nor a broken record must be seen.
+    def test_the_directory_name_is_the_declaration(self):
+        """`decisions/` holds decisions; a documentation page beside them is not one.
 
-        Measured 2026-11-15: a record whose filename carries no id and whose block declares no
-        `id:`/`Check:`/`Falsified-by:` (its `Check:` mangled to `chek:`) was dropped with no row
-        anywhere -- the shrink-to-match-the-tree defect, one naming convention over. It is reported
-        (UNRECOGNISED) rather than gated, because paging the 06:00 gate for a prose page in
-        `decisions/` is the defect the first version had.
+        Four discriminators were tried before this one and each was a proxy that failed on an adjacent
+        shape: "starts with `---`" (an index page with a block paged the gate), "the block declares an
+        id/Check/Falsified-by" (a record whose fence will not parse declares nothing and VANISHED, and a
+        README quoting a record in a code fence declared one and paged the gate), and a 4000-character
+        raw-text scan (a record whose fields sit past the window vanished). The name is the one property
+        the corpus actually has.
         """
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             dec = root / "capabilities" / "demo" / "decisions"
             dec.mkdir(parents=True)
-            (dec / "2026-11-15-a-decision.md").write_text(
-                "---\ntitle: d\nstatus: draft\nchek: prose\n---\n")
+            # documentation, in every shape a reader would write it
             (dec / "README.md").write_text("---\ntitle: idx\nstatus: active\n---\n")
-            (dec / "X-RG-020.md").write_text("---\nid: X-RG-020\nCheck: prose\n---\n")
-            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-020"])
-            self.assertEqual(rules.UNPARSED, [], "neither file is a BROKEN record, so neither gates")
-            self.assertEqual({Path(p).name for p in rules.UNRECOGNISED},
-                             {"2026-11-15-a-decision.md", "README.md"},
-                             "and both are visible rather than absent")
+            (dec / "notes.md").write_text("# n\n\n```\n---\nid: X-RG-1\nCheck: prose\n---\n```\n")
+            # records, including the three shapes that used to vanish
+            (dec / "X-RG-002.md").write_text("---\nid: X-RG-002\nCheck: prose\n---\n")
+            (dec / "unclosed.md").write_text("---\nid: X-RG-003\nCheck: prose\nbody\n")
+            (dec / "far.md").write_text(
+                "---\ntitle: f\n" + "x" * 4200 + "\n...\nid: X-RG-004\nCheck: prose\n")
+            (dec / "empty.md").write_text("---\n\n---\nbody\n")
+            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-002"])
+            self.assertEqual({Path(p).name for p in rules.UNPARSED},
+                             {"unclosed.md", "far.md", "empty.md"},
+                             "every non-documentation file either parses or gates -- none vanishes")
+            self.assertNotIn("README.md", [Path(p).name for p in rules.UNPARSED],
+                             "a documentation page does not page the gate")
+
+    def test_an_empty_id_does_not_mint_the_next_line(self):
+        """`id:` with no value must be a defect, not a record named after whatever follows."""
+        self.assertIsNone(rules.parse_record("---\nid:\ntitle: t\n---\n", "p"),
+                          "an empty value must not run into the next line")
+
+    def test_a_quoted_or_commented_id_is_cleaned(self):
+        for raw, want in (("'X-AD-333'", "X-AD-333"),
+                          ("X-AD-444 # minted 2026-11-15", "X-AD-444"),
+                          ('"X-AD-1"', "X-AD-1")):
+            self.assertEqual(rules._clean_id(raw), want, raw)
+
+    def test_a_falsifier_written_as_a_sentence_still_names_its_record(self):
+        """A prose falsifier is a claim like any other; failing to read it is a false DRIFTED."""
+        self.assertEqual(rules.ID_IN_PROSE_RE.findall("guards CP-RG-008 only"), ["CP-RG-008"])
 
 
 class OneNameOneShape(unittest.TestCase):

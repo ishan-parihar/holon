@@ -39,12 +39,21 @@ _SOURCES: dict[str, str] = {}
 # reason `integrity.LOAD_ERRORS` is: a caller that asks for the corpus must be able to see the part
 # of it that could not be read, or the count silently shrinks to match the tree.
 UNPARSED: list[str] = []
-# Files in those directories that carry a frontmatter block but are neither a record nor a broken one:
-# a prose page, or a record whose filename and fields are both off-convention. Reported, not gated --
-# see the call site. Without this list such a file was indistinguishable from an empty directory.
-UNRECOGNISED: list[str] = []
-
 PROSE = "prose"
+
+
+def _claims_of(falsifies: str) -> list[str]:
+    """The records a `falsifies` field names, in the one shape the comparison uses.
+
+    Split on comma, semicolon and newline; then cleaned like an id and lower-cased. A value that
+    normalises to nothing -- empty, a lone comment, a stray separator -- declares no claim at all,
+    and both the DRIFTED check and `undeclared_rules()` must read it the same way. They did not: a
+    rule whose `falsifies` was only a comment was listed as DECLARED while its claim list was empty,
+    so it was simultaneously accounted for and unchecked.
+    """
+    raw = re.split(r"[,;\n]\s*", falsifies or "")
+    out = [_clean_id(c).lower() for c in raw]
+    return [c for c in out if c]
 
 
 def undeclared_rules() -> list[str]:
@@ -58,7 +67,7 @@ def undeclared_rules() -> list[str]:
     the guard was written to replace, one level up. Nothing here fails on it -- a rule may
     legitimately guard several records and name them in its docstring -- but the report says so.
     """
-    return sorted(rid for rid, r in _REGISTRY.items() if not (r.falsifies or "").strip())
+    return sorted(rid for rid, r in _REGISTRY.items() if not _claims_of(r.falsifies))
 
 
 @dataclass(frozen=True)
@@ -176,7 +185,9 @@ def _clean_id(v: str) -> str:
     """
     s = _unquote(v)
     s = s.split("#", 1)[0].strip()          # a trailing comment is not part of the id
-    return s.strip("`").strip().rstrip(".,;")
+    # `:` belongs in the set: the first version claimed "no trailing punctuation" and left a colon
+    # behind, so `id: AD-700-1:` kept it and a rule naming the record reported DRIFTED for the colon.
+    return s.strip("`").strip().rstrip(".,;:")
 
 
 @dataclass(frozen=True)
@@ -243,22 +254,23 @@ def parse_record(text: str, path: str) -> Record | None:
                   path=path, kind=kind)
 
 
-def _is_record_candidate(f: Path, text: str) -> bool:
-    """Whether a file in `decisions/`/`regressions/` was trying to be a record.
+_DOC_STEM_RE = re.compile(
+    r"^(readme|index|notes?|changelog|contributing|license|authors)([-_.].*)?$")
+def _is_record_candidate(f: Path) -> bool:
+    """Whether a file in `decisions/`/`regressions/` is a record at all.
 
-    See the comment at the call site: a filename carrying an id (all 121 real records do, measured
-    2026-11-15) or a frontmatter block declaring `Check`/`Falsified-by` (the two fields only a record
-    has). A `README.md` with a title, an index page with a status, and a prose note that mentions an
-    id in a sentence are all notes, and none of them is a broken record.
+    **THE DIRECTORY NAME IS THE DECLARATION.** `decisions/` holds decisions and `regressions/` holds
+    regressions; a `README`, an `index` or a `notes` page beside them is documentation. Everything else
+    in those directories is a record, and a record that does not parse is a DEFECT that gates.
+
+    Three earlier discriminators were tried and each was a proxy that failed on an adjacent shape:
+    "starts with `---`" (an index page with a block paged the gate), "the block declares an id/Check/
+    Falsified-by" (a record whose fence will not parse declares nothing and vanished, and a README
+    QUOTING a record in a code fence declared one and paged the gate), and a 4000-character raw-text
+    scan (a record whose fields sit past the window vanished). The name is the one property the corpus
+    actually has, and it is the one a reader would use to decide where a record belongs.
     """
-    if _ID_STEM_RE.match(f.stem):
-        return True
-    head = _leading_block(text)
-    if not head:
-        return False
-    # A block that declares any of the three fields only a record has: an `id:`, a `Check:`, or a
-    # `Falsified-by:`. A title, a status or a description is something any note carries.
-    return bool(_ID_RE.search(head) or _CHECK_RE.search(head) or _FALSIFY_RE.search(head))
+    return not _DOC_STEM_RE.match(f.stem.strip().lower())
 
 
 def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions")) -> list[Record]:
@@ -274,7 +286,6 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
     tree instead of shrinking to match it.
     """
     UNPARSED.clear()
-    UNRECOGNISED.clear()
     out: list[Record] = []
     root = Path(home) / "capabilities"
     if not root.is_dir():
@@ -292,28 +303,8 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                 r = parse_record(text, str(f))
                 if r:
                     out.append(r)
-                elif _is_record_candidate(f, text):
-                    # **A FILE COUNTS ONLY IF IT TRIED TO BE A RECORD.** The first version flagged every
-                    # unparsed `.md` in these directories, so one `decisions/README.md` paged the 06:00
-                    # gate for documentation. The second version used "has a frontmatter block", which is
-                    # a property most markdown NOTES also have: measured on a scratch home, an index page
-                    # carrying `---\\ntitle: ...\\n---` still produced "1 unparsed" and exit 1.
-                    #
-                    # Two tests that actually separate a record from a note, and a file needs either:
-                    # the stem carries an id (all 121 real records do, measured), or the block declares a
-                    # field only a record declares (`Check` / `Falsified-by`). Everything else is a note
-                    # that happens to live beside the records, and a note is not a broken record.
+                elif _is_record_candidate(f):
                     UNPARSED.append(str(f))
-                elif _leading_block(text):
-                    # **THREE STATES, NOT TWO.** A file that is neither a record, a broken record, nor a
-                    # documentation page still cannot vanish: measured 2026-11-15, a record whose FILENAME
-                    # carries no id (the convention is `<PREFIX>-AD-<n>-…`, and 121 of 121 obey it today)
-                    # and whose block declares no `id:`/`Check:`/`Falsified-by:` -- its `Check:` mangled to
-                    # `chek:`, say -- was dropped with no row anywhere, which is the same shrink-to-match-
-                    # the-tree defect the counter exists to close. It is reported, NOT gated: the alternative
-                    # is paging the 06:00 gate for a prose page that happens to live in `decisions/`, which
-                    # is the defect the first version had. A reader sees the file and rules on it.
-                    UNRECOGNISED.append(str(f))
     # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
     # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`
     # order: when the copies disagree on `Check:` the disagreement is the finding, because binding one
