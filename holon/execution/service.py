@@ -3035,7 +3035,10 @@ class Kernel:
         except OSError:
             pass
         return {"swept": swept, "orphaned": len(orphaned), "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
-                "salvaged": salvaged}
+                "salvaged": salvaged,
+                # how many feedback loops RAISED. The summary line said how many fired and never
+                # whether any had stopped: a tick with every loop broken read the same as a clean one.
+                "trigger_failures": list(getattr(self, "_trigger_failures", []))}
 
     def _salvage(self) -> list[str]:
         """A run whose lease expired but whose agent wrote its result (its dispatcher died after the harness
@@ -3887,18 +3890,53 @@ class Kernel:
 
     # ── feedback loops (R5): sensors that post work when something needs attention ──
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
-        out = []
-        out += self._incidents(swept or [])
-        out += self._resolve_failure_incidents()
-        out += self._build_regression()
-        out += self._guard_triggers()
-        out += self._invariant_triggers()
-        out += self._probation_reviews()
-        out += self._department_retros()
-        out += self._doctor()
-        out += self._backup()
-        out += self._playbook_refinements()
-        out += self._objective_reviews()
+        """Every feedback loop, one at a time, each contained (2026-11-15).
+
+        This was a bare chain of eleven calls, and eight of them had no error handling of their own.
+        A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
+        backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
+        So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
+        no gc. Measured 2026-11-14, when exactly that happened and `holon-tick.service` began exiting
+        1 every two minutes: the kernel was down and could not open an incident about itself, and its
+        own summary line still read normal.
+
+        Each loop is contained now. A failure is recorded in the return value -- so the tick's report
+        says how many loops failed, not merely how many fired -- and an incident is opened for it,
+        because a loop that stops running is the one failure no other sensor can see.
+        """
+        out: list[dict] = []
+        failed: list[str] = []
+
+        def run(name: str, fn) -> None:
+            try:
+                got = fn()
+                if got:
+                    out.extend(got)
+            except Exception as e:                      # one loop must not stop the others
+                failed.append(name)
+                out.append({"trigger": name, "error": f"{type(e).__name__}: {e}"})
+                try:
+                    self._incident(f"Incident: the {name} loop failed",
+                                   f"`{name}` raised {type(e).__name__}: {e}\n\nEvery loop after it in "
+                                   f"`triggers()` still ran -- the chain is contained -- but this one did "
+                                   f"nothing this tick. The traceback is in the journal for the "
+                                   f"heartbeat unit.")
+                except Exception as e2:                 # an incident path that fails is not worth dying for
+                    out.append({"trigger": f"{name} (incident)", "error": f"{type(e2).__name__}: {e2}"})
+
+        for name, fn in (("incidents", lambda: self._incidents(swept or [])),
+                         ("failure incidents", self._resolve_failure_incidents),
+                         ("build regression", self._build_regression),
+                         ("guards", self._guard_triggers),
+                         ("invariants", self._invariant_triggers),
+                         ("probation reviews", self._probation_reviews),
+                         ("department retros", self._department_retros),
+                         ("doctor", self._doctor),
+                         ("backup", self._backup),
+                         ("playbook refinements", self._playbook_refinements),
+                         ("objective reviews", self._objective_reviews)):
+            run(name, fn)
+        self._trigger_failures = failed
         return out
 
     # ── the playbook loop: protocols and rubrics improve from their own evidence ──

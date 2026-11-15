@@ -1172,7 +1172,9 @@ def cmd_dispatch_list(args, k):
 def cmd_tick(args, k):
     out = k.tick(foreground=args.foreground)
     _out(args, out, f"swept {len(out['swept'])} expired leases; {len(out['triggered'])} triggers; "
-                    f"fired {len(out['fired'])} schedules")
+                    f"fired {len(out['fired'])} schedules"
+                    + (f"; {len(out['trigger_failures'])} LOOP(S) RAISED: "
+                       f"{', '.join(out['trigger_failures'])}" if out.get("trigger_failures") else ""))
 
 
 @command("schedule add", "chair", "when an employee wakes (wake) or a recurring plan fires (recurring): a wake schedule is what dispatches a body at all",

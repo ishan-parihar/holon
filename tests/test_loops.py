@@ -111,6 +111,39 @@ class Loops(KernelCase):
         work = self.k.work.get(incident[0]["incident"])
         self.assertEqual((work["task_class"], work["dept_id"]), ("incident", self.k.org.dept("executive")["id"]))
 
+    def test_one_broken_loop_does_not_stop_the_others(self):
+        """A raise in one feedback loop must not stop the rest -- or the backup (2026-11-15).
+
+        `triggers()` was a bare chain of eleven calls and eight of them had no error handling. A
+        raise in any one skipped every actuator after it, four of which ran after `_doctor` -- the
+        backup among them -- and then skipped the schedule firing that follows in `tick()`. Measured
+        2026-11-14: one wrong line in one doctor check stopped the heartbeat entirely, and the tick's
+        own summary still read normal, because it counted what fired and never what failed.
+        """
+        calls = []
+        real = self.k._department_retros
+        real_backup = self.k._backup
+        self.k._department_retros = lambda: calls.append("retros") or []
+        self.k._backup = lambda: calls.append("backup") or [{"backup": "ran"}]
+        self.addCleanup(self._restore, real, real_backup)
+        # a loop that raises, sitting between them
+        self.k._doctor = lambda: (_ for _ in ()).throw(RuntimeError("the doctor is broken"))
+        out = self.k.triggers([])
+        self.assertIn("backup", calls,
+                      "a broken doctor skipped the backup: the chain is not contained")
+        self.assertIn("retros", calls, "and the loop before it never ran either")
+        raised = [r for r in out if r.get("trigger") == "doctor"]
+        self.assertTrue(raised, "the failure is reported in the return value")
+        self.assertIn("the doctor is broken", raised[0]["error"], raised[0]["error"])
+        self.assertEqual(self.k._trigger_failures, ["doctor"],
+                         "and the tick can say how many loops raised")
+
+    def _restore(self, retros, backup):
+        from holon.execution import service as _svc
+        self.k._department_retros = retros
+        self.k._backup = backup
+        self.k._doctor = _svc.Kernel._doctor.__get__(self.k)
+
     def test_a_cause_with_a_department_prefix_is_not_a_second_incident(self):
         """The dedupe key is the CAUSE, not the title (2026-11-14).
 
