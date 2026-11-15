@@ -34,13 +34,59 @@ class TheDenominatorIsTheCorpus(unittest.TestCase):
             root = Path(d)
             dec = root / "capabilities" / "demo" / "decisions"
             dec.mkdir(parents=True)
-            (dec / "no-id-here.md").write_text("---\nTitle: \"t\"\n---\n")
-            (dec / "good.md").write_text("---\nID: X-RG-002\nCheck: prose\n---\n")
+            # a record by filename convention whose id field is malformed -> a broken record
+            (dec / "X-RG-002-broken.md").write_text("---\nId X-RG-002\nCheck: prose\n---\n")
+            (dec / "X-RG-003.md").write_text("---\nID: X-RG-003\nCheck: prose\n---\n")
             got = rules.records(root)
-            self.assertEqual([r.id for r in got], ["X-RG-002"])
+            self.assertEqual([r.id for r in got], ["X-RG-003"])
             self.assertEqual(len(rules.UNPARSED), 1,
                              "the file that did not parse is named, not dropped")
-            self.assertTrue(rules.UNPARSED[0].endswith("no-id-here.md"))
+            self.assertTrue(rules.UNPARSED[0].endswith("X-RG-002-broken.md"))
+
+    def test_a_body_check_line_does_not_bind_the_record(self):
+        """A record whose frontmatter closes must never take a `Check:` from its body.
+
+        The old fence regex was `^---\\n(.*?)\\n---\\n`. On CRLF bytes it did not match, the fallback
+        head became the WHOLE FILE, and the record bound to a `Check:` that lived in its body --
+        measured 2026-11-15: the CRLF file parsed with `check='crm.consumer_symlinks_resolve'` and
+        the same bytes with LF endings parsed with `check=None`. The body is prose, not declaration.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "X-RG-010.md").write_bytes(
+                b"---\r\nid: X-RG-010\r\ntitle: t\r\n---\r\n\r\nCheck: demo.a_rule\r\n")
+            recs = rules.records(root)
+            self.assertEqual([r.id for r in recs], ["X-RG-010"], "the CRLF record parses")
+            self.assertIsNone(recs[0].check, "the body's Check: must not bind the record")
+
+    def test_a_bom_and_a_leading_blank_do_not_swallow_a_record(self):
+        """A record behind a BOM or a blank line must still be read, not silently dropped."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "X-RG-011.md").write_bytes(
+                b"\xef\xbb\xbf---\nid: X-RG-011\nCheck: prose\n---\n")
+            (dec / "X-RG-012.md").write_text("\n---\nid: X-RG-012\nCheck: prose\n---\n")
+            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-011", "X-RG-012"])
+            self.assertEqual(rules.UNPARSED, [])
+
+    def test_a_note_that_mentions_an_id_is_not_a_record(self):
+        """A prose page whose sentence contains `id: AD-901` must not enter the corpus."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "notes.md").write_text(
+                "---\ntitle: notes\n---\n\nThe next identifier will be `id: AD-901`.\n")
+            (dec / "index.md").write_text(
+                "---\ntitle: \"CRM decisions index\"\nstatus: active\n---\n\nNothing here.\n")
+            (dec / "X-RG-013.md").write_text("---\nid: X-RG-013\nCheck: prose\n---\n")
+            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-013"])
+            self.assertEqual(rules.UNPARSED, [],
+                             "a note beside the records is neither a record nor a broken one")
 
     def test_an_index_beside_the_records_is_not_a_broken_record(self):
         """A README in `decisions/` must not page anyone.

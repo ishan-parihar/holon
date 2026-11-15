@@ -125,6 +125,10 @@ _FALSIFY_RE = re.compile(r"^Falsified-by:\s*(.+?)\s*$", re.M | re.I)
 # parse is the corpus's own defect, and the count must say so rather than shrink.
 _ID_RE = re.compile(r'^id:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
 _TITLE_RE = re.compile(r'^title:\s*"?([^"\n]+?)"?\s*$', re.M | re.I)
+# The filename convention: every record on the instance is named `<PREFIX>-AD-<n>-…` or
+# `<PREFIX>-RG-<n>-…` (measured 2026-11-15: 121 of 121). It is the one property a record has that no
+# note does, so it is the first of the two candidate tests in `_is_record_candidate`.
+_ID_STEM_RE = re.compile(r"^[A-Z]{2,6}-(?:AD|RG)-\d+")
 
 
 def _unquote(v: str) -> str:
@@ -147,6 +151,30 @@ class Record:
     kind: str          # "RG" | "AD" | "other"
 
 
+def _leading_block(text: str) -> str | None:
+    """The YAML between the file's opening fence and its closing one, or None.
+
+    **TOLERANT OF THE FOUR THINGS REAL FILES DO.** The old regex was `^---\\n(.*?)\\n---\\n`, which
+    fails on a UTF-8 BOM, on a blank line before the fence, and on CRLF line endings -- and when it
+    failed it fell back to the WHOLE FILE as the head, so a `Check:` in the body bound the record to
+    a rule the frontmatter never named. Measured 2026-11-15 on a CRLF record: it parsed with
+    `check='crm.consumer_symlinks_resolve'` from the body; the same bytes with LF endings parsed with
+    `check=None`. That is the silent rebinding the docstring below claims was closed, one line ending
+    away. A file with a BOM or a leading blank line was dropped entirely, so a broken record vanished
+    from the report instead of being counted.
+    """
+    t = text.lstrip("\ufeff").lstrip()
+    if not t.startswith("---"):
+        return None
+    t = t[3:]
+    if t.startswith("\r"):
+        t = t[1:]
+    elif t.startswith("\n"):
+        t = t[1:]
+    end = re.search(r"\r?\n---\s*(\r?\n|$)", t)
+    return t[:end.start()] if end else None
+
+
 def parse_record(text: str, path: str) -> Record | None:
     """Parse one record's frontmatter. `check` is None when the record declares nothing.
 
@@ -157,9 +185,12 @@ def parse_record(text: str, path: str) -> Record | None:
     # The frontmatter is the first `---` block and nothing else. The first version searched the
     # whole file, so a record whose BODY said "Check: see the validator" would bind to that id --
     # latent today (0 records carry a body Check: line, measured) and a silent rebinding the moment
-    # one does.
-    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    head = fm.group(1) if fm else text
+    # one does. `_leading_block` keeps that promise across line endings; the fallback to the whole
+    # file is gone, because a file with no closing fence has no frontmatter to trust and guessing at
+    # its body is what produced the phantom ids (`id: AD-901` in a prose sentence became a record).
+    head = _leading_block(text)
+    if head is None:
+        return None
     m = _ID_RE.search(head)
     if not m:
         return None
@@ -172,6 +203,24 @@ def parse_record(text: str, path: str) -> Record | None:
                   check=_unquote(cm.group(1)) if cm else None,
                   falsified_by=_unquote(fmatch.group(1)) if fmatch else "",
                   path=path, kind=kind)
+
+
+def _is_record_candidate(f: Path, text: str) -> bool:
+    """Whether a file in `decisions/`/`regressions/` was trying to be a record.
+
+    See the comment at the call site: a filename carrying an id (all 121 real records do, measured
+    2026-11-15) or a frontmatter block declaring `Check`/`Falsified-by` (the two fields only a record
+    has). A `README.md` with a title, an index page with a status, and a prose note that mentions an
+    id in a sentence are all notes, and none of them is a broken record.
+    """
+    if _ID_STEM_RE.match(f.stem):
+        return True
+    head = _leading_block(text)
+    if not head:
+        return False
+    # A block that declares any of the three fields only a record has: an `id:`, a `Check:`, or a
+    # `Falsified-by:`. A title, a status or a description is something any note carries.
+    return bool(_ID_RE.search(head) or _CHECK_RE.search(head) or _FALSIFY_RE.search(head))
 
 
 def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions")) -> list[Record]:
@@ -204,14 +253,17 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                 r = parse_record(text, str(f))
                 if r:
                     out.append(r)
-                elif text.startswith("---"):
-                    # **ONLY A FILE THAT TRIED TO BE A RECORD COUNTS.** The first version flagged every
-                    # unparsed `.md` in these directories, which made the corpus's own denominator depend
-                    # on whether anyone kept an index beside it: measured on a scratch home, one
-                    # `decisions/README.md` produced "0 of 1 records enforced ... 1 unparsed" and exit 1,
-                    # so the daily 06:00 gate paged for a documentation file. All 121 real records carry a
-                    # leading frontmatter block, so that block is the discriminator between a record whose
-                    # id did not parse and a markdown file that was never a record.
+                elif _is_record_candidate(f, text):
+                    # **A FILE COUNTS ONLY IF IT TRIED TO BE A RECORD.** The first version flagged every
+                    # unparsed `.md` in these directories, so one `decisions/README.md` paged the 06:00
+                    # gate for documentation. The second version used "has a frontmatter block", which is
+                    # a property most markdown NOTES also have: measured on a scratch home, an index page
+                    # carrying `---\\ntitle: ...\\n---` still produced "1 unparsed" and exit 1.
+                    #
+                    # Two tests that actually separate a record from a note, and a file needs either:
+                    # the stem carries an id (all 121 real records do, measured), or the block declares a
+                    # field only a record declares (`Check` / `Falsified-by`). Everything else is a note
+                    # that happens to live beside the records, and a note is not a broken record.
                     UNPARSED.append(str(f))
     # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
     # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`
