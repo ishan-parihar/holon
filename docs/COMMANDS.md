@@ -65,6 +65,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon run classify` | chair | classify the failed runs' logs and write the cause on their rows (the Command Center's run ledger reads it) |
 | `holon run finish` `--exit` <run_id> | kernel | a supervisor hands a finished body in: salvage result.json, submit it, run the checks and the judge (CONTRACT §12) |
 | `holon run heartbeat` <run_id> | employee | extend a run's lease on long work |
+| `holon run log` `--tail` `--head` <run_id> | any | a run's own log, head and tail with the elision named: the read that answers 'what actually happened?' without leaving the kernel |
 | `holon run show` <run_id> | any | a run and its stage |
 | `holon run-script` <stage_id> | kernel | run a ready script-lane stage (the heartbeat spawns this) |
 | `holon verify` `--note` <task_id> <verdict> | chair | verify a result yourself |
@@ -106,7 +107,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon capability doctor` | any | the capability layer's integrity check: every declared route that resolves, every pooled unit with a closed fence, and every first-party capability that nothing declares (the same finding lint reports, as a command a fleet can run) |
 | `holon capability list` `--kind` `--function` `--utility` `--unit` `--owner` `--effect` `--dept` `--text` `--sort` | any | search the capability registry: every route this organization owns, by kind, function, utility, owner, unit or free text. The dimension an agentic loop sorts on (holon capability list --function publish --utility core) |
 | `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
-| `holon cap audit` `--days` `--json` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
+| `holon cap audit` `--days` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
@@ -169,6 +170,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon schedule disable` <schedule_id> | chair | disable a schedule |
 | `holon schedule enable` `--force` <schedule_id> | chair | enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter) |
 | `holon schedule list` | any | schedules |
+| `holon schedule show` `--dispatches` <schedule_id> | any | one automation in full: its row, its next fire, its last fire, and the last outcomes it produced — the single-target read that 'why didn't my job run?' needs |
 | `holon operation add` `--intent` `--dept` `--cron` `--on` `--lane` `--command` `--steps` `--rubric` `--why` `--deliver` `--workdir` `--task-class` `--risk` `--project` <title> | chair | a recurring job, in the cheapest lane that does it reliably (script, fast, full); the classifier enforces the lane, and with no decision model configured the lane is full and the approver reads why; the operation goes to its approver |
 | `holon operation fire` `--payload` `--payload-file` <schedule_id> | kernel | fire an event operation: the runtime that saw a matching event calls this (once per cooldown, with the payload on the work) |
 | `holon operation import` `--dept` `--apply` <files> | chair | propose operations from legacy cron-job protocols (cron-jobs/*.md); a dry run unless --apply |
