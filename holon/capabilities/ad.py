@@ -44,6 +44,11 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+# A decision's own id. `docs/decisions/` also holds a README, and without this the index counted it as
+# a decision and `ad show README` answered with one.
+_DECISION_ID_RE = re.compile(r"^AD-\d+$")
+
+
 def _parse_ledger(text: str) -> list[dict]:
     """Every row of the regression ledger: | Found | Defect | Guard |.
 
@@ -99,8 +104,15 @@ def _parse_decisions(dist: Path) -> list[dict]:
     for f in sorted(d.glob("*.md")):
         text = f.read_text(errors="replace")
         fm = dict(re.findall(r"^(\w+):\s*(.+)$", _frontmatter(text), re.M))
+        rid = (fm.get("id") or "").strip()
+        # **A NON-DECISION IN `docs/decisions/` IS NOT A DECISION.** The directory holds a `README.md`,
+        # which carries no `id:` and so fell back to the file stem: the index reported "6 decisions"
+        # for five, and `ad show README` answered with a decision. A decision id is `AD-<n>`, and a file
+        # that does not declare one is not in the index's scope. Measured 2026-11-15.
+        if not _DECISION_ID_RE.match(rid):
+            continue
         out.append({
-            "id": fm.get("id") or f.stem,
+            "id": rid,
             "status": fm.get("status", "active"),
             "title": fm.get("title") or f.stem,
             "supersedes": fm.get("supersedes"),
@@ -118,8 +130,14 @@ def _parse_records(dist: Path) -> list[dict]:
         return out
     for f in sorted(d.glob("*.md")):
         text = f.read_text(errors="replace")
-        head = text[:1200]
-        fm = dict(re.findall(r"^(\w+):\s*(.+)$", head, re.M))
+        # `_frontmatter`, not a fixed 1200-character window. The window cut inside the frontmatter of
+        # any record whose block is longer than that, and the tail of the block was never read --
+        # measured 2026-11-15: `2026-10-26-smoke-cache-writers-re-attributed.md` has a 1,330-character
+        # block, so its `supersedes: []` fell outside the window and the index recorded nothing. The
+        # same window also read BODY lines as frontmatter (42 of them across 36 records), which is inert
+        # only because none of those names collides with a field the parser reads.
+        fm = dict(re.findall(r"^(\w+):[ \t]*(.+?)[ \t]*$", _frontmatter(text) or "", re.M))
+        head = _frontmatter(text) or ""
         title = next((l.lstrip("# ").strip() for l in head.splitlines() if l.startswith("# ")), f.stem)
         out.append({
             "id": f.stem,
