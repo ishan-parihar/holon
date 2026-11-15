@@ -2555,15 +2555,21 @@ def cmd_capability_show(args, k):
          "and the one number that matters -- how many records the system actually enforces",
          arg("--unit", help="scope to one capability's records"), mutates=False)
 def cmd_cap_integrity(args, k):
-    from holon.integrity import integrity
+    from holon.integrity import integrity, rules
     results = integrity.run(k, unit=getattr(args, "unit", None))
     rows = [{"id": r.record.id, "kind": r.record.kind, "state": r.state,
              "check": r.record.check, "violations": r.violations, "detail": r.detail}
             for r in results]
     s = integrity.summarise(rows)
+    # The unparsed files belong in THIS count too, not only in `capability doctor`'s. They were
+    # collected in `rules.UNPARSED` and printed by the doctor alone, so the two commands disagreed
+    # about the corpus's size on the same tree -- which is the defect this layer exists to remove,
+    # one level down. A file that tried to be a record and did not parse is part of the denominator.
+    unparsed = list(rules.UNPARSED)
+    bad = any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) or bool(unparsed)
     if args.json:
-        _out(args, {"summary": s, "results": rows})
-        raise SystemExit(1 if any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) else 0)
+        _out(args, {"summary": s, "results": rows, "unparsed": unparsed})
+        raise SystemExit(1 if bad else 0)
     for st in ("VIOLATED", "UNBOUND", "DRIFTED", "UNDECLARED", "PROSE", "HOLDS"):
         group = [r for r in rows if r["state"] == st]
         if not group:
@@ -2578,9 +2584,12 @@ def cmd_cap_integrity(args, k):
     st = s["states"]
     print(f"\n{s['total']} records \u00b7 {st.get('HOLDS',0)} holding \u00b7 {st.get('VIOLATED',0)} violated "
           f"\u00b7 {st.get('UNBOUND',0)} unbound \u00b7 {st.get('DRIFTED',0)} drifted "
-          f"\u00b7 {st.get('PROSE',0)} prose \u00b7 {st.get('UNDECLARED',0)} undeclared")
+          f"\u00b7 {st.get('PROSE',0)} prose \u00b7 {st.get('UNDECLARED',0)} undeclared"
+          + (f" \u00b7 {len(unparsed)} unparsed" if unparsed else ""))
+    for f in unparsed:
+        print(f"  unparsed: {f}")
     print(f"ENFORCED: {s['enforced']} of {s['total']} (the corpus's real size)")
-    raise SystemExit(1 if any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) else 0)
+    raise SystemExit(1 if bad else 0)
 
 
 @command("capability doctor", "any", "the capability layer's integrity check: every declared route "
