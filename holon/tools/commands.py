@@ -31,7 +31,11 @@ FAMILY_ORDER = [
     ("capabilities", "capability", "cap"),
     ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
-    ("recurring work and objectives", "schedule", "operation", "objective"),
+    # the automations that are work (`schedule`, `operation`) and the one registry that sees the
+    # other estate too (`automation`: the systemd timers and crontab entries this instance records
+    # and does not run). They sit together because "what runs here?" is one question, and a reader
+    # who has to know which of two families to look in has not been answered.
+    ("recurring work and objectives", "schedule", "operation", "automation", "objective"),
     # the Chair's own surface: what needs you (as structure, for a channel to render), and
     # the one rule that says whether a sender is you. They sit together because they are the
     # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
