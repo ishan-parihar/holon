@@ -448,6 +448,37 @@ def cold_start(k) -> list[dict]:
     return out
 
 
+def _unit_command_text(r: dict) -> str | None:
+    """The text of the unit that actually carries the command, or None when there is none to read.
+
+    A timer names a service through `Unit=`; without it the service is the same name with a
+    `.service` suffix. Both are read, because a timer may carry `ExecStart` itself (a `Type=oneshot`
+    timer does not, but a malformed one might).
+    """
+    base = Path.home() / ".config" / "systemd" / "user"
+    name = r["ref"].split(":", 1)[-1]
+    candidates = []
+    timer = base / name
+    if timer.is_file():
+        try:
+            for line in timer.read_text(errors="replace").splitlines():
+                if line.startswith("Unit="):
+                    candidates.append(base / line.split("=", 1)[1].strip())
+                    break
+        except OSError:
+            pass
+    candidates.append(base / (timer.stem + ".service"))
+    if timer.is_file():
+        candidates.append(timer)
+    for c in candidates:
+        if c.is_file():
+            try:
+                return c.read_text(errors="replace")
+            except OSError:
+                continue
+    return None
+
+
 def run(k) -> list[dict]:
     out: list[dict] = []
 
@@ -479,6 +510,12 @@ def run(k) -> list[dict]:
                 path = _units.store(k, slug)
             except Exception:
                 pass
+        # `units.store` answers with the store DIRECTORY, and `connect()` on a directory reports
+        # "disk I/O error" -- which this check then printed as "logbook.db exists but does not declare
+        # an api_version". Measured 2026-11-15: a missing database inside an existing store read as a
+        # schema finding, the opposite of what happened. A directory names its database file.
+        if path.is_dir():
+            path = path / name
         if not path.exists():
             add("warning", "extstore.missing",
                 f"{name} is the declared store of the `{slug}` unit and does not exist at {path}; "
@@ -1023,8 +1060,12 @@ def run(k) -> list[dict]:
     try:
         from holon.execution import automations as _auto
         _adopted = _auto.list_all(k, tier="adopted")
-    except Exception:
-        _adopted = []  # a pre-0031 instance has no table; the migration is what creates it
+    except sqlite3.OperationalError as e:
+        # NARROW ON PURPOSE. A pre-0031 instance has no table, and that is the only absence this
+        # swallow is for. `except Exception` also ate a schema typo or a bad join in `list_all` and
+        # silently disabled all three checks below, so the next bug there would read as "nothing to
+        # report" — the exact failure this layer exists to remove.
+        _adopted = [] if "adopted_automations" in str(e) else (_ for _ in ()).throw(e)
     _stale = []
     for r in _adopted:
         if not r["last_seen_at"]:
@@ -1035,7 +1076,7 @@ def run(k) -> list[dict]:
         except (TypeError, ValueError):
             _stale.append(f"{r['ref']} (unreadable last_seen_at)")
             continue
-        if _now - seen > _auto._UNSEEN_GRACE + timedelta(hours=24):
+        if _now - seen > _auto.UNSEEN_GRACE:
             _stale.append(f"{r['ref']} (last seen {r['last_seen_at'][:19]})")
     if _stale:
         add("warning", "automation.unseen",
@@ -1048,7 +1089,11 @@ def run(k) -> list[dict]:
     # Two automations, one job. The exact shape this registry exists to catch: a Holon schedule and
     # a systemd unit doing the same thing, each looking healthy in its own scheduler.
     _seen_purpose: dict[str, list[str]] = {}
-    for r in _adopted:
+    try:
+        _both = _auto.list_all(k)
+    except Exception:
+        _both = _adopted
+    for r in _both:
         key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
         if key:
             _seen_purpose.setdefault(key, []).append(r["ref"])
@@ -1063,12 +1108,13 @@ def run(k) -> list[dict]:
     for r in _adopted:
         if r["backend"] == "crontab":
             continue
-        unit_file = Path.home() / ".config" / "systemd" / "user" / r["ref"].split(":", 1)[-1]
-        if not unit_file.is_file():
-            continue
-        try:
-            body = unit_file.read_text(errors="replace")
-        except OSError:
+        # THE COMMAND LIVES IN THE SERVICE UNIT, NOT THE TIMER. This read the `.timer` file, where
+        # `ExecStart` never appears — measured on the one adopted row: `loo-events-notify.timer` has
+        # zero `holon` mentions, `loo-events-notify.service` has the command. The check was
+        # decorative, and its test passed only because it wrote the text into a `.timer`, a shape
+        # that does not occur.
+        body = _unit_command_text(r)
+        if body is None:
             continue
         if "holon " in body or "/holon/" in body:
             add("warning", "automation.mis-tiered",
