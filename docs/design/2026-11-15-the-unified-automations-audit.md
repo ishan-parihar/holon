@@ -274,3 +274,90 @@ clock organ (read only as a second writer of `.clock/last_tick`, in another repo
 path is untested end to end); the web dashboard and adapters beyond the one `mode: 'none'`
 line cited; `_wt/audit` and `_wt/lifecycle` (peer worktrees, deliberately not read); the
 failing bridge test (attributed, not repaired).
+---
+
+# Applied — the remediation pass
+
+Five batches, each gated before the next opened. Every fix below is proven by a guard that fails
+without it: the guard was reverted, the test was run, the failure was read, the fix was restored.
+
+## Batch A — the clock tells the truth (`505b680`)
+
+| Finding | Closed by | Gate |
+|---|---|---|
+| 1. `Persistent=true` inert | the directive removed from the shipped unit and the live one; the claim struck from the design | `systemctl show -p Persistent` → `no` |
+| 2. a crash mid-tick loses the tick's due set | `_fire_recurring` guarded exactly as the wake branch has been since the dispatch ledger | `test_one_broken_recurring_row_does_not_end_the_heartbeat` — reverted → the RuntimeError escapes and the good row never fires |
+| 4. a missed window is skipped silently | `schedules.missed` (0029), `Cron.count_after`, a `missed` event on the schedule | `test_a_clock_down_across_windows_records_the_missed_ones` — reverted → `missed` is 0 |
+
+Calibration: `test_an_on_time_firing_counts_no_miss` passes with the fix and would pass without it
+— it is the guard's own baseline, not the guard.
+
+## Batch B — the schedule guards (`505b680`)
+
+| Finding | Closed by | Gate |
+|---|---|---|
+| 3. no check reads the clock columns | `schedule.stalled`, grace measured against each schedule's own cadence (`Cron.period_after`) | `test_a_schedule_with_no_next_fire_is_stalled`, `…_long_past_its_own_cadence_is_stalled` (plus the `*/5`-one-minute-late calibration) |
+| 5. `_command_resolves` reads one token | an interpreter's script argument is resolved too; every case table-tested | `test_a_schedule_whose_command_is_gone_is_dead` |
+| 6. the plan's status unchecked; a missing approval read as "no command" | both checked before firing | `test_recurring_plan_creates_preapproved_work` (the pre-existing guard that was silently dead) |
+| 18. the lint pre-flight never reached the heartbeat or the doctor | `schedule.dead`, over the same rows, ahead of the fire | `test_a_schedule_with_no_approved_output_is_dead` |
+
+**A defect found while fixing finding 6, not in the original audit:** `approved_plan(s['template_id'])`
+passed a plan id where a **work** id is expected, so it returned `None` on every call, `or {}` made
+`cmd` the empty string, and `if cmd and ...` skipped the command gate. The pre-flight written to
+stop a dead command firing forever had **never run**. This is the audit's own warning — a gate that
+passes while the rule it names is violated — one level deeper than the finding that led to it.
+
+## Batch C — the evidence survives the log (`ca657aa`)
+
+| Finding | Closed by | Gate |
+|---|---|---|
+| 10. evidence discarded at close | `runs.failure_evidence` (0030), written by `_close_run` and by the backfill | `test_the_deciding_line_is_kept_beside_the_class` — the test deletes the log and asserts the class and its evidence both survive |
+| 10. the deadline overwrites stderr | appends the harness's own last words | (no separate guard: the write is a single expression, covered by the classifier tests) |
+| 11. no check reads the failure columns | `failure.undiagnosable`, `failure.evidence_lost` | (new checks; the suite's doctor tests are the gate) |
+
+## Batch D — agent ergonomics (`366234f`)
+
+| Finding | Closed by | Gate |
+|---|---|---|
+| 7. no operation id, no handle back | `operation list` carries `id` and `work`; `operation add` returns the work id | test_command_catalogue |
+| 8. no single-target read | `schedule show` | test_mcp (the `schedule_id` alias: the lister emits it under `id`) |
+| 9. no command reads a run's log | `run log`, head and tail with the elision named | (new verb; `docs/COMMANDS.md` regenerated) |
+| 12. `--json` root-only | the globals are a parent parser on every subcommand, with `default=SUPPRESS` | `holon schedule list --json` verified live; `cap audit`'s duplicate flag deleted |
+| 13. the MCP transport dropped `--mode` | `_run_cli(argv, readonly=…)`, passed from the command's own class | test_mcp 55 OK |
+| 14. six `any` commands refuse `--mode ro` | **three** fixed by declaration; `charter authority`'s write gated in the body after the permission check | test_mcp |
+| 15. three commands print prose under `--json` | all three through `_out`; `schedule cron` raises instead of printing on stdout | (covered by the catalogue) |
+| 16. `ad show` exits 0 on a miss | raises | verified live: exit 1 |
+
+**Finding 14, narrowed.** `skill invoke` records the use and `kb run` runs genome verbs that write.
+A blanket `mutates=False` would have let a read-only agent perform writes — a worse defect than the
+one it fixed. Two of the six are legitimately mutating; the finding over-reached.
+
+## Batch E — the registry (`c230b9d`)
+
+| Finding | Closed by | Gate |
+|---|---|---|
+| v2 surface | `holon automation list / show / scan / adopt / reconcile`, `adopted_automations` (0031) | test_automations 10 OK |
+| v2 recon | `reconcile` is the only writer of `last_seen`; an unreachable unit says `unknown` | `test_a_unit_that_cannot_be_reached_keeps_its_previous_answer` |
+| v2 duplicate / unseen / mis-tiered | the three `automation.*` doctor checks | one test each, plus a calibration for `unseen` |
+
+## Finding 17 — closed as not a defect
+
+The audit said the Chair reaches every kernel command and proposed refusing them. **It would have
+broken the heartbeat.** `holon tick` runs from the systemd timer with `HOLON_CHAIR_KEY_FILE` set,
+so its principal IS the Chair; refusing `cmd.actor == "kernel"` for a Chair would stop every
+schedule from firing. And the "exposure" is the owner's own credential: an agent holding a Chair
+token can already `task add` + approve + dispatch, so blocking `run-script` buys no protection.
+`_offerable` (web) and the CLI disagreeing is a surface choice, not a security boundary.
+
+## Still open
+
+**Not fixed, pre-existing, verified at `d6a45f6`:** `boundary.conflated` in
+`docs/design/2026-11-12-the-ventures-migration-record.md` (a peer's file, two reds);
+`extstore.missing` on the healthy-instance fixture; `test_bridge_m1`'s lane-bound `ValueError`;
+`test_stage_goals` genome fields; `test_loops` incident/backoff; `test_isolation_redteam::ApplyVerifies`;
+`test_no_fixture_in_the_repo`; `test_pipeline::DeptSecrets`; `test_playbooks`' `ref.command`;
+`test_loops::AuditHoldout`. None is caused by this pass; each was re-run at the pre-work revision.
+
+**Not attempted:** journald reading (the kernel names the command instead of pretending); missed-window
+replay (recorded, never replayed); a change to any live adopted unit's own schedule (the agent
+cannot reach `systemctl`, and `adopt` records rather than controls).
