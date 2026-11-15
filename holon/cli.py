@@ -1525,14 +1525,23 @@ def cmd_schedule_show(args, k):
     row = dict(s)
     # The name the operator reads. A schedule points at a plan or an employee, and the raw id is
     # not the thing a person recognises; the title is on the plan's parent work.
-    title = None
+    title, command, workdir, work_id = None, None, None, None
     if row.get("template_id"):
         try:
             plan = k.work.get(row["template_id"])
-            title = k.work.get(plan["parent_id"])["title"]
+            work_id = plan["parent_id"]
+            title = k.work.get(work_id)["title"]
+            body = (k.work.output(row["template_id"]) or {"body": {}})["body"]
+            command = body.get("command")
+            workdir = k.work.get(work_id).get("workdir") or body.get("workdir")
         except Exception:
             title = None
-    row["title"] = title
+    # The command and the workdir are the first two things a "why didn't my job run?" reader needs,
+    # and the first version of this read did not carry them: `command` and `workdir` both came back
+    # None on a schedule whose whole problem was a command that does not resolve. A read that omits
+    # the thing the question is about answers a different question.
+    row["title"], row["command"], row["workdir"], row["work"] = title, command, workdir, work_id
+    row["plan"] = row.get("template_id")
     row["dispatches"] = [dict(r) for r in k.wconn.execute(
         "SELECT id, outcome, why, run_id, spawned_at, finished_at FROM dispatches "
         "WHERE schedule_id=? ORDER BY spawned_at DESC LIMIT ?", (args.schedule_id, args.dispatches))]
@@ -1543,6 +1552,8 @@ def cmd_schedule_show(args, k):
         [f"{row['id']}  {row['kind']} '{row['cron'] or row.get('event') or ''}' "
          f"{'on' if row['enabled'] else 'off'}",
          f"  title      {title or '(no plan)'}",
+         f"  command    {command or '(wakes a body — no command)'}",
+         f"  workdir    {workdir or '(the run directory)'}",
          f"  next fire  {row['next_run_at'] or 'NEVER — this row cannot fire'}",
          f"  last fire  {row['last_run_at'] or 'never'}",
          f"  streak     {row['failure_streak']}   missed {row['missed']}"]
@@ -1571,6 +1582,57 @@ def cmd_schedule_cron(args, k):
     except ValueError as e:
         raise ValueError(str(e)) from None
     _out(args, row, f"{args.schedule_id} now runs {args.cron}")
+    return 0
+
+
+@command("schedule command", "chair", "repoint a schedule's command: the fix `schedule.dead` tells you to "
+         "make, which no verb could make — the command lives in the approved plan's output body, so a "
+         "script that moved left the clock firing at a path that no longer exists",
+         arg("schedule_id"), arg("--command", required=True, help="the command this schedule runs from now on"),
+         arg("--workdir", help="the directory the command runs in (default: the run directory)"))
+def cmd_schedule_command(args, k):
+    """Change what an approved operation runs, without re-approving it.
+
+    `schedule.dead` says "fix the command or disable the row", and until this existed the CLI could
+    only do the second: the command is written into the plan's OUTPUT body at approval, and nothing
+    rewrote an output. Measured on the live instance: three enabled schedules still ran scripts under
+    the retired `~/organism/organism` tree after those scripts had moved into `~/holon/departments/`
+    — the work migrated and the clock did not.
+    """
+    from holon.core.db import log_event, write_txn
+    from holon.execution.service import command_resolves
+    s = k.schedules.get(args.schedule_id)
+    if not s.get("template_id"):
+        raise ValueError(f"schedule {args.schedule_id} has no plan, so it has no command to repoint "
+                         "(it wakes a body)")
+    plan_id = s["template_id"]
+    out = k.work.output(plan_id)
+    if out is None:
+        raise ValueError(f"schedule {args.schedule_id}: its plan {plan_id} has no output to edit")
+    body = dict(out["body"])
+    old = body.get("command")
+    if body.get("operation_steps"):
+        # command and steps are mutually exclusive (the classifier prices them differently), so a
+        # repoint onto a steps operation clears the steps rather than leaving both live
+        body.pop("operation_steps", None)
+    body["command"] = args.command
+    # The workdir moves with the command: a script that moved takes its directory with it, and a
+    # repoint that fixed the path but left the old workdir traded `schedule.dead` for
+    # `schedule.workdir` — the same defect one field over. It lives on the WORK row, not in the
+    # output body (`schedule.workdir` reads `w.workdir`), so the body edit alone would not move it.
+    if args.workdir is not None:
+        work_id = k.work.get(plan_id)["parent_id"]
+        k.wconn.execute("UPDATE tasks SET workdir=? WHERE id=?", (args.workdir or None, work_id))
+    with write_txn(k.wconn):
+        k.wconn.execute("UPDATE outputs SET body=? WHERE id=?", (json.dumps(body), out["id"]))
+        log_event(k.wconn, "schedule", args.schedule_id, None, None, k.actor,
+                  f"command repointed: {old or '(none)'} -> {args.command}"
+                  + (f"; workdir -> {args.workdir}" if args.workdir is not None else ""))
+    if not command_resolves(args.command):
+        print(f"holon: warning: `{args.command}` does not resolve on this machine yet — the next "
+              f"firing will still be refused", file=sys.stderr)
+    _out(args, k.schedules.get(args.schedule_id),
+         f"{args.schedule_id} now runs `{args.command}`" + (f" (was `{old}`)" if old else ""))
     return 0
 
 
@@ -2610,6 +2672,13 @@ def cmd_cap_integrity(args, k):
           + (f" \u00b7 {len(unparsed)} unparsed" if unparsed else ""))
     for f in unparsed:
         print(f"  unparsed: {f}")
+    if rules.UNRECOGNISED:
+        # Reported, not gated: a prose page in `decisions/` is not a defect in the corpus, and a record
+        # that is off-convention in both its filename and its fields is invisible without this line. The
+        # reader decides which of the two it is.
+        print(f"\nUNRECOGNISED IN A RECORD DIRECTORY ({len(rules.UNRECOGNISED)}):")
+        for f in rules.UNRECOGNISED:
+            print(f"  {f}")
     if _ruleless:
         # Reported, not gated. A rule that names no record has no claim to contradict, so
         # `_run_one`'s DRIFTED check cannot apply to it -- but the corpus's bookkeeping should still

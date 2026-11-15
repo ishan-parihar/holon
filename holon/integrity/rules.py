@@ -39,6 +39,10 @@ _SOURCES: dict[str, str] = {}
 # reason `integrity.LOAD_ERRORS` is: a caller that asks for the corpus must be able to see the part
 # of it that could not be read, or the count silently shrinks to match the tree.
 UNPARSED: list[str] = []
+# Files in those directories that carry a frontmatter block but are neither a record nor a broken one:
+# a prose page, or a record whose filename and fields are both off-convention. Reported, not gated --
+# see the call site. Without this list such a file was indistinguishable from an empty directory.
+UNRECOGNISED: list[str] = []
 
 PROSE = "prose"
 
@@ -270,6 +274,7 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
     tree instead of shrinking to match it.
     """
     UNPARSED.clear()
+    UNRECOGNISED.clear()
     out: list[Record] = []
     root = Path(home) / "capabilities"
     if not root.is_dir():
@@ -299,6 +304,16 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                     # field only a record declares (`Check` / `Falsified-by`). Everything else is a note
                     # that happens to live beside the records, and a note is not a broken record.
                     UNPARSED.append(str(f))
+                elif _leading_block(text):
+                    # **THREE STATES, NOT TWO.** A file that is neither a record, a broken record, nor a
+                    # documentation page still cannot vanish: measured 2026-11-15, a record whose FILENAME
+                    # carries no id (the convention is `<PREFIX>-AD-<n>-…`, and 121 of 121 obey it today)
+                    # and whose block declares no `id:`/`Check:`/`Falsified-by:` -- its `Check:` mangled to
+                    # `chek:`, say -- was dropped with no row anywhere, which is the same shrink-to-match-
+                    # the-tree defect the counter exists to close. It is reported, NOT gated: the alternative
+                    # is paging the 06:00 gate for a prose page that happens to live in `decisions/`, which
+                    # is the defect the first version had. A reader sees the file and rules on it.
+                    UNRECOGNISED.append(str(f))
     # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
     # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`
     # order: when the copies disagree on `Check:` the disagreement is the finding, because binding one
