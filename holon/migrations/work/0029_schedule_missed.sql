@@ -1,0 +1,13 @@
+-- How many of a schedule's windows the heartbeat slept through.
+--
+-- `take_due` advances a due schedule to its next fire computed from `now`, so a clock that was
+-- down across several windows fires ONCE and jumps forward. Until this column the skipped
+-- windows left no trace at all: a daily schedule behind a three-day outage was indistinguishable
+-- from one that ran every day, because `last_run_at` was `now` in both cases.
+--
+-- The column is the queryable half; the event written beside it (`missed N window(s) while the
+-- clock was down`) is the durable, timestamped half. `schedule.missed` reads this number.
+--
+-- It is a RECORD, not a backlog: a missed window is never replayed. A workstation that was asleep
+-- is not a workstation that owes work.
+ALTER TABLE schedules ADD COLUMN missed INTEGER NOT NULL DEFAULT 0;

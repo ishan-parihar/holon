@@ -5,7 +5,7 @@ import io
 import json
 import multiprocessing as mp
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from holon.core.db import now
 from holon.core.paths import Home
@@ -375,6 +375,64 @@ class Schedules(KernelCase):
         self.k.work.cancel(w["id"], "no longer wanted")
         self.assertIn("disabled", fire())
         self.assertFalse(self.k.schedules.get(s["id"])["enabled"], "a cancelled template stops firing")
+
+    def _recurring(self, title="Daily digest", cron="0 9 * * *"):
+        w = self.add(title, dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1)
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok as a daily template", recurring=True)
+        return self.k.schedules.add("recurring", cron, template_id=plan_id)
+
+    def test_a_clock_down_across_windows_records_the_missed_ones(self):
+        """`take_due` recomputes the next fire from `now`, so a schedule behind a multi-day outage
+        fires ONCE and jumps forward. Before this, the skipped windows left no trace anywhere: a
+        daily schedule that slept three days was indistinguishable from one that ran every day,
+        because `last_run_at` was `now` in both cases. The count is written on the row (so a guard
+        can read a number) and as an event (so a reader can say WHEN the clock was down)."""
+        s = self._recurring()
+        self.k.wconn.execute(
+            "UPDATE schedules SET missed=0, next_run_at='2026-11-12T09:00:00.000000Z' WHERE id=?", (s["id"],))
+        at = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+        due = self.k.schedules.take_due(at=at)
+        self.assertEqual([d["id"] for d in due], [s["id"]])
+        self.assertEqual(self.k.schedules.get(s["id"])["missed"], 3, "13th, 14th and 15th, unfired")
+        notes = [e["note"] or "" for e in self.k.work.events(s["id"], 10)]
+        self.assertTrue(any("missed 3 window(s)" in n for n in notes),
+                        f"the outage is on the record: {notes}")
+
+    def test_an_on_time_firing_counts_no_miss(self):
+        """The calibration: the same arithmetic must read 0 when nothing was skipped, or the
+        counter would cry wolf on every ordinary tick and be muted by its own noise."""
+        s = self._recurring()
+        armed = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=1)
+        self.k.wconn.execute("UPDATE schedules SET missed=0, next_run_at=? WHERE id=?",
+                             (armed.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), s["id"]))
+        self.k.schedules.take_due()
+        self.assertEqual(self.k.schedules.get(s["id"])["missed"], 0)
+
+    def test_one_broken_recurring_row_does_not_end_the_heartbeat(self):
+        """The recurring branch was the only unguarded one. `_fire_recurring` resolves a plan and
+        its parent through `work.get`, which raises on a missing row — so a single bad schedule
+        aborted `tick()` for every schedule after it, and `take_due` had already advanced their
+        `next_run_at` in its own transaction, so those windows were gone with no row saying so."""
+        bad = self._recurring("Broken digest")
+        good = self._recurring("Good digest")
+        for s in (bad, good):
+            self.k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (s["id"],))
+        real = self.k._fire_recurring
+
+        def boom(s):
+            if s["id"] == bad["id"]:
+                raise RuntimeError("this row is malformed")
+            return real(s)
+
+        self.k._fire_recurring = boom
+        out = self.k.tick()
+        by_id = {f["schedule"]: f for f in out["fired"]}
+        self.assertIn("error", by_id[bad["id"]], "the bad row reports its failure")
+        self.assertIn("recurring_work", by_id[good["id"]], "the good row still fired")
+        self.assertEqual(self.k.schedules.get(bad["id"])["failure_streak"], 1)
 
 
 class Hiring(KernelCase):

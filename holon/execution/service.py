@@ -60,6 +60,59 @@ SCRIPT_OUTPUT_CHARS = 262_144
 # How many filesystem entries a script's write measurement may read. The token-less lane must stay
 # cheap, so the scan is bounded and says so when it is skipped rather than reading forever.
 SCRIPT_WRITE_SCAN_MAX = 5_000
+
+# Programs that take a SCRIPT as their argument, so the script is an input the command cannot run
+# without and `_command_resolves` checks it beside the interpreter. A bare name only (the resolved
+# path's basename is compared), so a versioned or wrapped launcher is not silently excluded — the
+# gate is deliberately narrow because its failure mode is a disabled schedule.
+_INTERPRETERS = frozenset({"python", "python2", "python3", "sh", "bash", "zsh", "dash", "fish",
+                           "node", "deno", "bun", "ruby", "perl", "php", "lua", "Rscript"})
+
+
+def command_resolves(cmd: str) -> bool:
+    """Does this command resolve on this machine — its program, and its interpreter's script?
+
+    The command a schedule runs is a path the operator wrote when the operation was
+    approved, and it goes stale as the world moves. Measured live 2026-11-12: the
+    freelance-agency lanes named
+    `/home/ishanp/organism/organism/ventures/freelance-agency/scripts/inbox-scanner.py`,
+    which no longer exists — and the schedule kept firing it, failing with `can't open file
+    ... [Errno 2]` and exit 2, on a clock, forever. The lint reports the same path as an
+    error (`ref.command`) and the failure was live anyway.
+
+    So the command is checked BEFORE the work is instantiated: a command that is not
+    there is not run, and the schedule is turned off with the reason written on it. A
+    schedule that cannot do its work is a schedule that is over, and leaving it armed is
+    how a retired system keeps announcing itself.
+
+    THE FIRST TOKEN ALONE WAS NOT ENOUGH. `python3 /gone/script.py` resolved — the
+    interpreter is installed — and then failed at fire time with exactly the error this
+    gate exists to prevent, because the missing thing was an ARGUMENT. So an interpreter
+    (a known one, named bare) also has its script argument checked.
+
+    Deliberately narrow, because this gate DISABLES a schedule: only a `/`-bearing token
+    immediately after the interpreter is treated as the script. A flag's value is never
+    resolved (`--out /tmp/new.log` is a path the command may create, and disabling a
+    schedule for a file it has not written yet would be a false positive that stops work).
+    The residual is honest: `python3 -u /gone/x.py` is not caught, because the token after
+    the interpreter is `-u`. Precision over recall, in a gate whose failure mode is
+    cancelled work.
+
+    A module-level function, not a method, because the doctor runs it over every enabled
+    schedule as a pre-flight and has no Kernel method to borrow — and a check that skips
+    the gate it is meant to mirror is the defect this one was added to close.
+    """
+    parts = (cmd or "").split()
+    if not parts:
+        return False
+    if "/" in parts[0]:
+        if not Path(parts[0]).expanduser().exists():
+            return False
+    elif shutil.which(parts[0]) is None:
+        return False
+    if len(parts) > 1 and Path(parts[0]).name in _INTERPRETERS and "/" in parts[1]:
+        return Path(parts[1]).expanduser().exists()
+    return True
 SCRIPT_WRITE_SCAN_DEPTH = 4
 # The paths a command may name without leaving the department's reach: the system's own places.
 # The PRICE reads this list (naming /etc is not reaching outside -- every command names it), and
@@ -2901,7 +2954,18 @@ class Kernel:
         fired = []
         for s in self.schedules.take_due():
             if s["kind"] == "recurring":
-                fired.append(self._fire_recurring(s))
+                # THE RECURRING BRANCH IS GUARDED LIKE THE WAKE BRANCH, and it was the only one
+                # that was not. `_fire_recurring` resolves a plan and its parent work through
+                # `work.get`, which raises `NotFound` on a missing row — so one malformed schedule
+                # row aborted `tick()` for EVERY later schedule, and `take_due` had already
+                # advanced their `next_run_at` in its own transaction, so those windows were gone
+                # with no row saying so. Measured while red-teaming this design: the wake branch
+                # has had this guard since the dispatch ledger, and the branch above it never did.
+                try:
+                    fired.append(self._fire_recurring(s))
+                except Exception as e:  # one bad row must not end the organization's heartbeat
+                    self.schedules.record_outcome(s["id"], False)
+                    fired.append({"schedule": s["id"], "error": str(e)})
                 continue
             if foreground:
                 try:
@@ -3001,26 +3065,9 @@ class Kernel:
         return out
 
     def _command_resolves(self, cmd: str) -> bool:
-        """Does this command's FIRST TOKEN resolve on this machine?
-
-        The command a schedule runs is a path the operator wrote when the operation was
-        approved, and it goes stale as the world moves. Measured live 2026-11-12: the
-        freelance-agency lanes named
-        `/home/ishanp/organism/organism/ventures/freelance-agency/scripts/inbox-scanner.py`,
-        which no longer exists — and the schedule kept firing it, failing with `can't open file
-        ... [Errno 2]` and exit 2, on a clock, forever. The lint reports the same path as an
-        error (`ref.command`) and the failure was live anyway.
-
-        So the first token is checked BEFORE the work is instantiated: a command that is not
-        there is not run, and the schedule is turned off with the reason written on it. A
-        schedule that cannot do its work is a schedule that is over, and leaving it armed is
-        how a retired system keeps announcing itself.
-        """
-        token = (cmd or "").strip().split(" ")[0] if (cmd or "").strip() else ""
-        if not token:
-            return False
-        if "/" in token:
-            return Path(token).expanduser().exists()
+        """Does this command resolve on this machine? The module-level rule, kept as a method
+        because `_fire_recurring` and `run_script` both call it on the kernel."""
+        return command_resolves(cmd)
         return shutil.which(token) is not None
 
     def _fire_recurring(self, s: dict) -> dict:
@@ -3032,10 +3079,28 @@ class Kernel:
         if source["status"] == "cancelled":
             self.schedules.set_enabled(s["id"], False)
             return {"schedule": s["id"], "disabled": f"its work {source['id']} was cancelled"}
+        # THE PLAN ITSELF, NOT ONLY ITS PARENT. This checked `source['status']` and never the
+        # plan's, so `holon task cancel <plan_id>` — cancelling the template while the operation's
+        # work stayed open — left the schedule firing copies of a cancelled plan forever, with
+        # every guard green. A cancelled template is the same fact as a cancelled work, one level
+        # down, and it stops the schedule for the same reason.
+        if plan["status"] == "cancelled":
+            self.schedules.set_enabled(s["id"], False)
+            return {"schedule": s["id"], "disabled": f"its plan {plan['id']} was cancelled"}
         # THE COMMAND MUST STILL EXIST. A schedule firing a command that is not there fails
         # on every tick and reports it as a run failure — which reads as "the work is
         # failing" when the truth is "the work is gone".
-        approved = self.work.approved_plan(s["template_id"]) or {}
+        #
+        # AND THE APPROVAL MUST BE THERE — AND IT WAS NEVER ACTUALLY READ. This called
+        # `approved_plan(s['template_id'])`, but `template_id` IS the plan task, and `approved_plan`
+        # takes a WORK id (`stages(work_id, 'approve', 'done')`, then `needs(approve_id)` to reach the
+        # plan). So it returned None on every call, `or {}` made `cmd` the empty string, and
+        # `if cmd and ...` skipped the command gate — the pre-flight below was UNREACHABLE. The one
+        # guard written to stop a dead command firing forever had never run.
+        approved = self.work.approved_plan(source["id"])
+        if approved is None:
+            self.schedules.set_enabled(s["id"], False)
+            return {"schedule": s["id"], "disabled": f"its work {source['id']} has no approved plan"}
         cmd = ((approved.get("output") or {}).get("body") or {}).get("command") or ""
         if cmd and not self._command_resolves(cmd):
             missing = cmd.split(" ")[0]

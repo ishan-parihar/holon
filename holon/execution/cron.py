@@ -76,3 +76,46 @@ class Cron:
                 continue
             return t
         raise CronError(f"'{self.expr}' never fires")
+
+    def period_after(self, dt: datetime) -> timedelta:
+        """The gap between this clock's next two fires, measured from `dt`.
+
+        A schedule's own cadence, which is what a staleness check has to compare against: a
+        fixed grace period cannot serve both a `*/5` job (five minutes late is a dead clock) and
+        a weekly one (five minutes late is nothing). Measured from two consecutive fires rather
+        than from `dt` to the next one, because the latter is not the period — asking a daily
+        clock at 09:00 for its next fire gives 22 hours, not 24.
+
+        Raises `CronError` when the clock does not fire within the search limit (a `0 0 30 2 *`
+        expression), which the caller reads as "no period to compare against" rather than as a
+        zero that would make every row look stalled.
+        """
+        first = self.next_after(dt)
+        return self.next_after(first) - first
+
+    def count_after(self, start: datetime, until: datetime) -> int:
+        """How many times this clock fires in `(start, until]`.
+
+        `take_due` advances a schedule to its next fire computed from `now`, so a clock that
+        was down across several windows fires ONCE and jumps forward — the windows in between
+        are skipped, and until this existed nothing counted them. A daily schedule behind a
+        three-day outage looked identical to one that ran every day: `last_run_at` was `now`
+        either way.
+
+        Counted by walking `next_after`, which skips whole days and hours rather than minutes,
+        so an on-time firing costs one step. The cap is a guard, not a semantic: a cron whose
+        gaps are longer than the span returns 0 without walking, and a pathological expr that
+        matches every minute of a multi-year gap stops at `_COUNT_CAP` rather than spinning.
+        """
+        cap = 100_000
+        n, t, cursor = 0, None, start
+        while n < cap:
+            try:
+                t = self.next_after(cursor)
+            except CronError:
+                return n
+            if t > until:
+                return n
+            n += 1
+            cursor = t
+        return n
