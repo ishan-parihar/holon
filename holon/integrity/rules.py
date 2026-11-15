@@ -197,13 +197,21 @@ def records(home: Path, include: tuple[str, ...] = ("decisions", "regressions"))
                 continue
             for f in sorted(d.glob("*.md")):
                 try:
-                    r = parse_record(f.read_text(errors="ignore"), str(f))
+                    text = f.read_text(errors="ignore")
                 except OSError:
                     UNPARSED.append(str(f))
                     continue
+                r = parse_record(text, str(f))
                 if r:
                     out.append(r)
-                else:
+                elif text.startswith("---"):
+                    # **ONLY A FILE THAT TRIED TO BE A RECORD COUNTS.** The first version flagged every
+                    # unparsed `.md` in these directories, which made the corpus's own denominator depend
+                    # on whether anyone kept an index beside it: measured on a scratch home, one
+                    # `decisions/README.md` produced "0 of 1 records enforced ... 1 unparsed" and exit 1,
+                    # so the daily 06:00 gate paged for a documentation file. All 121 real records carry a
+                    # leading frontmatter block, so that block is the discriminator between a record whose
+                    # id did not parse and a markdown file that was never a record.
                     UNPARSED.append(str(f))
     # A record can appear in two files -- 17 ids do, in `<unit>/decisions` and `<unit>/core/decisions`.
     # The id is the identity, so one row is reported, BUT which copy wins must not depend on `rglob`

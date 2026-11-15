@@ -41,6 +41,34 @@ class TheDenominatorIsTheCorpus(unittest.TestCase):
                              "the file that did not parse is named, not dropped")
             self.assertTrue(rules.UNPARSED[0].endswith("no-id-here.md"))
 
+    def test_an_index_beside_the_records_is_not_a_broken_record(self):
+        """A README in `decisions/` must not page anyone.
+
+        The first version of `UNPARSED` flagged every unparsed `.md` in these directories, so one
+        index file made the daily gate exit 1 for documentation. Measured on a scratch home: "0 of 1
+        records enforced ... 1 unparsed", exit 1. The discriminator is the frontmatter block: a file
+        that never tried to be a record is not one.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "README.md").write_text("# Decisions\n\nNothing here is a record.\n")
+            (dec / "X-RG-003.md").write_text("---\nID: X-RG-003\nCheck: prose\n---\n")
+            self.assertEqual([r.id for r in rules.records(root)], ["X-RG-003"])
+            self.assertEqual(rules.UNPARSED, [],
+                             "a markdown file with no frontmatter is not a record attempt")
+
+    def test_a_record_whose_id_does_not_parse_still_gates(self):
+        """The case the counter exists for, and the one the README exemption must not swallow."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dec = root / "capabilities" / "demo" / "decisions"
+            dec.mkdir(parents=True)
+            (dec / "broken.md").write_text("---\nId X-RG-004\nCheck: prose\n---\n")
+            self.assertEqual(rules.records(root), [])
+            self.assertEqual(len(rules.UNPARSED), 1)
+
     def test_the_live_corpus_reports_the_files_it_could_not_read(self):
         home = Path("/home/ishanp/holon")
         if not (home / "capabilities").is_dir():
