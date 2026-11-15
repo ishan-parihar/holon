@@ -799,6 +799,40 @@ class Doctor(KernelCase):
             clean = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
         self.assertEqual(clean, [], "a clean tree is not a finding")
 
+    def test_the_dead_stage_check_uses_the_claim_rule(self):
+        """`graph.stage_dead` and the claim query must agree on what is dead (2026-11-15).
+
+        They did not. Round 3's fix made a retro on a `done` or `failed` work claimable -- the review
+        of a failure has to outlive the failure -- and this check went on calling exactly those stages
+        dead, because it asked "is the work closed" and never "can this stage be claimed". Measured
+        live: 52 stages, every one a false error, and 10-plus of them were the loop's own terminal
+        step. `cancelled` stays dead: the Chair stopped that work, and there is nothing to review.
+        """
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='failed' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it failed")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        dead = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                and retro["id"] in f.get("message", "")]
+        self.assertEqual(dead, [],
+                         "the review of a failure is not a dead stage: it is claimable by design")
+        # and the stages that ARE dead are still reported -- the check is not simply switched off
+        other = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                 and retro["id"] not in f.get("message", "")]
+        self.assertTrue(other, "a plan stage on a failed work is still dead, and still reported")
+
+    def test_a_cancelled_work_makes_its_stages_dead_again(self):
+        """The other half: `cancelled` is the one status that IS dead for a retro."""
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it was stopped")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        dead = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                and retro["id"] in f.get("message", "")]
+        self.assertTrue(dead, "a cancelled work's stages are dead: nothing it produces can land")
+
     def test_every_doctor_check_survives_a_populated_instance(self):
         """One bad line in one check must not take the sensor down (2026-11-14).
 

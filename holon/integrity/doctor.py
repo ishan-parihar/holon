@@ -1238,13 +1238,14 @@ def run(k) -> list[dict]:
         # version that missed the failure entirely.
         idle = live[0][1] or (sorted(stages)[0] if stages else None)
         if idle and not any(s == idle for _i, s in _claimable):
-            add("warning", "schedule.nowork",
-                f"employee {emp[0]} ({emp[1]}) has a live wake schedule ({live[0][0]}, "
-                f"{live[0][2]}) and no ready task in the stages it performs ({', '.join(sorted(stages)) or 'none'})"
-                + (f"; the wake names '{idle}'" if live[0][1] else "")
-                + ": the clock wakes a body to do nothing. Either it has work that is stuck in a "
-                  "non-ready stage, or the department has none — check before arming more "
-                  "schedules")
+            note = (f"employee {emp[0]} ({emp[1]}) has a live wake schedule ({live[0][0]}, "
+                    f"{live[0][2]}) and no ready task in the stages it performs "
+                    f"({', '.join(sorted(stages)) or 'none'})"
+                    + (f"; the wake names '{idle}'" if live[0][1] else "")
+                    + ": the clock wakes a body to do nothing. Either it has work that is stuck in a "
+                      "non-ready stage, or the department has none — check before arming more "
+                      "schedules")
+            add("warning", "schedule.nowork", note)
     if _any_clock and _employees and len(_unwoken) == len(_employees):
         add("error", "schedule.nowake",
             f"{len(_unwoken)} active employee(s) and no employee has a live wake schedule: no "
