@@ -11,6 +11,7 @@ proxy for it. They live in their own file because they cross module boundaries (
   4. the UTC stamper must convert, or a local datetime is written labelled `Z`
 """
 
+import json
 import os
 import tempfile
 import unittest
@@ -294,6 +295,79 @@ effect = "read"
             # and the backlog, which is printed in full and then summarised, must not be doubled either
             summary = [l for l in r.stdout.splitlines() if l.strip().startswith("backlog (")]
             self.assertLessEqual(len(summary), 1, f"the backlog summary printed twice:\n" + r.stdout)
+
+
+class TheUsageErrorKeepsTheJsonContract(unittest.TestCase):
+    """A usage error must answer in the format the caller asked for.
+
+    argparse writes its usage error to stderr and exits 2 whatever the output format, so a caller
+    that asked for `--json` and parses stdout got an EMPTY STRING for the entire error class: a bad
+    enum, a missing positional, an unknown flag, an unknown subcommand. It had to know to fall back
+    to prose. Measured before the fix: `--json status --bogus` -> exit 2, stdout empty.
+
+    Three assertions, because each is a separate way the contract can break: the JSON parses, it
+    names the failure, and the exit code an agent branches on is unchanged. The last one is why this
+    is not just "print something on stdout".
+    """
+
+    def _run(self, *argv):
+        from holon import cli
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        out, err = io.StringIO(), io.StringIO()
+        code = None
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(["--home", "/nonexistent-holon-home-for-a-usage-error", *argv])
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_an_unknown_flag_under_json_answers_json(self):
+        code, out, _ = self._run("--json", "status", "--bogus")
+        self.assertEqual(code, 2, "the usage-error exit code must stay 2 whatever the format")
+        payload = json.loads(out)          # the defect: this raised on an empty string
+        self.assertEqual(payload["error"], "usage")
+        self.assertIn("bogus", payload["message"])
+
+    def test_plain_text_is_unchanged(self):
+        # the same call without --json must not start printing to stdout, or a caller that reads
+        # prose would find a JSON blob where a usage line used to be
+        code, out, err = self._run("status", "--bogus")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "", "a non-JSON usage error must not write to stdout")
+        self.assertIn("usage:", err)
+
+    def test_an_unknown_subcommand_under_json_answers_json(self):
+        code, out, _ = self._run("--json", "nosuchcommand")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"], "usage")
+
+
+class TheDueDateIsRefusedWhenItIsNotOne(unittest.TestCase):
+    """`--due` must not accept a value that reads as a deadline and is not one.
+
+    Measured 2026-11-15: `task add ... --due not-a-date` exited 0 and stored the string. The flag
+    was a bare `arg("--due")` with no validation and no help, so the value landed in the work row
+    and rendered by `task list` as if it were a date. Nothing compares `due` yet -- there is no
+    `ORDER BY due` anywhere -- which is why the acceptance was silent rather than wrong.
+
+    Asserted at the parse boundary, on the error text: an agent that typed a date-shaped value needs
+    to be told the FORMAT, not that the argument was invalid.
+    """
+
+    def test_a_date_shaped_value_that_is_not_a_date_is_refused(self):
+        from holon.cli import _due
+        import argparse as ap
+        with self.assertRaises(ap.ArgumentTypeError) as caught:
+            _due("not-a-date")
+        self.assertIn("ISO-8601", str(caught.exception),
+                      "the refusal must name the accepted format, or a caller cannot correct it")
+
+    def test_the_shapes_a_reader_would_type_are_accepted(self):
+        from holon.cli import _due
+        for good in ("2026-12-01", "2026-12-01T09:30:00", "2026-12-01T09:30:00+00:00"):
+            self.assertEqual(_due(good), good, f"{good} is ISO-8601 and must be accepted")
 
 
 if __name__ == "__main__":
