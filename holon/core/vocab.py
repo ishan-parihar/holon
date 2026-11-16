@@ -38,6 +38,11 @@ LANES = ("script", "fast", "full")
 # revenue operation is mostly cheap decisions with one expensive part.
 #
 # Measured on the live instance, 2026-10-31: an agent run spends ~173K input tokens, and the
+# The measurement itself, named, so the brief and the price agree. It used to be a literal in three
+# files (grading's reason string, the brief's text, BYLAWS) with no guard that they matched, and the
+# brief is the one a body reads: the grade could say one number and the brief another.
+BODY_RUN_INPUT_TOKENS = "~173K input tokens"
+BODY_RUN_MEASURED_ON = "2026-10-31"
 # importable revenue operations declare 37.4 agent fires a day (~13M tokens/day) against 5
 # script-only operations that cost nothing. A `branch_one` is the construct that closes that gap:
 # run the free script first, and wake a body only on the days the script came back empty.
@@ -89,6 +94,17 @@ OUTSIDE_REACH_VERBS = (
     "submit", "tweet",
 )
 
+# The shell's own outside-reach vocabulary: the tools that reach another machine, another person
+# or another privilege. `OUTSIDE_REACH_VERBS` is a witness for PROSE ("the job emails clients");
+# this one is a witness for a COMMAND, whose words are the tool it runs. `sendmail` does not match
+# the verb "mail" (\bmail\b cannot match inside "sendmail"), and a pipe into an interpreter is a
+# download-and-run whatever it is called.
+COMMAND_REACH_TOOLS = (
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp",
+    "sendmail", "mailx", "smtp", "sudo", "doas",
+)
+COMMAND_INTERPRETERS = ("sh", "bash", "zsh", "python", "python3", "perl", "ruby", "node")
+
 # stage outcomes (tasks.outcome on a finished stage)
 OUTCOMES = {
     "research": ("mapped",),
@@ -102,6 +118,33 @@ OUTCOMES = {
 
 # ── runs ─────────────────────────────────────────────────────────────────
 RUN_STATUSES = ("running", "succeeded", "failed", "timeout", "abandoned")
+# Why a run failed, read from the harness's own log (holon.execution.failure). One vocabulary: the
+# kernel writes it on the run row, the Command Center's run ledger and the native `holon_run` read
+# it, and the incident that names a failing stage names it too. Before this the cause lived only in
+# a log file: the 2026-11-06 terrain audit read 362 failed runs' logs by hand and found that 263 of
+# them were one permission fault and 40 were one route timeout — four causes behind 341 failures,
+# none of them visible to the operator who has to fix them.
+FAILURE_CLASSES = (
+    "permission",            # the process was refused a path it needed
+    "route_timeout",         # the model route did not answer in time
+    "missing_dependency",    # a library or binary the harness needs is not there
+    "invalid_configuration", # the harness's own configuration did not parse
+    "tools_refused",         # the seat refused the harness's calls
+    "no_output",             # the harness wrote nothing before it was stopped
+    "deadline",              # it spoke, and was stopped at its deadline anyway
+    "unknown",               # the log does not say
+)
+
+# How a DISPATCH ended. A dispatch is the heartbeat's child process: it is spawned, it does the
+# claiming, and it reports what happened. The four words are the whole vocabulary, because the
+# question the AOS could not answer before 2026-11-12 was exactly this one -- "did the work
+# happen, and if not, why not?" -- and the answer lived in a log file with no consumer.
+#
+#   dispatched     -- it claimed work and ran it.
+#   refused        -- it did not claim work, and it says why (over budget, backing off, ...).
+#   crashed        -- it died. The traceback is in the dispatch log; the row says it happened.
+#   spawn_failed   -- it never started: the heartbeat could not even launch it.
+DISPATCH_OUTCOMES = ("dispatched", "refused", "crashed", "spawn_failed")
 
 # ── people and authority ─────────────────────────────────────────────────
 EMPLOYEE_STATUSES = ("probation", "active", "paused", "retired")

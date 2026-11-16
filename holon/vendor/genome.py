@@ -5879,6 +5879,26 @@ def lint_kinds(cfg: Cfg) -> list[str]:
             out.append(f"E502 {where} {e['id']}.{f} is not a field of kind `{k['name']}`")
         if k["states"] and e["state"] not in k["states"]:
             out.append(f"E503 {where} {e['id']}: state `{e['state']}` is not one of {k['states']}")
+        # A CROSS-FIELD RULE, WHICH IS WHY IT IS HERE AND NOT IN THE SCHEMA. A field
+        # declaration can say "int" or "text"; it cannot say "if one of these is set the
+        # other must be", and an all-entry field pair is allowed to be empty by design. So
+        # the rule that a rung must name its axis has to be a check rather than a constraint,
+        # or it is not a rule at all -- measured 2026-11-16: `axis` and `next_rung` were added
+        # to the goal-pipeline blueprint and the schema accepted a `next_rung` with no `axis`
+        # without complaint. A view cannot carry it either: the where-clause evaluator
+        # (`matches`) forces `=` to False when the field is empty, so there is no expression
+        # for "this field is blank" -- `axis=` matches nothing and `axis!=` matches every
+        # row that HAS one. That leaves lint, which is the surface that already reports a
+        # malformed entity, and it is the one an operator reads after a write.
+        #
+        # The failure it names: a rung with no axis reads as a claim on any axis at all. It
+        # is the shortest path to a goal that cannot be wrong, because it cannot be checked
+        # against anything.
+        if "next_rung" in k["fields"] and "axis" in k["fields"]:
+            rung, axis = e["fields"].get("next_rung"), e["fields"].get("axis")
+            if rung not in (None, "") and not axis:
+                out.append(f"E512 {where} {e['id']}.axis is empty while next_rung={rung}: a rung "
+                           f"must name the axis it raises, or it is a claim on any axis at all")
         out += [f"{code} {where} {msg}" for code, msg in relation_problems(k, e, ents, e["state"])]
         for r, tos in e["rels"].items():
             rs = k["relations"].get(r)

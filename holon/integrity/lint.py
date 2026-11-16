@@ -40,10 +40,27 @@ from pathlib import Path
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
-PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "api", "bylaws", "drift", "extstore",
-         "boundary", "reference", "genome", "register", "scrub", "tables")
+PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
+         "extstore", "boundary", "reference", "genome", "register", "scrub", "tables")
 PKG = Path(__file__).resolve().parents[1]
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
+
+
+def _dept_scripts(k, slug: str) -> list[str]:
+    """The script names in a department's own `scripts/` directory.
+
+    Read from the department's declared reach (`scope()`), so a department whose scripts
+    live outside its roots reports none rather than a path the kernel would refuse to
+    cross. Only top-level `*.py` -- a helper in a subdirectory is a library, not a
+    surface, and demanding it be declared would bury the real entry points.
+    """
+    roots = [Path(r) for r in (k.scope(slug).get("roots") or [])]
+    names: list[str] = []
+    for root in roots:
+        d = root / "scripts"
+        if d.is_dir():
+            names += sorted(p.stem for p in d.glob("*.py") if p.name != "__init__.py")
+    return names
 
 # The variable names CONTRACT §1 documents and `ref.env` accepts (2026-10-31: `PATH` was set by
 # the isolated `_exec` merge and absent here, so the rule reported it as undocumented while
@@ -53,6 +70,10 @@ DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) wh
 # disagreed for exactly this reason.
 ENV_NAMES = r"\b(HOLON_[A-Z_]+|HOLON|PYTHONUNBUFFERED|PYTHONPATH|PATH)\b"
 DOC_FILES = ("README.md", "AGENTS.md")
+# The workspace instruction budget: the harness truncates a workspace instruction file at this
+# size, so a file over it loses its tail without a word. AGENTS.md is read by every agent that
+# starts work on this kernel, so its size is a law, not a style question.
+INSTRUCTION_BUDGET_BYTES = 65536
 SUBSTITUTED = {"run_id", "task_id", "work_id", "stage", "context_md", "result_path", "workdir",
                "holon", "envelope_path"}
 SKILL_SECTIONS = {"protocol": ("## Protocol", "## Always"), "role": ("## Principles",),
@@ -81,6 +102,14 @@ def _docs() -> list[Path]:
     if (DIST / "docs").is_dir():
         out += sorted((DIST / "docs").glob("*.md"))
     return out
+
+
+# The agent-facing text that is neither a skill file nor a doc: the kernel's own brief builder.
+# Its strings land in every body's brief at every stage, so a misspelled or unrunnable command in
+# it has the highest reach of any text in the distribution — and no corpus read it. Measured:
+# mutating three command names in briefs.py left `lint --strict` at 0 errors and the whole guard
+# suite green, because the packs walked skills and docs and never Python.
+AGENT_TEXT = [DIST / "holon/execution/briefs.py"]
 
 
 def _skill_files(k) -> list[tuple[str, str, Path]]:
@@ -190,11 +219,116 @@ def pack_schema(k, f: Findings) -> None:
                         for r in sub.get("roots", []):
                             if not (r.startswith("/") or r.startswith("~")):
                                 f.add("error", "schema.config", "holon.toml", f"[{where}] roots: {r!r} must be absolute")
-                for key in set(values) - CONFIG_KEYS[section]:
-                    f.add("warning", "schema.config", "holon.toml", f"unknown key [{section}] {key}")
+                if section == "dept":
+                    # [dept.<slug>] declares what a department RUNS. Two failures are worth an
+                    # error rather than a warning, because both make a department's surface lie:
+                    # a declared script that does not exist (the address is advertised, the run
+                    # dies), and two entry points with one name (the address is ambiguous and
+                    # `dept run` picks the first).
+                    for slug, sub in values.items():
+                        try:
+                            k.org.dept(slug)
+                        except LookupError:
+                            f.add("warning", "schema.config", "holon.toml",
+                                  f"[dept.{slug}]: no such department")
+                        if not isinstance(sub, dict):
+                            f.add("error", "schema.config", "holon.toml",
+                                  f"[dept.{slug}] must be a table")
+                            continue
+                        for key in set(sub) - CONFIG_KEYS["dept"]:
+                            f.add("warning", "schema.config", "holon.toml",
+                                  f"unknown key [dept.{slug}] {key}")
+                        seen: dict[str, int] = {}
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict) or not str(e.get("name") or "").strip() \
+                                    or not str(e.get("command") or "").strip():
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}]",
+                                      "an entry point needs both a name and a command")
+                                continue
+                            name = str(e["name"]).strip()
+                            seen[name] = seen.get(name, 0) + 1
+                            ep = next((x for x in k.dept_entrypoints(slug) if x["name"] == name), None)
+                            if ep is not None and not ep["exists"]:
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
+                                      f"declared but missing: {ep['path']}")
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict):
+                                continue
+                            for key in set(e) - {"name", "help", "command", "args"}:
+                                f.add("warning", "schema.entrypoint",
+                                      f"[dept.{slug}] {e.get('name') or '?'}",
+                                      f"unknown key {key} -- a typo here is silently ignored "
+                                      f"(did you mean one of name/help/command/args?)")
+                        for name, n in seen.items():
+                            if n > 1:
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
+                                      f"declared {n} times -- `dept run {slug} {name}` could only pick one")
+                        # The other direction: a script in the department's scripts/ directory
+                        # that nobody declared. `undeclared` is the explicit, reasoned exception,
+                        # so the answer to "why is this one internal" is written down rather than
+                        # re-argued at every audit.
+                        # Compare on the SCRIPT STEM from `command`, not on the entry point's
+                        # NAME: the two differ by design (`apply` runs apply_job.py), and the
+                        # first version compared names, so every declared script reported itself
+                        # as undeclared -- a gate red on the tree it was added to.
+                        # Keyed by (parent directory, stem), NOT by stem alone. A bare
+                        # stem let one script excuse a DIFFERENT script of the same name:
+                        # `command = "other/a.py"` read scripts/a.py as declared, so the
+                        # department's real surface was never audited. The parent is the
+                        # declared token's directory when it has one, else "scripts".
+                        declared_scripts = set()
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict):
+                                continue
+                            for tok in [x for x in (e.get("args") or []) if isinstance(x, str)]:
+                                pass  # args are arguments, never the script
+                            parts = str(e.get("command") or "").split()
+                            if not parts:
+                                continue
+                            script = next((x for x in parts if x.endswith((".py", ".sh"))),
+                                          parts[0])
+                            parent = Path(script).parent.name or "scripts"
+                            declared_scripts.add((parent, Path(script).stem))
+                        excuse = {str(x) for x in (sub.get("undeclared") or [])
+                                  if isinstance(sub.get("undeclared"), list)}
+                        if not isinstance(sub.get("undeclared"), list) \
+                                and sub.get("undeclared") is not None:
+                            f.add("error", "schema.entrypoint", f"[dept.{slug}] undeclared",
+                                  "`undeclared` must be a list of script names; a bare string "
+                                  "is iterated character by character and silently excuses "
+                                  "one-letter scripts")
+                        scripts = _dept_scripts(k, slug)
+                        for stale in sorted(excuse - {s for _, s in declared_scripts}
+                                            - set(scripts)):
+                            f.add("warning", "dept.entrypoint", f"[dept.{slug}] {stale}",
+                                  "`undeclared` names nothing -- a stale or misspelled entry "
+                                  "excuses no script and hides the one it meant")
+                        for s in scripts:
+                            if ("scripts", s) not in declared_scripts and s not in excuse:
+                                f.add("warning", "dept.entrypoint", f"[dept.{slug}] {s}",
+                                      "a script in this department with no declared entry point -- "
+                                      "declare it in [[dept.<slug>.entrypoints]] or name it in "
+                                      "`undeclared` with a reason")
+                # [dept] is keyed by department slug, so its top-level "keys" are slugs --
+                # checked inside the dept branch above, not against CONFIG_KEYS here.
+                if section != "dept":
+                    for key in set(values) - CONFIG_KEYS[section]:
+                        f.add("warning", "schema.config", "holon.toml", f"unknown key [{section}] {key}")
             elif section == "authority":
                 f.add("warning", "schema.config", "holon.toml", "[authority] is legacy: move its keys to [autonomy]")
     for db, conn in (("work", k.wconn), ("memory", k.mconn)):
+        # Two files with one number are an ordering bug waiting for a reader: `migrate` sorts by name,
+        # so which of them runs first is decided by a letter after the digits. Measured 2026-11-14 --
+        # a new index migration was written as 0025 while 0025 was already taken, the heartbeat applied
+        # it to the LIVE instance, and renumbering it to 0027 one minute later made every `holon` run
+        # refuse the instance ("migrated by a newer Holon: unknown work migrations"), because the stamp
+        # recorded the old name and the file no longer existed. The heartbeat was down for two ticks
+        # and the repair was a rename of one stamp row.
+        for num, names in duplicate_migration_numbers([mf.name for mf in migration_files(db)]):
+            f.add("error", "schema.migration", f"{db}/{num}",
+                  f"{len(names)} migrations share the number {num} ({', '.join(sorted(names))}): "
+                  "their order is decided by the rest of the filename, and a rename after one has "
+                  "been applied breaks every instance that already carries the stamp")
         sums = {r[0]: r[1] for r in conn.execute("SELECT name, checksum FROM schema_migrations")}
         for mf in migration_files(db):
             if mf.name in sums:
@@ -244,12 +378,17 @@ def _cli_refs(text: str, where: str, f: Findings) -> None:
             f.add("error", "ref.cli", where, f"`holon {' '.join(words)}` is not a command")
             continue
         opts = {o for a, _ in cmds[key].args for o in a if o.startswith("-")} | {"--json", "--home", "--token"}
-        for o in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", m.group(3)):
+        printed = re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", m.group(3))
+        for o in printed:
             if o not in opts:
                 f.add("error", "ref.cli", where, f"`holon {' '.join(key)}` has no option {o}")
 
 
+
 def pack_ref(k, f: Findings) -> None:
+    for path in AGENT_TEXT:
+        if path.exists():
+            _cli_refs(path.read_text(), _rel(path), f)
     for name, file, path in _skill_files(k):
         text = path.read_text()
         _cli_refs(text, f"skill {name}/{file}", f)
@@ -339,19 +478,85 @@ def _commands(k) -> list[tuple[str, str]]:
     return out
 
 
+
+def _dept_entry_roots(k) -> list[tuple]:
+    """Each department's own trees, so a script a department wrote and runs is FINDABLE.
+
+    The completeness check's first two shapes see what the operator published (a PATH
+    symlink, a `bin/` directory). A department's own pool is neither: a script it writes and
+    runs from its own protocol is published to nobody, and therefore invisible to every body
+    whose brief is assembled from the registry. Measured 2026-11-12: 46 executable entry
+    points across five departments, none of them declared."""
+    out = []
+    for d in k.org.depts():
+        sc = k.scope(d["slug"])
+        for r in sc.get("roots", []):
+            out.append((str(r), d["slug"]))
+    return out
+
+
 def _refs(k, f: Findings) -> None:
     """Commands that name an executable or a path that does not exist fail when they run, often at 3am on a
     schedule; a linter has to catch these before they ever run."""
     import shutil
+    # WHICH OPERATIONS ARE LIVE. A command that does not resolve on a live schedule is an
+    # error: the schedule fires it and it fails on a clock. The SAME dead command on a
+    # DISABLED schedule is not — it is a routine that ended, and its path went with it.
+    # Measured 2026-11-12: the two `reddit-hiring-lane` routines carry organism paths that
+    # no longer exist, and the check reported both as errors on every run while neither
+    # schedule was armed. A lint that cannot tell a live fault from a retired one is a lint
+    # the reader learns to skip.
+    live = {r["title"] for r in k.operations() if r["enabled"]}
     for where, cmd in _commands(k):
         exes, paths = command_refs(cmd)
         for e in exes:
             found = Path(e).expanduser().exists() if "/" in e else shutil.which(e)
             if not found:
+                # **ONLY AN OPERATION'S COMMAND RETIRES WITH ITS OPERATION.** That filter read
+                # `where.split()[-1] not in live`, and `live` is the set of ENABLED OPERATION
+                # TITLES -- so it answered False for every other source, and a bad executable in
+                # `[checks] commands` was skipped in silence. `[checks]` is a command the Chair
+                # wrote into the configuration; there is no schedule for it to retire with, so it
+                # is always live. The `ref.path` arm below already carried the correct
+                # `where.startswith("operation")` guard; this arm did not, which is why the two
+                # rules disagreed about the same paragraph. Measured 2026-11-16: a fixture with
+                # `[checks] commands = ["no-such-tool --flag"]` produced `ref.path` for that same
+                # config and no `ref.command` at all.
+                if where.startswith("operation") and where.split()[-1] not in live:
+                    continue   # retired: its command went with it, and that is correct
                 f.add("error", "ref.command", where, f"`{e}` is not an executable on this machine ({cmd[:120]})")
         for p in paths:
             if not Path(p).expanduser().exists():
+                if where.split()[-1] not in live and where.startswith("operation"):
+                    continue   # retired: reported only when it can still fire
                 f.add("warning", "ref.path", where, f"{p} does not exist ({cmd[:120]})")
+    # AN OPERATION'S PROTOCOL IS A COPY, AND COPIES DRIFT.
+    # Measured 2026-11-12: the operation's intent embeds the body of
+    # `cron-jobs/credibility-funnel-triage.md`, taken at import. Editing the protocol file —
+    # where the protocol lives — does not change the brief a body is woken with, and nothing
+    # said so. The two are equal today only because nobody has edited the file since.
+    #
+    # So the copy is checked against its source. A copy that still matches is fine. One that
+    # does not is a body being briefed from a protocol that was replaced underneath it, and
+    # the fix is one command (`holon operation import` again), not a guess.
+    for r in k.operations():
+        src = k.work.output(r["plan"])
+        intent = (src or {}).get("intent") or ""
+        m = re.search(r"imported from `([^`]+)`", intent)
+        if not m:
+            continue
+        proto = Path(m.group(1)).expanduser()
+        if not proto.is_file():
+            continue   # retired, or moved: `ref.command` and `ref.path` already say so
+        body = proto.read_text(errors="replace")
+        # the frontmatter is not part of the copied body: strip it the way the importer does
+        if body.startswith("---"):
+            body = body.split("---", 2)[-1]
+        head = body.strip()[:400]
+        if head and head not in intent:
+            f.add("warning", "ref.drift", f"operation {r['title']}",
+                  f"its protocol file {proto} has changed since the operation was imported: "
+                  "the body is briefed from the copy. `holon operation import` again to refresh")
     from holon.capabilities import playbooks
     for r in k.operations():
         src = k.work.get(k.work.get(r["plan"])["parent_id"])
@@ -368,9 +573,24 @@ def _refs(k, f: Findings) -> None:
               "([[smoke.dept.<slug>.checks]]): nothing verifies its infrastructure before its agents run")
 
 
+def duplicate_migration_numbers(names: list[str]) -> list[tuple[str, list[str]]]:
+    """Migration files sharing a numeric prefix, as `(number, [names])`.
+
+    `migrate` applies files sorted by name, so two files with one number have an order decided by the
+    rest of the filename -- and a migration renamed after an instance applied it is worse: the stamp
+    holds the old name, the file is gone, and every `holon` run refuses the instance ("migrated by a
+    newer Holon"). Measured 2026-11-14, when exactly that took the live heartbeat down for two ticks.
+    """
+    by_number: dict[str, list[str]] = {}
+    for n in names:
+        by_number.setdefault(n.split("_", 1)[0], []).append(n)
+    return [(num, sorted(ns)) for num, ns in sorted(by_number.items()) if len(ns) > 1]
+
+
 def _guards(f: Findings) -> None:
-    """The regression ledger (AGENTS.md): every defect a real run found names the test that guards it,
-    and every guard named anywhere in the docs still exists. Deleting a guard fails lint."""
+    """The regression ledger (docs/REGRESSION.md): every defect a real run found names the test
+    that guards it, and every guard named anywhere in the docs still exists. Deleting a guard
+    fails lint."""
     tests = DIST / "tests"
     if not tests.is_dir():  # an installed package without its tests: nothing to check against
         return
@@ -378,18 +598,40 @@ def _guards(f: Findings) -> None:
     for doc in _docs():
         for name in sorted(set(re.findall(r"`(test_\w+)`", doc.read_text())) - defined):
             f.add("error", "ref.guard", _rel(doc), f"names guard test {name}, which does not exist")
+    ledger = DIST / "docs" / "REGRESSION.md"
+    if not ledger.exists():
+        f.add("error", "ref.guard", "docs/REGRESSION.md", "the regression ledger is missing")
+        return
+    rows = [r for r in ledger.read_text().splitlines()
+            if r.startswith("|") and not set(r) <= set("|-: ")][1:]
+    for r in rows:
+        named = set(re.findall(r"`(test_\w+)`", r))
+        if not named:
+            f.add("error", "ref.guard", "docs/REGRESSION.md", f"ledger row has no guard test: {r[:80]}")
+            continue
+        # The docs above are held to `defined`; the rows were held only to "contains a backticked
+        # test-looking word", which a row could satisfy with a name that is not a test. Measured
+        # 2026-11-14: the live ledger's 385 rows all name a real test -- a first pass that grepped for
+        # module names anywhere in a row found 11 hits, and every one of them also carried a real
+        # backticked guard in its Guard column, so the finding was a false positive and there was no
+        # hole to close. The proxy is still the wrong check: it proves a row LOOKS guarded, and this
+        # proves one IS. That is the difference between a guard and a decoration, and the cost of
+        # asking is one set intersection.
+        if not (named & defined):
+            f.add("error", "ref.guard", "docs/REGRESSION.md",
+                  f"ledger row names no test that exists ({', '.join(sorted(named))}): {r[:80]}")
+    # AGENTS.md is read by every agent that starts work on this kernel, and the workspace
+    # truncates it at 65,536 bytes: a file over that budget loses its tail without a word. The
+    # ledger used to live there -- at 310 KB the oldest 261 rows were cut, so an agent could not
+    # read a third of the kernel's own memory. The ledger moved; this check is what keeps it
+    # there.
     agents = DIST / "AGENTS.md"
     if agents.exists():
-        text = agents.read_text()
-        start = text.find("## Regression ledger")
-        if start < 0:
-            f.add("error", "ref.guard", "AGENTS.md", "the regression ledger section is missing")
-            return
-        section = text[start:text.find("\n## ", start + 1) if "\n## " in text[start + 1:] else len(text)]
-        rows = [r for r in section.splitlines() if r.startswith("|") and not set(r) <= set("|-: ")][1:]
-        for r in rows:
-            if not re.search(r"`test_\w+`", r):
-                f.add("error", "ref.guard", "AGENTS.md", f"ledger row has no guard test: {r[:80]}")
+        size = agents.stat().st_size
+        if size > INSTRUCTION_BUDGET_BYTES:
+            f.add("error", "ref.guard", "AGENTS.md",
+                  f"is {size} bytes: the workspace truncates it at {INSTRUCTION_BUDGET_BYTES}, so "
+                  f"its tail is cut without a word. The laws and the ledger pointer must fit")
 
 
 # ── BIND ──────────────────────────────────────────────────────────────────
@@ -570,6 +812,46 @@ def pack_dry(k, f: Findings) -> None:
 
 
 # ── AGNOSTIC ──────────────────────────────────────────────────────────────
+def pack_adapters(k, f: Findings) -> None:
+    """Every adapter that could report usage must either report it or say why it cannot.
+
+    `[budget] tokens_per_run` and `cost_per_run` are compiled into every run's `policy.json`, and
+    `drivers.execute()` documents the other half of the contract: *"a harness that ran out of
+    budget is killed with the reason recorded on stderr"*. Both halves are real. What connects
+    them is the driver's `usage_line` regex -- the only thing that writes `tokens_in`/`tokens_out`
+    onto a run -- and until this rule, an adapter could omit it in silence.
+
+    Measured on the live instance 2026-11-16: 781 runs across the four drivers it uses, and **not
+    one carried a cost**, because none of those drivers declares `usage_line`. The one adapter that
+    does was not among them. So `[budget] tokens_per_run` read as an enforced cap in BYLAWS while
+    nothing measured the tokens it was meant to cap: an operator setting it believed spend was
+    bounded, and it was not.
+
+    A WARNING, not an error, because the gap is documentation and not correctness -- and because
+    the fix is a sentence in an adapter's README, not a kernel change. One adapter already carries
+    that sentence; this rule is what asks the rest for theirs, so the next adapter cannot inherit
+    the silence.
+
+    The adapters are named by path (`adapters/<name>/`), never in this text: law 2 forbids naming a
+    harness under `holon/`, and this pack is what enforces it.
+    """
+    root = DIST / "adapters"
+    if not root.is_dir():
+        return          # an installed package ships no adapters
+    for spec in sorted(root.glob("*/driver.toml")):
+        name = spec.parent.name
+        if re.search(r"^usage_line\s*=", spec.read_text(), re.M):
+            continue
+        readme = spec.parent / "README.md"
+        text = readme.read_text().lower() if readme.exists() else ""
+        if "usage_line" in text or "token-usage" in text or "token usage" in text:
+            continue
+        f.add("warning", "adapters.usage_line", f"adapters/{name}/README.md",
+              "no `usage_line` and the README does not say so: the run will record no tokens, so "
+              "`[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver (the kernel "
+              "compiles the caps and `drivers.execute` expects a harness to stop at them)")
+
+
 def pack_agnostic(k, f: Findings) -> None:
     stdlib = set(sys.stdlib_module_names)
     for py in PKG.rglob("*.py"):
@@ -620,6 +902,23 @@ def pack_bylaws(k, f: Findings) -> None:
               "department that pools this unit would be offered a route it cannot run (Fix 3 of "
               "docs/design/2026-10-24-capability-layer-hardening-plan.md grants the binary's "
               "directory; install it, or declare the resolved path)")
+    # The other direction: a capability that EXISTS and no unit declares. Every other bylaw check
+    # asks whether a DECLARATION is correct — does its route resolve, does its pool name a real
+    # department, does a consumer find the service it names. None of them asks whether a tool the
+    # organization already owns is DECLARED, so a registry can be perfectly consistent and almost
+    # empty, and an agent that needs an existing tool is told nothing and writes its own.
+    # Measured 2026-11-12 on the live instance: one unit, two services, against a machine
+    # carrying fourteen working interaction surfaces — installed, reachable, and invisible.
+    # A warning, because absence is not breakage: the tool works, nobody is offered a dead route.
+    # But it is the finding that turns "we should declare that" from a memory into a fact.
+    for cap in units_mod.undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                                  _dept_entry_roots(k)):
+        f.add("warning", "capability.undeclared", cap["name"],
+              (f"{cap.get('dept')} writes it and runs it, and no unit offers it — "
+               if cap.get("dept") else
+               f"an executable in the declared capability root '{cap['root']}' that no unit offers — ")
+              + "an agent that needs this route is told nothing and will write its own (declare it "
+                "as a unit service, or retire it)")
     # A manifest outside the manifest directory is invisible to the kernel: the next sync would
     # empty the units tables with no error. Catch it statically, before the sync runs.
     for orphan in units_mod.orphan_manifests(k.home):
@@ -655,14 +954,21 @@ def pack_api(k, f: Findings) -> None:
     if row is None:
         f.add("error", "api.version", "work.db", "no api_version row; the read-API migration did not run")
         return
-    if row[0] not in ("1", "2", "3", "4"):
-        f.add("error", "api.version", "work.db", f"api_version {row[0]!r} is not one this Holon knows (1, 2, 3, 4)")
-    if row[0] in ("3", "4"):
-        if row[0] == "4":
+    if row[0] not in ("1", "2", "3", "4", "5"):
+        f.add("error", "api.version", "work.db",
+              f"api_version {row[0]!r} is not one this Holon knows (1, 2, 3, 4, 5)")
+    if row[0] in ("3", "4", "5"):
+        if row[0] in ("4", "5"):
+            # v5 appends the taxonomy to api_services: the columns an agentic loop sorts on
+            # (kind, function, utility). Additive — a v4-era consumer reading by name sees the
+            # same rows, and a view changes only with a version bump.
+            svc_cols = ("unit", "service", "command", "accepts", "returns",
+                        "effect", "args", "output", "note", "health")
+            if row[0] == "5":
+                svc_cols = svc_cols + ("kind", "function", "utility")
             expected = {**expected,
                         "api_units": ("slug", "charter", "category", "tier", "owner", "synced_at"),
-                        "api_services": ("unit", "service", "command", "accepts", "returns",
-                                         "effect", "args", "output", "note", "health"),
+                        "api_services": svc_cols,
                         "api_pool": ("unit", "dept")}
         else:
             expected = {**expected,
@@ -902,7 +1208,43 @@ CHAT_ANCHOR = re.compile(r"(telegram:|chat_id|getChat|channels\s*=)", re.I)
 # Where the scrub law applies: published surface, not the kernel's own vendored copies (which are
 # generated) and not live state (which doctor owns).
 SCRUB_FILES = ("AGENTS.md", "README.md", "TODO.md")
-SCRUB_PATHS = (("ARCHIVE", "archive"), ("DOCS", "docs"), ("TESTS", "tests"))
+# The law says "nothing personal lands in this repo", and the gate that enforces it has to be able
+# to SEE the places it lands. Measured 2026-11-13: `tools/` carried the operator's Notion workspace URL
+# and id, and `_kernel/` carried 291 tracked files, 145 MB of the operator's personal Notion dumps, a
+# 31 MB row cache and this host's absolute paths -- and neither was scanned. The 145 MB was invisible to
+# `holon lint --strict`, which read 1 error and 8 warnings while it sat in the tree.
+def _ignored_paths() -> set[str] | None:
+    """Files git ignores, as repo-relative paths. `None` when git cannot answer (an installed
+    package without its checkout), which means "filter nothing".
+
+    The scrub law is about the UNIVERSAL repo, so what it enforces it on is what the distribution
+    carries. A gitignored tree is the operator's own desk: measured 2026-11-13, `_kernel/` held
+    145 MB of the operator's Notion exports, and reporting those as leaks on every run would bury
+    the gate's real findings. A TRACKED file is scanned whatever `.gitignore` says: the tracked set
+    is the distribution, and an ignored path that is tracked is a leak, not a desk.
+    """
+    try:
+        import subprocess
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=DIST,
+                             capture_output=True, text=True, timeout=20)
+        if top.returncode != 0 or not top.stdout.strip():
+            return None
+        # DIST must BE the work tree: a subdirectory's paths are repo-relative and cannot be
+        # compared with the pack's, and a DIST that merely sits inside someone's checkout (a test
+        # fixture under a gitignored tmp) would have every file reported as ignored.
+        if str(DIST.resolve()) != str(Path(top.stdout.strip()).resolve()):
+            return None
+        out = subprocess.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard"],
+                             cwd=DIST, capture_output=True, text=True, timeout=20)
+        if out.returncode != 0:
+            return None
+        return {l for l in out.stdout.splitlines() if l}
+    except (OSError, ValueError):
+        return None
+
+
+SCRUB_PATHS = (("ARCHIVE", "archive"), ("DOCS", "docs"), ("TESTS", "tests"),
+               ("TOOLS", "tools"), ("KERNEL", "_kernel"))
 # Which tree this checkout is: the universal repo, or an operator's overlay. AGENTS.md law 10's own
 # seam ("two stacks, never one system") is not what this is; this is the *two copies of one stack*
 # the overlay section describes -- the same code, one branch public and one private. Marker
@@ -968,7 +1310,18 @@ def pack_scrub(k, f: Findings) -> None:
     (gitignored, not the distribution)."""
     overlay = is_overlay()
     severity = "warning" if overlay else "error"
+    # A tree the distribution does not carry is not the distribution: `_kernel/` is the operator's
+    # audit working tree (gitignored, 145 MB, untracked as of 2026-11-13), and scanning it would
+    # report the operator's own scratch files as leaks on every run. The gate must SEE the tracked
+    # tree, not the operator's desk. `tracked_only` reads `git ls-files` when git can answer.
+    ignored = _ignored_paths()
+
+    def carries(rel: Path) -> bool:
+        return ignored is None or str(rel) not in ignored
+
     for p in DIST.rglob("*"):
+        if p.is_file() and not carries(_rel(p)):
+            continue
         if not p.is_file():
             continue
         rel_path = p.relative_to(DIST)
@@ -994,6 +1347,8 @@ def pack_scrub(k, f: Findings) -> None:
             files += sorted(base.rglob("*"))
     for p in files:
         if not p.is_file() or p.suffix not in (".md", ".py", ".toml", ".cfg"):
+            continue
+        if not carries(_rel(p)):
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
         rel = _rel(p)

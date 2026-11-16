@@ -9,7 +9,7 @@
  * plugin is the native face of the same organization.
  */
 
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { runSummary } from './context.js';
 
@@ -134,6 +134,21 @@ export function registerTools(ctx, { cli, run, config }) {
     },
   ));
 
+  add(defineTool(
+    'holon_run',
+    'Show one run: the stage it ran, the driver it ran on, how it ended, why it failed (the class '
+      + 'the kernel read from the harness\'s own log), the result the kernel accepted, and the tail '
+      + 'of that log. Read-only — the evidence the Command Center\'s run ledger shows, inside the '
+      + 'session.',
+    {
+      type: 'object',
+      properties: { run_id: { type: 'string', description: 'The run id (run_…).' } },
+      required: ['run_id'],
+      additionalProperties: false,
+    },
+    (args) => runDetail(cli, args),
+  ));
+
   if (run) {
     add(defineTool(
       'holon_submit',
@@ -200,6 +215,26 @@ export function registerTools(ctx, { cli, run, config }) {
       (args) => memoryOperation(cli, args),
       { isConcurrencySafe: (args) => (args?.action ?? 'search') === 'search' },
     ));
+  }
+}
+
+function runDetail(cli, args) {
+  const runId = String(args.run_id || '').trim();
+  if (!runId) throw new Error('holon-native: holon_run needs a run id.');
+  const out = cli.json(['run', 'show', runId]);
+  const run = (out && out.run) || {};
+  return { ...(out || {}), log_tail: logTail(run.log_path) };
+}
+
+function logTail(path, limit = 8000) {
+  // The harness's own log is a file under the instance: the operator's session may read it, and a
+  // body may not (its reach is its own run). An unreadable log is no answer, not a failure.
+  if (typeof path !== 'string' || !path) return null;
+  try {
+    const text = readFileSync(path, 'utf8');
+    return text.length > limit ? text.slice(-limit) : text;
+  } catch {
+    return null;
   }
 }
 

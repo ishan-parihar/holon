@@ -30,4 +30,4 @@ Follow the `holon-employee` skill's turn-budget section. The exact envelope shap
  "learnings": ["lessons for your own memory"], "proposals": ["improvements to the department or the OS"]}
 ```
 
-Every terrain item is saved to the department's knowledge base. Hand it in per the employee skill: `holon_submit`, or the JSON as your final message.
+Every terrain item is saved to the department's knowledge base. **Hand it in as a FILE:** write the envelope to `runs/<run_id>/result.json` (the path beside this brief) — a large `holon_submit` argument is truncated by the harness and a cut envelope reads as missing fields, which fails the run. Put `summary` and `terrain` first in the file..

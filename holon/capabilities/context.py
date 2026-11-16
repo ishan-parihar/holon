@@ -26,6 +26,42 @@ RECALL_TITLES = ("Relevant memory", "Possibly relevant", "Related past work", "R
                 "Precedent: what the organization already learned")
 # authoritative and small: the floor never sacrifices these, only large stage material does
 PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state")
+# M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
+# one department's binding law and stay behind the write-side fence; the rest is context.
+TRANSFERABLE_KINDS = tuple(k for k in vocab.MEMORY_KINDS if k not in STEERING_KINDS)
+
+
+def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[dict]:
+    """The steering section's four groups, deduped, capped at the configured slots (M-5).
+
+    Order is the priority: ratified (pinned) → task-relevant (bm25) → never surfaced → incumbents.
+    The novelty group is taken before the incumbents on purpose: it is the only group whose whole
+    job is to displace what is already winning.
+    """
+    slots = max(int(getattr(memory, "steering_slots", 25) or 0), 0)
+    if slots <= 0:
+        return []
+    novelty = max(min(int(getattr(memory, "novelty_slots", 2) or 0), slots), 0)
+    chosen: list[dict] = []
+    seen: set[str] = set()
+
+    def take(rows: list[dict]) -> None:
+        for r in rows:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                chosen.append(r)
+
+    take([i for i in memory.live_items(scopes, pinned_only=True, limit=slots)
+          if i["kind"] in STEERING_KINDS])
+    take(memory.search(text, scopes=scopes, kinds=list(STEERING_KINDS), limit=slots)
+         if text.strip() else [])
+    if novelty:
+        take([i for i in memory.never_used(scopes, kinds=list(STEERING_KINDS), limit=novelty)
+              if i["kind"] in STEERING_KINDS])
+    if len(chosen) < slots:
+        take([i for i in memory.live_items(scopes, kinds=list(STEERING_KINDS), limit=slots)
+              if i["kind"] in STEERING_KINDS])
+    return chosen[:slots]
 
 
 @dataclass
@@ -270,7 +306,12 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                 if rest > 0:
                     lines.append(f"+{rest} older (`$holon msg inbox`)")
                 b.add(f"Messages waiting for you ({len(waiting)} unread)", "\n".join(lines))
-                work.ack([m["id"] for m in waiting])
+                # A proposal is not a message to be read and done with: it is an OPEN ITEM the
+                # department's retro counts, and the retro acks it when it completes. Acking it
+                # here let an unrelated dispatch in the same department eat it — measured, the
+                # department's retro then never opened, because the trigger's count was already
+                # zero by the time it ran.
+                work.ack([m["id"] for m in waiting if m["kind"] != "proposal"])
 
     # 1. the work itself
     meta = [f"- work: {task_id} ({task['status']})", f"- this stage: {stage} `{node_id}`",
@@ -333,8 +374,18 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                     unhealthy = set()
             blocks = []
             for u in caps:
-                lines = [f"**{u['slug']}**" + (f" (kept true by {u['owner']})" if u["owner"] else "")
-                         + f" — {u['charter']}"]
+                head = (f"**{u['slug']}**" + (f" (kept true by {u['owner']})" if u["owner"] else "")
+                        + f" — {u['charter']}")
+                # WHAT IT RUNS ON, named because a capability whose substrate moved is a
+                # capability whose behaviour moved with it. Rendered only when there is something
+                # to say: a unit with no declared `consumes` gets no line, so this costs nothing
+                # on the 0-edge instance of 2026-11-14 and starts paying when the edges are real.
+                deps = u.get("deps") or []
+                if deps:
+                    head += ("\n  runs on: " + ", ".join(
+                        f"{d['unit']}" + (f" v{d['version']}" if d.get("version") else "")
+                        for d in deps))
+                lines = [head]
                 for s in u["services"]:
                     if posture == "observe" and s["effect"] == "write":
                         continue   # R-03: an observe stage runs no write route — do not offer it
@@ -391,7 +442,16 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         parts = [f"{k.replace('_', ' ').title()}: {state[k]}" for k in
                  ("summary", "current_focus", "next_steps", "open_questions") if state.get(k)]
         b.add(f"Project state ({scope})", "\n".join(parts))
-    steering = memory.live_items(scopes, kinds=STEERING_KINDS, limit=25)
+    # the query every memory section below searches on (title + intent is what the run is about)
+    text = f"{task['title']} {task['intent']}"
+    # M-5: the steering section is a portfolio, not a popularity contest. `live_items` ordered by
+    # `uses DESC` is its own reward — selection is what increments `uses` — so the incumbent set
+    # re-rendered forever and everything written later was mute (measured: a 150-use cutoff in the
+    # executive scope, against 268 steering items and 25 slots). Four groups spend the same budget:
+    # what is ratified, what matches this task, what has never been surfaced, and then the
+    # incumbents with whatever is left. The novelty group is the exploration term; without it any
+    # `uses`-aware ranking converges to a monoculture.
+    steering = _steering_portfolio(memory, scopes, text)
     pinned = [i for i in memory.live_items(scopes, pinned_only=True, limit=25) if i["kind"] not in STEERING_KINDS]
     if steering or pinned:
         b.add("Constraints, decisions, preferences (follow these)", _fmt_items(pinned + steering))
@@ -411,10 +471,15 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             b.add("Sibling work", "\n".join(lines))
 
     # 6. recall: relevant memory and episodes, then logbook
-    text = f"{task['title']} {task['intent']}"
     seen = set(b.used_items)
     recall = [i for i in memory.search(text, scopes=scopes, limit=10) if i["id"] not in seen]
-    wider = [i for i in memory.search(text, limit=6) if i["id"] not in seen and i["scope"] not in scopes]
+    # M-6: the read side of the scope fence. The write side is fenced precisely — an employee
+    # writes their own emp:, their department's dept:, a class their department performs — but this
+    # search was unscoped and any kind, so another department's `constraint` could reach this brief
+    # under a heading that does not mark it as their binding law. Facts and lessons travel; steering
+    # content stays with the department that owns it.
+    wider = [i for i in memory.search(text, kinds=TRANSFERABLE_KINDS, limit=6)
+             if i["id"] not in seen and i["scope"] not in scopes]
     if recall:
         b.add("Relevant memory", _fmt_items(recall))
         b.used_items += [i["id"] for i in recall]
@@ -444,19 +509,41 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     except Exception:
         pass   # fail-open: no index, no tests, no section — the bundle's own discipline
 
-    # render within budget, in priority order (two passes so the gap block can lead); the recall
-    # family is reserved the floor: non-recall sections stop being added once that much remains,
-    # so large stage material cannot crowd out cross-scope recall (KB-1)
+    # render within budget, in priority order (two passes so the gap block can lead).
+    #
+    # The recall family is not merely *skipped* last, it is *cut* last. A shared floor that only
+    # stops non-recall sections from being added still lets `truncated 'Relevant memory'` happen,
+    # and measured live on 2026-11-16 that was the single most common degradation — 134 of 618
+    # bundles reached the agent with memory cut mid-content, and 176 exhausted the budget before
+    # `Precedent` rendered at all. Half a constraint reads as a whole one, which is worse than a
+    # shorter complete one. So the family's actual size is reserved up front (M-8) and everything
+    # else is capped to what is left: stage material is what yields, and it yields to the memory
+    # it should have displaced. `recall_floor` stays the *minimum* reservation, so a bundle whose
+    # memory is small does not reserve more than it needs.
     floor = min(recall_floor, budget // 3)
-    blocks, used, kept = [], 0, []
+    def _is_keep(title: str) -> bool:
+        return title.startswith(RECALL_TITLES + PROTECTED_TITLES)
+    keep_total = sum(len(f"\n## {t}\n\n{body}\n") for t, body in b.sections if _is_keep(t))
+    other_allowance = max(budget - max(keep_total, floor), 0)
+    blocks, used, other_used, kept = [], 0, 0, []
     for title, body in b.sections:
         block = f"\n## {title}\n\n{body}\n"
         remaining = budget - used
         if remaining <= 200:
             b.degraded.append(f"budget exhausted before '{title}'")
             continue
-        if floor and remaining <= floor and not title.startswith(RECALL_TITLES + PROTECTED_TITLES):
-            b.degraded.append(f"reserved for recall before '{title}'")
+        if not _is_keep(title):
+            room = other_allowance - other_used
+            if room <= 200:
+                b.degraded.append(f"reserved for recall before '{title}'")
+                continue
+            if len(block) > room:
+                block = block[: room - 40] + "\n…[truncated to fit budget]\n"
+                b.degraded.append(f"truncated '{title}'")
+            blocks.append(block)
+            used += len(block)
+            other_used += len(block)
+            kept.append(title)
             continue
         if len(block) > remaining:
             block = block[: remaining - 40] + "\n…[truncated to fit budget]\n"
@@ -464,13 +551,32 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         blocks.append(block)
         used += len(block)
         kept.append(title)
+    # M-1: a memory write is never allowed to fail a dispatch. The bundle is the stage's whole
+    # input, so a raise here leaves the stage with no brief at all — and on an instance that runs
+    # unattended that is a memory problem presenting as an outage. The failure goes in the gap
+    # block, which is the first thing the agent reads.
+    try:
+        memory.mark_used(b.used_items)
+    except Exception as e:
+        b.degraded.append(f"memory: usage not recorded ({type(e).__name__}: {e})")
     out = [f"# Context for the {stage} stage of {task_id}\n"]
     if b.degraded:
         # gaps lead: an agent must see what it never got before it reads what it did (KB-1)
         out.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
     md = "".join(out + blocks)
-    memory.mark_used(b.used_items)
+    # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
+    # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number
+    # that would expose a ranking defect (a stretch of zero-hit recalls) was never collected. The
+    # bundle logs here, tagged by stage, beside the context log it already wrote.
     if run_id:
-        memory.log_context(run_id, len(md), budget, kept, b.degraded)
+        try:
+            memory.log_context(run_id, len(md), budget, kept, b.degraded)
+        except Exception as e:
+            b.degraded.append(f"memory: context not logged ({type(e).__name__}: {e})")
+    try:
+        memory.log_recall(f"bundle:{stage} {task['title']}", items=len(b.used_items),
+                          episodes=len(eps), skills=0, gold=0)
+    except Exception as e:
+        b.degraded.append(f"memory: recall not logged ({type(e).__name__}: {e})")
     return md, {"chars": len(md), "budget": budget, "sections": kept, "degraded": b.degraded,
                 "items": b.used_items}

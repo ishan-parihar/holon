@@ -166,6 +166,29 @@ const ZH = {
   'not read': '未被读取',
   'holon.toml carries keys the kernel does not read: a typo, or a setting from another version.':
     'holon.toml 中存在内核不读取的键：可能是拼写错误，或来自其他版本的设置。',
+  'Widgets': '组件',
+  'Done': '完成',
+  'Reset': '重置',
+  'What the operations page shows, and in what order.': '运维页面显示哪些组件，以及显示顺序。',
+  'The kernel no longer offers this.': '内核已不再提供该能力。',
+  'Incident guards': '事件守卫',
+  'No guards registered': '尚未注册守卫',
+  'Approval authority': '审批权限',
+  'No authority rows': '没有权限记录',
+  'Staff': '成员',
+  'Hire': '录用',
+  'Profile': '章程档案',
+  'Change profile': '更换章程档案',
+  'Autonomy': '自主策略',
+  'Reach': '可达范围',
+  'unfilled': '空缺',
+  'No employees in this department': '该部门没有员工',
+  'Lint': '校验',
+  'What it holds': '所含内容',
+  'The verbs the kernel offers': '内核提供的动词',
+  'The kernel offers no verb for this base.': '内核未为该知识库提供任何动词。',
+  'Nested tables': '嵌套表',
+  'Tables inside a section: set them in holon.toml.': '节内的表：请在 holon.toml 中设置。',
 };
 const EN = Object.fromEntries(Object.keys(ZH).map((key) => [key, key]));
 
@@ -1282,6 +1305,82 @@ function EmployeeDrawer({ id, onClose, onAction, onRefresh }) {
       emp.job_description ? h(Card, { title: 'Job description' }, h(Prose, { text: emp.job_description, limit: 1800 })) : null,
       data.review ? h(Card, { title: 'Evidence review' }, h(Pre, { text: data.review, maxHeight: 300 })) : null) : null);
 }
+/**
+ * The department's slots: which roles it has, who fills them, and which are empty.
+ *
+ * `dept roles` is the kernel's own answer, and an empty slot is the one that matters: it is a
+ * role the department has and nobody holds.
+ */
+function DeptSlots({ result }) {
+  const slots = Array.isArray(result?.slots) ? result.slots : [];
+  if (!slots.length) return h(Empty, null, t('No slots'));
+  return h('div', { className: 'hd-list' }, slots.map((slot) => h('div', { key: slot.slot, className: 'hd-list-item' },
+    h('span', { className: 'hd-dot hd-dot--' + (slot.ok ? 'ok' : 'error') }),
+    h('div', { className: 'hd-row-main' },
+      h('div', { className: 'hd-row-title' }, slot.slot),
+      h('div', { className: 'hd-row-sub' },
+        h('span', null, (slot.roles || []).join(', ') || '—'),
+        h('span', null, 'min ' + (slot.min ?? 1)),
+        h('span', null, (slot.filled_by || []).join(', ') || t('unfilled')))))));
+}
+
+/**
+ * A department, in depth: its people, its slots, its bylaws profile, its autonomy and its reach.
+ *
+ * Everything here is the kernel's own answer — the staff from the organization, the slots from
+ * `dept roles`, the policy from `charter autonomy`, the reach from `scope` — and every change is
+ * a command the kernel offers.
+ */
+function DeptDrawer({ dept, data, onClose, onAction, onOpenEmployee }) {
+  const staff = dept.employees || [];
+  const autonomy = (data?.autonomy || []).find((row) => row.dept === dept.slug);
+  const scope = (data?.scope?.scopes || []).find((row) => row.name === dept.slug);
+  const changeProfile = () => onAction({
+    command: 'dept profile', title: t('Change profile') + ' · ' + dept.name,
+    description: 'Changes the department\'s bylaws profile: the slots it has and the roles that fill them.',
+    prefill: { slug: dept.slug },
+  });
+  const hire = () => onAction({
+    command: 'hr hire', title: t('Hire employee') + ' · ' + dept.name,
+    description: 'Files an employee record in this department.',
+    prefill: { dept: dept.slug },
+  });
+  return h(EntityDrawer, {
+    title: dept.name, sub: dept.slug, families: ['dept'], values: { slug: dept.slug },
+    facts: [
+      ['Slug', dept.slug], ['Name', dept.name], ['Mission', dept.mission || '—'],
+      ['Head', dept.head_name || '—'], ['Profile', dept.profile || '—'],
+      ['Employees', String(staff.length)],
+    ],
+    renderPreview: (result) => h(DeptSlots, { result }),
+    onClose, onAction,
+  },
+    h(Card, {
+      title: t('Staff'), sub: `${staff.length}`,
+      actions: h(Btn, { size: 'sm', icon: 'plus', onClick: hire }, t('Hire')),
+    }, staff.length ? h(EmployeeTable, { employees: staff, onOpen: onOpenEmployee }) : h(Empty, null, t('No employees in this department'))),
+    h(Card, {
+      title: t('Profile'), sub: dept.profile || '—',
+      actions: h(Btn, { size: 'sm', onClick: changeProfile }, t('Change profile')),
+    }, h(KV, { rows: [
+      ['Profile', dept.profile || '—'], ['Head', dept.head_name || '—'],
+      ['Parent', dept.parent_id || '—'], ['Status', dept.status || '—'],
+      ['Created', fmtTime(dept.created_at)],
+    ] })),
+    autonomy ? h(Card, { title: t('Autonomy'), sub: autonomy.mode || '—' }, h(KV, { rows: [
+      ['Mode', autonomy.mode || '—'], ['Widens to', autonomy.widen_approver || '—'],
+      ['Auto-promote cap', 'G' + (autonomy.auto_promote_cap ?? '—')],
+      ['CEO initial max', 'G' + (autonomy.ceo_initial_max ?? '—')],
+      ['Audit sample', (autonomy.audit_sample_permille ?? '—') + '‰'],
+    ] })) : null,
+    scope ? h(Card, { title: t('Reach'), sub: `${(scope.roots || []).length} roots` }, h(KV, { rows: [
+      ['Roots', (scope.roots || []).join(', ') || '—'],
+      ['Read roots', (scope.read_roots || []).join(', ') || '—'],
+      ['Commands', (scope.commands || []).join(', ') || '—'],
+      ['Act commands', (scope.act_commands || []).join(', ') || '—'],
+    ] })) : null);
+}
+
 function OrgPage({ onAction }) {
   const { data, error, loading, reload } = useApi('org', {}, { poll: 60000 });
   const [search, setSearch] = React.useState('');
@@ -1314,20 +1413,14 @@ function OrgPage({ onAction }) {
     h(Card, { title: t('Employees'), sub: `${filtered.length} shown`, actions: h('div', { style: { width: 220 } }, h(SearchBox, { value: search, onChange: setSearch, placeholder: 'Filter people…' })), flush: true, style: { marginTop: 12 } },
       filtered.length ? h(EmployeeTable, { employees: filtered, onOpen: setSelected }) : h(Empty)),
     selected ? h(EmployeeDrawer, { id: selected, onClose: () => setSelected(null), onAction, onRefresh: reload }) : null,
-    dept ? h(EntityDrawer, {
-      title: dept.name, sub: dept.slug, families: ['dept'], values: { slug: dept.slug },
-      facts: [
-        ['Slug', dept.slug], ['Name', dept.name], ['Mission', dept.mission || '—'],
-        ['Head', dept.head_name || '—'], ['Profile', dept.profile || '—'],
-        ['Employees', String((dept.employees || []).length)],
-      ],
-      onClose: () => setDept(null), onAction,
+    dept ? h(DeptDrawer, {
+      dept, data, onClose: () => setDept(null), onAction, onOpenEmployee: setSelected,
     }) : null);
 }
 
 // ---- 40-runs.js ----
 function RunsTable({ rows, onOpen }) {
-  const cols = ['Run', 'Stage', 'Task', 'Employee', 'Driver', 'Status', 'Started', 'Duration', 'Tokens'];
+  const cols = ['Run', 'Stage', 'Task', 'Employee', 'Driver', 'Status', 'Cause', 'Started', 'Duration', 'Tokens'];
   return h('div', { className: 'hd-table-wrap' }, h('table', { className: 'hd-table' },
     h('thead', null, h('tr', null, cols.map((c) => h('th', { key: c, className: 'hd-th' }, c)))),
     h('tbody', null, rows.map((run) => h('tr', { key: run.id, className: 'hd-tr', onClick: () => onOpen(run.id) },
@@ -1337,6 +1430,7 @@ function RunsTable({ rows, onOpen }) {
       h('td', { className: 'hd-td' }, run.employee_name || '—'),
       h('td', { className: 'hd-td' }, h(Pill, { tone: 'brand' }, run.driver || '—')),
       h('td', { className: 'hd-td' }, h(Pill, { tone: run.status === 'succeeded' ? 'ok' : run.status === 'running' ? 'brand' : 'error', dot: true }, run.status)),
+      h('td', { className: 'hd-td hd-tiny' }, run.failure_class ? h(Pill, { tone: 'error' }, run.failure_class) : '—'),
       h('td', { className: 'hd-td hd-tiny' }, fmtAgo(run.started_at)),
       h('td', { className: 'hd-td' }, fmtDuration(run.duration_s)),
       h('td', { className: 'hd-td hd-tiny' }, fmtTokens(run.tokens_in) + ' / ' + fmtTokens(run.tokens_out)))))));
@@ -1386,6 +1480,7 @@ function RunDrawer({ id, onClose, onOpenWork, onAction }) {
         ['Status', h(Pill, { tone: data.status === 'succeeded' ? 'ok' : data.status === 'running' ? 'brand' : 'error', dot: true }, data.status)],
         ['Stage', data.stage || data.kind], ['Driver', data.driver || '—'],
         ['Employee', data.employee_name || data.employee_id || '—'],
+        ['Cause', data.failure_class || '—'],
         ['Started', fmtTime(data.started_at)], ['Ended', fmtTime(data.ended_at)],
         ['Duration', fmtDuration(data.duration_s)], ['Exit', data.exit_code === null || data.exit_code === undefined ? '—' : String(data.exit_code)],
         ['Tokens', `${fmtTokens(data.tokens_in)} in / ${fmtTokens(data.tokens_out)} out`],
@@ -1427,8 +1522,8 @@ function PlaybookList({ playbooks, onOpen }) {
     h(Pill, { tone: 'brand' }, 'playbook'))));
 }
 
-function KbRow({ name, kb }) {
-  return h('div', { className: 'hd-list-item' },
+function KbRow({ name, kb, onOpen }) {
+  return h('div', { key: name, className: 'hd-list-item hd-list-item--click', onClick: () => onOpen(name, kb) },
     h('div', { className: 'hd-row-main' },
       h('div', { className: 'hd-row-title' }, name),
       h('div', { className: 'hd-row-sub' },
@@ -1437,9 +1532,42 @@ function KbRow({ name, kb }) {
     h(Pill, { tone: 'ok' }, 'seeded'));
 }
 
-function KbList({ kbs }) {
+function KbList({ kbs, onOpen }) {
   const rows = kbs && typeof kbs === 'object' ? Object.entries(kbs) : [];
-  return h('div', { className: 'hd-list' }, rows.map(([name, kb]) => h(KbRow, { key: name, name, kb })));
+  return h('div', { className: 'hd-list' }, rows.map(([name, kb]) => h(KbRow, { key: name, name, kb, onOpen })));
+}
+
+/**
+ * One knowledge base, in depth: what it holds, whether it is clean, and the verbs the kernel
+ * offers on it.
+ *
+ * The verbs are the kernel's own list (`kb run`'s manifest carries it), so a base may be found,
+ * shown, linted, woken, and — with the Chair's confirmation — written, without the dashboard
+ * keeping a copy of what a knowledge base may do.
+ */
+function KbDrawer({ name, kb, onClose, onAction }) {
+  const { data, error, loading, reload } = useApi('kb', { slug: name }, { poll: 0 });
+  const { data: catalogue } = useSharedApi('commands', {}, { poll: 0 });
+  const row = (catalogue?.commands || []).find((command) => command.command === 'kb run');
+  const verbs = (row?.args || []).find((arg) => arg.name === 'verb')?.choices || [];
+  const runVerb = (verb) => onAction({
+    command: 'kb run', title: `kb run ${name} ${verb}`,
+    description: 'Runs one genome verb in this knowledge base. The kernel decides what the verb may do.',
+    prefill: { slug: name, verb },
+  });
+  return h(Drawer, { open: true, title: name, sub: kb?.blueprint || 'knowledge base', onClose },
+    h(ErrorBox, { error, onRetry: reload }),
+    loading && !data ? h(Loading) : null,
+    h(Card, null, h(KV, { rows: [
+      ['Department', kb?.dept || 'org'], ['Blueprint', kb?.blueprint || '—'],
+      ['Created', kb?.created ? fmtTime(kb.created) : '—'],
+    ] })),
+    h(Card, { title: t('Commands'), sub: verbs.length ? t('The verbs the kernel offers') : null },
+      verbs.length
+        ? h('div', { className: 'hd-inline' }, verbs.map((verb) => h(Btn, { key: verb, size: 'sm', onClick: () => runVerb(verb) }, verb)))
+        : h(Empty, null, t('The kernel offers no verb for this base.'))),
+    data && data.lint ? h(Card, { title: t('Lint') }, h(Pre, { text: data.lint, maxHeight: 160 })) : null,
+    data && data.wake ? h(Card, { title: t('What it holds') }, h(Prose, { text: data.wake, limit: 6000 })) : null);
 }
 
 function MemoryList({ memory, onOpen }) {
@@ -1465,6 +1593,7 @@ function KnowledgePage({ onAction }) {
   const [query, setQuery] = React.useState('');
   const [view, setView] = React.useState('skills');
   const [selected, setSelected] = React.useState(null);
+  const [kb, setKb] = React.useState(null);
   const { data, error, loading, reload } = useApi('knowledge', { q: query, limit: 20 }, { poll: 0 });
   const ask = () => { const next = input.trim(); if (next) { setQuery(next); setView('recall'); } };
   const tabs = [
@@ -1517,7 +1646,8 @@ function KnowledgePage({ onAction }) {
         : view === 'episodes' ? (Array.isArray(data.episodes) && data.episodes.length ? h(Card, { title: t('Episodes') }, h(EpisodeList, { episodes: data.episodes })) : h(Empty, null, data.episodes?.error?.message || 'No episode matches'))
           : view === 'skills' ? h(Card, { title: t('Skills'), flush: false }, h(SkillList, { skills: data.skills || [], onOpen: openSkill }))
             : view === 'playbooks' ? h(Card, { title: t('Playbooks') }, h(PlaybookList, { playbooks: data.playbooks || [], onOpen: openPlaybook }))
-              : h(Card, { title: t('Knowledge bases') }, h(KbList, { kbs: data.kbs })),
+              : h(Card, { title: t('Knowledge bases') }, h(KbList, { kbs: data.kbs, onOpen: (name, row) => setKb({ name, row }) })),
+    kb ? h(KbDrawer, { name: kb.name, kb: kb.row, onClose: () => setKb(null), onAction }) : null,
     selected ? h(EntityDrawer, {
       title: selected.title, sub: selected.sub, families: selected.families, values: selected.values,
       facts: selected.facts, onClose: () => setSelected(null), onAction,
@@ -1596,6 +1726,18 @@ function CommandArg({ arg, value, onChange }) {
       h('input', { type: 'checkbox', checked: Boolean(value), onChange: (e) => onChange(e.target.checked) }),
       h('span', null, label));
   }
+  if (arg.freeform) {
+    // The kernel's own trailing arguments, one argv element per line. A line that starts with
+    // "-" is refused by the Host: it would be read as an option.
+    return h('div', { key: arg.name },
+      h(Field, { label: label + ' (one per line)' },
+        h('textarea', {
+          className: 'hd-textarea', rows: 3,
+          value: Array.isArray(value) ? value.join('\n') : (value || ''),
+          onChange: (e) => onChange(e.target.value.split('\n')),
+        })),
+      help ? h('div', { className: 'hd-muted hd-tiny', style: { marginTop: 2 } }, help) : null);
+  }
   const field = h(Field, { label: label + (arg.required ? ' *' : ''), key: arg.name },
     arg.choices
       ? h(Select, { value: value || '', onChange, options: ['', ...arg.choices] })
@@ -1617,7 +1759,7 @@ function CommandForm({ command, prefill, onRun, busy, error, result }) {
   const [more, setMore] = React.useState(false);
   const args = command?.args || [];
   const fillable = args.filter((arg) => !arg.fenced);
-  const primary = fillable.filter((arg) => arg.required || (arg.default !== null && arg.default !== undefined));
+  const primary = fillable.filter((arg) => arg.required || arg.freeform || (arg.default !== null && arg.default !== undefined));
   const secondary = fillable.filter((arg) => !primary.includes(arg));
   React.useEffect(() => {
     const initial = {};
@@ -1722,7 +1864,7 @@ function EntityCommands({ families, values, title, onAction, after }) {
  * The preview is the object's own read command, run when the drawer opens — the deep view is
  * the kernel's answer, not the dashboard's summary of it.
  */
-function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, children }) {
+function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, children, renderPreview }) {
   const { data } = useSharedApi('commands', {}, { poll: 0 });
   const commands = data?.commands || [];
   const preview = previewCommand(data, families, values);
@@ -1757,7 +1899,7 @@ function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, 
     children,
     h(Card, { title: t('Preview'), sub: preview || null },
       busy && result === null ? h(Loading) : null,
-      error ? null : (result ? h(CommandResult, { result }) : (preview ? h(Empty, null, t('No answer')) : h(Empty, null, t('This object has no read command.'))))),
+      error ? null : (result ? (renderPreview ? renderPreview(result) : h(CommandResult, { result })) : (preview ? h(Empty, null, t('No answer')) : h(Empty, null, t('This object has no read command.'))))),
     h(EntityCommands, { families, values, title, onAction, after: load }));
 }
 
@@ -2013,11 +2155,122 @@ function MaintenancePanel({ onAction }) {
       h(Btn, { icon: 'plus', onClick: () => onAction({ title: 'Back up', description: 'Writes a consistent copy under the instance backups directory.', action: 'backup.run', payload: { confirm: 'BACKUP' }, submit: 'Back up' }) }, t('Back up'))));
 }
 
+function GuardsPanel({ guards }) {
+  const rows = Array.isArray(guards) ? guards : [];
+  return h(Card, { title: t('Incident guards'), sub: `${rows.length} registered` }, rows.length
+    ? h('div', { className: 'hd-list' }, rows.map((row) => h('div', { key: row.work_id || row.name, className: 'hd-list-item' },
+      h('div', { className: 'hd-row-main' },
+        h('div', { className: 'hd-row-title' }, row.name || '—'),
+        h('div', { className: 'hd-row-sub' },
+          h('span', null, row.check || '—'),
+          h('span', null, row.incident || '—'),
+          row.timeout ? h('span', null, row.timeout + 's') : null)))))
+    : h(Empty, null, t('No guards registered')));
+}
+
+function AuthorityPanel({ rows }) {
+  const list = Array.isArray(rows) ? rows : [];
+  return h(Card, { title: t('Approval authority'), sub: `${list.length} rows` }, list.length
+    ? h('div', { className: 'hd-table-wrap' }, h('table', { className: 'hd-table' },
+      h('thead', null, h('tr', null, ['Approver', 'Class', 'Up to', 'Reason'].map((c) => h('th', { key: c, className: 'hd-th' }, c)))),
+      h('tbody', null, list.map((row, i) => h('tr', { key: (row.approver || '?') + ':' + (row.task_class || '?') + ':' + i, className: 'hd-tr' },
+        h('td', { className: 'hd-td' }, row.approver || '—'),
+        h('td', { className: 'hd-td' }, row.task_class || '*'),
+        h('td', { className: 'hd-td' }, 'G' + (row.max_grade ?? '—')),
+        h('td', { className: 'hd-td hd-tiny' }, row.reason || '—'))))))
+    : h(Empty, null, t('No authority rows')));
+}
+
+/**
+ * The widgets the operations page is made of.
+ *
+ * Each widget names the kernel command it reads, so a widget whose capability the kernel drops
+ * is marked unavailable instead of showing an empty card: the page follows the organization as
+ * it evolves. Which of the widgets the page shows, and in what order, is the Chair's.
+ */
+const OPS_WIDGETS = [
+  { id: 'maintenance', title: 'Maintenance', command: null, render: (d, act) => h(MaintenancePanel, { onAction: act }) },
+  { id: 'health', title: 'Health', command: 'doctor', render: (d, act) => h(HealthPanel, { doctor: d.doctor, onAction: act }) },
+  { id: 'audit', title: 'Audit chain', command: 'audit walk', render: (d) => h(AuditPanel, { audit: d.audit }) },
+  { id: 'guards', title: 'Incident guards', command: 'guards', render: (d) => h(GuardsPanel, { guards: d.guards }) },
+  { id: 'schedules', title: 'Schedules', command: 'schedule list', render: (d, act) => h(SchedulesPanel, { schedules: d.schedules, onAction: act }) },
+  { id: 'operations', title: 'Operations', command: 'operation list', render: (d) => h(OperationsPanel, { operations: d.operations }) },
+  { id: 'drivers', title: 'Drivers', command: 'drivers', render: (d, act) => h(DriversPanel, { drivers: d.drivers, onAction: act }) },
+  { id: 'metrics', title: 'Metrics', command: 'metrics', render: (d) => h(MetricsPanel, { metrics: d.metrics }) },
+  { id: 'scopes', title: 'Scopes', command: 'scope', render: (d) => h(ScopesPanel, { scope: d.scope }) },
+  { id: 'autonomy', title: 'Autonomy', command: 'charter autonomy', render: (d) => h(AutonomyPanel, { rows: d.autonomy }) },
+  { id: 'authority', title: 'Approval authority', command: 'charter authority', render: (d) => h(AuthorityPanel, { rows: d.authority }) },
+  { id: 'law', title: 'Law', command: 'law show', render: () => h(LawPanel, null) },
+  { id: 'backups', title: 'Backups', command: null, render: (d, act) => h(BackupsPanel, { backups: d.backups, onAction: act }) },
+];
+
+const OPS_LAYOUT_KEY = 'holon.ops.layout';
+
+/** The Chair's widget layout: this browser's choice, not instance state. */
+function readOpsLayout() {
+  try {
+    const raw = window.localStorage.getItem(OPS_LAYOUT_KEY);
+    const value = raw ? JSON.parse(raw) : null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
+function writeOpsLayout(layout) {
+  try { window.localStorage.setItem(OPS_LAYOUT_KEY, JSON.stringify(layout)); } catch { /* a browser without storage */ }
+}
+
+/** The widgets in the Chair's order; a widget the code gained since the layout was saved appears last. */
+function orderedWidgets(layout) {
+  const known = OPS_WIDGETS.map((widget) => widget.id);
+  const order = (Array.isArray(layout?.order) ? layout.order : []).filter((id) => known.includes(id));
+  for (const id of known) if (!order.includes(id)) order.push(id);
+  return order.map((id) => OPS_WIDGETS.find((widget) => widget.id === id));
+}
+
+function WidgetConfig({ layout, onChange, onClose }) {
+  const hidden = new Set(Array.isArray(layout?.hidden) ? layout.hidden : []);
+  const widgets = orderedWidgets(layout);
+  const move = (id, delta) => {
+    const next = widgets.slice();
+    const index = next.findIndex((widget) => widget.id === id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= next.length) return;
+    const [widget] = next.splice(index, 1);
+    next.splice(target, 0, widget);
+    onChange({ ...layout, order: next.map((w) => w.id) });
+  };
+  const toggle = (id, show) => {
+    const rest = (Array.isArray(layout?.hidden) ? layout.hidden : []).filter((x) => x !== id);
+    onChange({ ...layout, hidden: show ? rest : [...rest, id] });
+  };
+  return h(Modal, {
+    open: true, title: t('Widgets'), sub: t('What the operations page shows, and in what order.'),
+    onClose,
+    footer: h(React.Fragment, null,
+      h(Btn, { onClick: () => { onChange({}); onClose(); } }, t('Reset')),
+      h(Btn, { variant: 'primary', onClick: onClose }, t('Done'))),
+  }, h('div', { className: 'hd-list' }, widgets.map((widget, index) => h('div', { key: widget.id, className: 'hd-list-item' },
+    h('input', { type: 'checkbox', checked: !hidden.has(widget.id), onChange: (e) => toggle(widget.id, e.target.checked) }),
+    h('div', { className: 'hd-row-main' },
+      h('div', { className: 'hd-row-title' }, widget.title),
+      h('div', { className: 'hd-row-sub' }, widget.command || t('the instance'))),
+    h('div', { className: 'hd-inline' },
+      h(Btn, { size: 'sm', disabled: index === 0, onClick: () => move(widget.id, -1) }, '↑'),
+      h(Btn, { size: 'sm', disabled: index === widgets.length - 1, onClick: () => move(widget.id, 1) }, '↓'))))));
+}
+
 function OpsPage({ onAction }) {
   const { data, error, loading, reload } = useApi('ops', {}, { poll: 30000 });
+  const { data: catalogue } = useSharedApi('commands', {}, { poll: 0 });
+  const [layout, setLayout] = React.useState(() => readOpsLayout());
+  const [configuring, setConfiguring] = React.useState(false);
   if (!data && loading) return h(Loading, null);
   if (!data) return h('div', { className: 'hd-page' }, h(ErrorBox, { error, onRetry: reload }));
   const act = (spec) => onAction({ ...spec, after: () => { reload(); if (spec.after) spec.after(); } });
+  const hidden = new Set(Array.isArray(layout.hidden) ? layout.hidden : []);
+  const offered = new Set((catalogue?.commands || []).map((command) => command.command));
+  const widgets = orderedWidgets(layout).filter((widget) => !hidden.has(widget.id));
+  const change = (next) => { setLayout(next); writeOpsLayout(next); };
   return h('div', { className: 'hd-page' },
     h(PageHead, { title: t('Operations'), sub: 'Health, audit, schedules, drivers, scopes and backups in one operating surface.', actions: h(React.Fragment, null,
       h(Btn, { icon: 'plus', size: 'sm', onClick: () => onAction({
@@ -2028,18 +2281,15 @@ function OpsPage({ onAction }) {
         command: 'operation add', title: t('New operation'),
         description: 'Adds a recurring operation for a department: its intent, its cadence, its lane and what it delivers.',
       }) }, t('New operation')),
+      h(Btn, { icon: 'settings', size: 'sm', onClick: () => setConfiguring(true) }, t('Widgets')),
       h(IsolationPlanButton, null), h(Btn, { icon: 'refresh', size: 'sm', onClick: reload }, t('Refresh'))) }),
     h(ErrorBox, { error, onRetry: reload }),
     h(ErrorBox, { error: degradationError(data) }),
-    h('div', { className: 'hd-grid' },
-      h(MaintenancePanel, { onAction: act }),
-      h(HealthPanel, { doctor: data.doctor, onAction: act }),
-      h('div', { className: 'hd-grid2' }, h(AuditPanel, { audit: data.audit }), h(SchedulesPanel, { schedules: data.schedules, onAction: act })),
-      h(OperationsPanel, { operations: data.operations }),
-      h(DriversPanel, { drivers: data.drivers, onAction: act }),
-      h('div', { className: 'hd-grid2' }, h(MetricsPanel, { metrics: data.metrics }), h(ScopesPanel, { scope: data.scope })),
-      h('div', { className: 'hd-grid2' }, h(AutonomyPanel, { rows: data.autonomy }), h(LawPanel, null)),
-      h(BackupsPanel, { backups: data.backups, onAction: act })));
+    configuring ? h(WidgetConfig, { layout, onChange: change, onClose: () => setConfiguring(false) }) : null,
+    h('div', { className: 'hd-grid', style: { gridTemplateColumns: 'repeat(auto-fit,minmax(320px,1fr))' } },
+      widgets.map((widget) => (widget.command && !offered.has(widget.command)
+        ? h(Card, { key: widget.id, title: widget.title, sub: widget.command }, h(Empty, null, t('The kernel no longer offers this.')))
+        : widget.render(data, act)))));
 }
 
 // ---- 70-messages.js ----
@@ -2125,21 +2375,42 @@ function MessagesPage({ focus, onClearFocus, onAction }) {
 }
 
 // ---- 80-settings.js ----
+/**
+ * The value as the kernel reads it back.
+ *
+ * `config set` types the new value by the value already in force: a list is JSON, a boolean is
+ * `true` or `false`, a number is a number. The panel showed a list as its comma-joined text, so
+ * the Chair's own channel list read as `telegram:123456789` — a value the kernel refuses ("is
+ * not a list: 'telegram:123456789' is not JSON"), and a value the panel could not save. The
+ * panel now shows the value the kernel accepts, in the shape the kernel accepts.
+ */
+function configText(row) {
+  const value = row?.value;
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  return String(value);
+}
+
 function ConfigRow({ section, key, row, onSave, busy, error }) {
-  const [value, setValue] = React.useState(row.value === null || row.value === undefined ? '' : String(row.value));
+  const [value, setValue] = React.useState(configText(row));
   const [saved, setSaved] = React.useState(false);
   React.useEffect(() => {
-    setValue(row.value === null || row.value === undefined ? '' : String(row.value));
+    setValue(configText(row));
     setSaved(false);
   }, [section, key, row.value]);
   const editable = row.type !== 'table';
-  const changed = editable && String(value) !== String(row.value);
+  const changed = editable && value !== configText(row);
+  const field = row.type === 'boolean'
+    ? h(Select, { value, onChange: setValue, options: ['true', 'false'] })
+    : row.type === 'array'
+      ? h('textarea', { className: 'hd-textarea', rows: 2, value, onChange: (e) => { setValue(e.target.value); setSaved(false); } })
+      : h('input', { className: 'hd-input', value, onChange: (e) => { setValue(e.target.value); setSaved(false); } });
   return h('div', { className: 'hd-settings-row' },
-    h('div', { className: 'hd-settings-row-label' }, key),
+    h('div', { className: 'hd-settings-row-label' }, key,
+      h('span', { className: 'hd-muted hd-tiny' }, ' · ' + (row.type || 'value'))),
     h('div', { className: 'hd-settings-row-value' },
-      editable
-        ? h('input', { className: 'hd-input', value, onChange: (e) => { setValue(e.target.value); setSaved(false); } })
-        : h('span', { className: 'hd-mono hd-tiny' }, JSON.stringify(row.value)),
+      editable ? field : h('span', { className: 'hd-mono hd-tiny' }, JSON.stringify(row.value)),
       h('span', { className: 'hd-muted hd-tiny' }, row.source === 'file' ? t('set in holon.toml') : t('kernel default'))),
     editable
       ? h('div', { className: 'hd-inline' },
@@ -2188,6 +2459,10 @@ function ConfigPanel() {
             h('div', { className: 'hd-row-title' }, row.key || row.section),
             h('div', { className: 'hd-row-sub' }, row.section)),
           h(Pill, { tone: 'warn' }, t('not read'))))))
+      : null,
+    data && data.nested && data.nested.length
+      ? h(Card, { title: t('Nested tables'), sub: t('Tables inside a section: set them in holon.toml.') },
+        h('div', { className: 'hd-inline' }, data.nested.map((name) => h(Pill, { key: name, tone: 'quiet' }, name))))
       : null,
     Object.keys(sections).sort().map((section) => h(Card, { key: section, title: `[${section}]` },
       h('div', { className: 'hd-settings' }, Object.keys(sections[section]).sort().map((key) => h(ConfigRow, {

@@ -69,6 +69,18 @@ function CommandArg({ arg, value, onChange }) {
       h('input', { type: 'checkbox', checked: Boolean(value), onChange: (e) => onChange(e.target.checked) }),
       h('span', null, label));
   }
+  if (arg.freeform) {
+    // The kernel's own trailing arguments, one argv element per line. A line that starts with
+    // "-" is refused by the Host: it would be read as an option.
+    return h('div', { key: arg.name },
+      h(Field, { label: label + ' (one per line)' },
+        h('textarea', {
+          className: 'hd-textarea', rows: 3,
+          value: Array.isArray(value) ? value.join('\n') : (value || ''),
+          onChange: (e) => onChange(e.target.value.split('\n')),
+        })),
+      help ? h('div', { className: 'hd-muted hd-tiny', style: { marginTop: 2 } }, help) : null);
+  }
   const field = h(Field, { label: label + (arg.required ? ' *' : ''), key: arg.name },
     arg.choices
       ? h(Select, { value: value || '', onChange, options: ['', ...arg.choices] })
@@ -90,7 +102,7 @@ function CommandForm({ command, prefill, onRun, busy, error, result }) {
   const [more, setMore] = React.useState(false);
   const args = command?.args || [];
   const fillable = args.filter((arg) => !arg.fenced);
-  const primary = fillable.filter((arg) => arg.required || (arg.default !== null && arg.default !== undefined));
+  const primary = fillable.filter((arg) => arg.required || arg.freeform || (arg.default !== null && arg.default !== undefined));
   const secondary = fillable.filter((arg) => !primary.includes(arg));
   React.useEffect(() => {
     const initial = {};
@@ -195,7 +207,7 @@ function EntityCommands({ families, values, title, onAction, after }) {
  * The preview is the object's own read command, run when the drawer opens — the deep view is
  * the kernel's answer, not the dashboard's summary of it.
  */
-function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, children }) {
+function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, children, renderPreview }) {
   const { data } = useSharedApi('commands', {}, { poll: 0 });
   const commands = data?.commands || [];
   const preview = previewCommand(data, families, values);
@@ -230,7 +242,7 @@ function EntityDrawer({ title, sub, families, values, facts, onClose, onAction, 
     children,
     h(Card, { title: t('Preview'), sub: preview || null },
       busy && result === null ? h(Loading) : null,
-      error ? null : (result ? h(CommandResult, { result }) : (preview ? h(Empty, null, t('No answer')) : h(Empty, null, t('This object has no read command.'))))),
+      error ? null : (result ? (renderPreview ? renderPreview(result) : h(CommandResult, { result })) : (preview ? h(Empty, null, t('No answer')) : h(Empty, null, t('This object has no read command.'))))),
     h(EntityCommands, { families, values, title, onAction, after: load }));
 }
 

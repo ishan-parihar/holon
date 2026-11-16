@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from holon.core import vocab
@@ -31,6 +32,9 @@ STEERING_KINDS = vocab.STEERING_KINDS
 PERSONAL_KINDS = vocab.PERSONAL_KINDS
 NEAR_DUP_JACCARD = 0.85
 PROMOTION_JACCARD = 0.6   # lessons phrased differently by different employees still count as the same
+# M-7: the kinds that go stale. A lesson or a decision is ratified when it is written; a fact about
+# the world and an open question are claims that something else can invalidate.
+DECAYING_KINDS = ("fact", "open_question")
 _WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -71,38 +75,84 @@ class Memory:
         self.conn = conn
         self.fts = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='items_fts'").fetchone() is not None
+        # M-7: how long a decaying kind lives before it is due for review. 0 is OFF, the file's one
+        # convention for an unset ceiling: the field is written from here so the demotion pass has
+        # something to read, and the number itself is the Chair's (docs/BYLAWS.md §6).
+        self.review_window_days = 0
+        # M-5: the reachability budget. `live_items` alone renders 25 items by
+        # (pinned, uses, recency), and since selection is the only thing that increments `uses`,
+        # that ordering is its own reward: measured live on 2026-11-16 the 25th executive steering
+        # item had 150 uses, so every item written after it was structurally mute. The portfolio
+        # below spends the same 25 slots on four groups, and `novelty_slots` is the exploration
+        # term — items that have never been surfaced are guaranteed a look.
+        self.steering_slots = 25
+        self.novelty_slots = 2
+
+    def _review_by(self, kind: str, review_by: str | None) -> str | None:
+        """A decaying kind gets a review date unless the caller named one (M-7).
+
+        Measured live 2026-11-16: `review_by` existed on every row and was populated on 0 of 1,706,
+        so memory could not represent "expired" and nothing could act on it. Facts and open questions
+        go stale; lessons and decisions are ratified and do not.
+        """
+        if review_by or kind not in DECAYING_KINDS or self.review_window_days <= 0:
+            return review_by
+        return (datetime.now(timezone.utc) + timedelta(days=self.review_window_days)
+                ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     # ── items ─────────────────────────────────────────────────────────────
     def add_item(self, scope: str, kind: str, content: str, provenance: str, confidence: str = "medium",
                  pinned: bool = False, review_by: str | None = None) -> dict:
         """Returns the live item plus 'action': created | reinforced | superseded."""
+        with write_txn(self.conn):
+            return self._add_item(scope, kind, content, provenance, confidence, pinned, review_by)
+
+    def add_items(self, entries: list[dict]) -> list[dict]:
+        """The same rules as `add_item`, in ONE write transaction (M-3).
+
+        `consolidate` writes up to a dozen items per run and each call took its own `BEGIN IMMEDIATE`
+        and ran an FTS near-duplicate search while holding the single write lock. Under N parallel
+        consolidations that is the only real contention in the system, and it grows with both N and
+        the corpus. One transaction, same per-item result, same dedup.
+        """
+        out = []
+        with write_txn(self.conn):
+            for e in entries:
+                out.append(self._add_item(e["scope"], e["kind"], e["content"], e.get("provenance") or "",
+                                          e.get("confidence", "medium"), e.get("pinned", False),
+                                          e.get("review_by")))
+        return out
+
+    def _add_item(self, scope: str, kind: str, content: str, provenance: str, confidence: str = "medium",
+                  pinned: bool = False, review_by: str | None = None) -> dict:
+        """`add_item` without the transaction: the caller holds the write lock."""
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
         content = content.strip()
         if not content:
             raise ValueError("content is empty")
         f = fp(content)
-        with write_txn(self.conn):
-            same = self.conn.execute(
-                "SELECT * FROM items WHERE scope=? AND fingerprint=? AND superseded_by IS NULL", (scope, f)).fetchone()
-            if same:
-                self.conn.execute("UPDATE items SET uses=uses+1, pinned=max(pinned,?) WHERE id=?",
-                                  (1 if pinned else 0, same["id"]))
-                return {**dict(same), "action": "reinforced"}
-            near = self._nearest(scope, kind, content)
-            iid = new_id("item")
-            self.conn.execute(
-                "INSERT INTO items (id, scope, kind, content, provenance, confidence, fingerprint, pinned, valid_from,"
-                " review_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (iid, scope, kind, content, provenance, confidence, f, 1 if pinned else 0, now(), review_by))
-            action = "created"
-            if near is not None:
-                self.conn.execute("UPDATE items SET superseded_by=? WHERE id=?", (iid, near["id"]))
-                self.conn.execute("INSERT OR IGNORE INTO links VALUES (?,?,?)", (f"mem:{iid}", f"mem:{near['id']}",
-                                                                                "supersedes"))
-                if near["pinned"]:
-                    self.conn.execute("UPDATE items SET pinned=1 WHERE id=?", (iid,))
-                action = "superseded"
+        same = self.conn.execute(
+            "SELECT * FROM items WHERE scope=? AND fingerprint=? AND superseded_by IS NULL", (scope, f)).fetchone()
+        if same:
+            self.conn.execute("UPDATE items SET uses=uses+1, pinned=max(pinned,?) WHERE id=?",
+                              (1 if pinned else 0, same["id"]))
+            return {**dict(same), "action": "reinforced"}
+        near = self._nearest(scope, kind, content)
+        iid = new_id("item")
+        self.conn.execute(
+            "INSERT INTO items (id, scope, kind, content, provenance, confidence, fingerprint, pinned, valid_from,"
+            " review_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (iid, scope, kind, content, provenance, confidence, f, 1 if pinned else 0, now(),
+             self._review_by(kind, review_by)))
+        action = "created"
+        if near is not None:
+            self.conn.execute("UPDATE items SET superseded_by=? WHERE id=?", (iid, near["id"]))
+            self.conn.execute("INSERT OR IGNORE INTO links VALUES (?,?,?)", (f"mem:{iid}", f"mem:{near['id']}",
+                                                                            "supersedes"))
+            if near["pinned"]:
+                self.conn.execute("UPDATE items SET pinned=1 WHERE id=?", (iid,))
+            action = "superseded"
         return {**self.get_item(iid), "action": action, "superseded": near["id"] if near is not None else None}
 
     def _nearest(self, scope: str, kind: str, content: str) -> sqlite3.Row | None:
@@ -156,6 +206,28 @@ class Memory:
         if pinned_only:
             q += " AND pinned=1"
         q += " ORDER BY pinned DESC, uses DESC, valid_from DESC LIMIT ?"
+        return [dict(r) for r in self.conn.execute(q, [*args, limit])]
+
+    def never_used(self, scopes: Iterable[str], kinds: Iterable[str] | None = None,
+                   limit: int = 10) -> list[dict]:
+        """Live items selection has never surfaced, oldest first (M-5's novelty group).
+
+        `uses` is incremented by `mark_used` when an item reaches a brief, so zero means the
+        organization has never acted on this memory. An item that was surfaced and ignored is
+        evidence; one that was never surfaced is not, and no ranking that reads `uses` will ever
+        reach it on its own.
+        """
+        scopes = list(scopes)
+        if not scopes:
+            return []
+        q = ("SELECT * FROM items WHERE superseded_by IS NULL AND uses=0 AND scope IN (%s)"
+             % ",".join("?" * len(scopes)))
+        args: list[Any] = list(scopes)
+        if kinds:
+            kinds = list(kinds)
+            q += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+            args += kinds
+        q += " ORDER BY valid_from ASC LIMIT ?"
         return [dict(r) for r in self.conn.execute(q, [*args, limit])]
 
     def search(self, text: str, scopes: list[str] | None = None, kinds: list[str] | None = None,
@@ -256,6 +328,33 @@ class Memory:
             self.conn.execute("INSERT OR REPLACE INTO recall_log VALUES (?,?,?,?,?,?,?,?)",
                               (new_id("recall"), now(), question, items, episodes, skills, playbooks, gold))
 
+    # ── retention (M-4) ───────────────────────────────────────────────────
+    def prune_logs(self, retention: dict) -> dict:
+        """Collect this database's own logs past their `[retention]` windows.
+
+        `holon gc` collected run directories, messages and dispatches and knew nothing about the
+        three tables that grow on every run: `episodes` (the "earlier runs of this work" section),
+        `recall_log` (the M-2 sensor) and `context_log`. At the measured rate that is ~1,500
+        episodes and ~600 context rows a month, forever. The windows default to 0 = keep, the
+        file's one convention: the Chair names a window, the kernel does not invent one.
+
+        The delete lives here rather than in `integrity/gc.py` because this module is the only
+        writer of memory.db (law 3). `gc` plans it read-only and calls this.
+        """
+        out: dict = {}
+        windows = (("episodes", "ts", int(retention.get("episodes_days", 0) or 0)),
+                   ("recall_log", "ts", int(retention.get("recall_log_days", 0) or 0)),
+                   ("context_log", "ts", int(retention.get("context_log_days", 0) or 0)))
+        for table, column, days in windows:
+            out[table] = 0
+            if days <= 0:
+                continue
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            with write_txn(self.conn):
+                cur = self.conn.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
+                out[table] = cur.rowcount
+        return out
+
     # ── consolidation (the write path after every run) ────────────────────
     def consolidate(self, task: dict, run_id: str, env: dict, employee_id: str | None = None,
                     dept_scope: str | None = None, stage: str = "execute") -> dict:
@@ -265,29 +364,39 @@ class Memory:
         work_scope = task.get("project_ref") or dept_scope or "org"
         personal = f"emp:{employee_id}" if employee_id else work_scope
         prov = f"work:{run_id}"
-        written, lessons = [], []
+        # M-3: one write transaction for the whole run's memory, not one per item. The rules are
+        # unchanged and so is the per-item `action`; only the number of times the single write lock
+        # is taken changes, which is what parallel agents were queuing behind.
+        entries: list[dict] = []
+
+        def _add(scope: str, kind: str, content: str, provenance: str, confidence: str = "medium") -> int:
+            entries.append({"scope": scope, "kind": kind, "content": content,
+                            "provenance": provenance, "confidence": confidence})
+            return len(entries) - 1
+
+        lesson_slots: list[tuple[int, str]] = []
         for t in env.get("terrain") or []:
-            item = self.add_item(work_scope, t.get("kind", "fact"), t["content"],
-                                 f"terrain:{task['id']} {t.get('source', '')}".strip(),
-                                 confidence=t.get("confidence", "medium"))
-            written.append({"id": item["id"], "scope": work_scope, "action": item["action"]})
+            _add(work_scope, t.get("kind", "fact"), t["content"],
+                 f"terrain:{task['id']} {t.get('source', '')}".strip(),
+                 t.get("confidence", "medium"))
         for q in env.get("open_questions") or []:
-            item = self.add_item(work_scope, "open_question", q, prov)
-            written.append({"id": item["id"], "scope": work_scope, "action": item["action"]})
-        for entries, default_kind in ((env.get("learnings") or [], "lesson"), (env.get("decisions") or [], "decision")):
-            for e in entries:
+            _add(work_scope, "open_question", q, prov)
+        for group, default_kind in ((env.get("learnings") or [], "lesson"),
+                                    (env.get("decisions") or [], "decision")):
+            for e in group:
                 if isinstance(e, str):
                     e = {"content": e}
                 kind = e.get("kind", default_kind)
                 scope = personal if kind in PERSONAL_KINDS else work_scope
-                item = self.add_item(scope, kind, e["content"], prov, confidence=e.get("confidence", "medium"))
-                written.append({"id": item["id"], "scope": scope, "action": item["action"]})
-                if kind == "lesson":
-                    lessons.append(item)
+                lesson_slots.append((_add(scope, kind, e["content"], prov,
+                                          e.get("confidence", "medium")), kind))
         for b in env.get("blockers") or []:
             text = b if isinstance(b, str) else json.dumps(b)
-            item = self.add_item(work_scope, "open_question", f"Blocker on '{task['title']}': {text}", prov)
-            written.append({"id": item["id"], "scope": work_scope, "action": item["action"]})
+            _add(work_scope, "open_question", f"Blocker on '{task['title']}': {text}", prov)
+
+        items = self.add_items(entries) if entries else []
+        written = [{"id": it["id"], "scope": it["scope"], "action": it["action"]} for it in items]
+        lessons = [items[i] for i, kind in lesson_slots if kind == "lesson"]
         # Artifacts are pinned by the service at submit (`Kernel._pin_artifacts`, A2) — one writer,
         # at the seam where the run is known; consolidate must not double-pin (the fingerprint
         # rule would only mask the redundancy by reinforcing).

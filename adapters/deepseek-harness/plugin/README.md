@@ -9,8 +9,8 @@ dependencies:
   stage contract and reach into the system prompt, registers `holon_submit`, and enforces the
   observe/act posture on every tool call.
 - **Operator mode.** In an ordinary session the same instance is readable through typed tools
-  (`holon_identity`, `holon_status`, `holon_tasks`, `holon_recall`). Writes are off unless
-  `allowWrites` is set.
+  (`holon_identity`, `holon_status`, `holon_tasks`, `holon_recall`, `holon_run`). Writes are off
+  unless `allowWrites` is set.
 
 ## Install
 
@@ -57,6 +57,7 @@ dependency-free bundle cannot import the Harness schema package; the values are 
 | `holon_status` | both | Open work, ready stages by stage, what waits on the Chair, headcount. |
 | `holon_tasks` | both | `task list` (work or stages) or `task show` with `task_id`. |
 | `holon_recall` | both | One joined answer from memory, episodes, skills and playbooks, with the gaps. |
+| `holon_run` | both | One run: its stage, driver, outcome, why it failed (the class the kernel read from the harness's own log), the result the kernel accepted, and the tail of that log — the evidence the Command Center's run ledger shows, inside the session. |
 | `holon_submit` | run | Writes the run's `result.json` and submits the envelope to the kernel. The primary hand-in. |
 | `holon_msg` | run, or `allowWrites` | Message a colleague, department, the organization or the Chair. `question`/`request` to the Chair reach the digest. |
 | `holon_memory` | run, or `allowWrites` | Search institutional memory or add one durable item. |

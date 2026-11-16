@@ -5,9 +5,11 @@ import io
 import json
 import os
 import sys
+import tempfile
 import time
 import types
 from contextlib import redirect_stdout
+import unittest
 from pathlib import Path
 
 from holon.execution.service import Kernel
@@ -98,11 +100,123 @@ class Bylaws(KernelCase):
         self.k.close()
         self.k = Kernel(self.home)
 
+    def test_the_dependency_walk_survives_a_cycle_and_emits_once(self):
+        """The closure is walked on every `cap fetch` and in every brief, and it must terminate.
+
+        The first version marked a node only when it EMITTED it, so a node sitting on the stack as
+        "pending" was unmarked -- and in a cycle A->B->A each traversal pushed A again, forever.
+        Measured 2026-11-14: `_walk({'a':['b'],'b':['a']}, 'a')` never returned (killed at 15 s).
+        A cycle `validate` refuses can still exist in a stale instance or a manifest edited after
+        the last sync, and the failure was a hung dispatch rather than an error.
+
+        The guard on the shape, not just the termination: each node once, dependencies first, the
+        start included for a closure and excluded for an impact.
+        """
+        from holon.bylaws.units import _walk
+        self.assertEqual(_walk({'a': ['b'], 'b': ['a']}, 'a'), ['b', 'a'],
+                         "a cycle terminates and emits each node once")
+        self.assertEqual(_walk({'a': ['b'], 'b': ['c'], 'c': []}, 'a'), ['c', 'b', 'a'],
+                         "a chain comes back dependencies first")
+        self.assertEqual(_walk({'a': ['b', 'c'], 'b': ['d'], 'c': ['d'], 'd': []}, 'a'),
+                         ['d', 'c', 'b', 'a'], "a diamond emits the shared dependency once")
+        self.assertEqual(_walk({'a': ['a']}, 'a'), ['a'], "a self-loop terminates")
+        self.assertEqual(_walk({}, 'a'), ['a'], "a lone node is its own closure")
+
+    def test_a_consumes_edge_is_read_as_a_unit_not_as_a_ref(self):
+        """`unit_edges.other` holds `unit:service` for `consumes` and a bare slug for `pool`.
+
+        The column is one column, so a reader that assumes one shape is wrong for the other.
+        Measured 2026-11-14: `cap fetch campaigns` died with `KeyError: 'strategy:compass'` and
+        every `cap impact` answered "consumed by 0" -- the walk was looking for a node named
+        `strategy:compass`. The closure and the impact are over UNITS, so the ref is normalized to
+        its unit before the walk.
+        """
+        from holon.bylaws import units as U
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('a','c','service','core','[]',"
+                             "'exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('b','c','service','core','[]',"
+                             "'exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect) VALUES"
+                             " ('b','svc','b','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('a','consumes','b:svc')")
+        self.k.wconn.commit()
+        self.assertEqual(U.closure(self.k, 'a'), ['b', 'a'],
+                         "the closure walks to the unit, not to the ref string")
+        self.assertEqual(U.impact(self.k, 'b'), ['a'],
+                         "the impact finds the consumer through the ref")
+        self.assertEqual(U.graph(self.k)["consumes"]["a"], ['b'],
+                         "the graph exposes unit slugs")
+
+    def test_a_draft_is_visible_to_the_graph_and_not_counted_as_a_unit(self):
+        """The adoption queue was invisible: four drafts sat on disk while every query read tables.
+
+        A draft is a unit that does not exist yet, so it must be VISIBLE (the Chair's queue has no
+        view otherwise) and NOT counted as a unit (a draft that renders as a unit reads as one, and
+        the whole point of a draft is that it changes nothing until promote). Both halves are
+        asserted: a graph that omitted the drafts fails the first, and one that folded them into
+        `units` fails the second.
+        """
+        from holon.bylaws import units as U
+        ddir = self.k.home.root / "bylaws" / "drafts"
+        ddir.mkdir(parents=True, exist_ok=True)
+        f = ddir / "zz-probe-draft.toml"
+        f.write_text('charter = "a probe draft"\n\n[[services]]\nid = "probe"\ncommand = "probe"\n')
+        try:
+            g = U.graph(self.k)
+            slugs = [d["slug"] for d in g["drafts"]]
+            self.assertIn("zz-probe-draft", slugs, "the graph names the draft")
+            self.assertNotIn("zz-probe-draft", g["units"],
+                             "and does not count it as a unit")
+            self.assertEqual(U.audit(self.k, days=1)["counts"]["drafts"], len(g["drafts"]),
+                             "the audit counts what the graph sees")
+        finally:
+            f.unlink(missing_ok=True)
+
+    def test_the_stale_check_can_actually_fire(self):
+        """A check that cannot fire is worse than no check: it buys confidence the rule cannot earn.
+
+        The first version skipped a unit whose `updated_at` was newer than the window, to spare a
+        brick added on Monday the accusation of being unused by Friday. But `sync` stamps
+        `updated_at` on EVERY unit on EVERY run -- measured 2026-11-14: all 25 carry the same
+        second, the last sync -- so after any sync every unit is "younger than the window" and the
+        list was empty at every window (1 day and 365 days both reported 0 stale). It measured
+        "the registry is stale", not "a unit is unused".
+
+        The unit is now reported whenever it has no run in the window, with its own `updated_at`
+        shown so the reader can see how new it is. The table has no "added on" column, and a proxy
+        for one is a lie.
+        """
+        from holon.bylaws import units as U
+        # a unit nobody has used, and one that has
+        for slug, ran in (("unused", False), ("used", True)):
+            self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner,"
+                                 " scope, version, updated_at, synced_at) VALUES (?, 'c', 'service',"
+                                 " 'core', '[]', 'exec', 'org', NULL, '2026-01-01T00:00:00.000000Z',"
+                                 " '2026-01-01T00:00:00.000000Z')", (slug,))
+            self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect)"
+                                 " VALUES (?, 'x', 'x', 'read')", (slug,))
+            if ran:
+                t = self.k.work.add_work("a task", "an intent", dept="eng")
+                emp = self.k.org.employees("eng")[0]["id"]
+                self.k.wconn.execute("INSERT INTO runs (id, task_id, kind, employee_id, driver,"
+                                     " attempt, lease_until, heartbeat_at, started_at, token_hash,"
+                                     " status) VALUES ('r1', ?, 'plan', ?, 'd1', 1, 'x', 'x', ?, 'h',"
+                                     " 'running')", (t["id"], emp, U.now()))
+                self.k.wconn.execute("INSERT INTO run_capabilities VALUES ('r1', ?, NULL)", (slug,))
+        self.k.wconn.commit()
+        stale = {s["unit"] for s in U.audit(self.k, days=7)["stale"]}
+        self.assertIn("unused", stale, "a unit with no run in the window is stale")
+        self.assertNotIn("used", stale, "a unit that ran is not stale")
+        self.assertIn("updated_at", U.audit(self.k, days=7)["stale"][0],
+                      "the reader sees the unit's own date, so a new unit is distinguishable")
+
     def test_sync_publishes_units_and_services_as_read_api_v4(self):
         out = self._sync()
         self.assertEqual((out["units"], out["services"]), (1, 1))
         self.assertEqual(self.k.wconn.execute(
-            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "4")
+            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "5")
         self.assertEqual([r["slug"] for r in self.k.wconn.execute("SELECT * FROM api_units")], ["vault"])
         self.assertEqual([r["unit"] for r in self.k.wconn.execute("SELECT * FROM api_services")], ["vault"])
         self.assertEqual(self.k.wconn.execute(
@@ -251,7 +365,7 @@ class Bylaws(KernelCase):
         (self.home.bylaws_units_dir / "browser.toml").write_text(BROWSER)
         self._sync()
         self.assertEqual(self.k.wconn.execute(
-            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "4")
+            "SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "5")
         rows = {r["service"]: r for r in self.k.wconn.execute(
             "SELECT * FROM api_services WHERE unit='browser'")}
         self.assertEqual(rows["sourcehound"]["effect"], "read")
@@ -399,6 +513,149 @@ class Bylaws(KernelCase):
         self._sync()
         self.assertEqual([f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "bylaws.command"], [],
                          "a command AND a health probe whose first token is an existing path resolve")
+
+    def test_the_registry_is_searchable_and_sortable(self):
+        """The registry could answer "what exists" and nothing else.
+
+        Every field a service carried was a command, an effect and a free-text note, so the
+        only way to answer "which route publishes?" was to read every note as prose. Measured
+        2026-11-12: 38 declared services and 175 undeclared entry points across 70 trees, with
+        no dimension to sort either set by — so an agentic loop could not ask the question at
+        all, and a human could not answer it without reading the whole registry.
+
+        The taxonomy is three fields: `kind` (what the item IS), `function` (the domain it
+        serves) and `utility` (how load-bearing). `architecture` is DERIVED from the unit's
+        category, never stored — a stored architecture field would be a second source of truth
+        for a fact the category already owns.
+        """
+        (self.home.bylaws_units_dir / "vault.toml").write_text(
+            (VAULT % self.tmp).replace('command = "kosmos query"', 'command = "kosmos query"')
+            .replace('note = "the research substrate"', 'note = "the research substrate"'))
+        self._sync()
+        # declare a taxonomy on the one service the fixture carries
+        man = self.home.bylaws_units_dir / "vault.toml"
+        man.write_text(man.read_text().replace(
+            '[[services]]', '[[services]]\nkind = "cli"\nfunction = "research"\nutility = "core"', 1))
+        self._sync()
+        rows = units.query(self.k, function="research")
+        self.assertTrue(any(r["service"] == "kosmos" for r in rows), rows)
+        self.assertEqual(rows[0]["kind"], "cli")
+        self.assertEqual(rows[0]["utility"], "core")
+        self.assertEqual(rows[0]["architecture"], "pool", "architecture is derived from the category")
+        self.assertEqual(units.query(self.k, function="nothing-matches"), [])
+        self.assertEqual(units.query(self.k, utility="core")[0]["service"], "kosmos")
+        # free text reaches the note and the charter
+        self.assertTrue(units.query(self.k, text="research substrate"))
+        # one() by unit:service
+        self.assertEqual(units.one(self.k, "vault:kosmos")["service"], "kosmos")
+        self.assertIsNone(units.one(self.k, "vault:not-a-service"))
+
+    def test_a_departments_own_script_is_found_when_nothing_declares_it(self):
+        """The shape the operator published could not see.
+
+        A department that writes a script into its own pool and runs it from a protocol has
+        published nothing: no PATH symlink, no `bin/` directory. So it was invisible — and the
+        invisible ones are exactly the ones that matter, because a script nobody declared is
+        the one a body cannot find. Measured 2026-11-12 on the live instance: 46 executable
+        entry points across five departments' own pools, none of them declared.
+        """
+        import os
+        pool = self.tmp / "dept-pool" / "scripts"
+        pool.mkdir(parents=True, exist_ok=True)
+        script = pool / "the_depts_own_automation.py"
+        script.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(script, 0o755)
+        # a test is not a route: nothing a body invokes
+        tst = pool / "test_the_automation.py"
+        tst.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(tst, 0o755)
+        found = units.undeclared_capabilities(self.home, [], [(str(self.tmp / "dept-pool"), "oss-growth")])
+        names = {f["name"] for f in found}
+        self.assertIn("the_depts_own_automation.py", names)
+        self.assertNotIn("test_the_automation.py", names, "a test is not a capability")
+        self.assertEqual([f["dept"] for f in found if f["name"] == "the_depts_own_automation.py"],
+                         ["oss-growth"], "the finding names the department that owns it")
+
+    def test_a_second_draft_does_not_destroy_the_first(self):
+        """The registry's promise is that an item KEEPS its entry.
+
+        Measured 2026-11-12: a department that declared its second capability under the same
+        slug lost the first, because `draft()` wrote the manifest fresh every time. Adding a
+        service to a draft is an edit, not a rewrite.
+        """
+        import os
+        # the ROOT, not the Home object: `str(x.home)` is the dataclass repr, and a subprocess
+        # handed that as HOLON_HOME resolves a path that does not exist. `tests/
+        # test_no_fixture_in_the_repo` guards the shape; it caught this line once.
+        os.environ["HOLON_HOME"] = str(self.home.root)
+        units.draft(self.k, "deptkit", "the first capability", "first", "first --run",
+                    note="the first one")
+        units.draft(self.k, "deptkit", "the first capability", "second", "second --run",
+                    note="the second one")
+        text = (self.home.bylaws_units_dir.parent / "drafts" / "deptkit.toml").read_text()
+        self.assertIn('id = "first"', text, "the first service survived")
+        self.assertIn('id = "second"', text, "the second service was added")
+        with self.assertRaises(ValueError):
+            units.draft(self.k, "deptkit", "the first capability", "first", "first --run")
+
+    def test_a_capability_installed_but_never_declared_is_found(self):
+        """The gap the completeness check closes.
+
+        Every other bylaw rule asks whether a DECLARATION is correct. None asked whether a
+        capability that EXISTS is declared — so the registry could be perfectly consistent and
+        almost empty, and an agent that needed an existing tool was told nothing and wrote its
+        own. Measured 2026-11-12 on the live instance: one unit and two services against a
+        machine carrying fourteen working interaction surfaces.
+
+        Two shapes count as a capability, because a check that cries wolf over a hundred venv
+        helpers is a check nobody reads: an executable in the root's own `bin/`, and a PATH
+        symlink whose target lies under the root (what the operator published).
+        """
+        import os
+        root = self.tmp / "first-party"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        rogue = root / "bin" / "rogue-tool"
+        rogue.write_text("#!/bin/sh\necho ok\n")
+        os.chmod(rogue, 0o755)
+        # a file that is not executable is not yet a capability
+        (root / "bin" / "notes.md").write_text("not a tool")
+        self.configure(f'[capability]\nroots = ["{root}"]\n')
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertTrue(any("rogue-tool" in f["where"] for f in found), found)
+        self.assertTrue(all(f["severity"] == "warning" for f in found), found)
+        # declaring it makes it found no more
+        (self.home.bylaws_units_dir / "vault.toml").write_text(
+            (VAULT % self.tmp).replace('command = "kosmos query"', 'command = "rogue-tool --run"'))
+        self._sync()
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertEqual(found, [], "a declared capability is not an undeclared one")
+
+    def test_a_published_symlink_into_a_capability_root_is_found(self):
+        """The shape the operator actually creates: a symlink on PATH into a first-party tree."""
+        import os
+        root = self.tmp / "first-party"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        real = root / "bin" / "published-tool"
+        real.write_text("#!/bin/sh\necho ok\n")
+        os.chmod(real, 0o755)
+        link = Path.home() / ".local" / "bin" / "published-tool-test-only"
+        try:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("this machine will not let the test create a PATH symlink")
+        try:
+            self.configure(f'[capability]\nroots = ["{root}"]\n')
+            found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+            self.assertTrue(any("published-tool-test-only" in f["where"] for f in found), found)
+        finally:
+            link.unlink(missing_ok=True)
+
+    def test_the_completeness_check_is_off_when_no_root_is_declared(self):
+        """The default: a kernel that cannot know which trees are first-party must not guess."""
+        self.configure("")
+        found = [f for f in lint.run(self.k, ["bylaws"]) if f["rule"] == "capability.undeclared"]
+        self.assertEqual(found, [], "no [capability] roots means no scan")
 
     def test_a_read_route_may_not_name_the_whole_mutation_surface(self):
         """Fix 5 of the capability-layer plan. `effect` declared a read while the command was
@@ -624,3 +881,81 @@ class Bylaws(KernelCase):
             self.assertEqual([f for f in lint.run(self.k, ["bylaws"])
                               if "declares effect=read" in f["message"]], [],
                              f"a bracketed verb set was refused: {args!r}")
+
+
+class TestTheDeclaredCommandIsTheWholeCommand(KernelCase):
+    """A command is not its first token, and an owner's statement clears a finding."""
+
+    def _pool(self):
+        self.home.bylaws_units_dir.mkdir(parents=True, exist_ok=True)
+        pool = self.tmp / "pool"
+        (pool / "scripts").mkdir(parents=True, exist_ok=True)
+        script = pool / "scripts" / "measure.py"
+        script.write_text("#!/usr/bin/env python3" + chr(10) + "print('ok')" + chr(10))
+        os.chmod(script, 0o755)
+        manifest = (
+            'charter = "C"' + chr(10)
+            + 'category = "service"' + chr(10)
+            + 'tier = "core"' + chr(10)
+            + 'owner = "oss-growth"' + chr(10) + chr(10)
+            + '[[services]]' + chr(10)
+            + 'id = "measure"' + chr(10)
+            + 'command = "python3 ' + str(script) + '"' + chr(10)
+            + 'effect = "read"' + chr(10)
+            + 'note = "n"' + chr(10))
+        (self.home.bylaws_units_dir / "engine.toml").write_text(manifest)
+        return pool, script
+
+    def test_a_script_declared_by_its_full_path_is_not_undeclared(self):
+        """The interpreter is not the capability.
+
+        Measured 2026-11-12: the engine's own four scripts were reported undeclared by the
+        very manifest that declares them, because the walker took `raw.split()[0]` --
+        `python3` -- and never looked at the path that follows it.
+        """
+        pool, _ = self._pool()
+        found = units.undeclared_capabilities(
+            self.home, [], [(str(pool), "oss-growth")])
+        self.assertEqual([], found, "a service declared by its full path is declared")
+
+    def test_an_owner_may_say_a_file_is_not_a_capability(self):
+        """A warning nobody can clear is a warning nobody reads.
+
+        Measured 2026-11-12: 48 entry points named, and the number only grew, because
+        "undeclared" is a state no owner can CLEAR. The owner's statement is a first-class
+        thing -- and the reason is the point, because a bare assertion is indistinguishable
+        from silence.
+        """
+        pool, script = self._pool()
+        (self.home.bylaws_units_dir.parent / "acknowledged").mkdir(parents=True, exist_ok=True)
+        target = str(script.resolve())
+        (self.home.bylaws_units_dir.parent / "acknowledged" / "oss-growth.toml").write_text(
+            '[[entry]]' + chr(10)
+            + 'path = "' + target + '"' + chr(10)
+            + 'reason = "research scratch, not a route"' + chr(10))
+        ack = units.acknowledged(self.home, "oss-growth")
+        self.assertIn(target, ack)
+        self.assertEqual("research scratch, not a route", ack[target])
+
+    def test_a_statement_for_a_path_that_is_not_there_clears_nothing(self):
+        """An acknowledgement of a file that does not exist at that path must not silence the
+        real one: the path is RESOLVED when compared, so a stale entry is inert.
+
+        Measured 2026-11-12 while landing the acknowledgement: the first version of the
+        statement file named the right NAME and the wrong TREE, and the finding persisted
+        exactly as it should have — two paths that share a basename are not the same file,
+        and a declaration that only matches on the name would have suppressed the real one.
+        """
+        pool, script = self._pool()
+        (self.home.bylaws_units_dir.parent / "acknowledged").mkdir(parents=True, exist_ok=True)
+        (self.home.bylaws_units_dir.parent / "acknowledged" / "oss-growth.toml").write_text(
+            '[[entry]]' + chr(10)
+            + 'path = "/nowhere/at/all/measure.py"' + chr(10)
+            + 'reason = "x"' + chr(10))
+        ack = units.acknowledged(self.home, "oss-growth")
+        self.assertNotIn(str(script.resolve()), ack,
+                         "a stale entry must not be able to stand in for the real path")
+        # the ENGINE's manifest declares this script, so there is nothing to suppress — and
+        # a statement for another path changed nothing about that
+        found = units.undeclared_capabilities(self.home, [], [(str(pool), "oss-growth")])
+        self.assertEqual([], found)

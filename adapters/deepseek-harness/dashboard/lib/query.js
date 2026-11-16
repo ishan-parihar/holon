@@ -165,7 +165,7 @@ export const RUN_SELECT = `
 SELECT r.id, r.task_id, r.kind, r.employee_id, e.name AS employee_name, r.driver,
        r.attempt, r.lease_until, r.heartbeat_at, r.started_at, r.ended_at, r.status,
        r.tokens_in, r.tokens_out, r.cost, r.exit_code, r.brief_path, r.log_path,
-       r.tool_calls, r.duration_s, r.harness_build,
+       r.tool_calls, r.duration_s, r.harness_build, r.failure_class,
        t.stage, t.title AS task_title, t.status AS task_status, t.dept_id, d.slug AS dept
 FROM runs r
 JOIN tasks t ON t.id = r.task_id

@@ -12,10 +12,16 @@ import sqlite3
 from pathlib import Path
 
 from holon.core.contract import parse_grade
+from holon.core import vocab
 from holon.core.vocab import GRADE_NAMES  # noqa: F401  (re-exported for callers)
 
 RISK_FLOOR = {"low": 0, "normal": 1, "high": 3, "irreversible": 4}
 DEFAULTS = {"novelty_min_verified": 3, "default_proposed": 2, "sensitive_paths": []}
+
+# Runs a full-lane work costs, measured on the live instance 2026-11-16: 4.74 mean over n=112
+# full-lane tasks, max 15; `script` 1.05 and `fast` 1.0. Named once so the decomposition
+# multiplier, the contract's `max_items` rationale and any later reader quote the same band.
+SESSIONS_PER_WORK = (1, 15)
 
 
 def verified_in_class(conn: sqlite3.Connection, task_class: str | None) -> int:
@@ -50,7 +56,8 @@ def complexity_floor(steps: list, floor: int, bump) -> int:
                 f"step(s) must be checked, not trusted: floor G3")
         return 3
     if agents:
-        bump(2, f"{agents} agent step(s) wake a body (measured ~173K input tokens a run): floor G2")
+        bump(2, f"{agents} agent step(s) wake a body (measured {vocab.BODY_RUN_INPUT_TOKENS} a run): "
+                f"floor G2")
         return 2
     if len(steps) >= 5:
         bump(2, f"a {len(steps)}-step operation is a graph, not one call: floor G2")
@@ -101,11 +108,44 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
 
     if env.get("kind") == "decompose":
         bump(2, "decomposition creates new work across the organization: floor G2")
+        # The multiplier, in the approver's own reasons. A decomposition is the one result that
+        # creates work the kernel has not priced yet: every child that names no lane becomes a full
+        # pipeline, so the plan's own size is the projected bill. Measured live: 923 of 944 works
+        # run `full`, and no budget bound is on by default, so the number the approver needs is the
+        # one thing nothing told them.
+        #
+        # SESSIONS_PER_WORK is MEASURED, not assumed (2026-11-16). The figure here used to be a
+        # bare `* 6` beside a comment claiming "2-6 each" -- three sites quoting one number, none
+        # deriving it. Read off the live instance instead: `full`-lane tasks average 4.74 runs each
+        # (n=112, max 15); `script` averages 1.05 and `fast` 1.0. So the honest band is 1 to 15 with
+        # a mean near 5, and stating only the top of it told the approver every decomposition costs
+        # six sessions per child when the typical one costs about five and the floor is one. Both
+        # bounds are named now, because an approval that shows only a ceiling reads as a worst case
+        # and hides the case that will actually happen.
+        kids = [c for c in (env.get("children") or []) if isinstance(c, dict)]
+        if kids:
+            scripts = sum(1 for c in kids if c.get("lane") == "script" and (c.get("command") or "").strip())
+            bodies = len(kids) - scripts
+            lo, hi = SESSIONS_PER_WORK
+            reasons.append(f"{len(kids)} children: {scripts} script (no body) and {bodies} body-waking "
+                           f"({bodies * lo} to {bodies * hi} sessions, measured {lo}-{hi} per full-lane "
+                           f"work on the live instance) -- the multiplier this approval buys")
     if env.get("external_effects"):
         bump(2, f"external effects {env['external_effects'][:3]}: floor G2")
     workdir = Path(task["workdir"]).expanduser().resolve() if task.get("workdir") else None
     roots = [Path(r).expanduser().resolve() for r in reach or []]
     read_roots = [Path(r).expanduser().resolve() for r in read_only_reach or []]
+    # The approver read a LIST of what the command may write. For a script that list is the
+    # approval's boundary -- and it was never compared with what the command actually wrote:
+    # `declared_writes` was passed into this function by the lane check and had NO reader at all
+    # (grep: one hit, the call site). So an approval that named one file did not stop the command
+    # writing another, and the approver's list was decoration. A measured write that is not on
+    # the list -- and the list is not empty, or every script would breach on its first file --
+    # is a write the approval did not name.
+    declared = []
+    if task.get("lane") == "script":
+        declared = [Path(d).expanduser().resolve() for d in (env.get("declared_writes") or [])
+                    if isinstance(d, str) and d.strip() and "://" not in d]
     for w in env.get("writes") or []:
         if isinstance(w, str) and w.startswith("skill:"):
             bump(2, f"changes how the department works ({w}): floor G2")
@@ -119,8 +159,26 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
         if p.is_absolute() and not inside:
             if roots:
                 bump(3, f"writes outside the department's scope ({w}): floor G3")
+            elif task.get("lane") == "script":
+                # A SCRIPT's price is static analysis of the command's WORDS; a measured write
+                # outside its workdir is the FACT the words missed. On the body lane this rule
+                # bumps to G2, and a script's own floor is ALREADY G2 -- so the bump landed on the
+                # floor it was already at and the measurement changed nothing. Measured 2026-11-13:
+                # a G2 command wrote outside its workdir, the write was measured, and the work
+                # closed `done` with no breach: the cheap path could write anywhere, unattended,
+                # and the record said it was fine.
+                bump(3, f"a measured write outside the task workdir ({w}): floor G3 -- the price "
+                       "reads the command's words, the measurement is what it did")
             else:
                 bump(2, f"writes outside the task workdir ({w}): floor G2")
+        # A DIRECTORY is not a file the approval failed to name: the scan reports a container
+        # when a file was created and removed inside it (the container is the only trace), and a
+        # container can never be on a list of files. Without this, a command that wrote and
+        # deleted a file in its own workdir -- with any write declared at all -- breached.
+        if declared and p.is_absolute() and not p.is_dir() \
+                and not any(p.resolve() == d for d in declared):
+            bump(3, f"writes a file the approval did not name ({w}): floor G3 -- the approver "
+                   "read the list, and the command wrote outside it")
         for pattern in cfg["sensitive_paths"]:
             if fnmatch.fnmatch(str(p), pattern) or fnmatch.fnmatch(w, pattern):
                 bump(3, f"writes a sensitive path ({w} ~ {pattern}): floor G3")

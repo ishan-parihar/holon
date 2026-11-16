@@ -1,10 +1,10 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { consoleCommands, consoleManifest, entityCatalogue } from './console.js';
+import { consoleCommands, consoleManifest, entityCatalogue, liveChoices } from './console.js';
 import { HolonError, sqlString } from './holon.js';
 import {
   Cache, RUN_SELECT, STAGES, applyPipeline, approvals, collectArtifacts, compactTask,
-  emptyPipeline, messageRows, messageThread, pipelineCounts, runRows, settle,
+  emptyPipeline, messageRows, messageThread, pipelineCounts, pickSlug, runRows, settle,
   shorten, taskRows, workCounts,
 } from './query.js';
 
@@ -53,11 +53,19 @@ function drivers(value) {
   }));
 }
 
+/**
+ * The metric cards the overview shows: every metric the kernel holds, not a hand-written eight.
+ *
+ * The list was written down when the kernel published eight; it publishes twelve now, and a
+ * metric the kernel adds would have been dropped by the adapter's list rather than shown.
+ */
 function metricCards(value) {
   if (!value || typeof value !== 'object') return [];
-  return ['first_pass_rate', 'verify_pass_rate', 'rework_rate', 'rejection_rate', 'gate_latency_h', 'research_reuse', 'cost_per_verified_result', 'rubric_agreement']
-    .filter((k) => value[k] && typeof value[k] === 'object')
-    .map((k) => ({ key: k, value: value[k].value ?? null, n: value[k].n ?? null }));
+  return Object.entries(value)
+    .filter(([, row]) => row && typeof row === 'object' && !Array.isArray(row))
+    .filter(([, row]) => 'value' in row || 'n' in row || 'counter' in row || 'tokens' in row)
+    .slice(0, 24)
+    .map(([key, row]) => ({ key, value: row.value ?? null, n: row.n ?? null }));
 }
 
 export class Resources {
@@ -77,6 +85,17 @@ export class Resources {
         return {
           errors: null, findings: [], warnings: null, clean: false, readable: false,
           error: 'the doctor did not answer',
+        };
+      }
+      if (value?.error) {
+        // The kernel answered with its ERROR envelope: a refusal, or a crash inside the
+        // responder. That is not a clean doctor -- it is a doctor that did not run, wearing the
+        // shape of one that did. "No findings" and "the doctor could not answer" are different
+        // answers, and a broken kernel that reads as a healthy one turns the Health pill green
+        // on the exact instance that needs looking at.
+        return {
+          errors: null, findings: [], warnings: null, clean: false, readable: false,
+          error: String(value.error),
         };
       }
       const findings = Array.isArray(value?.findings) ? value.findings : [];
@@ -345,16 +364,46 @@ export class Resources {
       settle(this.holon.json(['guards'], { allowNonZero: true, timeoutMs: 30000, mode: 'none' })),
       settle(this.holon.json(['metrics'], { allowNonZero: true })),
       settle(this.holon.json(['charter', 'autonomy'], { allowNonZero: true })),
+      // `charter authority` writes only with `--set-for`; without it the command reads the
+      // authority table. The registry declares the whole command mutating, so `--mode ro`
+      // refuses it — the same reason `guards` above is read without the read-only flag.
+      settle(this.holon.json(['charter', 'authority'], { allowNonZero: true, timeoutMs: 30000, mode: 'none' })),
     ]);
-    const [docR, auditR, schedR, opsR, driversR, scopeR, guardsR, metricsR, autonomyR] = results;
+    const [docR, auditR, schedR, opsR, driversR, scopeR, guardsR, metricsR, autonomyR, authorityR] = results;
     return {
       generatedAt: new Date().toISOString(),
       doctor: docR.value || null, audit: auditR.value || null,
       schedules: scheduleView(schedR.value), operations: opsR.value || [],
       drivers: drivers(driversR.value), scope: scopeR.value || null,
       guards: guardsR.value || [], metrics: metricsR.value || null,
-      autonomy: autonomyR.value || [], backups: this.holon.listBackups(),
+      autonomy: autonomyR.value || [], authority: authorityR.value || [],
+      backups: this.holon.listBackups(),
       warnings: results.filter((x) => !x.ok).map((x) => x.error),
+    };
+  }
+
+  /**
+   * One knowledge base, read by its own verbs.
+   *
+   * `kb run` is declared mutating (a write verb writes), so the kernel refuses it in read-only
+   * mode and the Host reads it without that flag: `wake` is what the base holds, `lint` is
+   * whether it is clean. The write verbs (new, move, set, link) go through the console's
+   * `command.run`, where the Chair types the confirmation.
+   */
+  async kb(params) {
+    const slug = pickSlug(params, 'slug', true);
+    const [wakeR, lintR] = await Promise.all([
+      settle(this.holon.text(['kb', 'run', slug, 'wake'], { mode: 'none', timeoutMs: 90000 })),
+      settle(this.holon.text(['kb', 'run', slug, 'lint'], { mode: 'none', timeoutMs: 90000 })),
+    ]);
+    if (!wakeR.ok && !lintR.ok) {
+      const reason = wakeR.error?.message || lintR.error?.message || 'the knowledge base did not answer';
+      throw new HolonError(reason, { code: 'not_found', status: 404 });
+    }
+    return {
+      generatedAt: new Date().toISOString(), slug,
+      wake: wakeR.ok ? wakeR.value : null, lint: lintR.ok ? lintR.value : null,
+      warnings: [wakeR, lintR].filter((x) => !x.ok).map((x) => x.error),
     };
   }
 
@@ -400,7 +449,10 @@ export class Resources {
   async commands() {
     return this.cache.get('commands', 30000, async () => {
       const rows = await consoleManifest(this.holon);
-      const commands = consoleCommands(rows);
+      // The kernel's own lists, folded into the arguments that may carry them: a department, a
+      // driver, a bylaws profile and a knowledge-base blueprint are values the organization
+      // holds, and a form that asks the Chair to type one by hand is a form that drifts.
+      const commands = await liveChoices(this.holon, consoleCommands(rows));
       return {
         generatedAt: new Date().toISOString(),
         commands,

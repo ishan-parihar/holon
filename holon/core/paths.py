@@ -73,13 +73,25 @@ class Home:
     def bylaws_registry(self) -> Path:
         return self.root / "bylaws" / "registry.md"
 
+    # **THE BRICK/STORE SPLIT MOVED THESE AND THE PROPERTIES DID NOT FOLLOW.** Measured 2026-11-15:
+    # `capabilities/strategy/trajectory.db` and `capabilities/logbook/logbook.db` do not exist. The
+    # real files are `<unit>/sub-systems/trajectory/data/trajectory.db` and
+    # `<unit>/store/logbook.db` (4.35 MB, 7,984 rows). `context._logbook` returns early on the missing
+    # path, so the brief's "Related logbook entries (human evidence)" block never appeared for anyone,
+    # with no log line and no degraded flag -- the absence is identical to "no evidence". And
+    # `doctor`'s `extstore.version` check `continue`d past both, so it could never fire.
+    #
+    # These stay filesystem properties because `context._logbook(home, ...)` has no kernel. The
+    # authoritative resolution is `bylaws.units.store(k, slug)`; `doctor`'s extstore check uses this layer, not the resolver, so a unit that
+    # moves its store again is followed there rather than silently absent.
     @property
     def trajectory_db(self) -> Path:
-        return self.root / "capabilities" / "strategy" / "trajectory.db"
+        return (self.root / "capabilities" / "strategy" / "sub-systems" / "trajectory"
+                / "data" / "trajectory.db")
 
     @property
     def logbook_db(self) -> Path:
-        return self.root / "capabilities" / "logbook" / "logbook.db"
+        return self.root / "capabilities" / "logbook" / "store" / "logbook.db"
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs_dir / run_id

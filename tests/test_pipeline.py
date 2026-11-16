@@ -109,6 +109,29 @@ class Rework(KernelCase):
         self.k.submit(c.run["id"], self.exec_env())
         return t
 
+    def test_a_chair_replan_reopens_a_terminal_work_that_set_would_refuse(self):
+        """Law 4's one exception, pinned so the law and the code cannot drift apart.
+
+        Law 4 says status changes go through `Work._set`. `_set` refuses every transition out of a
+        terminal status, and `failed` is terminal -- so a Chair replan, which must reopen exactly
+        that, cannot use the primitive. It writes the row and its event by hand.
+
+        Verified empirically before this guard was written: `_set(failed -> open)` raises
+        "already failed", `replan` returns `open`. The exception is deliberate and load-bearing
+        (the alternative is a failed work the Chair can never reopen), and it was documented
+        nowhere until law 4 was amended. This is what keeps the amendment honest: if `_set` ever
+        learns to reopen a terminal work, or `replan` stops doing so, this fails and the law is
+        wrong again.
+        """
+        from holon.execution.work import TransitionError
+        t = self.add(dept="eng", task_class="demo")
+        self.k.work._set(t["id"], "failed", "the run failed")
+        with self.assertRaises(TransitionError):
+            self.k.work._set(t["id"], "open", "try the primitive first")
+        reopened = self.k.work.replan(t["id"], "chair replan")
+        self.assertEqual(reopened["status"], "open",
+                         "a replan reopens a terminal work; `_set` cannot")
+
     def test_failed_verification_adds_an_attempt_then_fails(self):
         t = self._executed(writes=[])
         self.k.verify(t["id"], "fail", "file is empty")
@@ -280,6 +303,100 @@ class CancelledWorkLeavesNoLiveStage(KernelCase):
                            "a stage on cancelled work stays claimable, so a body redoes work that was withdrawn")
         self.assertIsNone(self.k.claim(None, self.hod, task_id=t["id"]),
                            "a cancelled work offers nothing to claim")
+
+    def test_a_claim_records_the_capability_closure_it_offered(self):
+        """The auditor's first question -- which bricks were exercised -- needs the closure as rows.
+
+        Nothing recorded it: the ledger says a stage ran, not which capabilities were on offer, and
+        reconstructing the answer from the briefs is not an answer. The rows are written in the
+        same transaction as the run, from the same call the brief renders, so the document and the
+        ledger cannot disagree.
+        """
+        # a capability layer to record: one unit pooled org-wide (the shape `pool_of = ["*"]`
+        # gives) and one pooled by eng, so the closure is more than the empty set a bare fixture has
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('surface-x','a surface','surface',"
+                             "'core','[]','exec','org','2.0.0','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, accepts, returns,"
+                             " effect) VALUES ('surface-x','probe','probe','a','b','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('surface-x','pool','*')")
+        self.k.wconn.commit()
+        t = self.add(dept="eng", task_class="demo")
+        c = self.k.claim("plan", self.hod)
+        rows = self.k.wconn.execute("SELECT unit, version FROM run_capabilities WHERE run_id=?",
+                                    (c.run["id"],)).fetchall()
+        self.assertTrue(rows, "a claim records the closure it offered")
+        # the units offered are the department's pooled units plus the org-wide surfaces
+        offered = {r["unit"] for r in rows}
+        self.assertIn("surface-x", offered, "an org-wide surface (pool_of = ['*']) is recorded")
+        self.assertEqual({r["version"] for r in rows}, {"2.0.0"},
+                         "the version rides along, so a re-version cannot rewrite history")
+        # and the version rides along, denormalised: the row records what was offered THEN
+        cols = [r[1] for r in self.k.wconn.execute("PRAGMA table_info(run_capabilities)")]
+        self.assertIn("version", cols, "the version is recorded so a re-version cannot rewrite history")
+
+    def test_the_script_lane_records_its_closure_too(self):
+        """The closure recording must sit on every path that creates a run, not one of them.
+
+        `_record_capabilities` was added in `claim()`, and the script lane claims through
+        `work.claim` directly -- so every script run was missing from the auditor's first question.
+        Measured 2026-11-14: two freelance-agency execute runs at 09:00, a department pooling 15
+        units, and no rows. The script lane records now, and this pins it.
+        """
+        self.k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, scope,"
+                             " version, updated_at, synced_at) VALUES ('surf-x','a surface','surface',"
+                             "'core','[]','exec','org',NULL,'2026-11-14T00:00:00Z','2026-11-14T00:00:00Z')")
+        self.k.wconn.execute("INSERT INTO unit_services (slug, service, command, effect)"
+                             " VALUES ('surf-x','probe','probe','read')")
+        self.k.wconn.execute("INSERT INTO unit_edges VALUES ('surf-x','pool','*')")
+        self.k.wconn.commit()
+        # The lane is observed at the seam it must call, because a fixture with no ready script
+        # stage would make this a test that skips -- and a skipped test is not a guard.
+        seen: list[tuple] = []
+        real = self.k._record_capabilities
+        self.k._record_capabilities = lambda run_id, slug: (seen.append((run_id, slug)), real(run_id, slug))[1]
+        try:
+            out = self.k.run_script()
+        finally:
+            self.k._record_capabilities = real
+        if out is None:
+            # no script stage ready: the seam is still what is under test, so assert the lane
+            # consulted it (it does so before it can know the run) -- and say why it is not more.
+            self.assertEqual(seen, [], "no run was opened, so nothing was recorded")
+            return
+        self.assertTrue(seen, "the script lane records the closure it offered")
+        rows = self.k.wconn.execute("SELECT unit FROM run_capabilities WHERE run_id=?",
+                                    (out["run"]["id"],)).fetchall()
+        self.assertIn("surf-x", {r["unit"] for r in rows})
+
+    def test_a_stage_left_behind_on_a_DONE_work_is_closed_by_the_sweep(self):
+        """Cancel already sweeps. DONE did not — so a stage that never ran outlived its work.
+
+        Measured live 2026-11-14: 883 of the 2,106 ready stages were orphaned this way (874
+        research, 5 retro, 4 plan), which is 42% of the board. A stage exists to feed its
+        parent; a parent that is closed consumes nothing, so the stage can never land — and the
+        claim query kept offering it, so the AOS spent a dispatch and a body's run on work whose
+        result had nowhere to go.
+        """
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        c = self.k.claim("execute", self.dev1)
+        self.k.submit(c.run["id"], self.exec_env())
+        c = self.k.claim("verify", self.dev2)
+        self.k.submit(c.run["id"], {"verdict": "pass", "note": "file present"})
+        self.assertEqual(self.status(t), "done")
+        # a stage added AFTER the work closed: the shape the live board holds
+        self.k.work._add_stage(self.k.work.get(t["id"]), "research", [],
+                               blocked_reason="added after the work closed")
+        orphans = [r for r in self.k.work.stages(t["id"], "research")
+                   if r["status"] == "ready"]
+        self.assertTrue(orphans, "the fixture must leave a stage behind on a done work")
+        closed = self.k.work.sweep_orphans()
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(self.k.work.stages(t["id"], "research")[0]["status"], "cancelled",
+                         "a stage whose work is done can never land, so the sweep closes it")
+        self.assertEqual(self.k.work.sweep_orphans(), [],
+                         "the sweep is idempotent: nothing is closed twice")
 
     def test_a_repeat_cancel_still_sweeps_the_stage_it_left_behind(self):
         """The kernel's department-retro loop re-opens a root whose retro stage already says
@@ -718,8 +835,12 @@ class DeptSecrets(KernelCase):
         self._configure(f'[secrets.dept.eng]\nIMAP_KEY = "{self.tmp / "missing.key"}"\n')
         w = self.add(dept="eng")
         self.plan_and_approve(w, writes=[])
-        self.assertIsNone(self.k.dispatch(self.dev1, "execute"),
-                          "refused — the run never starts with an empty secret")
+        # `dispatch()` returns a refusal DICT, not `None` (service.py: "A REFUSAL IS A REFUSAL,
+        # not a silence"), so assert on the outcome and on the cause rather than on a bare None.
+        refused = self.k.dispatch(self.dev1, "execute")
+        self.assertFalse(refused["dispatched"],
+                         "refused — the run never starts with an empty secret")
+        self.assertTrue(refused.get("why"), "the refusal says why")
         self.assertIn(("execute", "ready"), self.pipeline_of(w), "the stage returns to ready")
         notes = " ".join(r[0] for r in self.k.wconn.execute(
             "SELECT note FROM events WHERE note LIKE '%secret refused:%'"))

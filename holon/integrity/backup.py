@@ -11,13 +11,104 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
 
 from holon.core.db import now
 
-TREES = ("config", "skills", "bylaws", "adapters", "kb")
+# **WHAT A BACKUP CARRIES IS WHAT THE INSTANCE HAS, NOT A LIST SOMEBODY WROTE.**
+#
+# The old rule was this fixed five plus whatever a work happened to name as its workdir. Measured
+# live 2026-11-14, that carried **1 of 5 departments and 0 of 13 capabilities** -- because no work
+# had named them as a workdir -- and there is no source anywhere else to regenerate a capability:
+# the repo has no `capabilities/` tree, and the migration that created them was a one-time import.
+# So `holon restore` returned an AOS whose every check names a capability script that was not
+# there: the databases came back, the organization did not.
+#
+# The rule now is the instance's own top level, minus what is runtime. A department added next
+# month cannot fall through, because the backup does not know its name -- it walks the directory.
+# `ad` is the architecture-decision index, `genome` and `governance` the derived views the
+# kernel emits. They were found by the guard this rule now feeds: reported as carried by nothing,
+# then added -- which is the derivation working in the direction it should.
+TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabilities",
+         "ad", "genome", "governance")
+
+# Runtime, not state: the databases ride the backup on their own (a consistent copy), the runs are
+# the `--with-runs` switch, the isolation files are derived from the plan, and a backup inside the
+# instance would copy itself into itself.
+RUNTIME_TREES = ("execution", "backups", "isolation", "venv")   # venv: rebuildable, not state
+
+
+def instance_trees(k) -> list[str]:
+    """Every top-level tree the instance HOLDS that is its own state.
+
+    The fixed set first, then anything else on disk that is not runtime -- so a tree the kernel
+    has never heard of is still carried. This is the one derivation both the backup and the
+    doctor's `backup.uncovered` read, so the copy and the guard cannot disagree about what the
+    instance is made of.
+
+    **The second half was missing until 2026-11-16.** The code filtered the fixed `TREES` tuple
+    alone, so "anything else on disk" was a promise the function did not keep -- and the two
+    callers then agreed with each other about the wrong set, which is why nothing caught it: the
+    backup and the guard read one derivation, and that derivation dropped every unheard-of tree.
+    Measured live: `state/reddit-market-scan-state.json`, a file an automation writes and updates,
+    sat in a tree the manifest never carried, reported by `backup.uncovered` with the remedy "add
+    it to backup.TREES" -- an instruction to edit a tuple for a tree the docstring already claimed
+    to carry. A tree the kernel has never heard of is instance state by default; the alternative
+    is that every new automation's data is silently outside the backup until someone reads a
+    warning and edits source.
+
+    **A tree that only CONTAINS workdirs is not state.** `in_home_workdirs` carries each workdir at
+    its own relative path (`operations/live`), never its top-level ancestor -- measured 2026-10-25,
+    because carrying `operations` whole would swallow nineteen operations' trees and defeat the
+    `--with-runs` switch. So a top-level tree whose every entry is a workdir the DB names must be
+    excluded here, or the two derivations double-cover it and the container itself becomes a
+    manifest entry that no rule ever wrote. This is the trap the derivation's own docstring warns
+    about one level down: walking the top level swallows the workdir containers.
+    """
+    root = k.home.root
+    try:
+        held = sorted(p.name for p in root.iterdir()
+                      if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        held = []
+    nested = {Path(t).parts[0] for t in in_home_workdirs(k)}
+    return [t for t in held if t not in RUNTIME_TREES and t not in nested]
+
+
+def unnamed_trees(k) -> list[str]:
+    """Top-level trees the instance HOLDS that no rule carries.
+
+    A tree the backup does not know about is reported, not silently dropped. The fixed list is
+    explicit on purpose: a derivation that walked the whole top level would swallow the workdir
+    containers (`operations/…`), and the design carries those at the workdir's OWN path, not the
+    whole tree -- measured on the guard's own fixture, which builds `operations/live` and expects
+    the manifest to name it rather than its parent.
+    """
+    try:
+        held = sorted(p.name for p in k.home.root.iterdir()
+                      if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return []
+    carried = set(instance_trees(k))
+    for t in in_home_workdirs(k):
+        carried.add(t)
+    out = []
+    for n in held:
+        if n in carried or n in RUNTIME_TREES:
+            continue
+        d = k.home.root / n
+        # AN EMPTY TREE HAS NOTHING TO LOSE. The digest and routine scratch directories are
+        # created by the operations that write into them, so a fresh instance holds them empty
+        # and a guard that names them cries wolf on every cold start -- measured 2026-11-14,
+        # where the cold-start profile reported `notes-digest/` as state no rule carries while
+        # it held no files at all.
+        if not any(d.rglob("*")):
+            continue
+        out.append(n)
+    return out
 
 # A body's harness home holds the body's own binaries (`aft/aft`, a ~100 MB AFT executable).
 # An adapter installer re-downloads them (`install_lib.pin_binary`), so they are not instance state:
@@ -70,7 +161,7 @@ def _trees(k, with_runs: bool = False) -> list[str]:
     A workdir already inside a carried tree is not carried twice: the tree already holds
     it. That keeps `with_runs` meaningful -- a workdir inside `execution/runtime/runs/`
     rides the runs tree, and does not add a second entry for the same bytes."""
-    trees = list(TREES)
+    trees = instance_trees(k)
     if with_runs:
         trees.append("execution/runtime/runs")
     covered = [Path(t) for t in trees]
@@ -90,6 +181,59 @@ def backups(dest: str, keep: int | None = None) -> list[Path]:
     return found if keep is None else found[-keep:]
 
 
+def unmanaged(dest: str) -> list[dict]:
+    """Directories and files under `dest` that no retention rule carries, largest first.
+
+    `prune()` globs `holon-backup-*`, which is what this kernel names its own copies. Measured on
+    the live instance 2026-11-16: `backups/` held **1.3 GB**, of which **583 MB** sat in five
+    directories with operator-chosen names -- `post-tombstone-2026-11-14` (355 MB),
+    `aos-resilience` (125 MB), `pre-b1-…` (34 MB), `pre-ventures-import-20261024` (31 MB),
+    `pre-purge-…` (28 MB) -- plus a `pre-qf-removal-….tar.gz` beside them. The glob never matched
+    any of them, so the prune reported a clean run while nearly half the disk was unaccounted for,
+    and no retention rule would ever reclaim them or name them.
+
+    **REPORTED, NEVER REMOVED.** They are deliberate snapshots taken before a risky operation --
+    a tombstone, a purge, a ventures import -- and deleting them by pattern would destroy the
+    exact thing the operator kept them for. This is the same distinction `prune()` draws between
+    debris (no manifest, nothing can use it, removed) and a backup (a manifest, kept): an
+    operator-named directory is a third thing, and it belongs to the operator.
+
+    A file directly under `dest` is listed too, because the live instance holds one there.
+    """
+    root = Path(dest).expanduser().resolve()
+    if not root.is_dir():
+        return []
+    out = []
+    for p in sorted(root.iterdir()):
+        if p.name.startswith("holon-backup-"):
+            continue
+        # **A SYMLINK IS AN ENTRY, NEVER A DIRECTORY TO WALK.** `is_dir()` follows the link, so a
+        # link pointing OUTSIDE `dest` had its target's bytes counted here -- measured 2026-11-16,
+        # a link to a 100,000 B tree reported 100,000 B that lives outside the backup root, and
+        # `rglob` would have walked the target too. A link pointing nowhere matched neither
+        # `is_dir()` nor `is_file()` and was dropped, so a dangling entry in the backup directory
+        # was invisible to the report and to every rule above it. Both are reported by their own
+        # size (the link, not the target) and never entered: what the operator put in the backup
+        # root is theirs to see, and what it points at is not ours to measure.
+        if p.is_symlink():
+            try:
+                size = p.lstat().st_size
+            except OSError:
+                size = 0
+            out.append({"path": str(p), "bytes": size, "kind": "link",
+                        "target": os.readlink(p) if os.path.lexists(p) else None})
+            continue
+        if p.is_dir():
+            size = sum(f.stat().st_size for f in p.rglob("*")
+                       if f.is_file() and not f.is_symlink())
+        elif p.is_file():
+            size = p.stat().st_size
+        else:
+            continue
+        out.append({"path": str(p), "bytes": size, "kind": "dir" if p.is_dir() else "file"})
+    return sorted(out, key=lambda r: r["bytes"], reverse=True)
+
+
 def prune(dest: str, keep: int = 3) -> list[dict]:
     """Drop the older backups, keeping the newest `keep`, and report what was removed.
 
@@ -97,12 +241,23 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
     live instance held 443 MB in six directories, 123 MB a day, on the one machine where the
     organization exists nowhere else. The removal is reported rather than silent, so a run that
     lost older history says so.
+
+    **THE DEBRIS OF A FAILED COPY IS DEBRIS, AND IT IS REMOVED TOO.** Measured live
+    2026-11-12: thirteen days of copies that stopped half-way left eight directories with no
+    manifest, and `backups()` filters on a manifest -- so the prune never saw them, and they
+    sat there eating the disk the backup exists to protect. A directory with no manifest is
+    not a backup; it is what is left when a backup dies.
     """
     found = backups(dest)
-    if len(found) <= keep:
-        return []
     removed = []
-    for old in found[:-keep]:
+    # the copies that never finished, newest first: they are not backups and nothing can use them
+    debris = sorted((d for d in Path(dest).expanduser().resolve().glob("holon-backup-*")
+                     if d.is_dir() and not (d / "manifest.json").exists()), reverse=True)
+    for old in debris:
+        size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file())
+        shutil.rmtree(old, ignore_errors=True)
+        removed.append({"path": str(old), "bytes": size, "incomplete": True})
+    for old in found[:-keep] if len(found) > keep else []:
         size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file())
         shutil.rmtree(old)
         removed.append({"path": str(old), "bytes": size})
@@ -110,6 +265,23 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
 
 
 def backup(k, dest: str, with_runs: bool = False) -> dict:
+    """A consistent copy of the instance.
+
+    FIRST: the agent re-states its OWN ACLs, as the agent. Only the owner of a file may set
+    its ACL, and the harness creates its session files 0700 — a chmod 0700 on a file carrying
+    a POSIX ACL rewrites that ACL's MASK, so every named entry on it reads `#effective:---`
+    and the operator cannot read it. Measured 2026-11-12: the isolation apply repaired the
+    state store, the next backup read every file, and the one after that denied a read again
+    — on a file the agent had created since, whose mask was `---` again. The default ACL
+    cannot prevent it: the default governs what the file INHERITS, and the chmod comes
+    after.
+
+    So the repair happens here, immediately before the copy, on every path that backs up.
+    The backup is the thing that needs the read, so the backup is the thing that asks.
+    """
+    repair = getattr(k, "_repair_agent_state", None)
+    if callable(repair):
+        repair()
     root = Path(dest).expanduser().resolve()
     stamp = now()[:19].replace(":", "").replace("-", "")
     out, n = root / f"holon-backup-{stamp}", 0
@@ -126,28 +298,49 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
     trees = _trees(k, with_runs)
-    carried = []
+    carried, failures = [], []
     for t in trees:
         src = k.home.root / t
-        if src.is_dir():
-            shutil.copytree(src, out / t, ignore=shutil.ignore_patterns(*SKIP_FILES))
+        if not src.is_dir():
+            # a tree that is not on disk is NOT carried and NOT promised: a workdir the DB
+            # names but the disk does not hold has nothing to carry (measured on the live
+            # instance, 2026-10-26: two operation workdirs that never ran), and a manifest
+            # that promises them makes a restore report success while the tree never comes
+            # back -- and silences doctor's `backup.uncovered`, which reads the manifest.
+            # The missing-workdir case is doctor's own finding, not the backup's.
+            continue
+        try:
+            # **SYMLINKS ARE CARRIED AS SYMLINKS.** `shutil.copytree` follows them by
+            # default, and a link that does not resolve on this machine is then an ERROR --
+            # measured live 2026-11-12: career-pipeline carries 12 pooled links and 11 of
+            # them are DANGLING here, because they point into the organism tree
+            # (`../../../foundations/...`) and the live instance's layout is not that tree.
+            # The copy died on them, mid-way, and the daily backup had been incomplete for
+            # THIRTEEN DAYS with every guard reading green.
+            #
+            # A link is a link. It resolves wherever the pool is actually pooled, and a
+            # backup that cannot resolve it has nothing to say about it -- it is a fact
+            # about the SOURCE tree, not a failure of the copy. The links are listed in the
+            # manifest so they are visible rather than silently carried.
+            shutil.copytree(src, out / t, ignore=shutil.ignore_patterns(*SKIP_FILES), symlinks=True)
             carried.append(t)
-        # a tree that is not on disk is NOT carried and NOT promised: a workdir the DB
-        # names but the disk does not hold has nothing to carry (measured on the live
-        # instance, 2026-10-26: two operation workdirs that never ran), and a manifest
-        # that promises them makes a restore report success while the tree never comes
-        # back -- and silences doctor's `backup.uncovered`, which reads the manifest.
-        # The missing-workdir case is doctor's own finding, not the backup's.
+        except Exception as e:   # ONE tree must not lose the whole backup.
+            # So a tree that cannot be carried is RECORDED, not fatal: the databases and the
+            # config are already safe in this copy, and the rest is now a visible fact.
+            failures.append({"tree": t, "error": str(e)[:400]})
+    links = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_symlink())
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
+        "complete": not failures, "failures": failures, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
         "files": {str(p.relative_to(out)): _sha(p) for p in files},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    return {"path": str(out), "files": len(files)}
+    return {"path": str(out), "files": len(files), "links": len(links), "complete": not failures,
+            "failed_trees": len(failures), "failures": failures}
 
 
 def verify(src: str) -> dict:
@@ -158,17 +351,23 @@ def verify(src: str) -> dict:
 
 
 def restore(k, src: str) -> dict:
-    """Restore into the open instance. Databases are restored online into the live connections."""
+    """Restore into the open instance. The TREES come first, the DATABASES last.
+
+    The order is the fix, not a detail. A tree copy can raise -- and the tree this instance
+    actually owns is the one that raises, because a backup now carries pooled symlinks AS
+    symlinks (see `backup` above) and a restore that FOLLOWED them would have to resolve
+    every one. Measured 2026-11-13, on a backup the new backup code produces: a dangling
+    pooled link raised `shutil.Error` in the tree copy, AFTER `source.backup(conn)` had
+    already replaced work.db and memory.db -- so the instance ended a mix of the backup's
+    databases and the live trees, the work made since that backup was gone, and the raise
+    itself said nothing about the databases. The copies are ordered so the destructive one
+    is last: a tree that cannot be carried leaves the instance as it was, and the operator
+    decides what to do.
+    """
     src_p = Path(src).expanduser().resolve()
     check = verify(src)
     if check["corrupt"]:
         raise ValueError(f"backup is corrupt: {check['corrupt'][:5]}")
-    for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
-        source = sqlite3.connect(src_p / name)
-        source.backup(conn)
-        source.close()
-    if (src_p / "holon.toml").exists():
-        shutil.copy2(src_p / "holon.toml", k.home.config_file)
     # parents before children: a restore that handled `operations` before `operations/disk-usage`
     # would wipe the child it had just restored.
     trees = sorted(set((check["manifest"].get("trees") or list(TREES)) + ["execution/runtime/runs"]),
@@ -179,10 +378,31 @@ def restore(k, src: str) -> dict:
             if dst.exists():
                 # Keep what the backup does not carry: a body binary the installer owns is deliberately
                 # absent, so a plain replace would leave a department whose harness cannot start.
+                # A LINK is replaced too: `copytree` refuses to overwrite an existing link with
+                # the copy's own ("File exists"), so a dangling pooled link in the instance --
+                # which `is_file()` does not see, because it does not resolve -- has to be
+                # unlinked for the tree to land at all.
                 keep = {p for p in dst.rglob("*") if p.name in SKIP_FILES and p.is_file()}
-                others = [p for p in dst.rglob("*") if p.is_file() and p not in keep]
+                others = [p for p in dst.rglob("*")
+                          if (p.is_file() or p.is_symlink()) and p not in keep]
                 for p in others:
                     p.unlink()
+            # A link is a link (the backup's own rule, the same words): a pooled link is a fact
+            # about the SOURCE tree, so a restore carries it as a link and resolves nothing.
             shutil.copytree(src_p / t, dst, ignore=shutil.ignore_patterns(*SKIP_FILES),
-                            dirs_exist_ok=True)
-    return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"]}
+                            dirs_exist_ok=True, symlinks=True)
+    for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
+        source = sqlite3.connect(src_p / name)
+        source.backup(conn)
+        source.close()
+    if (src_p / "holon.toml").exists():
+        shutil.copy2(src_p / "holon.toml", k.home.config_file)
+    # The manifest says whether every tree was carried, and WHICH ones failed. A restore that
+    # ignores it reports success for a copy that is missing a tree: the tree that failed keeps
+    # its LIVE copy (it was never carried, so it was never replaced), so the instance is a mix
+    # of two timelines and the operator believes it is whole. It is a REPORT, not a refusal --
+    # refusing would leave the operator with no restore at all, and the backup is the last line
+    # of defence.
+    failures = check["manifest"].get("failures") or []
+    return {"restored_from": str(src_p), "instance_id": check["manifest"]["instance_id"],
+            "partial": bool(failures), "failures": failures}

@@ -1,0 +1,4 @@
+{
+  "//": "The bot token. Create a bot with @BotFather and put its token here, then send it /start ONCE — a Telegram bot cannot start a conversation, and getUpdates returns nothing until you do. 0600.",
+  "bot_token": ""
+}

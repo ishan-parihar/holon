@@ -6,6 +6,7 @@ A unit test that stubs either side would call the phase landed without it having
 """
 
 import io
+import importlib.util
 import json
 import os
 import shutil
@@ -34,6 +35,125 @@ def node_run(script: str, env: dict[str, str]) -> dict:
     if p.returncode != 0:
         raise AssertionError(f"node failed ({p.returncode}): {p.stderr[-3000:]}\n{p.stdout[-2000:]}")
     return json.loads(p.stdout)
+
+
+def installer_module():
+    """The adapter's installer, loaded as a module: its patch and .env writers are the seam."""
+    spec = importlib.util.spec_from_file_location("dsh_install", ADAPTER / "install.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ModelRoute(unittest.TestCase):
+    """The route a body's model calls travel on.
+
+    Measured on the live instance (2026-11-06): the shipped `headless` profile has no credential
+    and names the official DeepSeek route, so every body on it dies at its first model call with
+    MISSING_CREDENTIAL — while the instance's own models run on a local gateway. The installer
+    must therefore be able to declare that route, and a re-run must apply a changed model (the
+    old writer left an existing override untouched, so "re-run after changing the model" did not
+    hold).
+    """
+
+    def setUp(self):
+        self.inst = installer_module()
+        self.tmp = Path(tempfile.mkdtemp(prefix="dsh-route-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.patch = self.tmp / "cordis.patch.yml"
+
+    def test_a_custom_route_is_declared_and_the_template_root_is_replaced(self):
+        self.patch.write_text("# dsh profile root — an empty entry list.\n[]\n")
+        self.inst._write_route_patch(self.patch, "holon-model", "large-stack", "HOLON_MODEL_API_KEY",
+                                     "http://127.0.0.1:20128/v1", 1048576)
+        text = self.patch.read_text()
+        self.assertNotIn("\n[]\n", text, "the template's empty root must not survive beside the entries")
+        self.assertIn("provider: holon-model", text)
+        self.assertIn("apiKeyEnv: HOLON_MODEL_API_KEY", text)
+        self.assertIn("api: openai-completions", text)
+        self.assertIn("baseURL: http://127.0.0.1:20128/v1", text)
+        self.assertIn('model: "large-stack"', text)
+
+    def test_a_second_run_replaces_the_route_and_keeps_a_foreign_entry(self):
+        self.inst._write_route_patch(self.patch, "holon-model", "large-stack", "HOLON_MODEL_API_KEY",
+                                     "http://127.0.0.1:20128/v1", 1048576)
+        self.patch.write_text(self.patch.read_text() + "- id: some-other\n  name: '@x/y'\n")
+        self.inst._write_route_patch(self.patch, "holon-model", "fast-quality", "HOLON_MODEL_API_KEY",
+                                     "http://127.0.0.1:20128/v1", 1048576)
+        text = self.patch.read_text()
+        self.assertIn('model: "fast-quality"', text)
+        self.assertNotIn('model: "large-stack"', text, "the old route must not survive the re-run")
+        self.assertEqual(text.count("- id: agent-default-model"), 1)
+        self.assertEqual(text.count("- id: llm-pi-ai"), 1)
+        self.assertIn("- id: some-other", text, "an entry the installer does not own must survive")
+
+    def test_the_key_is_written_to_the_env_the_route_names_and_nowhere_else(self):
+        env = self.tmp / ".env"
+        self.inst._write_env(env, {"HOLON_MODEL_API_KEY": "s3cret"})
+        self.assertEqual(env.read_text(), "HOLON_MODEL_API_KEY=s3cret\n")
+        self.assertEqual(env.stat().st_mode & 0o777, 0o600, "the key file must not be readable by others")
+        driver = self.inst._driver_text("/usr/bin/dsh", "holon", self.tmp / "home")
+        self.assertNotIn("s3cret", driver, "the key never belongs in the driver")
+
+    def test_a_provider_without_an_endpoint_is_refused_by_name(self):
+        p = subprocess.run([sys.executable, str(ADAPTER / "install.py"), "--holon-home", str(self.tmp),
+                            "--dsh", "/bin/true", "--provider", "holon-model"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("--base-url", p.stderr + p.stdout)
+
+
+class RunDetail(KernelCase):
+    """The run's own evidence, inside the session.
+
+    Measured during the 2026-11-06 terrain audit: the Command Center's run ledger shows a run's
+    driver, duration and log, and `holon-native` showed nothing — so the audit read 341 driver
+    logs by hand. The native surface now carries the same evidence as one read-only tool.
+    """
+
+    def test_the_native_tool_shows_a_run_and_the_tail_of_its_log(self):
+        if NODE is None:
+            self.skipTest("node is not installed")
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        self.assertIsNotNone(claimed, "a plan stage was claimable")
+        run_dir = self.home.run_dir(claimed.run["id"])
+        (run_dir / "driver.log").write_text(
+            "the harness's own words\n"
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n"
+            + ("x" * 9000) + "\nTAIL-MARKER\n")
+        # The run ends, so the kernel has read its log and knows why it failed: the class is what
+        # the native tool has to carry, or the agent reads the log itself (as the terrain audit
+        # did, 341 times).
+        self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"), str(run_dir / "driver.log"))
+        self.k.work.release(claimed.run["id"], "failed", "the harness died")
+        script = r'''
+import { apply } from %s;
+const reg = new Map();
+const ctx = {
+  effect: (fn) => fn(),
+  inject: (deps, cb) => cb({ effect: (fn) => fn(), skills: { register: () => () => {} } }),
+  logger: { info() {}, warn() {} },
+  tools: { register: (d) => { reg.set(d.name, d); return () => {}; }, guard: () => () => {} },
+  systemPrompt: { section: () => () => {}, context: () => () => {} },
+};
+apply(ctx, { command: JSON.parse(process.env.TEST_COMMAND) });
+const detail = await reg.get("holon_run").execute({ run_id: process.env.RUN_ID }, {});
+console.log(JSON.stringify({ tools: [...reg.keys()], detail }));
+''' % json.dumps((PLUGIN / "index.js").as_uri())
+        env = {**os.environ, "HOLON_HOME": str(self.home.root),
+               "HOLON_CHAIR_KEY_FILE": str(self.tmp / "chair.key"), "PYTHONPATH": str(ROOT),
+               "DSH_HOME": str(self.tmp / "dsh-home"), "RUN_ID": claimed.run["id"],
+               "TEST_COMMAND": json.dumps([sys.executable, "-m", "holon"])}
+        out = node_run(script, env)
+        self.assertIn("holon_run", out["tools"])
+        self.assertEqual(out["detail"]["run"]["id"], claimed.run["id"])
+        self.assertEqual(out["detail"]["run"]["driver"], "fake")
+        self.assertIn("TAIL-MARKER", out["detail"]["log_tail"])
+        self.assertLess(len(out["detail"]["log_tail"]), 9000, "the log tail is bounded")
+        self.assertEqual(out["detail"]["run"]["failure_class"], "permission",
+                         "the native tool does not say why the run failed")
 
 
 class Shipped(unittest.TestCase):

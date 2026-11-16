@@ -14,6 +14,12 @@
     read_only_enforced = false   # true if the harness itself denies writes on observe stages (an
                                  # observe alias/profile); the kernel's workdir guard still runs unless
                                  # the instance sets [planner] trust_harness_read_only = true
+    reads    = ["/path/its/harness/needs"]  # optional trees the harness itself must read and no
+                                 driver [env] names: its bundle, its posture configs. The kernel
+                                 grants them as reads (they are data, like [isolation] reads,
+                                 declared by the thing that needs them), so a hand-set grant from
+                                 an installer is not undone by the next `isolation apply`'s
+                                 deny sweep.
     [env]                              # optional extra environment
     FOO = "bar"
 
@@ -68,6 +74,7 @@ class Driver:
     build_cmd: str = ""                 # a cheap command naming the harness build (a version report);
                                         # run once per driver per tick and cached, it is the build fallback (H10)
     stages: list[str] = field(default_factory=lambda: list(vocab.STAGES))
+    reads: list[str] = field(default_factory=list)   # trees the harness must read (its bundle, its configs)
     env: dict[str, str] = field(default_factory=dict)
     source: str = ""
 
@@ -76,13 +83,17 @@ class Driver:
         data = tomllib.loads(text)
         unknown = set(data) - {"name", "command", "cwd", "timeout_s", "result", "read_only", "act_args",
                                "read_only_enforced", "stages", "duties", "env", "scope_fingerprint", "usage_line",
-                               "build_cmd"}
+                               "build_cmd", "reads"}
         if "duties" in data:  # pre-graph drivers named four duties; observe-capable ones serve every observe stage
             stages = {LEGACY_STAGE.get(d, d) for d in data.pop("duties")}
             data["stages"] = sorted(stages | ({"research", "shape", "retro"} if "plan" in stages else set()))
         bad = set(data.get("stages", [])) - set(vocab.STAGES)
         if bad:
             raise DriverError(f"{source}: unknown stages {sorted(bad)}")
+        reads = data.get("reads") or []
+        if not isinstance(reads, list) or any(not isinstance(r, str) or not r.startswith("/") for r in reads):
+            raise DriverError(f"{source}: reads must be a list of absolute paths")
+        data["reads"] = reads
         if unknown:
             raise DriverError(f"{source}: unknown keys {sorted(unknown)}")
         if not data.get("name") or not data.get("command"):
@@ -127,21 +138,31 @@ _PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 def deadline_for(driver: "Driver", stage: str) -> float:
-    """How long this harness may take on this stage.
+    """How long this harness may take on this stage: THE DRIVER'S OWN BUDGET.
 
-    A driver declares one flat `timeout_s`, and the kernel leases each stage for `LEASE_S[stage]`.
-    When the driver's timeout exceeds the lease — every shipped driver declares 3600s while a
-    `plan` stage leases 1800s and a `verify` one 1200s — the lease sweep recovers the work while
-    the harness is still running, so the stage returns to ready under a run nobody has closed: the
-    next employee claims it, the old harness writes its result at the same path, and two bodies
-    fight over one result.json.
+    It used to be `min(driver.timeout_s, LEASE_S[stage])`, on the reasoning that "the lease
+    sweep recovers the work while the harness is still running". **That reasoning was wrong.**
+    The lease is RENEWED by the driver's own heartbeat for as long as the harness is alive —
+    `work.heartbeat` writes `lease_until = now + LEASE_S[kind]` on every tick — so the sweep
+    CANNOT fire while the harness is running. The lease is the reclaim backstop for a dispatcher
+    that has died; the harness's budget is a different thing entirely, and the two were being
+    confused for one number.
 
-    The lease is the real bound, so the driver takes the smaller of the two. The sweep then fires
-    only when a dispatcher has actually died, which is what it is for; and a harness that reaches
-    its budget is stopped by the driver's own timeout while its lease is still live, which is the
-    only state in which its output can still be written and read.
+    So taking the min did exactly one thing: it capped every harness at the SHORTEST stage
+    lease. Measured live 2026-11-12 on this machine: the model gateway answers a one-word
+    prompt in **88 seconds**, so a research turn that calls it several times needs far more
+    than the 1800 seconds a `research` lease allows — and the run was killed at exactly 1800,
+    with empty stdout, recorded `no_output`. The harness had declared 3600. The stage lease
+    overrode it.
+
+    The driver declares how long a turn may take, and the kernel honours it. The stage lease
+    stays what it was always for: how long the kernel waits before it reclaims a work item
+    whose dispatcher has died.
+
+    `stage` is kept in the signature because it is the stage's own budget question, and the
+    answer is now the same for every stage: the driver's.
     """
-    return min(driver.timeout_s, vocab.LEASE_S.get(stage, driver.timeout_s))
+    return float(driver.timeout_s)
 
 
 def render(driver: Driver, brief: dict) -> tuple[str, str]:
@@ -349,8 +370,14 @@ def execute(cmd: str, cwd: str, env: dict, timeout_s: float, alive=None, alive_e
         except subprocess.TimeoutExpired:
             if time.monotonic() >= deadline:
                 os.killpg(proc.pid, signal.SIGKILL)  # the shell and the harness it started
-                stdout, _ = proc.communicate()
-                exit_code, stderr = 124, f"driver timed out after {timeout_s}s"
+                stdout, partial = proc.communicate()
+                exit_code = 124
+                # APPEND, DO NOT OVERWRITE. The kill discards the harness's own last words, and
+                # those are exactly what the `deadline` and `no_output` classes need to tell a
+                # hung harness from a silent one. `stderr = "driver timed out"` erased them, so
+                # the two classes the timeout exists to distinguish were indistinguishable after
+                # the fact — the record said "timed out" and nothing about what it was doing.
+                stderr = (partial or "") + f"\ndriver timed out after {timeout_s}s"
                 break
             if alive and alive() is False:
                 os.killpg(proc.pid, signal.SIGTERM)

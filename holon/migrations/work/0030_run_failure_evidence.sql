@@ -1,0 +1,12 @@
+-- The line that decided a run's failure class, kept beside the class.
+--
+-- `_close_run` classified the log and kept only the class: `cls, _evidence = classify_log(...)`.
+-- The evidence — the one line the class was read from — was discarded. That was survivable while
+-- the log file existed, and it stopped being survivable the moment it did not: `gc` collects the
+-- run directory of closed work, so the class outlives the log it was read from, and from then on
+-- the class is an assertion nobody can check. A reader who needs to know WHY a run failed has the
+-- class ("timed out") and no way to reach the sentence that said so.
+--
+-- Bounded on purpose: it is a diagnostic pointer, not a transcript. The classifier's evidence is
+-- a line or two; anything longer is the log's job, and `run log` reads that.
+ALTER TABLE runs ADD COLUMN failure_evidence TEXT;

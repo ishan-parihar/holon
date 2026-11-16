@@ -11,7 +11,7 @@
 - [6a. Messages](#6a-messages)
 - [7. Adapters](#7-adapters)
 - [8. Native tools (MCP)](#8-native-tools-mcp)
-- [9. The read API (api_version 4)](#9-the-read-api-apiversion-4)
+- [9. The read API (api_version 5)](#9-the-read-api-apiversion-5)
 - [9a. External strategy stores (trajectory.db, logbook.db — dormant seam)](#9a-external-strategy-stores-trajectorydb-logbookdb--dormant-seam)
 - [10. policy.json and refusals (H3+H5)](#10-policyjson-and-refusals-h3h5)
 - [11. trajectory.json and usage (H4)](#11-trajectoryjson-and-usage-h4)
@@ -222,6 +222,26 @@ through a named allowlist of Chair commands. It is a control surface, so it is i
 operator's own Harness profile and never in the isolated run home, and its API route is
 owner-only.
 
+### 7a. The single-injector law
+
+**The kernel's context bundle is the only capability guidance a harness may add to a run.**
+
+A run's capability block is assembled from the unit registry (§14 of BYLAWS): the surfaces
+first, then the pooled units, one line per service with its route `note` — which to prefer,
+which to avoid — and its `health` probe. That block is the single truth about what this run
+may use.
+
+An adapter **mounts tools**; it does not **document them into the run**. A second injector
+— an adapter that appends its own "here are the tools you should use" — spends the run's
+token budget twice on guidance that can disagree with the registry, and forks the truth
+about what the organization owns. Measured on the legacy substrate: the organism's
+AXE-awareness blocks were injected by cron-management into job protocols *while* Holon
+injected its own, and the two drifted.
+
+The clause is one sentence because it has one consequence: if a harness needs to say
+something about a tool, the place to say it is the unit manifest's `note` — where the
+registry renders it — and not the adapter's README or prompt.
+
 ## 8. Native tools (MCP)
 
 `holon mcp` serves the organization over the Model Context Protocol (stdio, JSON-RPC 2.0). A
@@ -231,7 +251,7 @@ write), and the employee commands of the registry (`holon_memory_search`, `holon
 `holon_run_heartbeat`, …). The server inherits the harness's environment, so `HOLON_RUN_TOKEN` or
 `HOLON_KEY` authenticates every call exactly as on the CLI; chair-only commands are never exposed.
 
-## 9. The read API (api_version 4)
+## 9. The read API (api_version 5)
 
 Migrations `work/0008`, `work/0013` and `work/0015` publish SQL views over `work.db` that outside surfaces
 may `SELECT` from, opened **read-only** (`mode=ro`, law 3). Holon is the only writer. One view

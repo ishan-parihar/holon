@@ -1,18 +1,39 @@
+/**
+ * The value as the kernel reads it back.
+ *
+ * `config set` types the new value by the value already in force: a list is JSON, a boolean is
+ * `true` or `false`, a number is a number. The panel showed a list as its comma-joined text, so
+ * the Chair's own channel list read as `telegram:123456789` — a value the kernel refuses ("is
+ * not a list: 'telegram:123456789' is not JSON"), and a value the panel could not save. The
+ * panel now shows the value the kernel accepts, in the shape the kernel accepts.
+ */
+function configText(row) {
+  const value = row?.value;
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  return String(value);
+}
+
 function ConfigRow({ section, key, row, onSave, busy, error }) {
-  const [value, setValue] = React.useState(row.value === null || row.value === undefined ? '' : String(row.value));
+  const [value, setValue] = React.useState(configText(row));
   const [saved, setSaved] = React.useState(false);
   React.useEffect(() => {
-    setValue(row.value === null || row.value === undefined ? '' : String(row.value));
+    setValue(configText(row));
     setSaved(false);
   }, [section, key, row.value]);
   const editable = row.type !== 'table';
-  const changed = editable && String(value) !== String(row.value);
+  const changed = editable && value !== configText(row);
+  const field = row.type === 'boolean'
+    ? h(Select, { value, onChange: setValue, options: ['true', 'false'] })
+    : row.type === 'array'
+      ? h('textarea', { className: 'hd-textarea', rows: 2, value, onChange: (e) => { setValue(e.target.value); setSaved(false); } })
+      : h('input', { className: 'hd-input', value, onChange: (e) => { setValue(e.target.value); setSaved(false); } });
   return h('div', { className: 'hd-settings-row' },
-    h('div', { className: 'hd-settings-row-label' }, key),
+    h('div', { className: 'hd-settings-row-label' }, key,
+      h('span', { className: 'hd-muted hd-tiny' }, ' · ' + (row.type || 'value'))),
     h('div', { className: 'hd-settings-row-value' },
-      editable
-        ? h('input', { className: 'hd-input', value, onChange: (e) => { setValue(e.target.value); setSaved(false); } })
-        : h('span', { className: 'hd-mono hd-tiny' }, JSON.stringify(row.value)),
+      editable ? field : h('span', { className: 'hd-mono hd-tiny' }, JSON.stringify(row.value)),
       h('span', { className: 'hd-muted hd-tiny' }, row.source === 'file' ? t('set in holon.toml') : t('kernel default'))),
     editable
       ? h('div', { className: 'hd-inline' },
@@ -61,6 +82,10 @@ function ConfigPanel() {
             h('div', { className: 'hd-row-title' }, row.key || row.section),
             h('div', { className: 'hd-row-sub' }, row.section)),
           h(Pill, { tone: 'warn' }, t('not read'))))))
+      : null,
+    data && data.nested && data.nested.length
+      ? h(Card, { title: t('Nested tables'), sub: t('Tables inside a section: set them in holon.toml.') },
+        h('div', { className: 'hd-inline' }, data.nested.map((name) => h(Pill, { key: name, tone: 'quiet' }, name))))
       : null,
     Object.keys(sections).sort().map((section) => h(Card, { key: section, title: `[${section}]` },
       h('div', { className: 'hd-settings' }, Object.keys(sections[section]).sort().map((key) => h(ConfigRow, {

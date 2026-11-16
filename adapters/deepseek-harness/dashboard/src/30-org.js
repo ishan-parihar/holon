@@ -66,6 +66,82 @@ function EmployeeDrawer({ id, onClose, onAction, onRefresh }) {
       emp.job_description ? h(Card, { title: 'Job description' }, h(Prose, { text: emp.job_description, limit: 1800 })) : null,
       data.review ? h(Card, { title: 'Evidence review' }, h(Pre, { text: data.review, maxHeight: 300 })) : null) : null);
 }
+/**
+ * The department's slots: which roles it has, who fills them, and which are empty.
+ *
+ * `dept roles` is the kernel's own answer, and an empty slot is the one that matters: it is a
+ * role the department has and nobody holds.
+ */
+function DeptSlots({ result }) {
+  const slots = Array.isArray(result?.slots) ? result.slots : [];
+  if (!slots.length) return h(Empty, null, t('No slots'));
+  return h('div', { className: 'hd-list' }, slots.map((slot) => h('div', { key: slot.slot, className: 'hd-list-item' },
+    h('span', { className: 'hd-dot hd-dot--' + (slot.ok ? 'ok' : 'error') }),
+    h('div', { className: 'hd-row-main' },
+      h('div', { className: 'hd-row-title' }, slot.slot),
+      h('div', { className: 'hd-row-sub' },
+        h('span', null, (slot.roles || []).join(', ') || '—'),
+        h('span', null, 'min ' + (slot.min ?? 1)),
+        h('span', null, (slot.filled_by || []).join(', ') || t('unfilled')))))));
+}
+
+/**
+ * A department, in depth: its people, its slots, its bylaws profile, its autonomy and its reach.
+ *
+ * Everything here is the kernel's own answer — the staff from the organization, the slots from
+ * `dept roles`, the policy from `charter autonomy`, the reach from `scope` — and every change is
+ * a command the kernel offers.
+ */
+function DeptDrawer({ dept, data, onClose, onAction, onOpenEmployee }) {
+  const staff = dept.employees || [];
+  const autonomy = (data?.autonomy || []).find((row) => row.dept === dept.slug);
+  const scope = (data?.scope?.scopes || []).find((row) => row.name === dept.slug);
+  const changeProfile = () => onAction({
+    command: 'dept profile', title: t('Change profile') + ' · ' + dept.name,
+    description: 'Changes the department\'s bylaws profile: the slots it has and the roles that fill them.',
+    prefill: { slug: dept.slug },
+  });
+  const hire = () => onAction({
+    command: 'hr hire', title: t('Hire employee') + ' · ' + dept.name,
+    description: 'Files an employee record in this department.',
+    prefill: { dept: dept.slug },
+  });
+  return h(EntityDrawer, {
+    title: dept.name, sub: dept.slug, families: ['dept'], values: { slug: dept.slug },
+    facts: [
+      ['Slug', dept.slug], ['Name', dept.name], ['Mission', dept.mission || '—'],
+      ['Head', dept.head_name || '—'], ['Profile', dept.profile || '—'],
+      ['Employees', String(staff.length)],
+    ],
+    renderPreview: (result) => h(DeptSlots, { result }),
+    onClose, onAction,
+  },
+    h(Card, {
+      title: t('Staff'), sub: `${staff.length}`,
+      actions: h(Btn, { size: 'sm', icon: 'plus', onClick: hire }, t('Hire')),
+    }, staff.length ? h(EmployeeTable, { employees: staff, onOpen: onOpenEmployee }) : h(Empty, null, t('No employees in this department'))),
+    h(Card, {
+      title: t('Profile'), sub: dept.profile || '—',
+      actions: h(Btn, { size: 'sm', onClick: changeProfile }, t('Change profile')),
+    }, h(KV, { rows: [
+      ['Profile', dept.profile || '—'], ['Head', dept.head_name || '—'],
+      ['Parent', dept.parent_id || '—'], ['Status', dept.status || '—'],
+      ['Created', fmtTime(dept.created_at)],
+    ] })),
+    autonomy ? h(Card, { title: t('Autonomy'), sub: autonomy.mode || '—' }, h(KV, { rows: [
+      ['Mode', autonomy.mode || '—'], ['Widens to', autonomy.widen_approver || '—'],
+      ['Auto-promote cap', 'G' + (autonomy.auto_promote_cap ?? '—')],
+      ['CEO initial max', 'G' + (autonomy.ceo_initial_max ?? '—')],
+      ['Audit sample', (autonomy.audit_sample_permille ?? '—') + '‰'],
+    ] })) : null,
+    scope ? h(Card, { title: t('Reach'), sub: `${(scope.roots || []).length} roots` }, h(KV, { rows: [
+      ['Roots', (scope.roots || []).join(', ') || '—'],
+      ['Read roots', (scope.read_roots || []).join(', ') || '—'],
+      ['Commands', (scope.commands || []).join(', ') || '—'],
+      ['Act commands', (scope.act_commands || []).join(', ') || '—'],
+    ] })) : null);
+}
+
 function OrgPage({ onAction }) {
   const { data, error, loading, reload } = useApi('org', {}, { poll: 60000 });
   const [search, setSearch] = React.useState('');
@@ -98,13 +174,7 @@ function OrgPage({ onAction }) {
     h(Card, { title: t('Employees'), sub: `${filtered.length} shown`, actions: h('div', { style: { width: 220 } }, h(SearchBox, { value: search, onChange: setSearch, placeholder: 'Filter people…' })), flush: true, style: { marginTop: 12 } },
       filtered.length ? h(EmployeeTable, { employees: filtered, onOpen: setSelected }) : h(Empty)),
     selected ? h(EmployeeDrawer, { id: selected, onClose: () => setSelected(null), onAction, onRefresh: reload }) : null,
-    dept ? h(EntityDrawer, {
-      title: dept.name, sub: dept.slug, families: ['dept'], values: { slug: dept.slug },
-      facts: [
-        ['Slug', dept.slug], ['Name', dept.name], ['Mission', dept.mission || '—'],
-        ['Head', dept.head_name || '—'], ['Profile', dept.profile || '—'],
-        ['Employees', String((dept.employees || []).length)],
-      ],
-      onClose: () => setDept(null), onAction,
+    dept ? h(DeptDrawer, {
+      dept, data, onClose: () => setDept(null), onAction, onOpenEmployee: setSelected,
     }) : null);
 }

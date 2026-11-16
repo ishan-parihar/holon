@@ -90,6 +90,74 @@ class Org:
             self._event("dept", did, None, "active", f"created {slug} with profile {g['name']}")
         return self.dept(slug)
 
+    def remove_dept(self, dept: str, reason: str, *, force: bool = False) -> dict:
+        """Retire a department and everything that would otherwise be orphaned by it.
+
+        A department is not a row: it is a head, a staff, a scope, a set of tasks and a set of
+        schedules. Deleting the row alone leaves every one of those pointing at an id that no longer
+        resolves, which is worse than the department -- it is the same department, minus the part
+        that would have told you what it owned. So removal is a CLOSURE: it refuses unless the
+        department is empty, and `force` is the Chair's explicit word that the leftovers are
+        intended.
+
+        **The gate.** This is a critical deletion, and an agent in an autonomous workflow must not
+        be able to perform one on its own judgement. `force` is not a flag an agent can set for
+        itself: the CLI requires the actor to be the Chair (`holon dept remove` is `chair`-only),
+        and the refusal below names what would be lost. An agent that wants a department gone files
+        a proposal; a person decides.
+
+        Measured on the instance 2026-11-15: `pioneer` held 0 employees, 6 tasks (all cancelled or
+        done) and no scope roots -- the shape that is safe to remove, and the shape this reports as
+        empty rather than forcing the caller to check each table by hand.
+        """
+        d = self.dept(dept)
+        if d["slug"] == EXECUTIVE:
+            raise OrgError("the executive department cannot be removed")
+
+        # what would be orphaned, counted per table
+        employees = self.employees(d["slug"], include_retired=True)
+        live = [e for e in employees if e.get("status") != "retired"]
+        heads = self.head_of(d["id"])
+        tasks = self.conn.execute("SELECT count(*) FROM tasks WHERE dept_id=?", (d["id"],)).fetchone()[0]
+        open_tasks = self.conn.execute(
+            "SELECT count(*) FROM tasks WHERE dept_id=? AND status NOT IN ('done','cancelled')",
+            (d["id"],)).fetchone()[0]
+        scheds = self.conn.execute(
+            "SELECT count(*) FROM schedules WHERE template_id IN"
+            " (SELECT id FROM tasks WHERE dept_id=?)", (d["id"],)).fetchone()[0]
+        leftovers = {"live_employees": len(live), "head": 1 if heads else 0,
+                     "tasks": tasks, "open_tasks": open_tasks, "schedules": scheds}
+        # `tasks` is the one survivable leftover: a department's finished work is its history, and
+        # removing the row does not orphan it -- the tasks keep their own record of what they were.
+        # Named here so a caller reading "not empty: {'schedules': 2}" is not left guessing whether
+        # the 40 historical tasks beside it were part of the refusal. They never are.
+        survivable = {"tasks"}
+        blocking = {k: v for k, v in leftovers.items() if v and k not in survivable}
+        if blocking and not force:
+            raise OrgError(
+                f"{d['slug']} is not empty: {blocking}. A department is a head, a staff, a scope and"
+                f" its work; removing the row alone would orphan them. Empty it first, or pass"
+                f" --force to state that the leftovers are intended (Chair only)."
+                + (f" ({leftovers['tasks']} historical task(s) are not blocking; history stays.)"
+                   if leftovers["tasks"] else ""))
+
+        # The scope is NOT removed here, and the comment used to say it was -- "the scope and the
+        # fence go with it" -- while the code only read the roots into the return value. The kernel
+        # does not rewrite holon.toml: that file is the operator's, and a concurrent writer can hold
+        # it. What the kernel does is CLOSE the row and hand back the scope block's contents so the
+        # CLI can tell the operator exactly what to delete. Measured: a removed department with a
+        # surviving [scope.dept.<slug>] is a grant that outlives the thing it granted.
+        with write_txn(self.conn):
+            # the column's CHECK allows 'active'|'closed' only, so removal is a CLOSE with the
+            # reason recorded -- not a new status value that would need a migration. The event and
+            # the returned row are what say it was removed rather than merely wound down.
+            self.conn.execute("UPDATE departments SET status='closed', head_id=NULL WHERE id=?", (d["id"],))
+            self._event("dept", d["id"], "active", "removed",
+                        f"removed {d['slug']}: {reason}" + (f" (forced; {blocking} left)" if blocking else ""))
+        return {"dept": d["slug"], "removed": True, "leftovers": leftovers,
+                "scope_roots": self.config.get("scope", {}).get("dept", {}).get(d["slug"], {}).get("roots", [])
+                if self.config else []}
+
     def set_profile(self, dept: str, profile: dict, reason: str) -> dict:
         d = self.dept(dept)
         with write_txn(self.conn):
@@ -354,8 +422,14 @@ class Org:
         ceo = self.ceo()
         if ceo and ceo["status"] in ("active", "probation") and all(c["id"] != ceo["id"] for c in chain):
             chain.append(ceo)
+        # The author may be named bare ("emp_01…") or prefixed ("emp:emp_01…") — the plan body's
+        # `author` is bare, while a CLI's principal actor is prefixed. They are the SAME person, and
+        # "nobody approves their own plan" has to hold for both. Comparing the strings meant the
+        # prefixed form never matched, so the rule quietly stopped applying to any path that
+        # passed a principal: a department head could author a command and approve it themselves.
+        author_id = (author or "").removeprefix("emp:") or None
         for emp in chain:
-            if emp["id"] == author or "approve" not in emp["stages"]:
+            if emp["id"] == author_id or "approve" not in emp["stages"]:
                 continue
             if self.authority_of(approver_ref(emp["id"]), task.get("task_class")) >= grade:
                 return approver_ref(emp["id"])

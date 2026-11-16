@@ -29,6 +29,7 @@ import socket
 import struct
 import subprocess
 import sys
+import shlex
 import shutil
 import threading
 import time
@@ -123,6 +124,14 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
                                             "files": dict(req.get("files") or {})})
                 except SystemExit as e:  # argparse usage errors and --help
                     code = e.code if isinstance(e.code, int) else 2
+                except Exception as e:
+                    # One request must not take the organization down. The broker is the only door
+                    # an isolated body has, and a request that raised used to end the service for
+                    # every agent on the instance. Measured live 2026-11-06: one body's `recall`
+                    # raised a database error, the traceback left the request handler, and the
+                    # broker — the door every other body was using — was gone.
+                    code = 2
+                    err.write(f"holon broker: {type(e).__name__}: {e}\n")
         finally:
             sys.stdin = stdin
         _send(conn, {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
@@ -155,6 +164,11 @@ def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threadin
                 handle_broker(conn, home, allowed_uids)
             except OSError:
                 pass
+            except Exception:
+                # A request that broke the handler is that request's failure, not the service's
+                # end: the broker is the only door an isolated body has, and it must outlive the
+                # requests it answers.
+                continue
 
 
 def _client_files(argv: list[str]) -> dict[str, str]:
@@ -212,6 +226,37 @@ def _kill(proc: subprocess.Popen, sig: int) -> None:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
         pass
+
+
+
+def runner_exec(cmd: str, cwd: str, address: str, env: dict | None = None,
+                timeout_s: int = 600) -> dict:
+    """Run ONE command as the AGENT USER, through the runner, and return its result.
+
+    The runner is the kernel's own machinery and it runs as the agent by construction (the
+    systemd unit's `User=`), so a command sent here executes with the agent's identity and
+    the agent's reach — never the operator's.
+
+    It exists for one class of work: **only the owner of a file may set its ACL.** The
+    isolation plan is computed and applied by the operator, so it cannot repair anything the
+    agent created — and the harness creates its session directories 0700, which rewrites an
+    ACL's mask to the group bits and makes every named entry on them `#effective:---`.
+    Measured 2026-11-12: 190 files denied in one `holon backup`, every one of them a body
+    session or its projection, and the harness's own state store unreadable to the operator.
+
+    The repair has to be done by the party that owns the files. This is that door.
+    """
+    req = {"cmd": cmd, "cwd": cwd, "env": dict(env or {}), "timeout_s": timeout_s}
+    try:
+        with connect(address, timeout=30) as s, s.makefile("rb") as f:
+            _send(s, req)
+            resp = _recv(f)
+    except (IsolationError, OSError, ValueError) as e:
+        return {"exit_code": 127, "stdout": "", "stderr": f"runner unreachable: {e}"}
+    if resp is None:
+        return {"exit_code": 127, "stdout": "", "stderr": "the runner closed the connection"}
+    return {"exit_code": int(resp.get("exit_code") or 0),
+            "stdout": resp.get("stdout") or "", "stderr": resp.get("stderr") or ""}
 
 
 def handle_runner(conn: socket.socket, allowed_uids: set[int]) -> None:
@@ -405,6 +450,20 @@ def reach(k) -> dict:
         if (tree / "holon" / "__init__.py").exists():
             distro.add(tree)
     reads = {Path(r).expanduser() for r in c.get("reads") or []} | distro
+    # **THE RUNNER'S OWN ADDRESS IS A READ.** The unit runs AS THE AGENT, and it reads the
+    # address it serves from `$HOLON_HOME/isolation/runner-address` at start. Nothing named
+    # that file in the reach, so the deny sweep — which fences every sibling the reach does
+    # not name — fenced it, and the agent's own unit could not start: measured live
+    # 2026-11-13, the root script installed a unit that crash-looped 16 times with "no
+    # address for <home>" while every guard read green, because the file exists, is 644,
+    # and the directory holding it carries a NAMED deny for the agent — and a named entry is
+    # checked before `other::`, so the 755 mode bought nothing.
+    #
+    # The fix is the same rule as every other grant: the boundary's own bookkeeping must
+    # name what its own machinery reads. The file is the path; its directory joins the chain
+    # (`_chain`), which gets traversal and is exempt from the sweep, because a file the agent
+    # reads is worthless if it cannot walk to it.
+    reads.add(k.home.root / "isolation" / "runner-address")
     # The knowledge bases are read-only to an agent: the kernel is their writer (one verb, one
     # commit, one seat), so the tree is granted as a read, never as a grant. Without this the
     # agent user cannot read the KB it is bound to — `holon kb run` still works, because the
@@ -442,6 +501,25 @@ def reach(k) -> dict:
         rows = k.wconn.execute(
             "SELECT DISTINCT u.slug FROM unit_edges e JOIN units u ON u.slug = e.slug"
             " WHERE e.kind='pool' AND e.other='*'").fetchall()
+    # **A POOLED CAPABILITY'S STORE IS THE PEN; ITS BRICK IS NOT.** The pooling predicate above
+    # enumerates the units a department may use, and until now every one of them was a read: the
+    # pooling doc says "presence and reads, never the pen", and measured 2026-11-14 that left 26
+    # services declared `effect = write` with nowhere to write -- `touch capabilities/crm/.probe`
+    # from inside the isolation was denied. The design's resolution is the brick/store split: the
+    # brick is code and stays read-only, the store is the capability's data and is writable by the
+    # service whose whole purpose is to maintain it.
+    #
+    # Gated on the store existing, because a grant on a directory that is not there is a promise
+    # the boundary cannot keep: the split is a migration, and until a capability's data has moved
+    # into `capabilities/<slug>/store` there is nothing to grant. The mechanism is here so the
+    # migration only has to move files -- and re-running the plan is what applies it.
+    for row in rows:
+        # The store is beside the brick, and the brick's location is the manifest's `roots` -- the
+        # same rule `units.store()` applies. One rule, one resolver: two derivations of the same
+        # path is how a grant lands beside code that is not there.
+        store = units_mod.store(k, str(row[0]))
+        if store.is_dir():
+            writes.add(store)
     for row in rows:
         for s in k.wconn.execute("SELECT command, health FROM unit_services WHERE slug=?",
                                  (row[0],)).fetchall():
@@ -550,8 +628,37 @@ def reach(k) -> dict:
 
     for d in drivers.available(k.home).values():
         writes |= {Path(v) for v in d.env.values() if v.startswith("/") and Path(v).is_dir()}
+        # A driver's own read trees: the harness's bundle, its posture configs — files the harness
+        # loads and no driver [env] names. Measured live 2026-11-06: the adapter installer granted
+        # the agent user read on its copied bundle, and the next `holon isolation apply --force`
+        # undid it — the plan's deny sweep fences every tree the kernel's reach does not name, and
+        # the kernel could not name the bundle (law 2: no harness named under holon/). So the
+        # driver declares it, as data, and the plan grants it: the grant and the deny sweep now
+        # read the same list, and the order stops mattering.
+        reads |= {Path(p).expanduser() for p in (d.reads or [])}
         exe = d.command.split()[0] if d.command.split() else ""
         found = shutil.which(exe) if exe else None
+        if not found and exe.startswith("/") and (Path(exe).exists() or Path(exe).is_symlink()):
+            # **AN UNRESOLVED ABSOLUTE PATH IS STILL A TREE THE BODY WILL WALK.**
+            #
+            # `shutil.which(<launcher>)` answers only whether the file is
+            # executable RIGHT NOW, and that is not a fact that holds for ever: a driver's
+            # installer updates a version store by swapping a `current` symlink, and for a
+            # moment the chain's tail is not there. When that happened, the driver arm skipped
+            # the tree entirely, and the deny sweep -- which fences every sibling the reach does
+            # not name -- FENCED the whole install. Measured live 2026-11-13: the agent lost
+            # its traversal of the driver's tree and the doctor reported two `isolation.reach`
+            # errors, with no cause named anywhere, more than once.
+            #
+            # The tree the chain walks through is resolved WITHOUT strictness and named as
+            # traversal, whether or not the file is executable at this instant: a grant of `x`
+            # on a directory is not access, it is the ability to walk, and the sweep's fence is
+            # the thing that costs the department its body. When the binary resolves again the
+            # full grant comes back on its own.
+            found = str(Path(exe).resolve())
+            readonly_chain_only = True
+        else:
+            readonly_chain_only = False
         if found:
             # The harness's reach is the tree its command resolves into, not the one path
             # `shutil.which` returns. A launcher is a file that execs siblings from its own
@@ -618,6 +725,24 @@ def reach(k) -> dict:
             "runs": k.home.runs_dir.resolve()}
 
 
+
+def _under_dept_root(p: Path, dept_roots: set) -> bool:
+    """Is this tree inside a DEPARTMENT'S OWN pool? (the pool is shared work; the agent's
+    scratch is not)"""
+    try:
+        resolved = p.resolve()
+    except OSError:
+        resolved = p
+    for r in dept_roots:
+        try:
+            rr = Path(r).resolve()
+        except OSError:
+            rr = Path(r)
+        if resolved == rr or rr in resolved.parents:
+            return True
+    return False
+
+
 def setup_plan(k) -> dict:
     """The one-time setup: a script for root (the agent user and its runner service) and the ACLs the
     kernel's user applies (`holon isolation apply`). Inside the kernel user's home, which agents must
@@ -657,11 +782,57 @@ def setup_plan(k) -> dict:
     me = pwd.getpwuid(os.getuid())
     top = Path(me.pw_dir).resolve()
     r = reach(k)
-    targets = [(p, "rwX") for p in r["writes"]] + [(p, "rX") for p in r["reads"]] + [(r["runs"], "x")]
+    # a department's OWN pool: the trees its scope names. The operator writes in these; the
+    # agent's scratch (the runs dir, a harness home) it only reads.
+    dept_roots: set = set()
+    try:
+        for d in k.org.depts():
+            dept_roots |= {Path(x) for x in (k.scope(d["slug"]).get("roots") or [])}
+    except Exception:
+        pass
+    # ONE PATH, ONE GRANT — the strongest mode wins.
+    #
+    # Measured live 2026-11-12, on the instance this department was built for: every
+    # department's WRITE target carried `user:<agent>:r-x` where `rwx` was needed, and the
+    # kernel said so on every apply — "the ACL's mask reduces the grant, so it is inert".
+    # The cause is here: a directory that is both a department's writable root and a pooled
+    # unit's READ root appeared TWICE in this list, as `rwX` and then as `rX`. setfacl
+    # recalculates the mask from the named-user entry, so the second call OVERWROTE the
+    # entry the first one wrote and the mask came down with it. The write was granted and
+    # then taken away by a read.
+    #
+    # It was invisible for two reasons, which is what makes it a defect and not an
+    # inconvenience: the health-gate layer was blind because the isolation runner was not
+    # running, and a department with no employees has nobody to notice it. The moment
+    # either changed, every write in every department failed at once.
+    #
+    # Deduplicating by resolved path and keeping the strongest mode is the whole fix:
+    # `rwX` grants everything `rX` does and more, so the later `rX` for the same path is a
+    # REGRESSION, not a second grant.
+    _STRONGEST = {"x": 0, "r": 1, "rX": 2, "rwX": 3}
+    _by_path: dict[Path, str] = {}
+    for p, mode in ([(p, "rwX") for p in r["writes"]] + [(p, "rX") for p in r["reads"]]
+                    + [(r["runs"], "x")]):
+        key = Path(p).resolve() if not Path(p).is_absolute() else Path(p)
+        key = key if key.is_absolute() else Path(p)
+        if key not in _by_path or _STRONGEST[mode] > _STRONGEST[_by_path[key]]:
+            _by_path[key] = mode
+    targets = sorted(_by_path.items())
     chains: set[Path] = set()
     for p, _ in targets:
         if p.is_relative_to(top):
             chains |= set(_chain(p, top))
+        else:
+            # A target OUTSIDE the kernel user's home: the directory it lives in is a chain dir
+            # too, because the agent needs `x` where the target IS -- not only on the way from
+            # the home to it. Under the home this was already implied (the chain's last element
+            # IS the target's parent); outside it, the parent joined no chain at all, so it got
+            # no traversal grant, no default deny, and the deny sweep never fenced its
+            # siblings. The chain stops AT the parent: a chain dir is swept, and a chain that
+            # reached further would fence the machine.
+            parent = p.parent
+            if parent != parent.parent and parent.is_dir():
+                chains.add(parent)
     # A target reached through a symlink chain is WALKED through every REAL directory on
     # the pre-resolved way, and the kernel path-walk needs `x` on each one. `reach()` returns
     # resolved paths, so the dir holding a symlinked hop is in no chain and no target set —
@@ -669,25 +840,200 @@ def setup_plan(k) -> dict:
     # `setfacl -m u:<agent>:--- …/lib` beside a fully granted `real/v1`). reach() collects
     # the hop dirs un-resolved; they join the chains (an `x` grant, no sweep denial).
     for h in r["hops"]:
+        # A hop is a directory the chain WALKS THROUGH, and the agent needs `x` on it wherever
+        # it lives. This was gated on `is_relative_to(top)` -- the kernel user's home -- so a
+        # harness installed anywhere else was neither granted nor *reported*: measured live
+        # 2026-11-06, a harness tree under a dot-directory in the home produced two
+        # `isolation.reach` errors, and the two guards for this class
+        # (`test_a_symlinked_harness_target_is_traversable`,
+        # `test_a_write_target_sharing_a_units_binary_directory_does_not_deny_it`) have been red
+        # at HEAD since 2026-10-26 because their fixture installs the harness under /tmp.
+        #
+        # Traversal is not access: the deny sweep below still denies every sibling the reach
+        # does not name, so widening the `x` grant to a path outside the home grants the agent
+        # the ability to WALK to the harness, and nothing else. And a path the kernel's user
+        # cannot set an ACL on (`apply()` returns it by name) now fails loudly instead of
+        # silently fencing the department.
         if h.is_relative_to(top):
-            chains |= set(_chain(h, top)) | {h}
+            chains |= set(_chain(h, top))
+        chains.add(h)   # the hop itself is walked through, wherever it lives
     keep = chains | {p for p, _ in targets}
     acl: list[list[str]] = []
+    # The repairs the AGENT must run: on the trees it owns, it is the only party that may set
+    # an ACL (POSIX: the owner, or root). The operator's own recursive grant FAILS on an
+    # agent-owned file ("Operation not permitted"), which is why the 2026-11-06 default-ACL fix
+    # only ever reached the files created after it — and why the harness's own state store is
+    # still unreadable to the operator six days later. The command sets the MASK (a ceiling,
+    # not a grant: it restores what the named entries already say) and the owner's named entry,
+    # so both the agent's write and the operator's read are what the policy intended.
+    agent_repairs: list[list[str]] = []
+    # the paths this plan did NOT fence because root owns them (see the chain sweep below).
+    root_owned_skipped: set[str] = set()
+    # the grants only ROOT may set (see the targets sweep below): they ride the root script.
+    root_grant_lines: list[str] = []
+    # the agent's own uid: a tree IT owns is its own to grant, and nobody else's.
+    try:
+        agent_uid = pwd.getpwnam(agent).pw_uid
+    except KeyError:
+        agent_uid = -1
+    for p, mode in targets:
+        if mode == "rwX" and p.is_dir():
+            owner_bits = "rwx" if _under_dept_root(p, dept_roots) else "rX"
+            agent_repairs.append([
+                "setfacl", "-R", "-m",
+                f"u:{me.pw_name}:{owner_bits},m::rwx", str(p)])
     for d in sorted(chains):
+        # **A CHAIN GRANT ON A ROOT-OWNED DIRECTORY CANNOT BE SET EITHER.**
+        #
+        # `/` and `/usr` are chain directories -- every path is under `/` -- and they are root's.
+        # The plan asked for `u:<agent>:x` and a default deny on them, and both were refused:
+        # measured live 2026-11-14, 49 commands, every one `Operation not permitted`, every apply.
+        #
+        # The same rule as the sweep's: the OS's own mode already covers these. `/` and `/usr` are
+        # 0755, so the agent traverses them through `other::r-x` and the named entry would add
+        # nothing; and the DEFAULT deny on them is about files the agent creates in them, which it
+        # never does (it creates files under the operator's trees, where the default deny IS set).
+        #
+        # So the chain command is skipped where root owns the directory, and the plan says which.
+        try:
+            if d.stat().st_uid != me.pw_uid:
+                root_owned_skipped.add(str(d))
+                continue
+        except OSError:
+            continue
         acl.append(["setfacl", "-m", f"u:{agent}:x", str(d)])  # -d applies to a whole command: two commands
         acl.append(["setfacl", "-d", "-m", f"u:{agent}:---", str(d)])
         others = [str(c) for c in sorted(d.iterdir()) if c not in keep and not c.is_symlink()]
-        for group in _chunk(others):
+        # **PATHS ROOT OWNS ARE NOT THIS PLAN'S TO FENCE, AND MOST OF THEM ARE NOT A FENCE.**
+        #
+        # POSIX: only the owner, or root, may `setfacl`. `/` is the top of every chain, so the sweep
+        # was asked to deny `/`, `/etc`, `/home` and `/usr/bin/*` -- and `/usr/bin` is a chain
+        # directory because a launcher the plan grants lives in it, so its sweep enumerates every
+        # other binary on the machine.
+        #
+        # Measured live 2026-11-14: one `holon isolation apply --force` emitted **4,628** setfacl
+        # commands for root-owned paths, every one answered `Operation not permitted`, and the apply
+        # exited 1 -- so an operator reading the exit code learns "the apply failed" while the grants
+        # worked and nothing on any surface said which half had not.
+        #
+        # And the fence they were trying to build was mostly not a fence: 4,611 of the 4,628 were
+        # individual `/usr/bin` binaries, which are 0555 and world-executable, so denying them denies
+        # the agent nothing it could not already run through a shell. The rest are `/etc` and
+        # `/home`, which are 0750 root-owned and already give the agent nothing.
+        #
+        # So they are skipped, not routed: this plan's fence is over the OPERATOR'S trees -- the
+        # departments, the capabilities, the run directories -- which is where the organisation lives
+        # and where a confused body would actually reach. What it skipped is recorded, so the plan
+        # names its own limit instead of emitting commands it cannot run.
+        deny_targets: list[str] = []
+        for q in (Path(x) for x in others):
+            try:
+                if q.stat().st_uid != me.pw_uid:
+                    root_owned_skipped.add(str(q))
+                    continue
+            except OSError:
+                continue
+            deny_targets.append(str(q))
+        for group in _chunk(deny_targets):
             acl.append(["setfacl", "-m", f"u:{agent}:---", *group])
     for p, mode in targets:
+        # **A TARGET THE OPERATOR DOES NOT OWN CANNOT BE GRANTED BY THE OPERATOR.** Only the
+        # owner of a file, or root, may `setfacl` it -- and the agent's own launchers live among
+        # the system binaries, which are root's.
+        #
+        # Measured live 2026-11-14: the plan's verification named `/usr/bin/bash`,
+        # `/usr/bin/git`, `/usr/bin/mise` and `/usr/bin/python3.14` -- the interpreter every
+        # body runs on -- as granted by the plan and NOT granted by the ACL, because the
+        # operator had no authority to grant them. That was invisible for as long as the
+        # apply's exit code came from the command's return value rather than from the read-back.
+        #
+        # So these ride the ROOT SCRIPT, which is the one artifact that runs with the authority
+        # to set them (`holon isolation plan` writes it, the Chair runs it once). The sweep and
+        # the chain commands on root's own trees stay SKIPPED: the denies there were 4,628
+        # `/usr/bin` siblings that are 0555 and world-executable, so denying them denies nothing.
+        try:
+            if p.stat().st_uid != me.pw_uid:
+                bits = "r-x" if mode == "r-x" else ("--x" if mode == "x" else mode.replace("X", "x"))
+                if p.stat().st_uid == agent_uid:
+                    # THE AGENT OWNS IT, so the AGENT grants it (only the owner may setfacl).
+                    # Measured live 2026-11-14: a harness home under `adapters/` is the agent's own tree,
+                    # and the operator's grant on it was refused.
+                    agent_repairs.append(["setfacl", "-R", "-m", f"u:{agent}:{bits}", str(p)])
+                else:
+                    root_grant_lines.append(f"setfacl -m u:{agent}:{bits} {shlex.quote(str(p))}")
+                continue
+        except OSError:
+            continue
         if mode == "x":
             acl.append(["setfacl", "-m", f"u:{agent}:x", str(p)])
             acl.append(["setfacl", "-d", "-m", f"u:{agent}:---", str(p)])
         elif p.is_dir():
             acl.append(["setfacl", "-R", "-m", f"u:{agent}:{mode}", str(p)])
             acl.append(["setfacl", "-R", "-d", "-m", f"u:{agent}:{mode}", str(p)])
+            if mode == "rwX":
+                # The instance's owner must still be able to READ what the agent writes here.
+                # `holon backup` is the kernel's own process and it copies this tree (the adapter
+                # homes carry each body's working state), but a file the agent creates belongs to
+                # the agent, and POSIX gives the owner of the directory no permission on it:
+                # measured live 2026-11-06, every harness-owned file under the adapters tree
+                # answered Permission denied to the kernel, so the backup raised shutil.Error and
+                # the instance was left with NO valid backup — on the one machine where the
+                # organization exists nowhere else. A DEFAULT acl is the only grant that reaches
+                # the files the agent creates later (an access acl on the directory does not), so
+                # the plan carries one for the kernel's own user, on every tree the agent writes.
+                #
+                # READ is the minimum, and on a DEPARTMENT'S OWN POOL it is not enough.
+                # Measured live 2026-11-12: the credibility engine's exports are the agent's
+                # deliverable — the operation writes them as the agent user — and the operator
+                # re-running the engine by hand could not overwrite them, because the files
+                # carried `user:<owner>:r-x` and POSIX gives a named-user entry no authority
+                # over the owning-user one. The plan's own fallback ("the instrument still runs
+                # by hand") failed on its own output. The same fix the 2026-11-06 measurement
+                # wanted — a DEFAULT acl for the owner — is applied here as `rwx`, because a
+                # department's pool is SHARED WORK: the operator's own deliverable, not the
+                # agent's private scratch.
+                #
+                # The agent's OWN scratch (the runs directory, a harness home) stays `rX`: that
+                # is the agent's working state, and the operator reads it, never corrupts it.
+                owner_mode = "rwx" if _under_dept_root(p, dept_roots) else "rX"
+                acl.append(["setfacl", "-R", "-d", "-m", f"u:{me.pw_name}:{owner_mode}", str(p)])
+                # AND THE ACCESS GRANT, AND THE MASK THAT MAKES IT MEAN SOMETHING.
+                #
+                # A DEFAULT acl governs NEW files only. The files the agent created before
+                # that default existed — the harness's session store and its projection cache —
+                # carry `mask::---`, so every named entry on them reads `#effective:---` and
+                # the operator has no access at all. Measured 2026-11-12: `holon backup` denied
+                # 190 reads, every one of them a body session or its projection, and the
+                # harness's own state store was unreadable to the process that owns it. The
+                # 2026-11-06 fix set the default and called it done; it fixed the next file and
+                # not the 190 that were already there.
+                #
+                # The mask is a CEILING, not a grant: `m::rwx` restores what the named entries
+                # already say and grants nothing new. The owning group's own bits (`group::r-x`)
+                # and `other::` are untouched, so the boundary is exactly as wide as the policy
+                # says it is. And it must come AFTER the agent's own recursive grant above,
+                # because that grant recalculates the mask to the union of the remaining named
+                # entries — which on an agent-owned directory is `r-x`, quietly reducing the
+                # agent's own write on its own state store.
+                acl.append(["setfacl", "-R", "-m", f"u:{me.pw_name}:{owner_mode},m::rwx", str(p)])
         else:
             acl.append(["setfacl", "-m", f"u:{agent}:{mode.replace('X', 'x')}", str(p)])
+    # ONE UNIT, AND THE ADDRESS IS READ AT START.
+    #
+    # Measured 2026-11-12: the unit's NAME and its ADDRESS both carried the instance id, so
+    # there was no unit that said "the holon AOS" -- only a unit that said "the runner for one
+    # home". A new instance (a fresh home, a rebuilt machine) got no runner until an operator
+    # re-applied the isolation, and the old unit stayed ENABLED and RUNNING, serving an address
+    # nothing asked for. The machine was carrying the evidence: a second runner unit
+    # (`holon-runner-01m5x4np...`, disabled) and its account (uid 955) for the instance at
+    # `~/holon-test-tilde`, a test home, retired but not removed.
+    #
+    # So the unit is `holon-runner.service` -- ONE -- and the address it serves comes from the
+    # home it is pointed at, read AT START. The apply RE-POINTS that one unit instead of adding
+    # a second, and it removes any other `holon-runner*.service` it finds: with one unit, any
+    # other one is a leftover from an instance that is no longer this machine's AOS, and a
+    # leftover that stays enabled is exactly the failure this closes.
+    unit = "holon-runner.service"
     runner_addr = (iso or {}).get("runner") or f"@holon-runner-{k.auth.instance_id}"
     # The one file the sequence depends on must be the one file that cannot disappear. Measured
     # 2026-10-25 (the Chair's live run): the docs named `/tmp/holon-isolation.sh`, and `/tmp` is
@@ -705,7 +1051,8 @@ def setup_plan(k) -> dict:
                    f"echo '[isolation]'\n"
                    f"echo 'agent_user = \"{agent}\"'\n"
                    f"echo 'runner = \"{runner_addr}\"'\n")
-    unit = f"holon-runner-{k.auth.instance_id}"
+    root_grants = ("\n".join(root_grant_lines) + "\n") if root_grant_lines else (
+        "# (no target in the plan needs root)\n")
     root = f"""#!/bin/sh
 # Holon isolation: the part only root can do, once (docs/BYLAWS.md §11). Creates the agent user and the
 # runner service that starts agent processes as that user for this instance's kernel (uid {me.pw_uid}).
@@ -717,13 +1064,51 @@ id -u {agent} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/
 # the name it created instead — into `$HOLON_HOME/isolation/agent-user`, chowned to the kernel user,
 # and `Kernel.isolation` adopts the record when the config is silent (the config always wins, and a
 # record naming no account is refused).
-install -d -o {me.pw_name} -g {me.pw_name} {k.home.root}/isolation
-printf '%s\n' {agent} > {k.home.root}/isolation/agent-user
+install -d -o {me.pw_name} -g {me.pw_name} -m 0755 {k.home.root}/isolation
+# **THE AGENT MUST BE ABLE TO READ WHAT ITS OWN UNIT READS.** The unit runs AS the agent
+# and reads the address from here at start. `$HOLON_HOME` is a CHAIN directory in the
+# isolation plan, and a chain directory carries a DEFAULT deny for the agent -- so this
+# directory, created here, inherits `u:<agent>:---`, and a NAMED entry is checked before
+# `other::`, so the 755 mode buys nothing and the agent cannot walk into the directory at
+# all. Measured live 2026-11-13: the install produced a unit that could not start -- 16
+# restarts, "no address for <home>", every guard green -- and the fix was one line in the
+# script that writes the file.
+#
+# `setfacl -x` removes the inherited named entry; `|| true` because the entry may already
+# be gone, and the script runs with `set -e`.
+setfacl -x u:{agent} {k.home.root}/isolation 2>/dev/null || true
+chmod 0755 {k.home.root}/isolation
+printf '%s\\n' {agent} > {k.home.root}/isolation/agent-user
 chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/agent-user
 chmod 600 {k.home.root}/isolation/agent-user
-cat > /etc/systemd/system/{unit}.service <<'UNIT'
+# THE ADDRESS THE UNIT SERVES. The unit does not carry it: it reads this file AT START, so
+# re-pointing the AOS at another home is a re-apply and a restart, not a new unit. It is 644
+# because the runner runs AS THE AGENT and must read it -- and it is a separate file from
+# `agent-user` (600) because a chmod 600 on a file carrying a POSIX ACL rewrites that ACL's
+# mask, which is the trap that made the backup read 190 files it could not read.
+printf '%s\\n' '{runner_addr}' > {k.home.root}/isolation/runner-address
+chown {me.pw_name}:{me.pw_name} {k.home.root}/isolation/runner-address
+chmod 644 {k.home.root}/isolation/runner-address
+# and the same for the file itself: an inherited named deny on a 644 file denies the agent a
+# file it is told to read, which is the whole failure this guard is about
+setfacl -x u:{agent} {k.home.root}/isolation/runner-address 2>/dev/null || true
+chmod 644 {k.home.root}/isolation/runner-address
+# A RETIRED INSTANCE'S UNIT MUST NEVER STAY ENABLED. There is one unit now; any other
+# `holon-runner*.service` on this machine belongs to an instance that is no longer this
+# machine's AOS, and a leftover that keeps running is serving an address nothing asks for.
+# Each one is named as it is stopped, because stopping a unit is an act an operator must see.
+for old in /etc/systemd/system/holon-runner*.service; do
+  [ -e "$old" ] || continue
+  name=$(basename "$old")
+  [ "$name" = '{unit}' ] && continue
+  echo "removing the runner unit of a retired instance: $name"
+  systemctl disable --now "$name" 2>/dev/null || true
+  rm -f "$old"
+done
+systemctl daemon-reload
+cat > /etc/systemd/system/{unit} <<'UNIT'
 [Unit]
-Description=Holon runner: agent processes as {agent} for {me.pw_name}'s instance {k.auth.instance_id}
+Description=Holon runner: agent processes as {agent} for {me.pw_name}'s AOS at {k.home.root}
 After=network-online.target
 
 [Service]
@@ -749,7 +1134,13 @@ Environment=PATH={me.pw_dir}/bin:{me.pw_dir}/.local/bin:/usr/local/bin:/usr/bin:
 # first — so an operator whose python3 is a venv gets that one, and the distribution's launcher
 # (bin/holon) resolves the same way. The kernel's own interpreter is NOT assumed: the runner
 # only needs a python that can import the package the resolved H names.
-ExecStart=/bin/sh -c 'H=$(dirname $(dirname $(readlink -f $(command -v holon)))) && PYTHONPATH="$H" exec python3 -m holon.execution.isolation runner --address {runner_addr} --allow-uid {me.pw_uid}'
+#
+# THE ADDRESS IS READ HERE, AT START. The unit does not carry it, and it does not carry the
+# instance id: the AOS it serves is the one named by the home it is pointed at. Re-pointing the
+# AOS is a re-apply (which rewrites this file) and a restart -- not a second unit that runs for
+# ever beside the first, serving an address nothing asks for.
+Environment=HOLON_HOME={k.home.root}
+ExecStart=/bin/sh -c 'A=$(cat "$HOLON_HOME/isolation/runner-address" 2>/dev/null) || A="" ; if [ -z "$A" ]; then echo "holon runner: no address for $HOLON_HOME (run holon isolation plan, then this script as root)" >&2; exit 1; fi ; H=$(dirname $(dirname $(readlink -f $(command -v holon)))) && PYTHONPATH="$H" exec python3 -m holon.execution.isolation runner --address "$A" --allow-uid {me.pw_uid}'
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes
@@ -758,12 +1149,36 @@ NoNewPrivileges=yes
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now {unit}.service
-"""
+systemctl enable --now {unit}
+systemctl restart {unit}
+# **THE GRANTS ONLY ROOT CAN SET.** The agent's launchers live among the system binaries, and
+# POSIX gives the operator no authority over a file root owns -- so a grant on `/usr/bin/python3.14`
+# or `/usr/bin/git` can only be set here. Measured live 2026-11-14: the plan's read-back named
+# exactly these as granted by the plan and absent from the ACL, and the operator's own
+# `holon isolation apply --force` could not reach them at all.
+#
+# The DENY half needs no root, and needs no help here: the sweep fences the OPERATOR's trees
+# (the departments, the capabilities, the run directories -- where the organisation lives), and
+# the system trees are already 0750 root-owned, which gives the agent nothing. The 4,628
+# `/usr/bin` siblings the old plan tried to deny were 0555 and world-executable: denying them
+# denied nothing, and asked for authority nobody had.
+#
+# Idempotent (`-m` is a set), and it belongs to the SAME script that creates the agent user, so
+# the boundary's two halves arrive together or not at all.
+{root_grants}"""
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
-            "setup_script": str(setup_script), **{k_: [str(x) for x in v]
-            for k_, v in (("writes", r["writes"]), ("reads", r["reads"]))}, "runs": str(r["runs"])}
+            # the paths root owns, which this plan does not fence: named, so the plan says
+            # its own limit instead of emitting commands it cannot run
+            "root_owned_skipped": sorted(root_owned_skipped),
+            # the grants only root can set: the agent's launchers among the system binaries
+            "root_grants": root_grant_lines,
+            # the repairs the AGENT runs, because only the owner may set an ACL
+            "agent_repairs": agent_repairs, "runner_addr": runner_addr,
+            "setup_script": str(setup_script),
+            **{k_: [str(x) for x in v] for k_, v in (("writes", r["writes"]), ("reads", r["reads"]),
+                                                     ("chains", sorted(chains)))},
+            "runs": str(r["runs"])}
 
 
 def secrets(k) -> list[str]:
@@ -798,14 +1213,198 @@ def probe(k) -> dict:
             "unreadable": ask("-r", r["reads"], "||")}
 
 
+def _acl_entry(path: Path, uid: int) -> tuple[int, int] | None:
+    """The agent's named entry on a path: (granted, effective), or None when it has no entry.
+
+    The RAW xattr, not `getfacl`'s rendering. A POSIX ACL stores a 4-byte id per entry, and an
+    entry whose id the writing process could not map is stored as ACL_UNDEFINED_ID
+    (4294967295): a setfacl that exits 0 can therefore write a grant that names nobody at all.
+    The mask is the second half of the same trap — a named entry of `x` under a mask of 0 is
+    present, correct-looking, and worth nothing.
+    """
+    try:
+        raw = os.getxattr(path, "system.posix_acl_access")
+    except OSError:
+        return None
+    if len(raw) < 8 or struct.unpack("<I", raw[:4])[0] != 2:
+        return None
+    mask, entries = 0, []
+    i = 4
+    while i + 8 <= len(raw):
+        tag, perm, eid = struct.unpack("<HHI", raw[i:i + 8])
+        i += 8
+        if tag == 0x10:      # ACL_MASK
+            mask = perm
+        elif tag == 0x02:    # ACL_USER
+            entries.append((eid, perm))
+    for eid, perm in entries:
+        if eid == uid:
+            return perm, perm & mask
+    return None
+
+
+def _acl_is_malformed(path: Path) -> bool:
+    """Does this path's ACL carry an entry whose id could not be mapped?
+
+    A named entry with an UNDEFINED id (4294967295) invalidates the whole extended ACL: the
+    kernel falls back to the mode bits, and the agent is refused before the mask even applies.
+    Measured live 2026-11-07 on a harness tree under a dot-directory in the home: two such
+    entries, mode 0700, and the agent could not read what the plan had granted. Such an ACL is
+    also why the plan's own `setfacl` fails there ("Malformed access ACL ... Duplicate entries"),
+    so re-applying never repairs it on its own.
+    """
+    try:
+        raw = os.getxattr(path, "system.posix_acl_access")
+    except OSError:
+        return False
+    if len(raw) < 8 or struct.unpack("<I", raw[:4])[0] != 2:
+        return False
+    i = 4
+    while i + 8 <= len(raw):
+        tag, _perm, eid = struct.unpack("<HHI", raw[i:i + 8])
+        i += 8
+        # ACL_USER (0x02) and ACL_GROUP (0x08). NOT ACL_GROUP_OBJ (0x04): the object entries
+        # carry ACL_UNDEFINED_ID in their id field BY DESIGN, and reading them as a malformed
+        # named entry would call every healthy ACL malformed.
+        if tag in (0x02, 0x08) and eid == 0xFFFFFFFF:
+            return True
+    return False
+
+
+def _unguarded(plan: dict) -> list[str]:
+    """The paths the plan granted the agent and the ACL does not actually grant it.
+
+    A setfacl that exits 0 is not proof that the grant landed, and the two ways it can fail are
+    both silent: an entry whose id could not be mapped (a process in a user namespace that does
+    not carry the agent's uid), and a named entry the ACL's mask reduces to nothing (measured
+    live on 2026-11-06: a harness tree under a dot-directory in the home carried
+    `user:<agent>:x` with a mask of 0, so the
+    agent could not traverse into the harness it was supposed to run, and the plan that had
+    granted it reported success). A boundary that silently grants nothing is worse than one
+    that refuses to be applied, so each granted path is read back.
+    """
+    import pwd
+    agent = plan.get("agent_user")
+    if not agent:
+        return []
+    try:
+        uid = pwd.getpwnam(agent).pw_uid
+    except KeyError:
+        return [f"{agent}: the agent user does not exist, so no grant could land"]
+    # What each path NEEDS, not merely whether it is granted something: a chain dir whose
+    # effective bits are `r-` has been granted, and cannot be walked through. Traversal is `x`,
+    # a read is `r`, a write is `w`.
+    need: dict[str, str] = {}
+    for path in plan.get("chains") or []:
+        need[str(path)] = "x"
+    for path in plan.get("reads") or []:
+        need[str(path)] = "r"
+    for path in plan.get("writes") or []:
+        need[str(path)] = "w"
+    if plan.get("runs"):
+        need[str(plan["runs"])] = "x"
+    out = []
+    for path, bits in need.items():
+        p = Path(path)
+        if _acl_is_malformed(p):
+            out.append(f"{path}: the ACL carries an entry whose id could not be mapped — it was "
+                       "written by a process that could not represent the agent's uid, and a named "
+                       "entry with an undefined id invalidates the whole ACL, so the kernel falls "
+                       f"back to the mode bits. Clear it first (`setfacl -b {path}`) and re-apply.")
+            continue
+        entry = _acl_entry(p, uid)
+        if entry is None:
+            # **NO NAMED ENTRY IS NOT THE SAME AS NO ACCESS.** The plan wants the agent to reach
+            # a path; the ACL may grant it through `other::` instead, and for a root-owned system
+            # binary that is exactly as good: `/usr/bin/python3.14` is 0755, so `other::r-x`
+            # gives the agent read and execute, and no `chmod` the operator can run will take it
+            # away (root owns it).
+            #
+            # Measured live 2026-11-14: the verification named `/usr/bin/bash`, `/usr/bin/git`,
+            # `/usr/bin/mise` and `/usr/bin/python3.14` as "the grant did not land" -- because it
+            # looked for a NAMED entry and the operator cannot write one on root's files. The
+            # agent could read and run every one of them the whole time.
+            #
+            # So the question is whether the agent can REACH the path, not whether the ACL names
+            # it. The named entry is what matters only where a later `chmod` could take the
+            # access away -- the agent's own trees, where the harness writes 0700.
+            # The mode's `other::` counts ONLY where nobody can take it away. A root-owned
+            # system binary is 0755 and stays 0755, so `other::r-x` IS the grant, and the
+            # operator cannot write a named entry on it anyway. But on the OPERATOR's trees the
+            # mode can be revoked by the owner's next `chmod` -- the harness writes 0700, which
+            # is exactly how a named entry gets masked away -- so there the named entry is the
+            # promise, and its absence is the finding.
+            other = _other_bits(p)
+            if p.stat().st_uid == 0 and other & _bits(bits) == _bits(bits):
+                continue
+            out.append(f"{path}: the ACL does not name {agent} (uid {uid}) and the mode grants "
+                       f"'{_text_bits(other)}' where '{bits}' is needed — the grant did not land")
+        elif entry[1] & _bits(bits) != _bits(bits):
+            out.append(f"{path}: the ACL names {agent} (uid {uid}) but its effective permission is "
+                       f"'{_text_bits(entry[1])}' where '{bits}' is needed — the ACL's mask reduces the "
+                       "grant, so it is inert")
+    return out
+
+
+def _other_bits(path: Path) -> int:
+    """The `other::` bits of a path's mode: the access every user gets, including the agent.
+
+    Read from the MODE, not from the ACL's `other::` entry: a POSIX ACL's `other::` entry IS the
+    mode's other bits (they are the same field, and `chmod` rewrites both), so the mode is the
+    honest source and it cannot drift from what the kernel enforces.
+    """
+    try:
+        return _bits(_text_bits(os.stat(path).st_mode & 0o7))
+    except OSError:
+        return 0
+
+
+def _bits(perm: str) -> int:
+    return (4 if "r" in perm else 0) | (2 if "w" in perm else 0) | (1 if "x" in perm else 0)
+
+
+def _text_bits(perm: int) -> str:
+    return ("r" if perm & 4 else "-") + ("w" if perm & 2 else "-") + ("x" if perm & 1 else "-")
+
+
 def apply(plan: dict) -> list[str]:
     """Apply the ACL plan as the kernel's user; returns the commands that failed (e.g. an entry owned by
-    another user), so the caller can say so. Re-running it is harmless."""
+    another user), so the caller can say so. Re-running it is harmless.
+
+    And it VERIFIES that the grant landed, because the command's exit code is not proof of it
+    (see `_unguarded`).
+
+    THE REPAIRS THE AGENT OWNS run through the runner, as the agent. Only the owner of a file
+    may set its ACL, so the operator's own grant cannot repair what the agent created — and
+    the harness creates its session directories 0700, which rewrites an ACL's mask and leaves
+    every named entry on them `#effective:---`. Measured 2026-11-12: 190 files denied in one
+    `holon backup`, every one a body session or its projection."""
     failed = []
     for cmd in plan["acl"]:
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             failed.append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+    addr = plan.get("runner_addr")
+    for cmd in plan.get("agent_repairs") or []:
+        if not addr:
+            failed.append(f"{' '.join(cmd)}: no runner address — the agent cannot run its own repair")
+            continue
+        res = runner_exec(" ".join(cmd), str(cmd[-1]), addr, timeout_s=900)
+        if res["exit_code"]:
+            failed.append(f"{' '.join(cmd)} (as the agent): {res['stderr'].strip()[:300]}")
+    # THE VERIFICATION IS MARKED, because it is the only failure that means the boundary is
+    # wrong. A `setfacl` that exits non-zero usually means the file is owned by the OTHER user:
+    # a tree the operator owns and the agent writes into holds both, and a recursive command
+    # cannot succeed for either of them alone -- the operator's pass sets what the operator
+    # owns and the agent's pass (the repairs above, run THROUGH the runner as the agent) sets
+    # what the agent owns. The union is the boundary. Measured live 2026-11-14: 30 of the 30
+    # failures were exactly this -- `oss-growth/scripts/__pycache__`, `data/cache`, a harness
+    # session file -- and the apply exited 1, so an operator reading the exit code learned
+    # "the boundary is broken" when the boundary was, in fact, complete.
+    #
+    # So the failures are still REPORTED (a command that could not run is a fact), and the
+    # verification's findings are marked so the caller can tell the two apart.
+    failed.extend("UNGUARDED: " + f for f in _unguarded(plan))
     return failed
 
 

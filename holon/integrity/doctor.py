@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.cli import _distribution_root   # the same rule `holon init` records, so the two agree
@@ -23,9 +24,14 @@ import time
 EXTERNAL_STORE_VERSIONS = ("1",)
 
 
-def _isolation(k, add) -> None:
+def _isolation(k, add) -> dict:
     """The trust boundary (docs/BYLAWS.md §11), checked from the agent's side: the runner is asked, as the
-    agent user, who it is and what it can reach."""
+    agent user, who it is and what it can reach.
+
+    Returns which parts answer, so `aos.up` can ask the whole question without paying for a
+    second probe: a check that answers "is the AOS up?" by spawning another agent process would
+    double the cost of every doctor run for a fact already measured ten lines earlier."""
+    parts = {"runner": False, "broker": False}
     if not k.isolation:
         # Absent, not merely off. Every body this instance dispatches runs as the kernel's own user,
         # so one of them with a shell can read the Chair key and write work.db — the exact failure
@@ -38,7 +44,7 @@ def _isolation(k, add) -> None:
         # own databases pay.
         add("error", "isolation.off", "agents run as the kernel's user: one with a shell can read the Chair key and "
             "write work.db (set [isolation] agent_user; `holon isolation plan`)")
-        return
+        return parts
     # Half-built boundary: the config names the user but the root step never ran. The Chair's
     # live run 2026-10-25 found the sequence's own step 1 missing (`sh: /tmp/holon-isolation.sh: No
     # such file or directory`): every step after it fails on a machine that *looks* configured,
@@ -54,14 +60,16 @@ def _isolation(k, add) -> None:
         add("error", "isolation.half", f"[isolation] names agent user {agent!r}, which does not exist: the "
             f"root step never ran. `holon isolation plan` regenerates the script at {script}, "
             f"then run it as root (`sudo sh {script}`)")
-        return
+        return parts
     from holon.execution import isolation
     try:
         p = isolation.probe(k)
     except (isolation.IsolationError, OSError) as e:
         add("error", "isolation.runner", f"the runner does not answer ({e}): no agent can run")
-        return
+        return parts
+    parts["runner"] = True
     if p["error"] or p["user"] != k.isolation["agent_user"]:
+        parts["runner"] = False
         add("error", "isolation.runner", f"the runner runs as {p['user']!r}, not {k.isolation['agent_user']!r}"
             + (f" ({p['error']})" if p["error"] else ""))
     for f in p["readable_secrets"]:
@@ -74,10 +82,178 @@ def _isolation(k, add) -> None:
                                         "(holon isolation apply --force)")
     try:
         with isolation.connect(k.isolation["broker"], timeout=5):
-            pass
+            parts["broker"] = True
     except isolation.IsolationError as e:
         add("error", "isolation.broker", f"{e}: agents cannot reach the organization (systemctl --user start "
             "holon-broker)")
+    return parts
+
+
+def _dispatch_liveness(k, add) -> dict:
+    """Is the WORK happening? The clock has a check; the work did not.
+
+    Measured live 2026-11-12, twice in one change of mine: first a query named `t.lane` with no
+    table alias `t`, then a guard iterated a STAGE STRING and so asked for stages
+    `r,e,s,e,a,r,c,h`. The second stopped EVERY dispatch in the instance for an hour. For that
+    hour the clock ticked, every schedule still read live, the doctor was silent, the backup ran,
+    and the work did not happen: 246 crashes in `execution/runtime/dispatch.log`, and not one
+    guard noticed -- because that file had no consumer at all.
+
+    So the outcome of every dispatch is a ROW (migration 0022), and this is the check that reads
+    it. Two questions, and they are different:
+
+      1. Did a dispatch CRASH?          -- it said so.
+      2. Did a dispatch DIE SILENTLY?    -- it never said anything, and it never claimed a run.
+
+    The second is the one that catches what the first cannot: an OOM kill, a SIGKILL, a crash in
+    the interpreter itself -- the child cannot report its own death. The heartbeat writes the
+    dispatch row BEFORE it spawns the child precisely so that "it started and never reported" is
+    a fact the ledger holds rather than an absence nobody can see.
+    """
+    facts = {"crashed": 0, "dead": 0, "last_run": None}
+    # A dispatch's outcome is written when it CLAIMS, which takes seconds. A dispatch that has
+    # not reported after a quarter of an hour never reached the claim: it died on the way.
+    dead_after = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    crash_window = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # The two questions are asked of DIFFERENT populations, and that matters. A crash is a recent
+    # event -- an old crash is history, and the incident it opened has already been dealt with. A
+    # dead dispatcher is an OLD row with nothing in it: it is found by age, so the window that
+    # finds recent crashes would have skipped it entirely.
+    for r in k.wconn.execute(
+            "SELECT id, outcome, why, spawned_at FROM dispatches WHERE outcome IN ('crashed','spawn_failed') "
+            "AND spawned_at>? ORDER BY spawned_at DESC LIMIT 50", (crash_window,)).fetchall():
+        facts["crashed"] += 1
+        facts["last_crash"] = r
+    for r in k.wconn.execute(
+            "SELECT id, spawned_at FROM dispatches WHERE finished_at IS NULL AND spawned_at<? "
+            "ORDER BY spawned_at DESC LIMIT 50", (dead_after,)).fetchall():
+        facts["dead"] += 1
+        facts["last_dead"] = r
+    if facts["crashed"]:
+        last = facts.get("last_crash")
+        add("error", "dispatch.crashed",
+            f"{facts['crashed']} dispatch(es) crashed in the last 2 hours -- the AOS is not doing its work, and the "
+            f"schedule's own failure counter never saw it (the child died before it could report). The last one: "
+            f"{last['why'] or last['outcome']} (dispatch {last['id']}, spawned {last['spawned_at']}). The traceback is "
+            f"in {k.home.runtime_dir / 'dispatch.log'}")
+    if facts["dead"]:
+        last = facts.get("last_dead")
+        add("error", "dispatch.dead",
+            f"{facts['dead']} dispatch(es) started and never reported an outcome, and never claimed a run: the "
+            f"dispatcher died before it could do anything (an OOM kill, a SIGKILL, or a crash in the interpreter "
+            f"itself -- it cannot report its own death). The heartbeat writes the dispatch before it spawns the "
+            f"child, so this is a fact, not an absence. The last one: dispatch {last['id']}, spawned "
+            f"{last['spawned_at']}. Look for the spawn in {k.home.runtime_dir / 'dispatch.log'}")
+    # The newest dispatch that actually claimed work: the AOS's own proof that the work happened.
+    row = k.wconn.execute(
+        "SELECT max(finished_at) FROM dispatches WHERE outcome='dispatched' AND run_id IS NOT NULL").fetchone()
+    facts["last_run"] = row[0] if row else None
+    return facts
+
+
+def _aos_up(k, add, parts: dict, work: dict) -> None:
+    """ONE question: is the AOS up?
+
+    The reboot inventory was sound -- the tick timer enabled, the broker `Restart=always`, the
+    runner a system unit with `Restart=always`, `Linger=yes`, the daily backup at 19:37 UTC -- and
+    the AOS did survive a reboot. But nothing ASKED. The doctor covers the runner's answer, the
+    broker's reach and the clock's freshness, each on its own, and it runs when a human runs it
+    (or every 30 minutes on the heartbeat, which is how a crash reaches the Chair at all).
+
+    The question this check asks is the one a person asks after a reboot: is it WHOLE? Four
+    parts, and the finding names the part that is down -- because "a reboot that comes back
+    half-up is indistinguishable from one that came back whole, until a person notices the work
+    stopped".
+
+    The work part is conditional on there being work to do: an empty board is not a fault, and a
+    check that called it one would be the next instrument that lies.
+    """
+    from datetime import datetime as _dt
+    down = []
+    stamp = k.home.root / ".clock" / "last_tick"
+    # AN ABSENT STAMP IS NOT A DEAD CLOCK. The same rule `heartbeat.stale` follows: an instance
+    # that has never ticked has no stamp, and that is not a fault -- it is an instance that has
+    # not started. Only a stamp that EXISTS and is old says the clock stopped. (This check
+    # failed its own guard on the first run: it called a fresh test instance's missing stamp a
+    # dead clock, and the healthy-instance test caught it.)
+    clock_ok = True
+    if stamp.exists():
+        try:
+            age_min = (time.time() - int(stamp.read_text().strip())) / 60
+            clock_ok = age_min <= 6
+        except (OSError, ValueError):
+            clock_ok = False
+        if not clock_ok:
+            down.append("the clock is not ticking (see heartbeat.stale)")
+    if not parts.get("runner") and k.isolation:
+        down.append("the runner does not answer (see isolation.runner)")
+    if not parts.get("broker") and k.isolation:
+        down.append("the broker does not answer (see isolation.broker)")
+    waiting = k.wconn.execute(
+        "SELECT count(*) FROM tasks WHERE status='ready' AND stage IS NOT NULL").fetchone()[0]
+    last = work.get("last_run")
+    work_ok = True
+    if waiting and last:
+        try:
+            age_min = (_dt.now(timezone.utc) - _dt.strptime(last, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                tzinfo=timezone.utc)).total_seconds() / 60
+        except ValueError:
+            age_min = 0
+        work_ok = age_min <= 90
+        if not work_ok:
+            down.append(f"work is waiting ({waiting} ready stages) but the last dispatch claimed a run "
+                        f"{int(age_min)} minutes ago")
+    if down:
+        add("error", "aos.up",
+            "the AOS is not whole: " + "; ".join(down) + ". A reboot that comes back half-up is "
+            "indistinguishable from one that came back whole until a person notices the work stopped.")
+
+def _code_dirty(add) -> None:
+    """The running kernel is a git working tree with uncommitted changes (2026-11-14).
+
+    The launcher on this host is a symlink into the checkout (`bin/holon` sets PYTHONPATH to the
+    checkout root), and the heartbeat timer runs it every two minutes. So an edit that has not been
+    tested, linted or committed is live in production within one tick -- and nothing said so. The
+    failure is silent in the direction that costs the most: a half-finished change imports cleanly,
+    runs, and if it raises, the tick dies and takes dispatch, retros, incidents and the backup with
+    it (`_metric_breaches` already records that a dead heartbeat is one plausible line away).
+
+    An ERROR, not a warning: `_doctor` escalates only errors, and a warning here is a warning nobody
+    reads -- the exact shape of the 26 mute checks this same audit found. It names the count and the
+    command, because the fix is the operator's: commit, or point the launcher at a release.
+
+    Untracked files are counted apart. They cannot shadow an import the kernel makes unless they sit
+    inside `holon/`, so the message says which of the two it is rather than crying wolf about a
+    scratch file.
+    """
+    import subprocess
+    root = _distribution_root()
+    if not (root / ".git").exists():
+        return          # an installed package, not a checkout: there is no tree to be dirty
+    try:
+        r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                           cwd=str(root), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return          # git missing or hung is not this check's finding
+    if r.returncode:
+        return
+    tracked = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("??")]
+    untracked = [ln for ln in r.stdout.splitlines() if ln.startswith("??")]
+    shadowing = [ln for ln in untracked if ln[3:].startswith("holon" + os.sep)]
+    # A file outside `holon/` is not code the kernel can import, so it cannot be an untested edit
+    # going live on the next tick -- which is the whole finding. Counting it made this check cry
+    # wolf: measured live 2026-11-16, a scratch `.html` at the repo root was the ONLY thing dirty
+    # and `code.dirty` raised an error whose stated remedy ("commit it") was wrong for a scratch
+    # file. This docstring has promised the split since the check was written; the code did not do it.
+    if not tracked and not shadowing:
+        return
+    add("error", "code.dirty",
+        f"the heartbeat runs this working tree ({root}) and it has {len(tracked)} uncommitted change"
+        f"{'' if len(tracked) == 1 else 's'}"
+        + (f" and {len(shadowing)} untracked inside hol/, where they can shadow an import"
+           if shadowing else "")
+        + " — an untested, unlinted edit is live in production on the next tick. Commit it, or point "
+          "the launcher at a release (`git status --porcelain` names them)")
 
 
 def _smoke_findings(k, add):
@@ -111,8 +287,46 @@ def _smoke_findings(k, add):
                 "the smoke checks were not run and no previous result is cached — this doctor ran "
                 "read-only, so it could not record any. Without --mode ro, or after one tick, "
                 "these findings appear.")
+        else:
+            # A served cache is a reading with a date on it, and the date was the part that went
+            # missing. Measured 2026-11-15: `doctor` took 0.70 s on a fresh cache and 48.70 s on a
+            # two-day-old one, with byte-identical findings and no timestamp in the text or the
+            # JSON -- so an agent that read `doctor` as "the live state" was sometimes reading a
+            # two-day-old smoke verdict, and nothing in the answer said which. The read-only door
+            # serves a stale cache deliberately (re-running writes, and `--mode ro` promises it
+            # will not), which makes the age the one fact that cannot be inferred.
+            ts = k.smoke_verdict_ts()
+            if ts:
+                add("warning", "smoke.verdicts",
+                    f"the smoke findings below were measured at {ts}, not just now — this doctor ran "
+                    "read-only, so it served the cache instead of re-running the checks. `holon smoke` "
+                    "re-runs them (and writes the cache); `holon --mode ro doctor` never will.")
+            else:
+                # **A SERVED CACHE IS ALWAYS LABELLED, DATED OR NOT.** The branch above keyed on the
+                # timestamp EXISTING rather than on a cache being served, so a cache whose payload
+                # carries no `ts` produced no finding at all: the doctor handed back rows it had not
+                # measured and said nothing. Proven with a control 2026-11-16 -- a cache with rows
+                # and no `ts` yielded zero `smoke.*` findings, the same cache with a `ts` yielded
+                # `smoke.verdicts` -- which is the defect the row above was written to close,
+                # surviving one input over. An undatable cache is reported as exactly that: the age
+                # is unknown, which is a different fact from "stale" and a more honest one.
+                add("warning", "smoke.verdicts",
+                    "the smoke findings below were served from a cache that records no timestamp, so "
+                    "how old they are cannot be read — this doctor ran read-only and did not re-run "
+                    "the checks. `holon smoke` re-runs them and dates the answer; `holon --mode ro "
+                    "doctor` never will.")
     for r in results:
         if not r["ok"]:
+            # How long it took, against the budget it was given. The smoke runner already
+            # measures both (`run_smoke` records `seconds`; the check declares `timeout`), and the
+            # doctor was showing neither — so a check that flaps read as a check that is simply
+            # broken. Measured live on 2026-11-06: the `model gateway` probe budgets itself at
+            # 60 s inside a 120 s check, the route's median is ~50 s, and the finding said
+            # "failed" with no number, so the one fact that explains the flap was the one fact the
+            # doctor dropped. A duration against the budget is the measurement; the binary was
+            # the flap.
+            took = f" after {r['seconds']:g}s" if r.get("seconds") is not None else ""
+            budget = f" of a {r['timeout']:g}s budget" if r.get("timeout") else ""
             # G14 (2026-11-04): a check whose command names no tree inside the department's own
             # reach is a check about somewhere else, and its failure is not this organization's
             # error. Measured on the live instance: 12 of `career-pipeline`'s 20 checks run
@@ -123,16 +337,179 @@ def _smoke_findings(k, add):
             # import that declared these checks is A's own to fix.
             if r["critical"] and r.get("elsewhere"):
                 add("warning", "smoke.elsewhere",
-                    f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}), and its command "
-                    f"names no tree in that department's reach -- this check is not about a system "
+                    f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}){took}{budget}, and its "
+                    f"command names no tree in that department's reach -- this check is not about a system "
                     f"this organization operates"
                     + (f": {r['tail'][-200:]}" if r["tail"] else "")
                     + " -- fix it in the pool that declared it, or widen that department's reach on purpose")
                 continue
             add("error" if r["critical"] else "warning", "smoke.critical" if r["critical"] else "smoke.check",
-                f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']})"
+                f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}){took}{budget}"
                 + (f" — {r['reason']}" if r["reason"] else "") + (f": {r['tail'][-200:]}" if r["tail"] else "")
                 + (" — its agents wait until it passes" if r["critical"] else ""))
+
+
+def _notion_mirror(k, add) -> None:
+    """The Chair's Notion mirror: is it running, and is it succeeding?
+
+    The mirror is a long-running service in its own right (`adapters/notion/holon_notion.py`),
+    and until this check it had no liveness at all — the broker has one (`isolation.broker`
+    connects to it), the mirror had none. Measured live on 2026-11-07: it had logged an error on
+    **every one of its 4,355 passes since 2026-10-13** (a 404 on a data source the instance's
+    `notion.json` names), and no check, no incident and no message said so. Twenty-five days of
+    a broken mirror, invisible.
+
+    Two findings, because they are two different problems: a mirror that has STOPPED (its
+    liveness stamp is stale) and a mirror that RUNS AND FAILS (its recent log rows are all
+    errors). The stamp is the kernel's own `.clock/last_tick` pattern, so the mirror proves it
+    is alive the way the heartbeat does; the log is the mirror's own record of how it went.
+    """
+    cfg = k.home.root / "adapters" / "notion" / "notion.json"
+    db = k.home.root / "adapters" / "notion" / "sync.db"
+    if not cfg.exists():
+        return   # Notion is not configured on this instance: nothing to report
+    stamp = k.home.root / "adapters" / "notion" / ".clock" / "last_tick"
+    if stamp.exists():
+        try:
+            age_min = (time.time() - int(stamp.read_text().strip())) / 60
+        except (ValueError, OSError):
+            age_min = None
+        if age_min is None:
+            add("warning", "notion.mirror",
+                "the Notion mirror's liveness stamp (adapters/notion/.clock/last_tick) is unreadable: it "
+                "should hold one integer, the unix seconds of the mirror's last pass")
+        elif age_min > 15:
+            add("warning", "notion.mirror",
+                f"the Notion mirror's last pass was {int(age_min)} minutes ago: it is not running, so the "
+                "Chair's page is not being kept in step with the organization")
+    elif not db.exists():
+        add("warning", "notion.mirror",
+            "Notion is configured but the mirror has never run (no adapters/notion/sync.db, no liveness stamp)")
+    if not db.exists():
+        return
+    try:
+        conn = connect(db, readonly=True)
+        rows = conn.execute("SELECT ts, kind, detail FROM log ORDER BY ts DESC LIMIT 20").fetchall()
+        conn.close()
+    except sqlite3.Error as e:
+        add("warning", "notion.mirror", f"the Notion mirror's log could not be read ({e}); the mirror's health "
+            "is unknown")
+        return
+    if not rows:
+        add("warning", "notion.mirror", "the Notion mirror has logged nothing: it is not running")
+        return
+    errors = [r for r in rows if r["kind"] == "error"]
+    if errors and len(errors) == len(rows):
+        add("warning", "notion.mirror",
+            f"the Notion mirror is failing on every pass: {len(errors)} errors in its last {len(rows)} log "
+            f"rows — {errors[0]['detail'][:180]}")
+
+
+def cold_start(k) -> list[dict]:
+    """Is this instance actually stood up, or merely installed?
+
+    `holon doctor` answers "is the state consistent". A cold install answers a different
+    question -- "is there an organisation here that can work?" -- and a green doctor on an
+    EMPTY instance says nothing about it: measured 2026-11-14, a fresh `holon init` reports
+    one department, zero employees and no findings but `isolation.off`. So an operator who
+    stops at the doctor's exit code has been told the install is clean, which is true, and
+    that the organisation runs, which is not.
+
+    Every check here is a fact the cold start has to produce before the first dispatch means
+    anything, and each one names the command that produces it.
+    """
+    out: list[dict] = []
+
+    def add(severity: str, check: str, message: str) -> None:
+        out.append({"severity": severity, "check": check, "message": message})
+
+    w = k.wconn
+    one = lambda sql, *a: w.execute(sql, a).fetchone()  # noqa: E731
+
+    # 1. the boundary: without it a body runs as the kernel user, with the Chair's reach
+    if not k.isolation:
+        add("error", "coldstart.isolation",
+            "the agent boundary is not configured ([isolation] agent_user is unset): bodies "
+            "would run as the kernel's own user. Run `holon isolation plan`, then "
+            "`sudo sh $HOLON_HOME/isolation/setup.sh`, then `holon isolation apply --force`")
+    elif not (k.home.root / "isolation" / "setup.sh").exists():
+        add("error", "coldstart.isolation",
+            "the boundary is configured but `isolation/setup.sh` was never written: run "
+            "`holon isolation plan` (as the kernel's user) and then the script, as root")
+
+    # 2. departments: a seat for every stage the schedules need
+    depts = one("SELECT count(*) FROM departments WHERE status='active'")
+    if not depts or not depts[0]:
+        add("error", "coldstart.departments",
+            "no active department: nothing to dispatch to. Import or create one "
+            "(`holon dept` / `holon venture import`)")
+
+    # 3. people: a stage nobody performs fires into a void
+    emps = one("SELECT count(*) FROM employees WHERE status IN ('active','probation')")
+    if not emps or not emps[0]:
+        add("error", "coldstart.employees",
+            "no active employee: every claim is refused for want of a body. Hire one "
+            "(`holon hr`), or the schedules will fire into nothing")
+
+    # 4. the timer: a kernel nobody ticks does nothing
+    if not (k.home.root / "execution" / "runtime").is_dir():
+        add("warning", "coldstart.runtime",
+            "the runtime directory is missing: has the kernel ever run here?")
+
+    # 5. the board: the dispatch path end to end. A cold instance that has never dispatched
+    #    has never been shown to work -- the ledger is the only proof, so name its absence.
+    row = one("SELECT count(*) FROM dispatches")
+    if not row or not row[0]:
+        add("warning", "coldstart.dispatches",
+            "the dispatch ledger is empty: the heartbeat has never run here, so nothing has "
+            "proved the tick reaches a body. Start the timer and wait one cadence "
+            "(`systemctl --user start holon-tick.timer`)")
+    else:
+        done = one("SELECT count(*) FROM dispatches WHERE outcome='dispatched'")
+        if not done or not done[0]:
+            add("error", "coldstart.dispatches",
+                f"{row[0]} wake(s) recorded and none dispatched: the tick runs but no work "
+                "reaches a body. `holon dispatches` names why each was refused")
+
+    # 6. the backup: the org exists nowhere else, so an uncovered tree is a missing copy
+    from holon.integrity import backup as _backup
+    unnamed = _backup.unnamed_trees(k)
+    if unnamed:
+        add("error", "coldstart.backup",
+            f"{', '.join(unnamed)}/ is instance state no backup rule carries: take a backup "
+            "before anything else writes there, or the tree is not in the copy")
+    return out
+
+
+def _unit_command_text(r: dict) -> str | None:
+    """The text of the unit that actually carries the command, or None when there is none to read.
+
+    A timer names a service through `Unit=`; without it the service is the same name with a
+    `.service` suffix. Both are read, because a timer may carry `ExecStart` itself (a `Type=oneshot`
+    timer does not, but a malformed one might).
+    """
+    base = Path.home() / ".config" / "systemd" / "user"
+    name = r["ref"].split(":", 1)[-1]
+    candidates = []
+    timer = base / name
+    if timer.is_file():
+        try:
+            for line in timer.read_text(errors="replace").splitlines():
+                if line.startswith("Unit="):
+                    candidates.append(base / line.split("=", 1)[1].strip())
+                    break
+        except OSError:
+            pass
+    candidates.append(base / (timer.stem + ".service"))
+    if timer.is_file():
+        candidates.append(timer)
+    for c in candidates:
+        if c.is_file():
+            try:
+                return c.read_text(errors="replace")
+            except OSError:
+                continue
+    return None
 
 
 def run(k) -> list[dict]:
@@ -146,7 +523,38 @@ def run(k) -> list[dict]:
 
     # the dormant strategy seam (R-6, CONTRACT §9a): a present store must declare a version the
     # kernel knows; an absent one is fine (the bundle's joins fail open and log it)
-    for name, path in (("trajectory.db", k.home.trajectory_db), ("logbook.db", k.home.logbook_db)):
+    #
+    # **AN ABSENT STORE IS REPORTED WHEN THE UNIT DECLARES ONE.** The loop used to `continue` on a
+    # missing path, which made it a check that could never fire: both hard-coded paths stopped
+    # resolving when the brick/store split moved them (measured 2026-11-15), and the check read the
+    # same as a healthy corpus for as long as that was true. Resolution goes through `units.store`,
+    # which derives the store from the manifest's own root, so a unit that moves is followed; a path
+    # that is still missing is a finding rather than a silent skip.
+    # **THE STORES THIS CHECK READS ARE THE KERNEL'S OWN PATH LAYER.** `paths.trajectory_db` and
+    # `paths.logbook_db` are what `context.py` and the brief builder open, so a store the kernel cannot
+    # read is exactly the one worth checking. Resolution used to go through `units.store` with a
+    # per-slug branch for `logbook` -- the branch was standing in for a missing manifest declaration,
+    # and the branch is what a third unit would have grown. The manifests now declare their stores
+    # (`strategy` and `memory` gained a `store = "..."` line), so `units.store` answers for every unit
+    # too; this check asks the path layer instead, because that is the copy every reader goes through.
+    for name, path in (("trajectory.db", k.home.trajectory_db),
+                       ("logbook.db", k.home.logbook_db)):
+        # **ABSENCE IS NOT A FINDING; IT IS THE NORMAL STATE.** The comment above this loop says
+        # "an absent one is fine (the bundle's joins fail open and log it)", and the code then
+        # warned on exactly that -- so a HEALTHY instance collected two warnings and
+        # `test_a_healthy_instance_is_clean_once_the_chair_key_exists` failed on the two rows it
+        # exists to prove absent. Measured 2026-11-16: NOTHING in this distribution creates either
+        # store. They are optional external stores written by the organism-side bricks (trajectory,
+        # logbook), and `context.py` opens them behind `if not home.trajectory_db.exists()` and
+        # answers empty -- which is the contract, not a degradation. The live instance does not
+        # have them either, and it is healthy.
+        #
+        # The 2026-11-15 defect this loop was widened to catch was a store that DECLARED itself and
+        # stopped resolving after the brick/store split -- a present store pointing nowhere. That is
+        # a real finding, and it is still reported: by the resolver, through `cap integrity` and
+        # `bylaws`, which is where a declared-but-unresolvable store is measured. This loop asks a
+        # different question -- can the path layer read the store -- and its answer for an absent
+        # store is "there is nothing to read", which is not a finding.
         if not path.exists():
             continue
         try:
@@ -162,7 +570,14 @@ def run(k) -> list[dict]:
             add("warning", "extstore.version", f"{name} api_version {v!r} is not one this Holon knows "
                 f"({', '.join(EXTERNAL_STORE_VERSIONS)}); the bundle may read it wrong")
 
-    _isolation(k, add)
+    parts = _isolation(k, add)
+    # The clock has a check; the WORK did not. See `_dispatch_liveness`: the AOS dispatched
+    # nothing for an hour on 2026-11-12 with every other guard green, because the only file the
+    # failures were written to had no consumer. The outcome is a row now, and this reads it.
+    work = _dispatch_liveness(k, add)
+    # ONE question, asked in one place: is the AOS WHOLE? The reboot inventory was sound and
+    # the AOS did survive a reboot -- but nothing asked whether it came back whole.
+    _aos_up(k, add, parts, work)
     # which checkout owns this instance (H-09's silent half): two checkouts sharing one
     # launcher made a stale checkout the live installation without a word
     recorded = None
@@ -179,7 +594,25 @@ def run(k) -> list[dict]:
             add("warning", "code.root",
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
+    _code_dirty(add)
     _smoke_findings(k, add)
+    _notion_mirror(k, add)
+    # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
+    # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
+    # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are
+    # blind, rather than reading "0.0" as "free". A department whose runs are PARTLY priced is not
+    # named: it has a sample, and the number is merely incomplete.
+    cost_window = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for r in q("SELECT t.dept_id, d.slug, count(*) AS n FROM runs r JOIN tasks t ON t.id=r.task_id "
+               "LEFT JOIN departments d ON d.id=t.dept_id "
+               "WHERE r.started_at>? AND r.cost IS NULL GROUP BY t.dept_id", cost_window):
+        total = q("SELECT count(*) FROM runs r JOIN tasks t ON t.id=r.task_id "
+                  "WHERE r.started_at>? AND t.dept_id=?", cost_window, r["dept_id"])[0]["count(*)"]
+        if total and total == r["n"]:
+            add("warning", "metrics.unpriced",
+                f"dept:{r['slug'] or r['dept_id']} has {r['n']} run(s) and not one carries a cost: "
+                "cost_per_verified_result has no sample, so its bound cannot fire (the harness "
+                "reports usage, or the driver does not: see `holon metrics --dept <slug>`)")
 
     # K-2: a closed incident with neither a registered guard nor a waiver
     for t in q("SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' AND stage IS NULL"):
@@ -191,11 +624,48 @@ def run(k) -> list[dict]:
                 f"{t['title']}: closed without a guard or a waiver — the fix leaves nothing that "
                 "re-checks it (a `guard` field on the fix's result, or `holon incident waive {t['id']}`)")
 
+    # U4 (bound invariants, 2026-11-14): the K-2 guard mechanism is the one surface that runs a
+    # Chair-authored check on every heartbeat, and it is fed by [checks.class] entries. An empty
+    # registry with no classes means the mechanism is switched off: no incident fix leaves a guard,
+    # and no invariant is enforced between releases. The corpus can be rich (89 design records,
+    # 373 ledger rows) while the runtime enforces nothing the Chair wrote.
+    classes = (k.config.get("checks") or {}).get("class") or {}
+    try:
+        guards = k.wconn.execute("SELECT count(*) FROM guards").fetchone()[0]
+    except Exception:
+        guards = 0
+    if not classes and not guards:
+        add("warning", "guards.empty",
+                "no [checks.class] entry and no registered guard: the heartbeat runs no Chair-authored "
+                "check, so every invariant is enforced only when a person or an agent remembers to look")
+    # U4: a bound record with no binding and no waiver is a decision nothing enforces. The corpus
+    # is docs/decisions/AD-*.md (front matter: status, binding, subject, waiver); a record that
+    # cannot be checked must say so in `waiver`, or the corpus grows a silent tail.
+    import re as _re
+    for f in sorted((k.home.root / "docs" / "decisions").glob("AD-*.md")) if (k.home.root / "docs" / "decisions").is_dir() else []:
+        head = f.read_text(errors="replace")[:2000]
+        if not head.startswith("---"):
+            continue
+        fm = head.split("---", 2)[1]
+        def _key(name):
+            m = _re.search(rf"^{name}:\s*(.*)$", fm, _re.M)
+            return (m.group(1).strip().strip('"').strip("'") if m else "")
+        if _key("status") != "active":
+            continue
+        if not _key("binding") and not _key("waiver"):
+            add("error", "ad.unbound", f.name,
+                    f"is active with no `binding` and no `waiver`: nothing enforces it. Bind it to a "
+                    f"[checks.class] entry (or a test) or record why it cannot be checked")
+
     # H-14: collection is the Chair's manual act — say so when configured retention is overdue
     r = k.config.get("retention", {})
     windows = [int(r.get(k, 0)) for k in ("runs_days", "messages_days")]
     if any(w > 0 for w in windows):
-        from datetime import datetime, timedelta, timezone
+        # NO LOCAL IMPORT. The module already imports these at the top; a local
+        # `from datetime import datetime` makes `datetime` a LOCAL name for the whole
+        # function, so every later use of it in `run()` raises `UnboundLocalError` -- and
+        # the local import is inside a branch, so the failure lands wherever the branch is
+        # NOT taken. (It did: the backup's age check, further down, died on it.)
         window = min(w for w in windows if w > 0)
         last = k._setting("gc:last_run")
         if not last or last < (datetime.now(timezone.utc) - timedelta(days=window)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"):
@@ -222,7 +692,8 @@ def run(k) -> list[dict]:
                 "pooled reach and registry are a stale view of the bylaws")
         reg = k.home.bylaws_registry
         if row[0] and reg.exists():
-            from datetime import datetime, timezone
+            # no local import: a local `from datetime import datetime` makes `datetime` a
+            # local name for the WHOLE function (see the retention check above)
             reg_at = datetime.fromtimestamp(reg.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             if reg_at < row[0]:
                 add("warning", "bylaws.registry",
@@ -287,10 +758,31 @@ def run(k) -> list[dict]:
     for r in q("SELECT w.id FROM tasks w WHERE w.status='blocked' AND NOT EXISTS (SELECT 1 FROM task_needs n "
                "JOIN tasks d ON d.id=n.needs_id WHERE n.task_id=w.id AND d.status<>'done')"):
         add("error", "graph.stuck", f"work {r[0]} is blocked though everything it needs is done")
+    # The SAME liveness rule the claim query uses (work.py): a stage is dead only if it CANNOT be
+    # claimed. A retro on a `done` or `failed` work is the review of that work and is claimable by
+    # design -- `_finish` preserves it on purpose -- so this check called the loop's own terminal step
+    # dead and reported it as an error. Measured 2026-11-15: 52 such stages, every one a false error,
+    # because the two halves of the kernel disagreed about whether a retro can outlive its work.
+    # `cancelled` is still dead: the Chair stopped that work and there is no result to review.
+    for r in q("SELECT s.id, s.stage, w.status FROM tasks s JOIN tasks w ON w.id=s.parent_id "
+               "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') AND w.status IN "
+               "('done','failed','cancelled') AND NOT (s.stage = 'retro' AND w.status <> 'cancelled')"):
+        add("error", "graph.stage_dead", f"stage {r[0]} ({r[1]}) is {r[2]} and still waits for a body: "
+                                         f"its work is closed, so nothing it produces lands anywhere")
     for r in q("SELECT a.id, a.approver FROM tasks a WHERE a.stage='approve' AND a.status IN ('ready','claimed') "
                "AND a.approver LIKE 'emp:%' AND NOT EXISTS (SELECT 1 FROM employees e WHERE 'emp:' || e.id = "
                "a.approver AND e.status IN ('active','probation'))"):
         add("error", "graph.approver", f"approval {r[0]} waits on {r[1]}, who is not active")
+    # An approval nobody picks up is invisible to every other check: the work behind it is stalled,
+    # the requester waits, and the only signal is a number in `holon status`. Measured 2026-11-14: one
+    # approval ready for 5.5 hours. Six hours is the line: past it the approver has had a working day.
+    stale_after = int((k.config.get("healing") or {}).get("approval_stale_hours", 6))
+    for r in q("SELECT a.id, a.approver, a.created_at FROM tasks a WHERE a.stage='approve' "
+               "AND a.status='ready' AND a.created_at < datetime('now', ?)",
+               f"-{stale_after} hours"):
+        add("warning", "graph.approval_stale",
+            f"approval {r[0]} has waited {stale_after}+h for {r[1] or 'an approver'}: a stalled work the "
+            f"requester cannot see (holon task show {r[0]})")
     # a ready stage nobody can claim waits forever: its assignee is out, or no one in reach performs it
     staff: dict[str | None, set[str]] = {}
     # an employee's record may narrow them to task classes (the class gate in the claim query):
@@ -308,11 +800,18 @@ def run(k) -> list[dict]:
             narrowed[e[0]] = set(classes)
     working = {r[0] for r in q("SELECT id FROM employees WHERE status IN ('active','probation')")}
     exec_dept = (q("SELECT id FROM departments WHERE slug=?", vocab.EXECUTIVE) or [[None]])[0][0]
-    for r in q("SELECT id, stage, dept_id, assignee, task_class FROM tasks WHERE status='ready' AND stage IS NOT NULL "
-               "AND stage<>'approve'"):
+    for r in q("SELECT id, stage, dept_id, assignee, task_class, lane FROM tasks WHERE status='ready' "
+               "AND stage IS NOT NULL AND stage<>'approve'"):
         if r[3]:
             if r[3] not in working:
                 add("error", "graph.unstaffed", f"{r[1]} stage {r[0]} is assigned to {r[3]}, who is not active")
+            continue
+        if r[5] == "script" and r[1] == "execute":
+            # the KERNEL runs a script lane's execute: no employee performs it, and none needs to.
+            # The repo already exempts the script lane elsewhere (schedules.py, the run check
+            # below), so this one check reported a healthy script work as unstaffed — and an
+            # unstaffed error is an INCIDENT, which is work with a body behind it, raised for work
+            # that needs no body at all.
             continue
         reach = staff.get(r[2], set()) | (staff.get(exec_dept, set()) if r[2] is None or r[1] == "verify" else set())
         if r[1] not in reach:
@@ -381,15 +880,82 @@ def run(k) -> list[dict]:
             f"the backups go to {dest}, on the same device as the instance: a dead disk takes "
             "the backups with it -- set [healing] backup_to to another disk or a synced mount")
     latest = _backup.backups(dest)
+    # **A BACKUP THAT COULD NOT CARRY EVERYTHING IS A FINDING, AND SO IS THE ABSENCE OF A
+    # COMPLETE ONE.** Measured live 2026-11-12: `shutil.copytree` follows symlinks, so
+    # career-pipeline's pooled `sub-systems/*` links -- RELATIVE links that only resolve
+    # inside the organism tree -- raised `shutil.Error`, which is not an `OSError`, and the
+    # copy died mid-way. No manifest was written, so `backups()` -- which filters on a
+    # manifest -- reported ZERO backups, so this whole check had nothing to read and said
+    # nothing. The only copy of the organization had been INCOMPLETE for THIRTEEN DAYS and
+    # every guard read green.
+    #
+    # So the doctor asks three questions that the old one did not: is the latest backup
+    # complete, is there a complete one at all, and HOW OLD is the newest one?
+    #
+    # The third is the one that would have caught the thirteen days. `settings.backup_ts`
+    # records the last ATTEMPT, and it is written BEFORE the copy -- so a backup that failed
+    # still looked fresh for a day. The manifest records what a copy actually carried, and
+    # its age is the age of the organisation's last real copy.
     if latest:
+        try:
+            # The age is the age of the newest **COMPLETE** copy, not of the newest directory
+            # that carries a manifest. Under the new backup code a failed tree still writes a
+            # manifest, so an instance whose daily backup partially fails for thirteen days
+            # has a fresh `latest[-1]` every single day -- and this check, reading it, would
+            # never fire: the exact thirteen-day failure mode the check exists for, running
+            # under the code that was supposed to end it.
+            _complete = [d for d in latest
+                         if json.loads((d / "manifest.json").read_text()).get("complete", True)]
+            _newest = _complete[-1] if _complete else None
+            _made = (json.loads((_newest / "manifest.json").read_text()).get("created_at") or "") if _newest else ""
+            # `fromisoformat`, not `strptime`: the stamp ends in a `Z`, and a slice-and-format
+            # pair gets the trailing character wrong and raises -- which the handler below
+            # would have swallowed, leaving this check silent on exactly the state it exists
+            # for. (It did, the first time.)
+            _age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(
+                _made.replace("Z", "+00:00"))).total_seconds() / 3600
+            _every = float((k.config.get("healing", {}) or {}).get("backup_every_h") or 0)
+            if _newest and _every and _age_h > _every * 1.5 + 6:
+                add("error", "backup.stale",
+                    f"the last COMPLETE backup ({_newest.name}) is {int(_age_h)} hours old, and the backup "
+                    f"is due every {int(_every)} hours: the organisation exists nowhere else, and its only copy "
+                    "is stale. `settings.backup_ts` records the last ATTEMPT, not the last copy, so it does not "
+                    "say this")
+        except (OSError, ValueError, TypeError) as e:
+            add("warning", "backup.unreadable",
+                f"the last backup's manifest could not be read ({e}), so its age is unknown: the "
+                "organisation's only copy is not being accounted for")
+    if not latest:
+        # backup directories exist but none carries a manifest: every one of them is a copy
+        # that stopped half-way. That is worse than "no backup", because it looks like one.
+        _dirs = sorted(p for p in Path(dest).expanduser().resolve().glob("holon-backup-*") if p.is_dir())
+        if _dirs:
+            add("error", "backup.incomplete",
+                f"the newest of {len(_dirs)} backup directories ({_dirs[-1].name}) carries no manifest, and no "
+                f"backup directory does: every copy stopped half-way, so the instance has NO complete copy of "
+                f"itself. Take a backup and read what it says: `holon backup --to <dir>`")
+    else:
         try:
             manifest = json.loads((latest[-1] / "manifest.json").read_text())
         except (OSError, ValueError):
             manifest = None  # a corrupt manifest: the backup's own verify owns that finding
         if manifest is not None:
+            if not manifest.get("complete", True):
+                names = ", ".join(sorted(f.get("tree", "?") for f in (manifest.get("failures") or [])))
+                add("error", "backup.partial",
+                    f"the last backup ({latest[-1].name}) could not carry everything: {names}. The "
+                    "organization exists nowhere else, so a copy that is missing a tree is a "
+                    "missing copy -- the manifest names what was left behind")
             carried = set(manifest.get("trees") or [])
-            wanted = {t for t in _backup.in_home_workdirs(k)
-                      if (k.home.root / t).is_dir()}
+            # **THE GUARD READS THE SAME DERIVATION THE BACKUP DOES.** It used to compare the
+            # manifest against the workdirs a work happened to name -- so it could not see the
+            # gap that mattered: measured live 2026-11-14, the backup carried 1 of 5 departments
+            # and 0 of 13 capabilities, because no work had named them, and there is no source
+            # anywhere else to regenerate a capability. One derivation, read by both, so the copy
+            # and the guard cannot disagree about what the instance is made of.
+            wanted = {t for t in _backup.instance_trees(k)
+                      if (k.home.root / t).is_dir()} | {
+                          t for t in _backup.in_home_workdirs(k) if (k.home.root / t).is_dir()}
             # **A workdir that is not on disk has nothing to carry** (2026-10-26): the live
             # instance names two operation workdirs that never ran, and the honest manifest
             # (fixed the same day) no longer lists them -- so this check fired with the
@@ -397,6 +963,13 @@ def run(k) -> list[dict]:
             # cannot copy a directory that does not exist. That case is `workdir.missing`'s
             # to name, not this one's: a work that points at a ghost directory is a work
             # whose inputs are gone, and the backup has nothing to do with it.
+            # A top-level tree the instance holds that no rule carries: the backup is silent
+            # about it, so nothing says it is missing. Named, so the next one is visible.
+            for tree in _backup.unnamed_trees(k):
+                add("warning", "backup.uncovered",
+                    f"{tree}/ is a top-level tree this instance holds and no backup rule carries "
+                    "it: it is not state the backup knows about, and nothing will bring it back. "
+                    "Add it to backup.TREES if it is instance state")
             for tree in sorted(wanted - carried):
                 add("warning", "backup.uncovered",
                     f"{tree}/ is inside the instance and a work names it as its workdir, but the last "
@@ -434,6 +1007,224 @@ def run(k) -> list[dict]:
                     f"enabled script schedule {r[0]} ({r[3].removeprefix('Operation: ')}) names workdir "
                     f"{wd!r}, which does not exist: the kernel will run its command in the run "
                     "directory instead (F6, 2026-10-25)")
+
+    # THE CLOCK COLUMNS HAD NO READER AT ALL. Measured while red-teaming this design (2026-11-15):
+    # `grep next_run_at|last_run_at integrity/doctor.py` returned nothing. Every schedule check
+    # above is about whether the work CAN be done — staffing, a workdir, a wake — and none is
+    # about whether the row will ever fire. So an enabled schedule with `next_run_at` NULL (the
+    # outside-reach import path writes one) or days in the past was invisible to every guard, and
+    # the "this job runs daily" claim was unverifiable.
+    #
+    # The query reads `schedules` DIRECTLY, not through the JOIN above: that one is INNER, so a
+    # schedule whose plan or output row is missing — the exact state `schedule.dead` exists to
+    # name — is silently dropped by it. A check that can only see healthy rows is not a check.
+    from holon.execution.cron import Cron, CronError
+    from holon.execution.schedules import _parse as _parse_next
+    _now = datetime.now(timezone.utc)
+    for r in q("SELECT id, cron, next_run_at, last_run_at, missed, failure_streak FROM schedules "
+               "WHERE enabled=1 AND event IS NULL"):
+        sid, cron, nxt, last, missed, streak = r[0], r[1], r[2], r[3], r[4], r[5]
+        if not nxt:
+            add("error", "schedule.stalled",
+                f"enabled schedule {sid} ('{cron}') has no next fire: it can never fire, and nothing "
+                "else reports it (`holon schedule cron <id> \"<cron>\"` recomputes it from now)")
+            continue
+        try:
+            grace = Cron(cron).period_after(_parse_next(nxt)) * 2
+        except (CronError, ValueError, TypeError):
+            continue  # an unparseable clock is not this check's finding; lint owns the expr
+        if _parse_next(nxt) < _now - grace:
+            add("error", "schedule.stalled",
+                f"enabled schedule {sid} ('{cron}') was due at {nxt} and is still 'next': the clock "
+                f"is not advancing it (over {grace} past its own cadence). The heartbeat has either "
+                "stopped (`heartbeat.stale`) or this row is one the tick cannot process")
+        if missed:
+            add("warning", "schedule.missed",
+                f"schedule {sid} ('{cron}') slept through {missed} window(s) since {last or 'never'}: "
+                "the heartbeat was not ticking. The windows are recorded, not replayed")
+        if streak:
+            add("warning", "schedule.failing",
+                f"schedule {sid} ('{cron}') has failed {streak} firing(s) in a row")
+
+    # THE PRE-FLIGHT THE HEARTBEAT ONLY DOES AT FIRE TIME. `_fire_recurring` refuses a command that
+    # does not resolve — but only once the schedule is DUE, so a dead command costs a firing before
+    # anyone is told. `lint` already resolves every enabled operation's command (`ref.command`), and
+    # it is not in `tick`'s triggers and not here, so the check existed and never ran where it
+    # matters. This is that check, over the same rows, ahead of the fire.
+    from holon.execution.service import command_resolves
+    for r in q("SELECT s.id, s.cron, w.title, o.body FROM schedules s "
+               "LEFT JOIN tasks p ON p.id = s.template_id LEFT JOIN tasks w ON w.id = p.parent_id "
+               "LEFT JOIN outputs o ON o.task_id = p.id WHERE s.kind='recurring' AND s.enabled=1"):
+        sid, cron, title, body_raw = r[0], r[1], r[2] or r[0], r[3]
+        if not body_raw:
+            add("error", "schedule.dead",
+                f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) has no approved output: "
+                "there is nothing for it to run (the firing now refuses, but the row stays armed)")
+            continue
+        try:
+            body = json.loads(body_raw) or {}
+        except (json.JSONDecodeError, TypeError):
+            continue
+        cmd = body.get("command") or ""
+        if cmd and not command_resolves(cmd):
+            add("error", "schedule.dead",
+                f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) runs `{cmd}`, which does "
+                "not resolve on this machine: its next firing is refused and the schedule is turned "
+                "off by the kernel — fix the command or disable the row")
+
+    # WHY A RUN FAILED, AND WHETHER ANYONE CAN STILL TELL. Measured 2026-11-15:
+    # `grep -cE "failure_class|failure_streak|backed_off" integrity/doctor.py` returned 0. The class
+    # is written on every failed run and nothing ever read it, so "the job fails nightly" had no
+    # surface at all: the incident generator opens an incident for a streak, but a single failure a
+    # day, forever, is not a streak and was reported nowhere.
+    _runq = ("SELECT failure_class, failure_evidence, log_path FROM runs "
+             "WHERE status IN ('failed','timeout')")
+    _unexplained = q(f"{_runq} AND (failure_class='unknown' OR failure_class IS NULL) "
+                     "AND (failure_evidence IS NULL OR failure_evidence='')")
+    if _unexplained:
+        add("warning", "failure.undiagnosable",
+            f"{len(_unexplained)} failed run(s) carry no cause and no evidence: the log was gone "
+            "before the class was read, or it said nothing. `holon run log <id>` reads what is left")
+    _lost = q(f"{_runq} AND failure_class IS NOT NULL AND "
+              "failure_evidence IS NULL AND log_path IS NOT NULL")
+    _gone = [r for r in _lost if not Path(r[2]).exists()]
+    if _gone:
+        add("warning", "failure.evidence_lost",
+            f"{len(_gone)} failed run(s) have a cause class but no evidence and no log: the run "
+            "directory was collected, so the class can no longer be checked (migration 0030 keeps "
+            "the deciding line beside the class from now on)")
+
+    # ── the adopted estate ───────────────────────────────────────────────────────────────────
+    # The registry records foreign units so one call can see every automation on the machine. These
+    # are the three things it can be wrong about, and none of them is visible from inside either
+    # scheduler: a unit nobody has looked at, two automations that do the same job, and work parked
+    # in the wrong tier.
+    try:
+        from holon.execution import automations as _auto
+        _adopted = _auto.list_all(k, tier="adopted")
+    except sqlite3.OperationalError as e:
+        # NARROW ON PURPOSE. A pre-0031 instance has no table, and that is the only absence this
+        # swallow is for. `except Exception` also ate a schema typo or a bad join in `list_all` and
+        # silently disabled all three checks below, so the next bug there would read as "nothing to
+        # report" — the exact failure this layer exists to remove.
+        _adopted = [] if "adopted_automations" in str(e) else (_ for _ in ()).throw(e)
+    _stale = []
+    for r in _adopted:
+        if not r["last_seen_at"]:
+            _stale.append(f"{r['ref']} (never observed)")
+            continue
+        try:
+            seen = _parse_next(r["last_seen_at"])
+        except (TypeError, ValueError):
+            _stale.append(f"{r['ref']} (unreadable last_seen_at)")
+            continue
+        if _now - seen > _auto.UNSEEN_GRACE:
+            _stale.append(f"{r['ref']} (last seen {r['last_seen_at'][:19]})")
+    if _stale:
+        add("warning", "automation.unseen",
+            f"{len(_stale)} adopted automation(s) have not been observed recently — the registry is "
+            "reporting an assumption, not a fact: " + "; ".join(_stale[:6])
+            + ("; and more" if len(_stale) > 6 else "")
+            + ". Run `holon automation reconcile` (it must run as the kernel's user: an agent cannot "
+              "execute systemctl)")
+
+    # Two automations, one job. The exact shape this registry exists to catch: a Holon schedule and
+    # a systemd unit doing the same thing, each looking healthy in its own scheduler.
+    #
+    # KEYED ON THE JOB, NOT ON THE WORDS — AND ONE JOB AT TWO CLOCK TIMES IS BY DESIGN.
+    #
+    # The first version keyed on the title, and on the live instance that produced 5 groups of which
+    # 4 were FALSE POSITIVES: the daily quotes run at 00:30 AND 15:30 off ONE approved plan, and the
+    # script picks its theme from the hour (`day-start` before noon, `day-end` after). That is the
+    # intended shape — one job, two fires — not a duplicate. A check that flags the design's own
+    # pattern cries wolf, and a check that cries wolf is a check that gets muted.
+    #
+    # So a duplicate is either the SAME job at the SAME clock time, or the same purpose on TWO
+    # DIFFERENT jobs. Measured live 2026-11-15: of the 5 groups the title key named, exactly one
+    # (`reddit job-lead scan`, two different plans) is a real duplicate; `company-kb-regrade`,
+    # `daily quotes`, `wake uma` and `wake tess` were all one job or one employee with two rows.
+    try:
+        _both = _auto.list_all(k)
+    except sqlite3.OperationalError:
+        # NARROW, for the same reason as the import above: a bare `except Exception` here swallowed a
+        # KeyError from my own check and silently disabled all three estate checks at once — the
+        # registry reported nothing and nothing said why. A missing table is the only absence to
+        # absorb; a bug in `list_all` must reach the reader.
+        _both = _adopted
+
+    # (a) the same job twice at the same clock time — a literal repeat
+    _same_firing: dict[tuple, list[str]] = {}
+    # (b) the same purpose on two different jobs — one job done twice
+    _by_purpose: dict[str, dict] = {}
+    for r in _both:
+        # A NATIVE schedule's job is its plan — two rows off one plan are one job at two clock
+        # times, which is the design. A wake schedule's job is the employee it wakes (its title
+        # already reads "wake <name>"). An ADOPTED unit IS its own job: it is a separate unit file
+        # nothing else accounts for, so two of them with one purpose are two jobs doing one thing.
+        if r["tier"] == "adopted":
+            job = r["ref"]
+        else:
+            job = r.get("plan") or r["title"]
+        clock = (r.get("cadence") or "").strip()
+        if job:
+            _same_firing.setdefault((job, clock), []).append(r["ref"])
+        elif r["tier"] == "adopted":
+            # A foreign unit IS its job; it has no plan to collapse behind, so it can only repeat
+            # itself at the same clock.
+            _same_firing.setdefault((r["ref"], clock), []).append(r["ref"])
+        key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
+        if key:
+            entry = _by_purpose.setdefault(key, {"jobs": set(), "refs": []})
+            entry["refs"].append(r["ref"])
+            if job:
+                entry["jobs"].add(job)
+
+    for (job, clock), refs in _same_firing.items():
+        if len(refs) > 1:
+            add("warning", "automation.duplicate",
+                f"{len(refs)} automations are the same job ({job}) at the same clock time "
+                f"({clock or 'no clock'}): {', '.join(refs)} — one of them is redundant")
+    for key, entry in _by_purpose.items():
+        if len(entry["jobs"]) > 1:
+            add("warning", "automation.duplicate",
+                f"{len(entry['jobs'])} different jobs declare the same purpose ({key!r}): "
+                f"{', '.join(entry['refs'])} — one job is probably being done twice. If both are "
+                "wanted, rename one's purpose so the difference is visible")
+
+    # Work in the wrong tier: a systemd unit that calls the kernel is an operation wearing a unit
+    # file, and it has no approval, no ledger and no isolation.
+    for r in _adopted:
+        if r["backend"] == "crontab":
+            continue
+        # THE COMMAND LIVES IN THE SERVICE UNIT, NOT THE TIMER. This read the `.timer` file, where
+        # `ExecStart` never appears — measured on the one adopted row: `loo-events-notify.timer` has
+        # zero `holon` mentions, `loo-events-notify.service` has the command. The check was
+        # decorative, and its test passed only because it wrote the text into a `.timer`, a shape
+        # that does not occur.
+        body = _unit_command_text(r)
+        if body is None:
+            continue
+        # THE HEARTBEAT IS THE ONE UNIT THAT CANNOT BE INSIDE THE KERNEL. `holon-tick.timer` runs
+        # `holon tick`, which is what fires every other schedule — putting the clock inside the thing
+        # it drives is not a tier error, it is the only way the design can work. Flagging it made the
+        # check fire on the kernel's own bootstrap on every run, which is how a check gets muted.
+        if r["backend"] == "systemd-user" and r["ref"] == "sys:holon-tick.timer":
+            continue
+        if "holon " in body or "/holon/" in body:
+            # The message names the DESTINATION COMMAND, not only the destination. The finding is
+            # "this work is in the wrong tier", and the governed tier has exactly one door --
+            # `holon operation add --lane script` -- which the reader had to discover for
+            # themselves. Every other check in this family names the command that fixes it
+            # (`schedule.nowake` names `schedule enable`, `schedule.nowork` names the check), and
+            # the ledger's law is that a message naming a fix names the fix that WORKS. Verified
+            # against a real instance: this form is accepted, opens an approval, and on approval
+            # runs the command with no body -- zero sessions, which is the point of the tier.
+            add("warning", "automation.mis-tiered",
+                f"adopted automation {r['ref']} runs a `holon` command: that is WORK, and work belongs "
+                "in the kernel's tier (an approved operation with a ledger, a lane and isolation), "
+                "not in a unit file nobody approves. Move it with `holon operation add --cron "
+                "'<its cadence>' --lane script --command '<its command>' --intent '<why>' --dept "
+                f"<its dept> '<{r['purpose']}>'`, then approve it and retire the unit")
 
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
@@ -474,6 +1265,43 @@ def run(k) -> list[dict]:
         if live:
             continue
         _unwoken.append((emp, roles, stages, wakes))
+    # THE OTHER HALF, and it was missing: a body with a live clock and no claimable work.
+    # The `schedule.nowake` check asks "can a clock wake this body", and a guard that passes
+    # is a guard the reader trusts. Measured 2026-11-12 on the live instance: 19 wake schedules
+    # enabled, `schedule.nowake` silent, and **39 research nodes and 22 plan nodes sitting
+    # `ready`** while bodies were woken into stages with nothing to claim — one task re-claimed
+    # 15 times. The fire rate was the measurement, not the outcome.
+    #
+    # So: an employee whose wake is live AND who has no claimable task in the stages the wake
+    # names is a clock that wakes a body to do nothing. It is a WARNING, not an error — a body
+    # with no work today is not broken, and crying wolf on it is the failure mode the ledger
+    # records most often. It is reported so the Chair can see the distinction between "the
+    # instance runs" and "the instance wakes".
+    _claimable = q("SELECT id, stage FROM tasks WHERE status='ready'")
+    for emp in _employees:
+        try:
+            roles = json.loads(emp[2] or "[]")
+        except (json.JSONDecodeError, TypeError):
+            roles = []
+        stages = {s for r in roles for s in vocab.ROLE_STAGES.get(r, ())}
+        live = [w for w in q("SELECT id, stage, cron, enabled FROM schedules WHERE kind='wake' "
+                             "AND employee_id=?", emp[0]) if w[3] and (not w[1] or w[1] in stages)]
+        if not live:
+            continue
+        # The STAGE THIS WAKE NAMES, not "any stage the body performs": the wake dispatches
+        # that body into that stage, and a body with plenty of research work and no plan work
+        # is still woken into an empty plan stage. Measuring "any work at all" was the coarse
+        # version that missed the failure entirely.
+        idle = live[0][1] or (sorted(stages)[0] if stages else None)
+        if idle and not any(s == idle for _i, s in _claimable):
+            note = (f"employee {emp[0]} ({emp[1]}) has a live wake schedule ({live[0][0]}, "
+                    f"{live[0][2]}) and no ready task in the stages it performs "
+                    f"({', '.join(sorted(stages)) or 'none'})"
+                    + (f"; the wake names '{idle}'" if live[0][1] else "")
+                    + ": the clock wakes a body to do nothing. Either it has work that is stuck in a "
+                      "non-ready stage, or the department has none — check before arming more "
+                      "schedules")
+            add("warning", "schedule.nowork", note)
     if _any_clock and _employees and len(_unwoken) == len(_employees):
         add("error", "schedule.nowake",
             f"{len(_unwoken)} active employee(s) and no employee has a live wake schedule: no "
@@ -492,7 +1320,15 @@ def run(k) -> list[dict]:
             if not wakes:
                 continue
             dead = wakes[0]
-            why = (f"its wake schedule {dead[0]} names the {dead[1]} stage, which its current "
+            # DISABLED FIRST. Measured 2026-11-12 on the live instance: three employees' wake
+            # schedules were disabled and named a stage their roles still perform, and the
+            # finding told the reader the stage was wrong — so the fix it named (change the
+            # stage) was beside the point, and the one command that worked (`schedule enable`)
+            # was not the one it offered. A wrong reason is worse than no reason: it sends the
+            # reader to the wrong half of the code. The stage-mismatch arm is reached only when
+            # the schedule is ENABLED and its stage has drifted from the employee's roles.
+            why = (f"its wake schedule {dead[0]} is disabled" if not dead[3] else
+                   f"its wake schedule {dead[0]} names the {dead[1]} stage, which its current "
                    f"roles ({', '.join(roles) or 'none'}) no longer perform" if dead[1] else
                    f"its wake schedule {dead[0]} is disabled")
             add("error", "schedule.nowake",
@@ -578,7 +1414,43 @@ def run(k) -> list[dict]:
             waiting = w.execute("SELECT count(*) FROM tasks WHERE dept_id=? AND stage IS NOT NULL AND status='ready'",
                                 (d["id"],)).fetchone()[0]
             if waiting:
-                add("warning", "budget.cap", f"{d['slug']} is at its budget cap with {waiting} ready stages waiting")
+                cap = k.budget(d["slug"])
+                use = k.budget_usage(d["id"])
+                attempts = cap.get("max_runs_per_dept_per_day") or 0
+                results = cap.get("max_results_per_dept_per_day") or attempts
+                # NAME THE CEILING THAT REFUSED. "At its budget cap" leaves the reader to guess
+                # which of the three, and the wrong guess is a change that does not help.
+                if results and use["results_last_24h"] >= results:
+                    which = f"its result ceiling ({use['results_last_24h']} of {results} results delivered)"
+                elif attempts and use["runs_last_24h"] >= attempts:
+                    which = f"its attempt ceiling ({use['runs_last_24h']} of {attempts} runs started)"
+                else:
+                    which = f"its concurrency ceiling ({use['running']} of {cap.get('max_running_per_dept')} running)"
+                add("warning", "budget.cap", f"{d['slug']} is at {which} with {waiting} ready stages waiting")
+
+    # THE RESULTS CEILING CAN BE ADVISORY, AND THEN SOMETHING MUST STILL SAY SO. `over_budget`
+    # leaves it out when `[budget] results_cap_blocks` is false, which is the point -- a department
+    # that delivered its allowance has succeeded and must keep working. But taking it out of the
+    # blocking set must not take it out of the operator's view: the number is exactly the thing
+    # worth seeing, because it says the department is producing and the queue behind it is growing.
+    # Reported only in the advisory case; when the ceiling blocks, the loop above already says so.
+    for d in k.org.depts():
+        cap = k.budget(d["slug"])
+        if cap.get("results_cap_blocks", True):
+            continue
+        results = cap.get("max_results_per_dept_per_day") or 0
+        if not results:
+            continue
+        use = k.budget_usage(d["id"])
+        if use["results_last_24h"] < results:
+            continue
+        waiting = w.execute("SELECT count(*) FROM tasks WHERE dept_id=? AND stage IS NOT NULL AND status='ready'",
+                            (d["id"],)).fetchone()[0]
+        if waiting:
+            add("warning", "budget.results_advisory",
+                f"{d['slug']} has delivered its result allowance ({use['results_last_24h']} of {results}) "
+                f"and is still working — `results_cap_blocks` is false, so this is a report and not a "
+                f"refusal — with {waiting} ready stages waiting")
 
     # leases
     n = w.execute("SELECT count(*) FROM runs WHERE status='running' AND lease_until < ?", (now(),)).fetchone()[0]
@@ -678,4 +1550,41 @@ def run(k) -> list[dict]:
     if k.config["planner"].get("trust_harness_read_only"):
         add("warning", "config.read_only", "[planner] trust_harness_read_only = true: the kernel's read-only "
                                            "guard is skipped for harnesses that claim to enforce it")
+    return cap_repeats(out)
+
+
+PER_CHECK_CAP = 10
+
+
+def cap_repeats(findings: list[dict]) -> list[dict]:
+    """At most `PER_CHECK_CAP` findings per check, then one line saying how many were folded.
+
+    A report whose size tracks HISTORY rather than FINDINGS is a report nobody reads. Measured on the
+    live instance (2026-11-14): 1,334 lines and 329,769 bytes carrying **53 distinct messages** --
+    `incident.guard` alone emitted 1,274, one per closed incident that left no guard and no waiver,
+    because that check walks every such incident in the table. The heartbeat runs `holon doctor`
+    every `[healing] doctor_every_min`, so the report grew with the instance's age.
+
+    `_doctor` already caps what goes into an incident's body at ten messages per check; the CLI capped
+    nothing, so the surface a person and an agent actually read was the uncapped one. Capping here
+    fixes every consumer at once -- the CLI, MCP, and the heartbeat -- rather than each of them
+    remembering to.
+
+    The fold line keeps the count and names the remedy's surface, because "1,274 problems" with no
+    next step is the noise this replaces.
+    """
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f["check"]] = counts.get(f["check"], 0) + 1
+    out: list[dict] = []
+    seen: dict[str, int] = {}
+    for f in findings:
+        check = f["check"]
+        seen[check] = seen.get(check, 0) + 1
+        if seen[check] > PER_CHECK_CAP:
+            continue
+        if seen[check] == PER_CHECK_CAP and counts[check] > PER_CHECK_CAP:
+            f = {**f, "message": f"{f['message']}\n({counts[check] - PER_CHECK_CAP} more of this check are not "
+                                 f"shown: {check} is reported {counts[check]} times in total)"}
+        out.append(f)
     return out

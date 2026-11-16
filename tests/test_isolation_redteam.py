@@ -677,7 +677,12 @@ class Reach(KernelCase):
             if not entry:
                 continue
             mode = entry.rsplit(":", 1)[1]
-            for p in (t for t in c[2:] if not t.startswith("u:")):
+            # A FLAG IS NOT A PATH. `setfacl -R -m u:<agent>:rwX <path>` puts "-m" in the
+            # argument list, and a parser that treats every non-`u:` argument as a path reads
+            # "-m" as a path the plan grants a WRITE on -- a finding about a file that does
+            # not exist. Measured 2026-11-14: the guard fired on `-m` itself the moment the
+            # plan's command order changed, which is a guard that cries wolf.
+            for p in (t for t in c[2:] if not t.startswith("u:") and not t.startswith("-")):
                 last[p] = mode                        # the last write is what setfacl leaves
         wrong = []
         for p, mode in last.items():
@@ -803,6 +808,161 @@ class Reach(KernelCase):
                         f"a sibling the plan was never told about is readable: {acl}")
 
 
+
+
+
+class ApplyVerifies(KernelCase):
+    """`apply()` verifies the grant landed, because a setfacl that exits 0 is not proof of it.
+
+    Two ways the grant can fail SILENTLY, both measured on 2026-11-06/07:
+    a named entry whose id the writing process could not map (stored as ACL_UNDEFINED_ID,
+    4294967295 — the entry names nobody), and a named entry the ACL's mask reduces to nothing
+    (a harness's own tree under a dot-directory in the home: `user:<agent>:x` under a mask of 0, so the agent could not
+    traverse into the harness it was supposed to run — while the plan that granted it reported
+    success). A boundary that silently grants nothing is worse than one that refuses to be
+    applied.
+
+    The plan is narrowed to ONE path before it is applied: the real plan also sweeps the kernel
+    user's whole home (that is what the boundary does), and a test that applies all of it would
+    re-fence the operator's own machine to prove a point about one directory.
+    """
+
+    def _needs_a_runner(self):
+        """Skip when the runner serving THIS fixture's instance is not reachable.
+
+        `isolation.apply` finishes the repairs the AGENT owns by calling `runner_exec`, and an
+        unreachable socket comes back as `exit_code` 127 with a `stderr` sentence -- correctly,
+        because the repair did not land. So where no runner serves the instance, `apply` returns
+        one entry and a test that asserts `failed == []` is measuring the socket, not the plan.
+
+        A FIXTURE IS NEVER SERVED, which is why this is not a rare host condition. The runner
+        address is derived from the instance (`@holon-runner-<instance_id>`), every test builds a
+        fresh home, and the unit that is running on the operator's host serves the LIVE
+        instance's id. The two ways to avoid the skip are both worse: point the fixture at the
+        live runner (a test that needs a live service is not hermetic, and it would rewrite real
+        ACLs on the operator's machine) or drop the runner from `apply()` (which removes the
+        boundary the test exists to prove).
+
+        The filesystem half of the check (`_unguarded`) reads ACLs directly and still runs, and
+        it is the half these tests are really about -- so only the two `apply` rows skip, and the
+        two `_unguarded` rows keep asserting.
+
+        This is the same shape as the other host-dependent skips in this file (no ~/.gitconfig, no
+        RUNPATH-carrying ELF): the subject is the plan, and a missing host facility is not a verdict
+        on it.
+        """
+        from holon.execution import isolation
+        # **THE ADDRESS `apply()` WILL USE, DERIVED THE SAME WAY.** This read
+        # `config["isolation"]["runner_addr"]`, but `runner_addr` is a PLAN key, not a config
+        # key -- the config carries `runner` (see `setup_plan`: `iso.get("runner") or
+        # f"@holon-runner-{k.auth.instance_id}"`). So the address was always `""`, the helper
+        # returned True, and BOTH `apply` rows skipped on every host: the suite reported OK
+        # while nothing ran. A skip that cannot be false is a deleted test, and this one is the
+        # other kind of false green -- not a wrong answer, an absent one.
+        iso = (self.k.config.get("isolation") or {})
+        addr = iso.get("runner") or f"@holon-runner-{self.k.auth.instance_id}"
+        try:
+            # `runner_exec(cmd, cwd, address)` -- the address is the THIRD argument. Passing it
+            # as the cwd made every probe fail for a second, unrelated reason (a bogus working
+            # directory), so the helper could not have distinguished "no runner" from "bad cwd".
+            res = isolation.runner_exec("true", str(self.tmp), addr, timeout_s=15)
+        except Exception:
+            return True          # configured but not answering
+        # **THE UNREACHABLE SHAPE IS `exit_code` 127 + A `stderr` SENTENCE.** `runner_exec`
+        # returns `{"exit_code": 127, "stdout": "", "stderr": "runner unreachable: ..."}` for
+        # every connect failure -- there is no `error` key. Checking `res.get("error")` is
+        # therefore always False, which is why the rows above ran and failed rather than
+        # skipping: the first bug (the wrong config key) hid this one behind an always-empty
+        # address, and fixing only the address turned a false green into a false red.
+        return bool(isinstance(res, dict)
+                    and (res.get("exit_code") == 127
+                         or "unreachable" in str(res.get("stderr") or "")))
+
+    def _plan_for(self, granted: Path):
+        from holon.execution import isolation
+        # A clean base: the directory starts with no extended ACL and no inherited default one.
+        # A tree that already carries an ACL (or a default ACL its children inherit) is not a
+        # neutral starting point — the plan's own setfacl then works against whatever is there,
+        # and the guard would be measuring the tree's history instead of the plan.
+        subprocess.run(["setfacl", "-b", "-k", str(granted)], check=True)
+        agent = os.getlogin()
+        self.home.config_file.write_text(
+            self.pipeline + f"\n[isolation]\nagent_user = \"{agent}\"\nreads = [\"{granted}\"]\n")
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = isolation.setup_plan(self.k)
+        narrow = {**plan,
+                  "acl": [c for c in plan["acl"] if any(str(granted) in str(a) for a in c)],
+                  "reads": [str(granted)], "writes": [], "chains": [], "runs": str(granted)}
+        return narrow
+
+    def test_a_clean_plan_reports_nothing(self):
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        if self._needs_a_runner():
+            self.skipTest("this fixture's instance is not served by a runner (its address is "
+                          "derived from a fresh instance id), and `apply` sends the agent's "
+                          "repairs through the runner: the socket would be measured, not the plan")
+        failed = isolation.apply(plan)
+        self.assertEqual(failed, [], f"the plan applied cleanly: {failed}")
+
+    def test_a_grant_the_mask_nullifies_is_reported(self):
+        """The live shape: the entry is there, correct-looking, and worth nothing."""
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        if self._needs_a_runner():
+            self.skipTest("this fixture's instance is not served by a runner (its address is "
+                          "derived from a fresh instance id), and `apply` sends the agent's "
+                          "repairs through the runner: the socket would be measured, not the plan")
+        self.assertEqual(isolation.apply(plan), [], "the plan applied cleanly")
+        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:x,m::-", str(granted)], check=True)
+
+        failed = isolation._unguarded(plan)
+
+        self.assertTrue(any(str(granted) in f and "mask" in f for f in failed),
+                        f"the inert grant is reported by name: {failed}")
+
+    def test_a_chain_dir_granted_read_but_not_traversal_is_reported(self):
+        """Granted is not the same as walkable.
+
+        A chain dir is where the agent WALKS THROUGH, so it needs `x` there — and a mask can
+        reduce a grant to exactly the bits that do not help: `r-` is a grant, and the agent
+        still cannot get through the door. Measured live on 2026-11-06: the harness's own
+        hardening routine (`chmod 700`) applies to the ACL's mask, so every traversal grant the
+        boundary wrote was erased, the named entry survived looking healthy, and the probe
+        reported the harness unreadable. A check that asks "is there a grant?" passes on that
+        tree; a check that asks "is the permission the path NEEDS effective?" does not.
+        """
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        plan["chains"] = [str(granted)]
+        plan["reads"] = []
+        isolation.apply(plan)
+        subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:r", str(granted)], check=True)
+
+        failed = isolation._unguarded(plan)
+
+        self.assertTrue(any(str(granted) in f and "'x' is needed" in f for f in failed),
+                        f"a chain dir that cannot be walked through is reported: {failed}")
+
+    def test_a_grant_that_never_landed_is_reported(self):
+        """The other silent failure: the command that would have granted it never ran."""
+        from holon.execution import isolation
+        granted = self.tmp / "handed"
+        granted.mkdir()
+        plan = self._plan_for(granted)
+        plan["acl"] = [c for c in plan["acl"] if str(granted) not in c]
+
+        failed = isolation.apply(plan)
+
+        self.assertTrue(any(str(granted) in f and "does not name" in f for f in failed),
+                        f"the missing grant is reported by name: {failed}")
 
 
 class Deployment(KernelCase):
@@ -1381,6 +1541,219 @@ class Deployment(KernelCase):
         for f in found2:
             if f.get("check") == "smoke.critical":
                 self.assertIn("ro-pinned-source", f["message"])
+
+    def test_read_only_doctor_dates_the_verdicts_it_serves(self):
+        """A served cache must say WHEN it was measured, not only that it is stale.
+
+        The guard above proves the read-only path does not discard a stale reading. This one proves
+        the operator can date it. Measured 2026-11-15: `doctor` took 0.70 s on a fresh smoke cache
+        and 48.70 s on a two-day-old one, with byte-identical findings and no timestamp in the text
+        or the JSON -- so `doctor`, whose own help calls itself "the instance's live state", was
+        sometimes reporting a two-day-old smoke verdict and nothing in the answer said which. The
+        cache has always carried `ts`; `smoke_results()` read it to choose between the cache and a
+        re-run and then dropped it, so the one fact that separates a live answer from a stale one
+        never reached a caller.
+
+        Asserted by CHECK NAME and then by the timestamp itself: a substring over every message
+        would find "smoke" in the other smoke lines and prove nothing about this one.
+        """
+        home = self.tmp / "cli-ro-dated-smoke" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"ts": "2000-01-01T00:00:00.000Z",
+                                      "results": [{"ok": False, "critical": False, "dept": None,
+                                                   "name": "ro-dated", "exit_code": 1,
+                                                   "reason": "", "tail": "dated"}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        found = doctor_mod.run(Kernel(Home(home), readonly=True))
+        dated = [f for f in found if f.get("check") == "smoke.verdicts"]
+        self.assertTrue(dated, "a read-only doctor serving a dated cache did not say when the "
+                               "verdicts were measured")
+        self.assertIn("2000-01-01T00:00:00.000Z", dated[0]["message"],
+                      "the finding must carry the cache's own timestamp, or a reader still cannot "
+                      "tell a live answer from a two-day-old one")
+        # and a read-only doctor must not fire it when there is no cache to date: that absence is
+        # `smoke.unreadable`'s finding, and two findings for one silence is noise.
+        fresh = self.tmp / "cli-ro-undated-smoke" / "home"
+        fresh.mkdir(parents=True)
+        K3 = Kernel(Home(fresh))
+        K3.close()
+        found3 = doctor_mod.run(Kernel(Home(fresh), readonly=True))
+        self.assertFalse([f for f in found3 if f.get("check") == "smoke.verdicts"],
+                         "a read-only doctor with no cache reported a verdict timestamp for "
+                         "verdicts that do not exist")
+
+    def test_a_cache_without_a_timestamp_does_not_take_the_doctor_down(self):
+        """A served cache whose payload carries no `ts` is STALE, not fatal.
+
+        `smoke_results()` read `cached["ts"]` directly, so a cache with rows and no timestamp
+        raised `KeyError` -- and because that read sits BEFORE the read-only branch, it took the
+        read-only door down with it. Measured 2026-11-16 through the real CLI on a throwaway
+        instance: `holon --json doctor` answered `{"error": "KeyError", "message": "'ts'"}`, rc=1,
+        zero findings, in BOTH `--mode rw` and `--mode ro`. The doctor is the instrument that must
+        survive every deployment state; `_smoke_findings` catches `sqlite3.OperationalError` and
+        `RuntimeError`, so a `LookupError` walked straight through the guard that exists for
+        exactly this. An undatable cache must read as stale and be labelled as served.
+        """
+        home = self.tmp / "cli-ro-undated-cache" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"results": [{"ok": False, "critical": False, "dept": None,
+                                                   "name": "undated", "exit_code": 1,
+                                                   "reason": "", "tail": "x"}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        # the read-only door: the one that promises to leave nothing behind
+        found = doctor_mod.run(Kernel(Home(home), readonly=True))
+        self.assertTrue(any(f.get("check", "").startswith("smoke") for f in found),
+                        "a read-only doctor serving a ts-less cache reported no smoke finding at "
+                        "all -- the KeyError this replaced was silent by comparison")
+        # and the same instance through the read-write door, which is the path that used to
+        # raise `KeyError` before the read-only branch was ever reached. There are no checks
+        # configured on a bare instance, so the correct assertion is that it RETURNS -- a smoke
+        # finding here would mean the door re-ran checks it does not have.
+        try:
+            found_rw = doctor_mod.run(Kernel(Home(home)))
+        except KeyError as e:
+            self.fail(f"a read-write doctor on a ts-less cache raised KeyError({e}) -- the smoke "
+                      "cache must read as stale, not as a crash")
+        self.assertIsInstance(found_rw, list)
+
+    def test_a_cache_without_a_timestamp_still_says_it_was_served(self):
+        """The other half: not merely surviving, but saying so.
+
+        `_smoke_findings` labelled the cache only `if ts:`, so a cache with rows and no timestamp
+        produced NO finding -- the doctor handed back rows it had not measured and said nothing.
+        Proven with a control 2026-11-16: the same cache with a `ts` yields `smoke.verdicts`, and
+        without one it yielded nothing. The guard was keyed on the timestamp existing rather than
+        on a cache being served, which is the defect its own row was written to close.
+        """
+        home = self.tmp / "cli-ro-undated-label" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"results": [{"ok": True, "critical": False, "dept": None,
+                                                   "name": "undated", "exit_code": 0,
+                                                   "reason": "", "tail": ""}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        dated = [f for f in doctor_mod.run(Kernel(Home(home), readonly=True))
+                 if f.get("check") == "smoke.verdicts"]
+        self.assertTrue(dated, "a served cache with no timestamp said nothing about its own age")
+        self.assertNotIn("measured at", dated[0]["message"],
+                         "an undatable cache must not claim a measurement time it does not have")
+        self.assertIn("no timestamp", dated[0]["message"],
+                      "the finding must name the missing timestamp, or the reader cannot tell "
+                      "'old' from 'unknown'")
+
+
+class TheSmokePayloadSurvivesAnyShape(KernelCase):
+    """One reader for the smoke cache, and every shape it could not parse is STALE.
+
+    Round 6 fixed the missing-`ts` crash by switching a direct index to `.get()` -- and left the
+    adjacent shape alive, because the guard was keyed on the timestamp being PRESENT rather than
+    on it being a STRING. Measured 2026-11-16 through the real CLI on a throwaway instance: a
+    cache holding `{"ts": 12345, "results": []}` made `holon --json doctor` -- both doors --
+    exit 1 with **0 bytes on stdout**. That is the loudest failure this CLI has, and the doctor
+    is the instrument that exists to prevent it.
+
+    Two more shapes were open in the other two readers: `smoke_blocked()` iterated a dict-shaped
+    `results` (yielding KEYS, so `r.get("critical")` raised `AttributeError`) and it runs on the
+    path an agent's claim takes; `smoke_verdict_ts()` returned a numeric timestamp whatever its
+    type, which the doctor interpolated into the operator's face as "measured at 12345".
+
+    All three now read through `_smoke_payload`, and this class holds the whole matrix rather
+    than the one case that motivated each fix. The assertion for every shape is the same: the
+    readers return, and a cache that cannot be dated is labelled undatable rather than printed
+    with a date it does not have.
+    """
+
+    MALFORMED = [
+        ("no ts",         {"results": []}),
+        ("ts is int",     {"ts": 12345, "results": []}),
+        ("ts is list",    {"ts": [], "results": []}),
+        ("ts is object",  {"ts": {}, "results": []}),
+        ("ts is empty",   {"ts": "", "results": []}),
+        ("ts is null",    {"ts": None, "results": []}),
+        ("results object", {"ts": "2026-11-16T00:00:00.000000Z", "results": {"a": 1}}),
+        ("results mixed",  {"ts": "2026-11-16T00:00:00.000000Z",
+                            "results": ["x", 1, None, {"ok": True, "critical": False, "dept": None,
+                                                       "name": "kept", "exit_code": 0,
+                                                       "reason": "", "tail": ""}]}),
+        ("top is list",   []),
+        ("top is string", "hello"),
+        ("top is null",   None),
+        ("not json",      "{oops"),
+    ]
+
+    def _kernel_with(self, payload):
+        home = self.tmp / "smoke-shape" / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        k = Kernel(Home(home))
+        k.close()
+        k = Kernel(Home(home))
+        k.auth._put("smoke", payload if isinstance(payload, str) else json.dumps(payload))
+        k.close()
+        return home
+
+    def test_every_malformed_shape_reads_without_raising(self):
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))
+            k.readonly = True
+            try:
+                k.smoke_results()
+                k.smoke_blocked()
+                k.smoke_verdict_ts()
+            except Exception as e:      # noqa: BLE001 -- the assertion IS that nothing raises
+                self.fail(f"a smoke cache whose {label} took the reader down: "
+                          f"{type(e).__name__}: {e}")
+            finally:
+                k.close()
+
+    def test_the_read_write_door_survives_too(self):
+        """`--mode ro` is not the only door: the read-write one re-runs, and it must not crash
+        on the way to deciding that the cache is stale."""
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))          # readonly=False
+            try:
+                k.smoke_results()
+                k.smoke_blocked()
+            except Exception as e:          # noqa: BLE001
+                self.fail(f"the read-write door died on a cache whose {label}: "
+                          f"{type(e).__name__}: {e}")
+            finally:
+                k.close()
+
+    def test_a_non_string_timestamp_is_never_printed_as_a_date(self):
+        """`smoke_verdict_ts` feeds the doctor's message verbatim, so a numeric `ts` used to
+        reach the operator as "measured at 12345" -- a date that is not one."""
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))
+            ts = k.smoke_verdict_ts()
+            k.close()
+            self.assertNotIn(type(ts).__name__, ("int", "list", "dict"),
+                             f"the {label} cache produced a non-string timestamp: {ts!r}")
+
+    def test_the_doctor_labels_every_undatable_cache(self):
+        """And the read-only doctor says so, rather than handing back unmeasured rows."""
+        from holon.integrity import doctor as doctor_mod
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            found = doctor_mod.run(Kernel(Home(home), readonly=True))
+            dated = [f for f in found if f.get("check") == "smoke.verdicts"]
+            self.assertTrue(dated, f"a {label} cache was served with no label at all")
 
 
 if __name__ == "__main__":
