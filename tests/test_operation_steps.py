@@ -298,7 +298,14 @@ class StepsThroughTheCLI(KernelCase):
         rc = cli.main(["--home", str(self.home.root), "operation", "add", "Digest", "--dept", "eng",
                        "--cron", "0 7 * * *", "--workdir", str(self.workdir), "--steps", f"@{p}",
                        "--intent", "check"])
-        self.assertEqual(rc, 1, "a steps argument that is not a list is refused, not half-read")
+        # EXIT 2, NOT 1. `EXIT_CODES` promises 2 for "a missing or malformed argument ... Nothing
+        # ran; the usage text names the accepted form", and 1 for "the command ran and failed".
+        # A `--steps` value that is not a list is the first: nothing ran, and the usage text names
+        # the form (`--steps @FILE (one JSON list)`). This row asserted 1 from before that contract
+        # was enforced and went red when `adf78fa` converted the raise to `UsageError`; the
+        # assertion was stale, not the behaviour. "Refused, not half-read" is still exactly what
+        # happens -- it is the atomicity claim, and it was never a claim about the code.
+        self.assertEqual(rc, 2, "a steps argument that is not a list is refused, not half-read")
 
     def test_the_cli_refuses_a_steps_file_that_is_not_json(self):
         from holon import cli
@@ -307,7 +314,7 @@ class StepsThroughTheCLI(KernelCase):
         rc = cli.main(["--home", str(self.home.root), "operation", "add", "Digest", "--dept", "eng",
                        "--cron", "0 7 * * *", "--workdir", str(self.workdir), "--steps", f"@{p}",
                        "--intent", "check"])
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 2, "a steps file that is not JSON is a malformed argument, so nothing ran")
 
 
 if __name__ == "__main__":
