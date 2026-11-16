@@ -101,6 +101,21 @@ def _fmt_items(items: list[dict]) -> str:
         for i in items)
 
 
+def _guarded(label: str, fn) -> list[str]:
+    """Run a memory write, returning the gap note instead of raising (M-1, R4).
+
+    Callers collect the notes and put them in the gap block BEFORE it is rendered. Two of the
+    three writes used to append their note after the bundle string was already built, so the only
+    reader was a caller who asked for `meta` — while the comment above them claimed the agent saw
+    it. A guard whose only record is a list nobody reads is a guard that reports success.
+    """
+    try:
+        fn()
+        return []
+    except Exception as e:
+        return [f"memory: {label} ({type(e).__name__}: {e})"]
+
+
 def _lineage(home: Home, project_ref: str | None, bundle: Bundle) -> None:
     if not project_ref or not project_ref.startswith("traj:"):
         return
@@ -280,6 +295,7 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     dispatch owes only what arrived since."""
     node = work.get(node_id)
     stage = node["stage"] or "work"
+    gold = None          # bound for every stage: the tail's recall log counts what rendered (R3)
     task = work.work_of(node)
     task_id = task["id"]
     task_dept = _dept_slug(work, task.get("dept_id"))
@@ -567,32 +583,35 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         blocks.append(block)
         used += len(block)
         kept.append(title)
-    # M-1: a memory write is never allowed to fail a dispatch. The bundle is the stage's whole
-    # input, so a raise here leaves the stage with no brief at all — and on an instance that runs
-    # unattended that is a memory problem presenting as an outage. The failure goes in the gap
-    # block, which is the first thing the agent reads.
-    try:
-        memory.mark_used(b.used_items)
-    except Exception as e:
-        b.degraded.append(f"memory: usage not recorded ({type(e).__name__}: {e})")
-    out = [f"# Context for the {stage} stage of {task_id}\n"]
-    if b.degraded:
-        # gaps lead: an agent must see what it never got before it reads what it did (KB-1)
-        out.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
-    md = "".join(out + blocks)
+    # M-1/R4: a memory write is never allowed to fail a dispatch, and every failure is collected
+    # BEFORE the gap block is rendered so the agent is told. The bundle is the stage's whole input;
+    # a raise here leaves the stage with no brief at all, and on an instance that runs unattended
+    # that is a memory problem presenting as an outage.
+    def _assemble() -> str:
+        head = [f"# Context for the {stage} stage of {task_id}\n"]
+        if b.degraded:
+            # gaps lead: an agent must see what it never got before it reads what it did (KB-1)
+            head.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
+        return "".join(head + blocks)
+
+    b.degraded.extend(_guarded("usage not recorded", lambda: memory.mark_used(b.used_items)))
+    md = _assemble()
     # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
     # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number
     # that would expose a ranking defect (a stretch of zero-hit recalls) was never collected. The
-    # bundle logs here, tagged by stage, beside the context log it already wrote.
+    # bundle logs here, tagged by stage, beside the context log it already wrote. `skills` is 0
+    # because this path performs no skill recall — the bundle never queries the skills library, so
+    # a zero here is the truth rather than a dead column; `gold` is a count of what rendered.
+    late: list[str] = []
     if run_id:
-        try:
-            memory.log_context(run_id, len(md), budget, kept, b.degraded)
-        except Exception as e:
-            b.degraded.append(f"memory: context not logged ({type(e).__name__}: {e})")
-    try:
-        memory.log_recall(f"bundle:{stage} {task['title']}", items=len(b.used_items),
-                          episodes=len(eps), skills=0, gold=0)
-    except Exception as e:
-        b.degraded.append(f"memory: recall not logged ({type(e).__name__}: {e})")
+        late += _guarded("context not logged",
+                         lambda: memory.log_context(run_id, len(md), budget, kept, b.degraded))
+    late += _guarded("recall not logged",
+                     lambda: memory.log_recall(f"bundle:{stage} {task['title']}",
+                                               items=len(b.used_items), episodes=len(eps),
+                                               skills=0, gold=1 if gold else 0))
+    if late:
+        b.degraded.extend(late)
+        md = _assemble()
     return md, {"chars": len(md), "budget": budget, "sections": kept, "degraded": b.degraded,
                 "items": b.used_items}

@@ -1340,3 +1340,76 @@ class TheKeepSetIsBoundedBeforeItCompetes(unittest.TestCase):
                                 for d in meta["degraded"]), meta["degraded"])
         finally:
             case.tearDown()
+
+
+class MemoryFailuresReachTheAgent(unittest.TestCase):
+    """R3 and R4 from docs/design/2026-11-17-memory-tranche-red-team.md.
+
+    R4: two of the three M-1/M-2 guards appended their note after the bundle string was already
+    assembled, so the only reader was a caller who asked for `meta`. The comment above them claimed
+    the gap block carried them. A guard whose only record is a list nobody reads reports success.
+    R3: `gold` was hardcoded to 0, so a bundle that rendered a gold standard logged none.
+    """
+
+    def test_every_memory_failure_reaches_the_gap_block(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            t = case.add("Failures must be visible", dept="eng", risk="low", intent="see the gaps")
+            stage = k.work.stages(t["id"])[0]
+            calls = {"n": 0}
+            real = k.memory.log_context
+
+            def boom(*a, **kw):
+                calls["n"] += 1
+                raise sqlite3.OperationalError("disk I/O error")
+
+            with unittest.mock.patch.object(type(k.memory), "log_context", boom), \
+                 unittest.mock.patch.object(type(k.memory), "log_recall", boom):
+                md, meta = compile_context(case.home, k.work, k.memory, stage["id"], run_id="run_r4")
+            self.assertEqual(calls["n"], 2, "both writes were attempted")
+            self.assertIn("Context gaps", md, "the agent was told nothing")
+            self.assertIn("memory: context not logged", md,
+                          f"the failure never reached the brief: {meta['degraded']}")
+            self.assertIn("memory: recall not logged", md,
+                          f"the failure never reached the brief: {meta['degraded']}")
+            self.assertLess(md.index("Context gaps"), md.index("## Task"),
+                            "the gap must lead, or an agent reads the loss as normal")
+        finally:
+            case.tearDown()
+
+    def test_a_bundle_that_rendered_a_gold_standard_logs_one(self):
+        """R3: `gold` was hardcoded to 0, so a brief that carried a gold standard logged none.
+
+        `gold_standard` is stubbed rather than earned with two full work cycles: this test is about
+        the count the sensor receives, not about how a gold standard is produced. The assertion is
+        two-sided — the section must render AND the row must say 1 — so a fixture that quietly
+        rendered nothing cannot pass.
+        """
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            w = case.add("Gold is counted", dept="eng", risk="low", task_class="ops",
+                         intent="a verified result exists for this work")
+            # the gold section is rendered on execute/verify only, so the fixture needs one
+            case.plan_and_approve(w, planner=case.hod, assignee=case.dev1,
+                                  writes=[str(case.workdir / "g.md")])
+            v = k.work.latest(w["id"], "execute")
+            self.assertIsNotNone(v, "no execute stage to compile")
+            fake = {"work_id": "tsk_gold000", "summary": "did it well", "documentation": "# Result"}
+            with unittest.mock.patch.object(type(k.work), "gold_standard", lambda self, t: fake):
+                md, _ = compile_context(case.home, k.work, k.memory, v["id"], run_id="run_r3")
+            self.assertIn("Gold standard", md, "the fixture never rendered one, so the count proves nothing")
+            row = k.mconn.execute("SELECT gold FROM recall_log WHERE question LIKE 'bundle:%'"
+                                  " ORDER BY ts DESC LIMIT 1").fetchone()
+            self.assertIsNotNone(row, "the bundle logged no recall")
+            self.assertEqual(row[0], 1, f"a rendered gold standard logged {row[0]}")
+        finally:
+            case.tearDown()
+
