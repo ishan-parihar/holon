@@ -1113,3 +1113,114 @@ class MemoryIsNeverOnTheCriticalPath(KernelCase):
         self.assertTrue(any("Playbook" in d and ("truncated" in d or "reserved for recall" in d)
                             for d in meta["degraded"]),
                         f"stage material is what should have yielded: {meta['degraded']}")
+
+
+class TheMemoryBudgetAndItsDecay(KernelCase):
+    """The second memory tranche (docs/design/2026-11-16-memory-architecture-audit.md, M-3..M-7).
+
+    M-3  one write transaction per run, not one per item — the single write lock was being taken a
+         dozen times by one consolidation, which is what N parallel agents queue behind.
+    M-4  memory's own logs have a retention window; they grew on every run with no policy.
+    M-5  the steering section is a portfolio with an exploration term, so a new constraint can
+         reach a brief at all. Ordered by popularity alone it cannot: measured live, the 25th
+         executive item had 150 uses against 268 steering items, and selection is what increments
+         `uses`, so the ordering was its own reward.
+    M-6  the read side of the scope fence: another department's steering content is not carried
+         into this brief under a heading that does not mark it as their binding law.
+    M-7  a fact can expire. `review_by` existed on every row and was populated on 0 of 1,706.
+    """
+
+    def test_a_run_writes_its_memory_in_one_transaction(self):
+        self.assertEqual(self.k.memory.add_items([]), [])
+        entries = [{"scope": "dept:eng", "kind": "lesson", "content": f"batch lesson {i} about widgets",
+                    "provenance": "work:run_batch"} for i in range(5)]
+        out = self.k.memory.add_items(entries)
+        self.assertEqual([o["action"] for o in out], ["created"] * 5)
+        again = self.k.memory.add_items(entries)
+        self.assertEqual([a["action"] for a in again], ["reinforced"] * 5,
+                         "the batch path must dedup exactly like add_item")
+        self.assertEqual([a["id"] for a in again], [o["id"] for o in out],
+                         "an exact duplicate reinforces the row it duplicates, never a new one")
+
+    def test_a_run_writes_its_memory_all_or_nothing(self):
+        """The observable half of M-3. Behaviour is identical either way, so the guard is atomicity:
+        one transaction means a bad entry leaves nothing behind, where a transaction per item left
+        the earlier ones written — which is exactly what parallel consolidations were doing to each
+        other's partial state."""
+        entries = [{"scope": "dept:eng", "kind": "lesson", "content": f"atomic lesson {i} about gaskets",
+                    "provenance": "work:run_atomic"} for i in range(3)]
+        before = self.k.mconn.execute("SELECT count(*) FROM items").fetchone()[0]
+        with self.assertRaises(ValueError):
+            self.k.memory.add_items([*entries, {"scope": "dept:eng", "kind": "not_a_kind",
+                                                "content": "bad", "provenance": "work:run_atomic"}])
+        after = self.k.mconn.execute("SELECT count(*) FROM items").fetchone()[0]
+        self.assertEqual(after, before, "a batch that raised wrote part of itself")
+
+    def test_a_never_surfaced_constraint_still_reaches_the_brief(self):
+        m = self.k.memory
+        # 30 incumbents with uses, all in one scope: the ordering that locked the section
+        for i in range(30):
+            it = m.add_item("dept:eng", "constraint", f"Incumbent constraint {i} about build hygiene rules",
+                            "chair")
+            for _ in range(100 + i):
+                pass
+            m.mark_used([it["id"]] * (200 - i))
+        # deliberately shares no word with the task: only the novelty group can surface it, so the
+        # assertion isolates the exploration term and not the bm25 relevance group beside it
+        fresh = m.add_item("dept:eng", "constraint",
+                           "Zephyr rotation supersedes the old pager scheme", "chair")
+        t = self.add("Widget grouting standard", dept="eng", risk="low",
+                     intent="confirm the widget grouting standard is met")
+        stage = self.k.work.stages(t["id"])[0]
+        md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"])
+        section = md[md.index("Constraints, decisions, preferences"):]
+        section = section[:section.index("\n## ", 1)] if "\n## " in section[1:] else section
+        self.assertIn(f"mem:{fresh['id']}", section,
+                      "the novelty slot must spend itself on what popularity would never reach")
+        self.assertLess(len([l for l in section.splitlines() if l.startswith("- [")]),
+                        int(self.k.memory.steering_slots) + 1, "the budget is a budget")
+
+    def test_another_departments_steering_content_does_not_cross_the_fence(self):
+        m = self.k.memory
+        # both live in a department this work does not belong to, and both match the task's words,
+        # so the only difference between them is the kind — which is the whole assertion
+        theirs = m.add_item("dept:community-loo", "constraint",
+                            "The quarterly widget rollout must never page the on-call", "chair")
+        travels = m.add_item("dept:community-loo", "fact",
+                             "The quarterly widget rollout used the shared facts table", "agent")
+        t = self.add("Quarterly widget audit", dept="eng", risk="low",
+                     intent="audit the quarterly widget rollout")
+        stage = self.k.work.stages(t["id"])[0]
+        md, _ = compile_context(self.home, self.k.work, self.k.memory, stage["id"])
+        self.assertIn("Possibly relevant (other projects)", md, "the section rendered at all")
+        other = md[md.index("Possibly relevant (other projects)"):]
+        self.assertNotIn(f"mem:{theirs['id']}", other,
+                         "one department's binding constraint is not another's to follow")
+        self.assertIn(f"mem:{travels['id']}", other, "a plain fact still travels")
+
+    def test_a_fact_gets_a_review_date_and_a_lesson_does_not(self):
+        self.k.memory.review_window_days = 30
+        fact = self.k.memory.add_item("dept:eng", "fact", "The build cache lives under target/", "agent")
+        lesson = self.k.memory.add_item("dept:eng", "lesson", "Warm the build cache before a long run", "agent")
+        self.assertTrue(fact["review_by"], "a decaying kind is written with its review date")
+        self.assertIsNone(lesson["review_by"], "a lesson is ratified when written; it does not decay")
+        # the default is OFF: the machinery ships, the Chair names the number
+        self.assertEqual(self.k.memory.review_window_days, 30)
+        self.assertIsNone(self.k.memory.add_item("dept:eng", "decision",
+                                                 "Warm the cache before a long run", "chair")["review_by"],
+                          "and a decision does not either")
+
+    def test_memory_logs_have_a_retention_window(self):
+        from holon.integrity import gc as gc_mod
+        k = self.k
+        for i in range(3):
+            k.memory.add_episode("dept:eng", f"an old episode {i}")
+        self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 3)
+        self.assertEqual(k.memory.prune_logs({"episodes_days": 0})["episodes"], 0,
+                         "0 is keep: an instance that named no window collects nothing")
+        k.config["retention"]["episodes_days"] = 1
+        k.config["retention"]["context_log_days"] = 1
+        k.config["retention"]["recall_log_days"] = 1
+        plan = gc_mod.plan(k)["memory_logs"]
+        self.assertEqual(set(plan), {"episodes", "recall_log", "context_log"})
+        self.assertEqual(plan["episodes"]["days"], 1)
