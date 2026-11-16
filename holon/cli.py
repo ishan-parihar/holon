@@ -1494,6 +1494,11 @@ def cmd_schedule_add(args, k):
              "a matching event fires it (`holon operation fire`), once per cooldown; Holon never matches events"),
          arg("--lane", choices=list(vocab.LANES), help="default: the classifier's"),
          arg("--command", shell=True, help="the script lane: a command the kernel runs (no agent)"),
+        arg("--entrypoint", metavar="<dept>:<name>",
+            help="the script lane ADDRESSED through [dept.<slug>]: resolves the declared entry "
+                 "point and stays inside its scope fence. Prefer this to --command -- measured "
+                 "2026-11-16, 4 live operations named a declared entry point by absolute path, "
+                 "so one piece of work had two addresses and only the un-governed one ran"),
          arg("--steps", text=True, help="the operation's own steps as a JSON list: each item a kind from the "
              "vocabulary (script|shell|call|sleep run by the kernel, agent wakes a body, "
              "branch_one|branch_all a conditional edge) with its command and its edges; "
@@ -1504,9 +1509,28 @@ def cmd_schedule_add(args, k):
          arg("--workdir", path=True), arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)),
          arg("--project"))
 def cmd_operation_add(args, k):
+    # --entrypoint resolves a DECLARED address to the command the kernel runs, so an
+    # operation and a hand-run share one address and one scope fence. Two operations
+    # naming the same script two ways is the duplicate-address defect this closes.
+    command = args.command
+    if getattr(args, "entrypoint", None):
+        if command:
+            raise SystemExit("holon: --entrypoint and --command are two addresses for one "
+                             "command; pass one")
+        try:
+            slug, _, name = args.entrypoint.partition(":")
+            if not slug or not name:
+                raise ValueError("expected <dept>:<name>")
+            ep = k.dept_entrypoint(slug, name)
+        except (LookupError, ValueError) as exc:
+            raise SystemExit(f"holon: {exc}")
+        if not ep["exists"]:
+            raise SystemExit(f"holon: {slug}:{name} is declared but its script is missing: "
+                             f"{ep['path']}")
+        command = ep["path"]
     a = k.add_operation(args.title, _text_arg(args.intent), dept=args.dept, cron=args.cron, event=args.on,
                       lane=args.lane,
-                      command=args.command, rubric=args.rubric, why=args.why, task_class=args.task_class,
+                      command=command, rubric=args.rubric, why=args.why, task_class=args.task_class,
                       workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
                       risk=args.risk, project_ref=args.project, deliver=args.deliver, steps=_steps_arg(args.steps))
     plan = k.work.plan_for_approval(a["id"])
