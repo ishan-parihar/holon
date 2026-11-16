@@ -1,6 +1,45 @@
 # The kernel's own gate: every push and pull request runs the tests and the strict rubric.
 name: ci
-on: [push, pull_request]
+
+# WHY THIS IS NOT `on: [push, pull_request]`, MEASURED 2026-11-16. The audit
+# found this repo at **229 runs, 76% red**, and the workflow was firing on
+# every push to every branch with no concurrency group. Two consequences, both
+# billed:
+#
+#   1. A burst of pushes queues one run per push instead of cancelling the
+#      superseded ones, so a branch pushed three times in a minute pays for
+#      three full matrix runs and only the last one matters.
+#   2. A docs-only or ledger-only edit runs the full 2-version matrix
+#      anyway, because nothing filtered on what changed.
+#
+# The `paths-ignore` list is deliberately about NON-CODE trees only. Anything
+# that could affect a test result is left in, so this cannot skip a run that
+# should have happened: the kernel's own source, its tests, and its packaging
+# all still trigger it. Measured on the tree as it stands, `docs/` and `*.md`
+# are the bulk of the churn.
+on:
+  push:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "lf-comp.html"
+      - "rehearsal/**"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "lf-comp.html"
+      - "rehearsal/**"
+
+# ONE RUN PER REF, AND THE NEWEST ONE WINS. `cancel-in-progress` is what stops
+# a superseded push from finishing a run nobody will look at. The group is
+# keyed on the ref so that a push to main and a pull request from the same
+# branch do not cancel each other, which is the mistake that makes a gate
+# silently stop gating.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
