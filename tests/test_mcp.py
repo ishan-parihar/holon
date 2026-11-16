@@ -1,6 +1,7 @@
 """`holon mcp`: the organization as MCP tools, authenticated by the environment the harness passes on."""
 
 import ast
+import argparse
 import contextlib
 import io
 import json
@@ -146,6 +147,20 @@ class Protocol(KernelCase):
                 continue
             for a, kw in c.args:
                 if not a or a[0].startswith("-") or kw.get("nargs") in ("?", "*"):
+                    continue
+                # FREE TEXT BY CONSTRUCTION, ASKED OF THE SCHEMA RATHER THAN OF A NAME LIST.
+                # This guard has always allowed free text -- its docstring says so -- but it
+                # implemented that as ten hardcoded names (`query`, `title`, `path`, ...), so a
+                # new freeform argument had to be added to the list or the guard failed on a
+                # command that is correct. That is what happened: `dept run` takes a REMAINDER
+                # passthrough (the script's own argv, typed by the caller, optional by
+                # construction), and the guard demanded its name appear among the id fields an
+                # exposed lister emits. `_arg_schema` already decides requiredness for the
+                # published tool -- REMAINDER is not required -- so ask it instead of restating
+                # the rule. The name list below still covers plain strings that are free text by
+                # convention, which no schema can see.
+                sch = mcp._arg_schema(a, kw)
+                if sch is not None and (not sch[2] or kw.get("nargs") == argparse.REMAINDER):
                     continue
                 kind = a[0]
                 # identity supplies the run id; free text (a question, a query, a path) is the caller's own
