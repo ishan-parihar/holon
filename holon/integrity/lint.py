@@ -479,6 +479,55 @@ def _commands(k) -> list[tuple[str, str]]:
 
 
 
+def _dept_declared_scripts(k) -> dict[str, set[str]]:
+    """Each department's DECLARED entry-point script names, keyed by department.
+
+    **The fourth declared set.** `undeclared_capabilities` accepts a unit's service
+    commands as a declaration: a unit that names `/opt/bin/tool` declares `tool`. A
+    department declares its surface the same way and in its own file --
+    `[[dept.<slug>.entrypoints]]` in holon.toml -- and until 2026-11-17 the check did
+    not read it. So declaring a department's surface made the check NOISIER than
+    leaving it silent: measured on the live instance, 5 of the 21 `capability.undeclared`
+    warnings named a script already declared as an entry point (daily_apply_digest.py,
+    engine_track.py, loo-events-notify.py, loo_send.py, smoke_verdict.py). A check that
+    goes red on the tree it was added to is a check the operator learns to skip, and the
+    finding it exists for -- the script nobody declared -- goes unread with it.
+
+    KEYED BY DEPARTMENT, not by bare name, for the reason `dept.entrypoint` documents
+    above: a bare stem let one script excuse a DIFFERENT script of the same name.
+    `engine_track.py` is declared by both career-pipeline and freelance-agency on the
+    live instance, so a global name set would silently cover a copy nobody declared.
+
+    A declaration counts whether or not the file exists: `schema.entrypoint` already
+    reports a declaration naming a missing file, and excusing here too would hide the
+    one finding while the other is read.
+    """
+    out: dict[str, set[str]] = {}
+    try:
+        entries = k.dept_entrypoints()
+    except Exception:
+        return out
+    for e in entries:
+        dept = e.get("dept")
+        if not dept:
+            continue
+        names = out.setdefault(dept, set())
+        # `path` is the script the declaration resolves to (`dept_entrypoints` already
+        # skips an interpreter prefix), so its basename IS the name the walker compares.
+        path = str(e.get("path") or "")
+        if path:
+            name = Path(path).name
+            names.add(name)
+            # a declaration may name an extensionless script (`bin/rotate`); the stem is
+            # how that meets a walker reporting `rotate`
+            names.add(Path(name).stem)
+        for tok in e.get("argv") or []:
+            tok = str(tok)
+            if tok.endswith((".py", ".sh")):
+                names.add(Path(tok).name)
+    return out
+
+
 def _dept_entry_roots(k) -> list[tuple]:
     """Each department's own trees, so a script a department wrote and runs is FINDABLE.
 
@@ -930,8 +979,17 @@ def pack_bylaws(k, f: Findings) -> None:
     # carrying fourteen working interaction surfaces — installed, reachable, and invisible.
     # A warning, because absence is not breakage: the tool works, nobody is offered a dead route.
     # But it is the finding that turns "we should declare that" from a memory into a fact.
+    #
+    # THE FOURTH DECLARED SET (2026-11-17): a department's own `[[dept.<slug>.entrypoints]]`.
+    # The check learned the department shape and never learned the department's declaration, so
+    # the five live scripts a department HAD declared were reported as undeclared -- declaring a
+    # surface made the check noisier than silence. Scoped by department; see
+    # `_dept_declared_scripts`.
+    dept_declared = _dept_declared_scripts(k)
     for cap in units_mod.undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
                                                   _dept_entry_roots(k)):
+        if cap["name"] in dept_declared.get(cap.get("dept") or "", set()):
+            continue
         f.add("warning", "capability.undeclared", cap["name"],
               (f"{cap.get('dept')} writes it and runs it, and no unit offers it — "
                if cap.get("dept") else
