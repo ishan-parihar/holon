@@ -14,5 +14,9 @@ A driver for Claude Code's headless mode (`claude -p`). It implements the adapte
 Claude Code confines its tools to the working directory, so the run directory is added with
 `--add-dir`; without it the agent can read neither its context nor write its result.
 
+**Headless prints no token-usage line.** There is no `usage_line` for the driver; the kernel's
+lease, timeout and per-run budget are the bounds, not a parsed usage summary. Without one the run
+records no tokens, so `[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver.
+
 Install: copy `driver.toml` to `$HOLON_HOME/config/drivers/claude-code.toml`, then run
 `holon adapter test claude-code`.
