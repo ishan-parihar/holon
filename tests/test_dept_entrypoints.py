@@ -26,6 +26,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from holon.cli import FORBIDDEN
 from holon.core.paths import Home
 from holon.execution.service import Kernel
 from holon.integrity.lint import _dept_scripts
@@ -162,7 +163,9 @@ command = "scripts/build.py"
             return cli.cmd_dept_run(args, self.k)
 
     def test_an_absolute_path_outside_the_departments_roots_is_refused(self):
-        self.assertEqual(self._rc("bad"), 3,
+        # FORBIDDEN (4), not NOTHING (3): 3 means "nothing to do, not a failure", so a
+        # refusal reported as 3 reads to an agent as an empty queue and it retries forever.
+        self.assertEqual(self._rc("bad"), FORBIDDEN,
                          "a declaration naming a path outside scope must be refused, "
                          "not executed")
 
@@ -232,6 +235,106 @@ command = "scripts/build.py"
         with contextlib.redirect_stdout(buf):
             rc = cli.cmd_dept_run(args, self.k)
         self.assertEqual(rc, 0, buf.getvalue())
+
+
+    def test_the_child_does_not_inherit_the_chair_key(self):
+        # `_check_env`'s docstring records the measured incident this closes: a
+        # script-lane command saw HOLON_CHAIR_KEY_FILE, read the Chair key, and a
+        # fragment landed in the work's own output. `dept run` originally passed
+        # dict(os.environ) -- the whole environment -- so it reintroduced that verbatim.
+        import contextlib
+        import io
+        import os
+        from types import SimpleNamespace
+        from holon import cli
+        probe = self.home.root / "dept-eng" / "scripts" / "envprobe.py"
+        probe.write_text(
+            "import os\n"
+            "print('CHAIR=%s' % os.environ.get('HOLON_CHAIR_KEY_FILE'))\n"
+            "print('DEPT=%s' % os.environ.get('HOLON_DEPT'))\n")
+        self.k.config["dept"]["eng"]["entrypoints"].append(
+            {"name": "envprobe", "help": "prints env", "command": "scripts/envprobe.py"})
+        os.environ["HOLON_CHAIR_KEY_FILE"] = "/tmp/a-real-chair-key"
+        os.environ["SOME_VENDOR_SECRET"] = "vendor-token"
+        try:
+            args = SimpleNamespace(json=True, slug="eng", name="envprobe", args=[], reason="t")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                cli.cmd_dept_run(args, self.k)
+            import json
+            out = json.loads(buf.getvalue()).get("output", "")
+        finally:
+            os.environ.pop("HOLON_CHAIR_KEY_FILE", None)
+            os.environ.pop("SOME_VENDOR_SECRET", None)
+        self.assertNotIn("a-real-chair-key", out,
+                         "the child must not see the Chair key path")
+        self.assertNotIn("vendor-token", out, "nor any other inherited secret")
+        self.assertIn("DEPT=eng", out, "the alignment context must still arrive")
+
+    def test_the_scope_refusal_is_a_documented_exit_code(self):
+        # Exit 3 means "nothing to do, not a failure" in EXIT_CODES. The fence returned 3
+        # at first, so an agent read a REFUSAL as an empty queue and retried forever.
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from holon import cli
+        args = SimpleNamespace(json=False, slug="eng", name="bad", args=[], reason="t")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_dept_run(args, self.k)
+        self.assertEqual(rc, 4, "a fence refusal is FORBIDDEN (4), not 'nothing to do' (3)")
+
+    def test_the_args_manifest_shape_lets_a_client_run_without_arguments(self):
+        # `arg("args", nargs="*")` published required=true, so the console's buildArgv
+        # threw "dept run needs args" for every no-argument entry point -- which is most
+        # of them. REMAINDER publishes required=false, freeform=true.
+        from holon import cli
+        row = next(r for r in cli.manifest() if r["command"] == "dept run")
+        tail = next(a for a in row["args"] if a["name"] == "args")
+        self.assertFalse(tail["required"], "arguments are optional")
+        self.assertTrue(tail["freeform"], "and freeform, so a client may split them")
+
+
+    def test_declared_args_reach_the_script(self):
+        # 8 of the 17 live declarations died on invocation: 7 at the script's own argparse
+        # (a required --domain the declaration never supplied) and 1 on empty stdin. A
+        # declared address that cannot run as declared is worse than none.
+        from types import SimpleNamespace
+        from holon import cli
+        probe = self.home.root / "dept-eng" / "scripts" / "argprobe.py"
+        probe.write_text("import sys\nprint('ARGV=%s' % sys.argv[1:])\n")
+        self.k.config["dept"]["eng"]["entrypoints"].append({
+            "name": "argprobe", "help": "echoes argv", "command": "scripts/argprobe.py",
+            "args": ["--domain", "job"]})
+        args = SimpleNamespace(json=True, slug="eng", name="argprobe", args=[], reason="t")
+        import contextlib, io, json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.cmd_dept_run(args, self.k)
+        self.assertIn("--domain", json.loads(buf.getvalue()).get("output", ""))
+
+    def test_a_callers_arg_overrides_the_declared_default(self):
+        # argparse takes the LAST value for a repeated option, so the caller's word wins
+        # without the declaration having to know it.
+        from types import SimpleNamespace
+        from holon import cli
+        probe = self.home.root / "dept-eng" / "scripts" / "argprobe2.py"
+        probe.write_text("import sys\nprint('ARGV=%s' % sys.argv[1:])\n")
+        self.k.config["dept"]["eng"]["entrypoints"].append({
+            "name": "argprobe2", "help": "echoes argv", "command": "scripts/argprobe2.py",
+            "args": ["--domain", "job"]})
+        args = SimpleNamespace(json=True, slug="eng", name="argprobe2",
+                               args=["--domain", "freelance"], reason="t")
+        import contextlib, io, json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.cmd_dept_run(args, self.k)
+        out = json.loads(buf.getvalue()).get("output", "")
+        # Both tokens are PRESENT in argv (defaults first, caller after) -- the assertion
+        # is that the caller's comes LAST, because that is what makes argparse pick it.
+        self.assertIn("freelance", out)
+        self.assertLess(out.index("job"), out.index("freelance"),
+                        "the caller's word must come after the declared default")
 
 
 if __name__ == "__main__":
