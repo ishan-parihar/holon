@@ -2567,5 +2567,41 @@ class TheDeclaredCheckBudgetIsTheOneThatRuns(KernelCase):
                          "global + department + class, in that order")
 
 
+class TheConfigReferenceCoversBothRegistries(KernelCase):
+    """`bind.config` iterated `DEFAULT_CONFIG` alone, so it was blind to a live section.
+
+    `[dept.<slug>]` is declared in `CONFIG_KEYS` (`entrypoints`, `undeclared`) while
+    `DEFAULT_CONFIG` carries an empty dict for it -- so the doc-vs-code law could never see
+    the keys an operator actually writes. Measured 2026-11-16: 23 `[dept.*]` lines across 5
+    departments on the live instance, and `grep entrypoints docs/BYLAWS.md` returned nothing.
+
+    The rule now walks the union of both registries, and the guard plants a doc set that
+    lacks the key so the finding is observed rather than inferred.
+    """
+
+    def test_a_key_only_config_keys_declares_is_still_checked(self):
+        import tempfile as _tf
+        from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
+        # the premise: DEFAULT_CONFIG cannot see this section at all
+        self.assertEqual({}, DEFAULT_CONFIG.get("dept"),
+                         "the premise of the defect: an empty dict where the keys live")
+        self.assertIn("entrypoints", CONFIG_KEYS.get("dept", {}),
+                      "and CONFIG_KEYS is where they are declared")
+
+        tmp = Path(_tf.mkdtemp())
+        try:
+            doc = tmp / "DOC.md"
+            doc.write_text("| Section | Key |\n|---|---|\n| `[context]` | `budget_chars` |\n")
+            with mock.patch.object(lint, "_docs", lambda: [doc]):
+                found = lint.Findings()
+                lint.pack_bind(self.k, found)
+        finally:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+        named = [f for f in found if f["rule"] == "bind.config" and "entrypoints" in f["where"]]
+        self.assertTrue(named,
+                        "a key declared only in CONFIG_KEYS is reported when no doc names it")
+
+
 if __name__ == "__main__":
     unittest.main()
