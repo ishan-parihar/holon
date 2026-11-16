@@ -155,7 +155,7 @@ moved-by = { to = "initiative", inverse = "moves" }
 [kinds.initiative]
 path = "goal-pipeline/initiatives"
 id = "IN-{n:03}"
-fields = { lifeos_key = "text", horizon = "text", area = "text", capacity = "text", note = "text" }
+fields = { lifeos_key = "text", horizon = "text", area = "text", capacity = "text", note = "text", axis = "text", next_rung = "int" }
 states = ["proposed", "chartered", "committed", "active", "delivered", "retired", "stale"]
 transitions = { proposed = ["chartered", "retired", "stale"], chartered = ["committed", "proposed", "stale"], committed = ["active", "chartered", "stale"], active = ["delivered", "committed", "stale"], delivered = ["active", "retired", "stale"], stale = ["chartered", "proposed"] }
 human_only = ["committed"]
@@ -207,4 +207,26 @@ kind = "initiative"
 where = ["state!=retired", "state!=stale"]
 columns = ["title", "capacity", "lifeos_key"]
 sort = "title"
+wake = true
+
+# A STAGE GOAL is an initiative whose `axis` names the axis and whose `next_rung` names
+# the target. Both are plain TEXT on the initiative, not a new `stage-line goal` kind: a
+# kind costs an id prefix, a path, states, transitions and its own views, and the meaning
+# "raise Social from 11 to 12" is already carried by the axis entity the initiative
+# compounds plus these two fields. The `compounds` relation stays the structural claim
+# ("this initiative compounds which axis"); `axis` holds the axis's `lifeos_key`, so the
+# row is self-describing and sortable without a graph walk.
+#
+# **THE PAIR IS CHECKED, NOT DECLARED.** An all-entry field is allowed to be empty, so
+# `axis = "text"` alone permits a `next_rung` with no axis -- a rung aiming at nothing
+# reads as a claim on any axis at all, which is the shortest path to a wrong goal. A field
+# declaration cannot express "if one of these is set the other must be", and a where-clause
+# cannot express "this field is blank" (`matches` forces `=` to False on an empty field, so
+# `axis=` matches nothing and `axis!=` matches every row that HAS one). So the rule is a
+# lint check -- E512 in `lint_kinds` -- and `genome lint` is what reports it.
+[views.stage-goals]
+kind = "initiative"
+where = ["axis!=", "next_rung>0"]
+columns = ["id", "title", "axis", "next_rung", "state"]
+sort = "axis"
 wake = true
