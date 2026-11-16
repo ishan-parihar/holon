@@ -827,6 +827,36 @@ class ApplyVerifies(KernelCase):
     re-fence the operator's own machine to prove a point about one directory.
     """
 
+    def _needs_a_runner(self):
+        """Skip when this host has no running runner, because `apply` cannot be measured there.
+
+        `isolation.apply` finishes the repairs the AGENT owns by calling `runner_exec`, and an
+        unreachable socket comes back as a *failure string* -- correctly, because the repair did
+        not land. So on a host with no runner serving, `apply` returns one entry and a test that
+        asserts `failed == []` is measuring the socket, not the plan. The filesystem half of the
+        check (`_unguarded`) reads ACLs directly and still runs; that is the half these tests are
+        really about, and it is why only the two `apply` rows need this guard.
+
+        This is the same shape as the other host-dependent skips in this file (no ~/.gitconfig, no
+        RUNPATH-carrying ELF): the subject is the plan, and a missing host facility is not a verdict
+        on it.
+        """
+        from holon.execution import isolation
+        # **THE ADDRESS `apply()` WILL USE, DERIVED THE SAME WAY.** This read
+        # `config["isolation"]["runner_addr"]`, but `runner_addr` is a PLAN key, not a config
+        # key -- the config carries `runner` (see `setup_plan`: `iso.get("runner") or
+        # f"@holon-runner-{k.auth.instance_id}"`). So the address was always `""`, the helper
+        # returned True, and BOTH `apply` rows skipped on every host: the suite reported OK
+        # while nothing ran. A skip that cannot be false is a deleted test, and this one is the
+        # other kind of false green -- not a wrong answer, an absent one.
+        iso = (self.k.config.get("isolation") or {})
+        addr = iso.get("runner") or f"@holon-runner-{self.k.auth.instance_id}"
+        try:
+            res = isolation.runner_exec("true", addr, addr, timeout_s=10)
+        except Exception:
+            return True          # configured but not answering
+        return bool(isinstance(res, dict) and res.get("error"))
+
     def _plan_for(self, granted: Path):
         from holon.execution import isolation
         # A clean base: the directory starts with no extended ACL and no inherited default one.
@@ -850,6 +880,9 @@ class ApplyVerifies(KernelCase):
         granted = self.tmp / "handed"
         granted.mkdir()
         plan = self._plan_for(granted)
+        if self._needs_a_runner():
+            self.skipTest("no runner serving: `apply` reports its own repairs as failures, so the "
+                          "socket would be measured instead of the plan")
         failed = isolation.apply(plan)
         self.assertEqual(failed, [], f"the plan applied cleanly: {failed}")
 
@@ -859,6 +892,8 @@ class ApplyVerifies(KernelCase):
         granted = self.tmp / "handed"
         granted.mkdir()
         plan = self._plan_for(granted)
+        if self._needs_a_runner():
+            self.skipTest("no runner serving: `apply` reports its own repairs as failures")
         self.assertEqual(isolation.apply(plan), [], "the plan applied cleanly")
         subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:x,m::-", str(granted)], check=True)
 
