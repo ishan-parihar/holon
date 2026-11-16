@@ -60,3 +60,7 @@ Re-run without `--force` after tailoring skills, to re-export them. Re-run **wit
 changing `[scope]` in `holon.toml` (or when upgrading from an older adapter): the driver carries the
 scope fingerprint it was built for, and `holon doctor` reports `scope.drift` until you do. Pass
 the same `--allow`, `--model` and notify flags as the first install.
+
+**Headless prints no token-usage line.** There is no `usage_line` for the driver; the kernel's
+lease, timeout and per-run budget are the bounds, not a parsed usage summary. Without one the run
+records no tokens, so `[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver.

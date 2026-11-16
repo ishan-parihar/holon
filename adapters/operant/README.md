@@ -89,3 +89,7 @@ cadence, the journal showed no systemd ticks, and recurring plans fired on the h
 redundant second clock is fine; a dead one is not. Doctor reads the stamp (`heartbeat.stale`,
 CONTRACT §5): if the organ stops, the stamp goes stale and doctor says so — never assume the
 systemd timer is the only clock, and never flag `.clock/` as a stray directory.
+
+**Headless prints no token-usage line.** There is no `usage_line` for the driver; the kernel's
+lease, timeout and per-run budget are the bounds, not a parsed usage summary. Without one the run
+records no tokens, so `[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver.
