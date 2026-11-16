@@ -50,6 +50,24 @@ LOG_WINDOWS: tuple[tuple[str, str, str], ...] = (
     ("context_log", "ts", "context_log_days"),
 )
 
+# ── hybrid ranking (adopted from memory-wire 0.10, src/recall.rs) ─────────
+# Holon ranked a single stream: `bm25(items_fts) LIMIT ?`. memory-wire fuses two — FTS5 BM25 and
+# a token-overlap ranker — with Reciprocal Rank Fusion, and ships the constants measured rather
+# than chosen: RRF_K 60 and an overlap weight of 0.25 (their `eval/SWEEP_FUSION.md`). Both are
+# stdlib arithmetic over two ranked lists, so law 1 is untouched.
+#
+# What fusion buys here is a *second ordering* over the same pool: bm25 asks "which rows match the
+# query terms with the right rarity", overlap asks "which rows contain more of the query's terms",
+# and the two disagree exactly where a single long matching document outscores several short
+# on-topic ones. What it cannot buy is a wider net — fusion only reorders the bm25 pool, so the
+# pool is fetched 5x wider than the caller asked for (min 50) to give the second stream something
+# to work with.
+RRF_K = 60.0
+OVERLAP_WEIGHT = 0.25
+CHARS_PER_TOKEN = 4
+POOL_MULTIPLIER = 5
+POOL_MIN = 50
+
 # M-7: the kinds that go stale. A lesson or a decision is ratified when it is written; a fact about
 # the world and an open question are claims that something else can invalidate.
 DECAYING_KINDS = ("fact", "open_question")
@@ -93,6 +111,9 @@ class Memory:
         self.conn = conn
         self.fts = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='items_fts'").fetchone() is not None
+        # 0007: absent on a database migrated before it, so every reader treats usage as enrichment
+        self.usage_log = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='usage_log'").fetchone() is not None
         # M-7: how long a decaying kind lives before it is due for review. 0 is OFF, the file's one
         # convention for an unset ceiling: the field is written from here so the demotion pass has
         # something to read, and the number itself is the Chair's (docs/BYLAWS.md §6).
@@ -266,7 +287,25 @@ class Memory:
         return [dict(r) for r in self.conn.execute(q, [*args, limit])]
 
     def search(self, text: str, scopes: list[str] | None = None, kinds: list[str] | None = None,
-               limit: int = 10, raw: bool = False) -> list:
+               limit: int = 10, raw: bool = False, fuse: bool = False,
+               pool: int | None = None) -> list:
+        """Hybrid search: FTS5 bm25 over a widened pool, fused with a token-overlap rank (RRF).
+
+        **`fuse` defaults to False, and that is a measurement rather than a preference.** The two
+        streams and the RRF constants are adopted from memory-wire 0.10, whose own eval swept them;
+        Holon's `eval/recall_eval.py` then swept them here, on the only relevance signal the
+        corpus holds, and fusion came out slightly *behind* bm25 alone (MRR 0.1287 -> 0.1113, up 3
+        / down 8 of 33 queries). memory-wire shipped its vector stream at weight 0.0 for the same
+        reason. The code path stays because the next eval may say otherwise; the default stays off
+        until one does.
+
+        `fuse=True` only ever *reorders* the bm25 pool — it cannot add a row bm25 never matched, so
+        the candidate set is fetched `POOL_MULTIPLIER` wider than `limit` to give the second stream
+        something to rank. `pool` overrides that width.
+
+        The pool is wider than `limit` on purpose. Fusion can only reorder what a stream retrieved,
+        so a bm25 pool of exactly `limit` rows would make the overlap stream a no-op.
+        """
         where, args = ["i.superseded_by IS NULL"], []
         if scopes:
             where.append("i.scope IN (%s)" % ",".join("?" * len(scopes)))
@@ -277,23 +316,58 @@ class Memory:
         q = fts_query(text)
         if not q:
             return []
+        pool_n = pool or max(limit * POOL_MULTIPLIER, POOL_MIN)
         if self.fts:
             sql = ("SELECT i.* FROM items_fts f JOIN items i ON i.rowid=f.rowid WHERE items_fts MATCH ? AND "
                    + " AND ".join(where) + " ORDER BY bm25(items_fts) LIMIT ?")
-            rows = self.conn.execute(sql, [q, *args, limit]).fetchall()
+            rows = self.conn.execute(sql, [q, *args, pool_n]).fetchall()
         else:
             terms = [t.strip('"') for t in q.split(" OR ")]
             like = " OR ".join("i.content LIKE ?" for _ in terms)
             sql = f"SELECT i.* FROM items i WHERE ({like}) AND " + " AND ".join(where) + " LIMIT ?"
-            rows = self.conn.execute(sql, [*(f"%{t}%" for t in terms), *args, limit]).fetchall()
-        return rows if raw else [dict(r) for r in rows]
+            rows = self.conn.execute(sql, [*(f"%{t}%" for t in terms), *args, pool_n]).fetchall()
+        if raw:
+            return rows
+        items = [dict(r) for r in rows]
+        if not fuse or len(items) <= 1:
+            return items[:limit]
+        by_id = {i["id"]: i for i in items}
+        tokens = query_tokens(text)
+        scored = [(i, overlap_score(tokens, i["content"])) for i in items]
+        overlap_rank = [i["id"] for i, _ in sorted(
+            (p for p in scored if p[1] > 0), key=lambda p: (-p[1], p[0]["id"]))]
+        fused = rrf_fuse([[i["id"] for i in items], overlap_rank], [1.0, OVERLAP_WEIGHT], limit)
+        return [by_id[i] for i, _s in fused if i in by_id]
 
-    def mark_used(self, item_ids: Iterable[str]) -> None:
+    def mark_used(self, item_ids: Iterable[str], run_id: str | None = None) -> None:
+        """Record that these items reached a brief — how often, and (0007) for whom.
+
+        `uses` alone counts usefulness without attributing it, so the organization can say a memory
+        was surfaced 40 times and not say for what. That is why no ranking change could be
+        evaluated: building a relevance set meant guessing which read raised the counter, and the
+        only available guess (the run that wrote the item, from its `provenance`) names the wrong
+        run. `usage_log` is the edge that was missing; `run_id=None` still counts the use and skips
+        the row, because a preview that used nothing must not fabricate a reader.
+        """
         ids = list(item_ids)
         if not ids:
             return
         with write_txn(self.conn):
             self.conn.execute("UPDATE items SET uses=uses+1 WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)
+            if run_id and self.usage_log:
+                ts = now()
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO usage_log (item_id, run_id, ts) VALUES (?,?,?)",
+                    [(i, run_id, ts) for i in ids])
+
+    def readers_of(self, item_id: str, limit: int = 50) -> list[dict]:
+        """Which runs surfaced this item, newest first (0007). Empty on a database whose migrations
+        predate 0007, which is why every caller must treat it as enrichment rather than a source."""
+        if not self.usage_log:
+            return []
+        return [dict(r) for r in self.conn.execute(
+            "SELECT run_id, ts FROM usage_log WHERE item_id=? ORDER BY ts DESC LIMIT ?",
+            (item_id, limit))]
 
     # ── episodes + project state ──────────────────────────────────────────
     def add_episode(self, scope: str, digest: str, task_id: str | None = None, run_id: str | None = None,
@@ -480,6 +554,78 @@ class Memory:
         if author:
             out.append(self.add_item(f"emp:{author}", "lesson", content, "chair", confidence="high"))
         return out
+
+
+def query_tokens(text: str) -> list[str]:
+    """Lowercased word tokens of length > 1 — the unit both the overlap rank and the trim count."""
+    return [t for t in re.split(r"[^\w]+", (text or "").lower()) if len(t) > 1]
+
+
+def overlap_score(tokens: list[str], content: str) -> int:
+    """How many distinct query tokens appear in `content` (memory-wire `overlap_score`).
+
+    A presence test, not a term-frequency one: it counts a query token once however often it
+    recurs, which is what makes it an *independent* signal from bm25 rather than a second copy of
+    it. Distinct because a token seen twice must not outweigh two different tokens seen once.
+    """
+    if not tokens or not content:
+        return 0
+    return len(set(tokens) & set(query_tokens(content)))
+
+
+def rrf_fuse(streams: list[list[str]], weights: list[float], limit: int) -> list[tuple[str, float]]:
+    """Reciprocal Rank Fusion: score = Σ wᵢ / (k + rankᵢ), best first (memory-wire `rrf_fuse`).
+
+    A zero weight means the stream is not a stream: it contributes neither a score nor an entry, so
+    a one-stream call returns exactly that stream's order. That is what makes `bm25`-only a special
+    case of the same function rather than a separate path to keep in step.
+    """
+    k = max(RRF_K, 1.0)
+    scores: dict[str, float] = {}
+    for stream, weight in zip(streams, weights):
+        if not weight:
+            continue
+        for rank, key in enumerate(stream, 1):
+            scores[key] = scores.get(key, 0.0) + weight / (k + rank)
+    return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+
+
+def trim_to_budget(items: list[dict], budget: int, marker: str = "\n…[truncated]",
+                   measure=None) -> list[dict]:
+    """Cut item content so the rendered list fits `budget`, truncating rather than dropping.
+
+    memory-wire's rule (`TRUNCATION_MARKER`, and its recall docs: "token-budget trim (truncate,
+    never drop)"). Dropping the tail would silently answer a narrower question than the caller
+    asked; truncating keeps every candidate visible and says where it was cut. `budget` is in
+    characters, `CHARS_PER_TOKEN` above records the ~4 chars/token the figure was sized against.
+
+    `measure(item) -> int` is what one item costs the caller, because the content is not what a
+    renderer emits: a brief adds provenance, kind and a bullet around it. The caller passes its own
+    formatter so the budget is spent on the bytes it will actually produce, rather than on a second
+    approximation of them that drifts from the first.
+    """
+    if budget <= 0:
+        return items
+    measure = measure or (lambda it: len(it.get("content") or ""))
+    out, spent = [], 0
+    for it in items:
+        cost = measure(it)
+        remaining = budget - spent
+        if remaining <= 0:
+            break
+        if cost <= remaining:
+            out.append(it)
+            spent += cost
+            continue
+        content = it.get("content") or ""
+        # if the marker alone does not fit, emitting a stub would overspend the allowance it was
+        # given -- stop instead, so the caller can always rely on `sum(measure(i)) <= budget`
+        if remaining <= measure({**it, "content": marker}):
+            break
+        head = remaining - measure({**it, "content": marker})
+        out.append({**it, "content": content[:head] + marker})
+        spent = budget
+    return out
 
 
 def scope_for(task: dict, dept_scope: str | None = None) -> str:

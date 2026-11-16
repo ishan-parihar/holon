@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from holon.capabilities import kb
 from holon.capabilities.memory import (DEFAULT_NOVELTY_SLOTS, DEFAULT_STEERING_CHARS,
+                                       trim_to_budget,
                                        DEFAULT_STEERING_SLOTS, STEERING_KINDS, Memory,
                                        fts_query, scope_for)
 from holon.core.db import connect
@@ -91,6 +92,22 @@ class Bundle:
     def add(self, title: str, body: str | None) -> None:
         if body and body.strip():
             self.sections.append((title, body.strip()))
+
+
+def _recall_allowance(budget: int, recall_floor: int) -> int:
+    """Characters the `Relevant memory` section may render (truncate, never drop).
+
+    The recall family is the section a run most needs and the one most likely to hold a single
+    outsized item, so it gets a share of the bundle up front rather than whatever the section order
+    leaves. `recall_floor` is the floor the caller configured; a quarter of the budget is the
+    ceiling, so memory can never consume the brief it is meant to inform.
+    """
+    return max(min(recall_floor or 0, budget // 3) or budget // 4, budget // 4)
+
+
+def _item_cost(item: dict) -> int:
+    """What one item costs the bundle: its rendered line plus a newline."""
+    return len(_fmt_items([item])) + 1
 
 
 def _fmt_items(items: list[dict]) -> str:
@@ -519,8 +536,10 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     # content stays with the department that owns it.
     wider = [i for i in memory.search(text, kinds=TRANSFERABLE_KINDS, limit=6)
              if i["id"] not in seen and i["scope"] not in scopes]
+    allowance = _recall_allowance(budget, recall_floor)
     if recall:
-        b.add("Relevant memory", _fmt_items(recall))
+        b.add("Relevant memory", _fmt_items(
+            trim_to_budget(recall, allowance, measure=_item_cost)))
         b.used_items += [i["id"] for i in recall]
     if wider:
         b.add("Possibly relevant (other projects)", "\n".join(
@@ -601,7 +620,7 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             head.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
         return "".join(head + blocks)
 
-    b.degraded.extend(_guarded("usage not recorded", lambda: memory.mark_used(b.used_items)))
+    b.degraded.extend(_guarded("usage not recorded", lambda: memory.mark_used(b.used_items, run_id)))
     md = _assemble()
     # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
     # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number

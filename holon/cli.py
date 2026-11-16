@@ -2276,7 +2276,7 @@ def cmd_recall(args, k):
     # readonly database" and the answer was lost after it had already been computed).
     if not k.readonly:
         k.memory.log_recall(q, items=len(items), episodes=len(eps), skills=len(hits), gold=len(gold))
-        k.memory.mark_used([i["id"] for i in items])
+        k.memory.mark_used([i["id"] for i in items], run_id=None)
     if not out:
         _out(args, [], "no matches in memory, episodes, skills, playbooks or gold standards")
         return
