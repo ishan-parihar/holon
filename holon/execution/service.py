@@ -541,6 +541,50 @@ class KernelRules(Rules):
         return None if g["floor"] == 0 else f"its grade floor is G{g['floor']} ({'; '.join(g['reasons'])})"
 
 
+def _smoke_payload(raw: str | None) -> tuple[str | None, list[dict]]:
+    """(timestamp, rows) from the smoke cache, tolerating any shape it could not parse.
+
+    **ONE READER, BECAUSE THERE WERE THREE AND THEY DISAGREED.** `smoke_results()`,
+    `smoke_blocked()` and `smoke_verdict_ts()` each opened this payload themselves, and each
+    had its own idea of what it could assume:
+
+      * `smoke_results()` read `cached["ts"]` by direct index -> a cache with no `ts` raised
+        `KeyError`, and because that read sits BEFORE the read-only branch it took that door
+        down too. Fixed in round 6 by switching to `.get()`, which closed the missing case and
+        left the wrong-TYPE case open: `ts and ts > "..."` on an int raises
+        `TypeError: '>' not supported between instances of 'int' and 'str'`.
+      * `smoke_blocked()` read `cached["results"]` and then `r.get("critical")` on each
+        element -- but iterating a dict yields its KEYS, so a `results` that is an object
+        raises `AttributeError: 'str' object has no attribute 'get'`. It runs on the path an
+        agent's claim takes.
+      * `smoke_verdict_ts()` had its own `try/except` that returned the timestamp whatever type
+        it was, so an int `ts` reached the doctor's message as "measured at 12345".
+
+    Measured 2026-11-16 through the real CLI: a cache with `{"ts": 12345, "results": []}` made
+    `holon --json doctor` -- both doors -- exit 1 with **0 bytes on stdout**, which is the
+    loudest failure this CLI has and the one the doctor exists to prevent.
+
+    So: the payload is parsed once, here, and every reader gets the same narrowed answer. A
+    timestamp that is not a string is absent; rows that are not objects are dropped. A cache the
+    kernel cannot read is a STALE cache, never a crash -- `_smoke_findings` labels whatever it
+    served, which is the honest answer and the whole point of dating the verdicts.
+    """
+    if not raw:
+        return None, []
+    try:
+        cached = json.loads(raw)
+    except (ValueError, TypeError):
+        return None, []
+    if not isinstance(cached, dict):
+        return None, []
+    ts = cached.get("ts")
+    rows = cached.get("results")
+    if not isinstance(rows, list):
+        return ts if isinstance(ts, str) else None, []
+    return (ts if isinstance(ts, str) else None,
+            [r for r in rows if isinstance(r, dict)])
+
+
 class Kernel:
     def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False):
         self.home = home
@@ -3433,20 +3477,8 @@ class Kernel:
     def smoke_results(self, max_age_min: float | None = None) -> list[dict]:
         """The last smoke results; re-run when older than `max_age_min` (default [smoke] every_min)."""
         raw = self._setting("smoke")
-        cached = json.loads(raw) if raw else None
+        ts, rows = _smoke_payload(raw)
         age = float(self.config["smoke"]["every_min"] if max_age_min is None else max_age_min)
-        # **A CACHE WITHOUT A TIMESTAMP IS STALE, AND IS NOT AN ERROR.** `cached["ts"]` was a direct
-        # index, so a cache whose payload carries no `ts` raised `KeyError` -- and because this line
-        # sits BEFORE the read-only branch, it took the read-only door down with it. Measured
-        # 2026-11-16 through the real CLI on a throwaway instance: `holon --json doctor` answered
-        # `{"error": "KeyError", "message": "'ts'"}`, rc=1, zero findings -- in both `--mode rw` and
-        # `--mode ro`. The doctor is the instrument that must survive every deployment state, and
-        # `_smoke_findings` catches only `sqlite3.OperationalError` and `RuntimeError`, so a
-        # `LookupError` walked straight through it. An undatable cache is treated as stale: the
-        # findings below are then labelled as served-from-cache by `_smoke_findings`, which is the
-        # honest answer, rather than killing the only instrument that could say so.
-        ts = cached.get("ts") if isinstance(cached, dict) else None
-        rows = cached.get("results") or [] if isinstance(cached, dict) else []
         fresh = ts and ts > (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime(
             "%Y-%m-%dT%H:%M:%S.%fZ")
         if fresh:
@@ -3456,7 +3488,7 @@ class Kernel:
         # behind is exactly what `--mode ro` promises not to be (2026-10-30: `holon --home …
         # --mode ro doctor` died at this INSERT on a live instance, so the read-only door closed
         # off the one instrument that says whether the boundary is on). Serve the stale cache --
-        # the findings are then dated, not invented -- and report the staleness to the caller.
+        # the findings are then labelled, not invented -- and report the staleness to the caller.
         if self.readonly:
             return rows
         return self.run_smoke() if self.smoke_checks() else []
@@ -3472,28 +3504,27 @@ class Kernel:
         tell a live one from a two-day-old one, and both read as "the live state".
         """
         raw = self._setting("smoke")
-        if not raw:
-            return None
-        try:
-            return json.loads(raw).get("ts")
-        except (ValueError, AttributeError, TypeError):
-            return None
+        # A timestamp is returned only when it is a STRING: this method's answer is interpolated
+        # into the doctor's message, so a numeric `ts` used to reach the operator as
+        # "measured at 12345". Same reader as the other two -- see `_smoke_payload`.
+        ts, _ = _smoke_payload(raw)
+        return ts
 
     def smoke_blocked(self) -> list[str]:
         """Departments whose agents wait: a critical check of theirs, or one for everyone, failed last time.
         The incident department is never blocked, so it can fix what broke. Uses the cache only: the gate
         never runs commands inside a claim."""
         raw = self._setting("smoke")
-        # Same tolerance as `smoke_results`: a cache without a readable `results` list blocks
-        # nobody, rather than raising `KeyError` inside the claim gate. This reader had the direct
-        # index too, and it runs on the path an agent's claim takes.
-        cached = json.loads(raw) if raw else None
-        rows = cached.get("results") or [] if isinstance(cached, dict) else []
+        # One reader for the whole family (see `_smoke_payload`): a cache whose `results` is an
+        # object rather than a list blocks nobody, rather than raising inside the claim gate.
+        # This is the reader an agent's claim goes through, which is why it cannot be the one
+        # that assumes the most.
+        _, rows = _smoke_payload(raw)
         failed = [r for r in rows if r.get("critical") and not r.get("ok")]
         if not failed:
             return []
-        everyone = any(r["dept"] is None for r in failed)
-        slugs = {r["dept"] for r in failed if r["dept"]}
+        everyone = any(r.get("dept") is None for r in failed)
+        slugs = {r.get("dept") for r in failed if r.get("dept")}
         spare = self.config["healing"]["incident_dept"]
         return [d["id"] for d in self.org.depts() if d["slug"] != spare and (everyone or d["slug"] in slugs)]
 

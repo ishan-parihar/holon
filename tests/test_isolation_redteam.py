@@ -1597,5 +1597,105 @@ class Deployment(KernelCase):
                       "'old' from 'unknown'")
 
 
+class TheSmokePayloadSurvivesAnyShape(KernelCase):
+    """One reader for the smoke cache, and every shape it could not parse is STALE.
+
+    Round 6 fixed the missing-`ts` crash by switching a direct index to `.get()` -- and left the
+    adjacent shape alive, because the guard was keyed on the timestamp being PRESENT rather than
+    on it being a STRING. Measured 2026-11-16 through the real CLI on a throwaway instance: a
+    cache holding `{"ts": 12345, "results": []}` made `holon --json doctor` -- both doors --
+    exit 1 with **0 bytes on stdout**. That is the loudest failure this CLI has, and the doctor
+    is the instrument that exists to prevent it.
+
+    Two more shapes were open in the other two readers: `smoke_blocked()` iterated a dict-shaped
+    `results` (yielding KEYS, so `r.get("critical")` raised `AttributeError`) and it runs on the
+    path an agent's claim takes; `smoke_verdict_ts()` returned a numeric timestamp whatever its
+    type, which the doctor interpolated into the operator's face as "measured at 12345".
+
+    All three now read through `_smoke_payload`, and this class holds the whole matrix rather
+    than the one case that motivated each fix. The assertion for every shape is the same: the
+    readers return, and a cache that cannot be dated is labelled undatable rather than printed
+    with a date it does not have.
+    """
+
+    MALFORMED = [
+        ("no ts",         {"results": []}),
+        ("ts is int",     {"ts": 12345, "results": []}),
+        ("ts is list",    {"ts": [], "results": []}),
+        ("ts is object",  {"ts": {}, "results": []}),
+        ("ts is empty",   {"ts": "", "results": []}),
+        ("ts is null",    {"ts": None, "results": []}),
+        ("results object", {"ts": "2026-11-16T00:00:00.000000Z", "results": {"a": 1}}),
+        ("results mixed",  {"ts": "2026-11-16T00:00:00.000000Z",
+                            "results": ["x", 1, None, {"ok": True, "critical": False, "dept": None,
+                                                       "name": "kept", "exit_code": 0,
+                                                       "reason": "", "tail": ""}]}),
+        ("top is list",   []),
+        ("top is string", "hello"),
+        ("top is null",   None),
+        ("not json",      "{oops"),
+    ]
+
+    def _kernel_with(self, payload):
+        home = self.tmp / "smoke-shape" / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        k = Kernel(Home(home))
+        k.close()
+        k = Kernel(Home(home))
+        k.auth._put("smoke", payload if isinstance(payload, str) else json.dumps(payload))
+        k.close()
+        return home
+
+    def test_every_malformed_shape_reads_without_raising(self):
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))
+            k.readonly = True
+            try:
+                k.smoke_results()
+                k.smoke_blocked()
+                k.smoke_verdict_ts()
+            except Exception as e:      # noqa: BLE001 -- the assertion IS that nothing raises
+                self.fail(f"a smoke cache whose {label} took the reader down: "
+                          f"{type(e).__name__}: {e}")
+            finally:
+                k.close()
+
+    def test_the_read_write_door_survives_too(self):
+        """`--mode ro` is not the only door: the read-write one re-runs, and it must not crash
+        on the way to deciding that the cache is stale."""
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))          # readonly=False
+            try:
+                k.smoke_results()
+                k.smoke_blocked()
+            except Exception as e:          # noqa: BLE001
+                self.fail(f"the read-write door died on a cache whose {label}: "
+                          f"{type(e).__name__}: {e}")
+            finally:
+                k.close()
+
+    def test_a_non_string_timestamp_is_never_printed_as_a_date(self):
+        """`smoke_verdict_ts` feeds the doctor's message verbatim, so a numeric `ts` used to
+        reach the operator as "measured at 12345" -- a date that is not one."""
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            k = Kernel(Home(home))
+            ts = k.smoke_verdict_ts()
+            k.close()
+            self.assertNotIn(type(ts).__name__, ("int", "list", "dict"),
+                             f"the {label} cache produced a non-string timestamp: {ts!r}")
+
+    def test_the_doctor_labels_every_undatable_cache(self):
+        """And the read-only doctor says so, rather than handing back unmeasured rows."""
+        from holon.integrity import doctor as doctor_mod
+        for label, payload in self.MALFORMED:
+            home = self._kernel_with(payload)
+            found = doctor_mod.run(Kernel(Home(home), readonly=True))
+            dated = [f for f in found if f.get("check") == "smoke.verdicts"]
+            self.assertTrue(dated, f"a {label} cache was served with no label at all")
+
+
 if __name__ == "__main__":
     unittest.main()
