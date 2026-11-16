@@ -2513,5 +2513,59 @@ class TheDecisionCorpusIsTheOneTheRecordsLiveIn(KernelCase):
         self.assertEqual([], found, "only `active` records can be unbound")
 
 
+class TheDeclaredCheckBudgetIsTheOneThatRuns(KernelCase):
+    """`[checks.class.<name>].timeout` was declared on the live instance and read by nothing.
+
+    Measured 2026-11-16: the instance sets `timeout = 120` on all four `[checks.class.*]`
+    entries, while `run_checks` passed `checks.timeout_s` -- 600 -- for every command no
+    matter which section it came from. A class that declares a tight budget ran on the loose
+    one, and the declared value was decoration. The specs now carry the budget with the
+    command, and `run_checks` reads it off the pair.
+    """
+
+    def _kernel(self):
+        """A kernel whose `checks` config is set in memory, so no fixture file has to parse.
+
+        A TOML fixture would need a `[checks]` table that the default config does not already
+        declare -- a second one is dropped as a duplicate and the test then measures nothing.
+        Setting the dict directly is the honest way to test the method's arithmetic.
+        """
+        k = self.k
+        k.config["checks"] = {
+            "commands": ["/bin/true"],
+            "timeout_s": 600,
+            "dept": {"growth": {"commands": ["/bin/true"], "timeout": 300}},
+            "class": {"gate-closed": {"commands": ["/bin/true"], "timeout": 120}},
+        }
+        return k
+
+    def test_a_class_budget_reaches_its_command(self):
+        k = self._kernel()
+        specs = dict(k.check_specs({"task_class": "gate-closed"}))
+        self.assertEqual(120.0, specs["/bin/true"],
+                         "the class's own budget applies, not the global one")
+
+    def test_a_department_budget_reaches_its_command(self):
+        k = self._kernel()
+        dept_id = k.org.create_dept("growth", "Growth", "Grow things")["id"]
+        specs = dict(k.check_specs({"task_class": "", "dept_id": dept_id}))
+        self.assertEqual(300.0, specs["/bin/true"],
+                         "a department's declared budget applies to its commands")
+
+    def test_a_command_whose_section_names_none_uses_the_global(self):
+        k = self._kernel()
+        specs = dict(k.check_specs({"task_class": "something-else"}))
+        self.assertEqual(600.0, specs["/bin/true"],
+                         "no declared budget means the global default")
+
+    def test_checks_for_still_returns_commands_in_order(self):
+        """The list shape is what every reader before this consumed; the pairs are additive."""
+        k = self._kernel()
+        dept_id = k.org.create_dept("growth", "Growth", "Grow things")["id"]
+        self.assertEqual(["/bin/true"] * 3,
+                         k.checks_for({"task_class": "gate-closed", "dept_id": dept_id}),
+                         "global + department + class, in that order")
+
+
 if __name__ == "__main__":
     unittest.main()
