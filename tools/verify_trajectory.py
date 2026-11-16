@@ -335,6 +335,20 @@ def main():
     signed = sum(1 for p in money if (val(p, "Value") or 0) < 0)
     check("the money out rows carry a negative Value, as their stream's Value Means says",
           signed > 0, f"{signed} rows signed negative")
+    # The check above asserts that at least ONE row is negative, which a single correct row
+    # satisfies no matter how many others carry the wrong sign. The sign is the stream's
+    # declared meaning (AD-004: the unit is the type of the number), not the title's: the
+    # migration read Value from the row's title tail (migrate_logbook_schema.money_value),
+    # so an expense logged as "Expense | 450" kept +450. Assert every row, not some.
+    wrong_sign = []
+    for p in money:
+        v = val(p, "Value")
+        cls = R.stream_class_of(p, stream_class)
+        if not R.sign_ok(cls, v):
+            wrong_sign.append((cls, v, R.text_of(p, "Name")[:40]))
+    check("every income is positive and every expense negative, as its stream declares",
+          not wrong_sign,
+          f"{len(wrong_sign)} wrong-signed: {wrong_sign[:6]}")
     dim = get(f"/v1/data_sources/{DS['Logbook']}")["properties"].get("Dimension", {})
     check("the Dimension is a formula over the Type, so every row carries one",
           dim.get("type") == "formula", dim.get("type", "missing"))

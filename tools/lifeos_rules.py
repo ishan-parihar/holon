@@ -89,6 +89,33 @@ def stream_class_of(page, stream_class: dict, stream_ids=("Stream",)) -> str:
     return NON_MONEY
 
 
+def sign_ok(money_class: str, value) -> bool:
+    """Whether a value carries the sign its stream's money class declares.
+
+    The unit is the type of the number (AD-004), and the type decides the sign:
+    income is money in and reads positive; expense is money out and reads negative;
+    a transfer is "sign as written" and may read either way; a balance is a stock
+    measured at a time and is never signed by this rule.
+
+    A row with no value is not wrong — it is a row with nothing to read — so it passes.
+
+    WHY THIS EXISTS. The sign used to be read from the row's *title* by the migration
+    (`money_value` takes the tail after the last `|`), and the verifier asserted only
+    that at least one row was negative — a condition one correct row satisfies no
+    matter how many others carry the wrong sign. An expense logged as "Expense | 450"
+    therefore kept +450 and was summed as income. The rule belongs to the class, not to
+    the title, and it is stated once here so the verifier, the filing pass and the
+    rollup all read the same sentence.
+    """
+    if value is None:
+        return True
+    if money_class == INCOME:
+        return value > 0
+    if money_class == EXPENSE:
+        return value < 0
+    return True   # TRANSFER: sign as written. BALANCE: a stock, unsigned by rule.
+
+
 def stream_classes(rows) -> dict:
     """{stream id → money class}, read once, used by every tool."""
     out = {}
