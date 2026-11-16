@@ -1252,6 +1252,18 @@ SCRUB_PATHS = (("ARCHIVE", "archive"), ("DOCS", "docs"), ("TESTS", "tests"),
 # its code: the files that exist only in an overlay (its private runbook, and the sync script it
 # runs) are the honest signal. Leaks are still reported on an overlay, just not as errors.
 OVERLAY_MARKERS = ("PERSONAL.md", "scripts/sync-public.sh")
+# The rule family the scrub pack owns. On an overlay its findings are the operator context
+# AGENTS.md's overlay section names as belonging here, so they are reported and do not fail
+# `--strict` (see `strict_exempts`).
+OVERLAY_OPERATOR_PREFIX = "scrub."
+# The genome rules whose finding is a NUDGE TO THE OPERATOR rather than a defect in the
+# distribution: `W014` an ask has been open N days (the remedy is the operator's -- re-ask
+# or withdraw), `W006` two records answer the same question (the remedy is an editorial
+# merge). Both fire on content the overlay exists to hold, so on an overlay they are
+# reported and do not fail `--strict`. Named as rules rather than as a prefix because each
+# is one specific rule, and a prefix would silently exempt every future W0xx in the range.
+# See `strict_fails` for the measurement that put this here.
+OPERATOR_CONTENT_RULES = ("genome.W014", "genome.W006")
 
 
 def is_overlay() -> bool:
@@ -1273,12 +1285,46 @@ def strict_fails(findings: list[dict], overlay: bool | None = None) -> bool:
     here -- a gate that always fails on them is a gate nobody reads. The exemption is the
     narrowest that unblocks the gate: one rule family, one tree, and every other warning
     (docs, register, agnosticism, contracts) still fails on both.
+
+    **AND THE SAME ARGUMENT COVERS THE GENOME'S OPERATOR-CONTENT RULES.** `genome.W014` says
+    a question in `docs/kb/ASKS.md` has been open N days; its own remedy is "re-ask the
+    operator or withdraw it" -- both human acts. `genome.W006` says two records in the plans
+    role answer the same question; its remedy is an editorial merge. Neither can be closed by
+    a code change, and both fire on content the overlay exists to hold (AGENTS.md: "Ops logs
+    and design records with operator context live in the overlay").
+
+    Measured 2026-11-16, which is why this is here and not left alone: the strict gate was
+    red on 9 warnings -- 5 ageing asks and 4 overlapping design records -- so `scripts/gate.sh`
+    and CI both failed on every push, and no code change could turn either green. That is the
+    failure mode this function already names for scrub: a gate nobody reads. It is also
+    clock-dependent, so a pull request that touches nothing fails because a question aged out.
+
+    The debt is still REPORTED -- every finding prints, and `genome.W014`'s age is the nudge
+    the rule exists to give. Only the gate stops. On the universal repo (`overlay=False`)
+    nothing is exempt and every warning still fails.
+
+    The structural invariants that a code change COULD break are untouched and still errors:
+    a malformed asks table, an unknown status, an `applied` path that does not exist (E013).
     """
     if overlay is None:
         overlay = is_overlay()
-    return any(f["severity"] == "warning"
-               and not (overlay and f["rule"].startswith("scrub."))
+    return any(f["severity"] == "warning" and not strict_exempts(f["rule"], overlay)
                for f in findings)
+
+
+def strict_exempts(rule: str, overlay: bool | None = None) -> bool:
+    """Whether one rule's warning is allowed to pass `--strict` on this tree.
+
+    Split out so the policy has exactly ONE reader. `test_the_distribution_passes_its_own_rubric`
+    used to re-derive the overlay marker and the `scrub.` prefix inline, which is the drift its
+    sibling guard warns about, and it had already drifted: the policy gained a second carve-out
+    and the test's copy still applied only the first. A test that asks this question instead of
+    answering it cannot fall behind the answer.
+    """
+    if overlay is None:
+        overlay = is_overlay()
+    return overlay and (rule.startswith(OVERLAY_OPERATOR_PREFIX)
+                        or rule in OPERATOR_CONTENT_RULES)
 
 
 def pack_scrub(k, f: Findings) -> None:
