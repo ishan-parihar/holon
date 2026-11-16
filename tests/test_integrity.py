@@ -1561,6 +1561,45 @@ class Operations(KernelCase):
         kept = {d.name for d in backup.backups(dest, keep=2)}
         self.assertTrue(all(Path(g["path"]).name not in kept for g in gone), "the newest survive")
 
+    def test_what_no_retention_rule_carries_is_reported_not_removed(self):
+        """`prune()` globs `holon-backup-*` -- what this kernel names its own copies.
+
+        Measured 2026-11-16 on the live instance: `backups/` held 1.3 GB, of which 583 MB sat in
+        five directories with operator-chosen names (`post-tombstone-2026-11-14` at 355 MB,
+        `aos-resilience`, `pre-b1-...`, `pre-ventures-import-20261024`, `pre-purge-...`) plus a
+        `pre-qf-removal-....tar.gz` beside them. The glob matched none, so the prune printed a
+        clean run while nearly half the disk was unaccounted for and no rule would ever reclaim
+        them.
+
+        They are deliberate snapshots taken before a risky operation, so the answer is to NAME
+        them, not to extend the removal pattern: deleting them by a broader glob would destroy the
+        exact thing the operator kept them for. `unmanaged()` is that report -- the same
+        distinction `prune()` already draws between debris (no manifest: removed) and a backup
+        (a manifest: kept), with the operator's own snapshot as the third case."""
+        from holon.integrity import backup
+        dest = self.tmp / "bk-unmanaged"
+        dest.mkdir(parents=True)
+        backup.backup(self.k, str(dest))                    # the one the prune knows about
+        (dest / "post-tombstone-2026-11-14").mkdir()        # the ones it does not
+        (dest / "post-tombstone-2026-11-14" / "work.db").write_bytes(b"x" * 4096)
+        (dest / "pre-removal.tar.gz").write_bytes(b"y" * 2048)
+        unmanaged = backup.unmanaged(str(dest))
+        names = {Path(r["path"]).name for r in unmanaged}
+        self.assertIn("post-tombstone-2026-11-14", names,
+                      "an operator-named snapshot must be named by what no rule carries")
+        self.assertIn("pre-removal.tar.gz", names, "a file in the backup dir is listed too")
+        self.assertNotIn(next(d.name for d in dest.glob("holon-backup-*")), names,
+                         "a kernel-named backup is carried by the retention rule: it must not"
+                         " appear in the unmanaged report")
+        # largest first: the one that fills the disk is the one to read
+        self.assertEqual(unmanaged, sorted(unmanaged, key=lambda r: r["bytes"], reverse=True))
+        # and the prune must NOT take them: the report replaces a deletion, it is not one
+        before = {n: (dest / n).exists() for n in names}
+        backup.prune(str(dest), keep=1)
+        self.assertTrue(all((dest / n).exists() == before[n] for n in names),
+                        "unmanaged() must report; extending the prune's pattern would delete"
+                        " the operator's own snapshots")
+
     def test_a_backup_in_the_same_second_does_not_collide(self):
         """Two backups in the same second (a manual `holon backup` beside the heartbeat's, or a
         restored instance re-running the same tick) shared one path, and `mkdir` failed with
