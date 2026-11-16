@@ -769,6 +769,54 @@ class DoctorDisarmedBody(KernelCase):
 
 
 class Doctor(KernelCase):
+    def test_the_token_dial_is_reported_against_the_wakes_it_never_governed(self):
+        """The dial is enforced on operations and blind to wakes. Now it is at least visible.
+
+        `[lanes] max_body_firings_per_day` is enforced by `_refuse_unattended_bodies`, which runs
+        inside `add_operation` -- the path that creates an OPERATION. A WAKE is created by
+        `schedule add` and never passes that gate, so the dial governs one door and is blind to the
+        other. Measured 2026-11-16 on the live instance: 23 enabled wakes, 22 at `*/15 * * * *`
+        (96 firings a day) and one at `0 */2 * * *` (12), against a bound of 4. The dial read 4 and
+        the instance ran 96; nothing reported it because nothing measured it -- the arithmetic lived
+        in a refusal that never fired.
+
+        Reported, not refused (D3): a wake is how a body is woken at all, so refusing 23 live
+        schedules would take the instance down over a configuration the Chair can see and choose.
+        Both halves are asserted: a rate over the bound is named with its arithmetic, and a wake
+        under the bound produces NOTHING -- the negative case is what stops this becoming one more
+        check that cries wolf on every instance that has a daily wake.
+        """
+        from holon.core.db import now
+        emp = self.hod
+        for sid, cron in (("s-over", "*/15 * * * *"), ("s-under", "0 3 * * *")):
+            self.k.wconn.execute(
+                "INSERT INTO schedules (id, kind, cron, employee_id, enabled, created_at) "
+                "VALUES (?, 'wake', ?, ?, 1, ?)", (sid, cron, emp, now()))
+        self.k.wconn.commit()
+        rows = [f for f in doctor.run(self.k) if f["check"] == "lanes.wake_firings"]
+        # one employee, one wake over the bound: exactly one row, and it is about that wake
+        over = [r for r in rows if emp in r["message"]]
+        self.assertEqual(len(over), 1, f"the over-bound wake is reported once: {rows}")
+        self.assertIn("s-over", over[0]["message"], "the schedule is named")
+        self.assertIn("96", over[0]["message"], "and its rate, which is the measurement")
+        self.assertIn("max_body_firings_per_day = 4", over[0]["message"],
+                      "with the bound beside it, or the number means nothing")
+        # The detail line names every wake that makes up the rate, including the under-bound one:
+        # that is the arithmetic, not a finding about it. What must not happen is a SECOND row for
+        # the employee, or a row for an employee whose only wake is under the bound.
+        self.assertEqual(len(rows), 1,
+                         f"one employee, one finding -- the under-bound wake adds no row: {rows}")
+        # and an employee whose only wake is under the bound produces nothing at all
+        self.k.wconn.execute("DELETE FROM schedules WHERE id='s-over'")
+        self.k.wconn.commit()
+        after = [f for f in doctor.run(self.k) if f["check"] == "lanes.wake_firings"
+                 and emp in f["message"]]
+        self.assertEqual(after, [],
+                         "a lone wake under the bound is silent -- the negative case that keeps "
+                         "this check from crying wolf on every instance with a daily wake")
+        self.assertEqual(over[0]["severity"], "warning",
+                         "a report, not a refusal: the Chair decides what the dial means")
+
     def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
         """The heartbeat must not run untested code without saying so (2026-11-14).
 
