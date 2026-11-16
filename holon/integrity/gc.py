@@ -11,6 +11,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from holon.capabilities.memory import LOG_WINDOWS as MEMORY_LOG_WINDOWS
+
 KEEP_ALWAYS = ("result.json", "trajectory.json")   # the gold standard and the judge read these
 
 # **THE WINDOW IS IN DAYS, SO THE SMALLEST WINDOW IS ONE DAY — AND ONE DAY IS ENOUGH.**
@@ -105,10 +107,8 @@ def _memory_log_plan(k, r: dict, now: datetime) -> dict:
     law 3). The windows default to 0 = keep, so an instance that has never named one reports zeros
     and collects nothing.
     """
-    windows = (("episodes", "episodes_days"), ("recall_log", "recall_log_days"),
-               ("context_log", "context_log_days"))
     out: dict = {}
-    for table, key in windows:
+    for table, _column, key in MEMORY_LOG_WINDOWS:
         days = int(r.get(key, 0) or 0)
         if days <= 0:
             out[table] = {"days": 0, "rows": 0}
@@ -160,8 +160,7 @@ def apply(k, p: dict, force: bool = False) -> dict:
     # touched a memory window -- so `gc` aborted after doing its deletions, having reported
     # nothing, and every test that collected the ledger saw only the crash.
     retention = k.config.get("retention", {})
-    if any(int(retention.get(key, 0) or 0) > 0 for key in
-           ("episodes_days", "recall_log_days", "context_log_days")):
+    if any(int(retention.get(key, 0) or 0) > 0 for _t, _c, key in MEMORY_LOG_WINDOWS):
         logs = k.memory.prune_logs(retention)
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod

@@ -12,7 +12,9 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from holon.capabilities import kb
-from holon.capabilities.memory import STEERING_KINDS, Memory, fts_query, scope_for
+from holon.capabilities.memory import (DEFAULT_NOVELTY_SLOTS, DEFAULT_STEERING_CHARS,
+                                       DEFAULT_STEERING_SLOTS, STEERING_KINDS, Memory,
+                                       fts_query, scope_for)
 from holon.core.db import connect
 from holon.core.paths import Home
 from holon.execution.work import Work
@@ -31,17 +33,18 @@ PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", 
 TRANSFERABLE_KINDS = tuple(k for k in vocab.MEMORY_KINDS if k not in STEERING_KINDS)
 
 
-def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[dict]:
+def _steering_portfolio(memory: Memory, scopes: list[str], text: str,
+                        pinned: list[dict]) -> list[dict]:
     """The steering section's four groups, deduped, capped at the configured slots (M-5).
 
     Order is the priority: ratified (pinned) → task-relevant (bm25) → never surfaced → incumbents.
     The novelty group is taken before the incumbents on purpose: it is the only group whose whole
     job is to displace what is already winning.
     """
-    slots = max(int(getattr(memory, "steering_slots", 25) or 0), 0)
+    slots = max(int(getattr(memory, "steering_slots", DEFAULT_STEERING_SLOTS) or 0), 0)
     if slots <= 0:
         return []
-    novelty = max(min(int(getattr(memory, "novelty_slots", 2) or 0), slots), 0)
+    novelty = max(min(int(getattr(memory, "novelty_slots", DEFAULT_NOVELTY_SLOTS) or 0), slots), 0)
     # R1: a slot count is not a budget. Measured live on 2026-11-16, a steering item renders at
     # ~445 chars — 370 of content plus its `mem:` provenance, confidence and kind — so 25 slots is
     # ~11,100 chars, 46% of a 24,000-char bundle before role, task or memory is considered.
@@ -50,7 +53,7 @@ def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[di
     # `truncated 'Relevant memory'`. The section is bounded in characters as well as slots, and
     # ratified (pinned) items are exempt — a cap that can silence a ratified constraint is worse
     # than the overflow it prevents.
-    chars = max(int(getattr(memory, "steering_chars", 6000) or 0), 0)
+    chars = max(int(getattr(memory, "steering_chars", DEFAULT_STEERING_CHARS) or 0), 0)
     chosen: list[dict] = []
     seen: set[str] = set()
     spent = 0
@@ -67,8 +70,7 @@ def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[di
             chosen.append(r)
             spent += cost
 
-    take([i for i in memory.live_items(scopes, pinned_only=True, limit=slots)
-          if i["kind"] in STEERING_KINDS], exempt=True)
+    take([i for i in pinned if i["kind"] in STEERING_KINDS], exempt=True)
     take(memory.search(text, scopes=scopes, kinds=list(STEERING_KINDS), limit=slots)
          if text.strip() else [])
     if novelty:
@@ -483,8 +485,13 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     # what is ratified, what matches this task, what has never been surfaced, and then the
     # incumbents with whatever is left. The novelty group is the exploration term; without it any
     # `uses`-aware ranking converges to a monoculture.
-    steering = _steering_portfolio(memory, scopes, text)
-    pinned = [i for i in memory.live_items(scopes, pinned_only=True, limit=25) if i["kind"] not in STEERING_KINDS]
+    # one fetch of the pinned rows, split two ways (L2): the steering half is ratified and exempt
+    # from the character cap, the rest render above the portfolio
+    pinned_rows = memory.live_items(scopes, pinned_only=True,
+                                    limit=max(int(getattr(memory, "steering_slots",
+                                                          DEFAULT_STEERING_SLOTS) or 0), 25))
+    steering = _steering_portfolio(memory, scopes, text, pinned_rows)
+    pinned = [i for i in pinned_rows if i["kind"] not in STEERING_KINDS]
     if steering or pinned:
         b.add("Constraints, decisions, preferences (follow these)", _fmt_items(pinned + steering))
         b.used_items += [i["id"] for i in pinned + steering]

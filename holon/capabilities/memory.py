@@ -32,6 +32,24 @@ STEERING_KINDS = vocab.STEERING_KINDS
 PERSONAL_KINDS = vocab.PERSONAL_KINDS
 NEAR_DUP_JACCARD = 0.85
 PROMOTION_JACCARD = 0.6   # lessons phrased differently by different employees still count as the same
+# R6: the defaults live here, once. `DEFAULT_CONFIG` in the kernel imports them and
+# `Memory.__init__` sets them, so no number is written twice and no `getattr(..., 25)` fallback can
+# contradict the config table a reader trusts.
+DEFAULT_PROMOTION_THRESHOLD = 2
+DEFAULT_REVIEW_DAYS = 0        # 0 = OFF: the machinery ships, the Chair names the window
+DEFAULT_STEERING_SLOTS = 25
+DEFAULT_NOVELTY_SLOTS = 2
+DEFAULT_STEERING_CHARS = 6000  # ~13 live items; 25 of them measured ~11,100 chars of a 24,000-char bundle
+
+# R5/L1: the one list of memory's own log tables. The delete (`prune_logs`), the plan
+# (`integrity/gc._memory_log_plan`) and the guard that decides whether to call either all read this,
+# so a fourth table is one edit instead of three and the plan cannot drift from the delete.
+LOG_WINDOWS: tuple[tuple[str, str, str], ...] = (
+    ("episodes", "ts", "episodes_days"),
+    ("recall_log", "ts", "recall_log_days"),
+    ("context_log", "ts", "context_log_days"),
+)
+
 # M-7: the kinds that go stale. A lesson or a decision is ratified when it is written; a fact about
 # the world and an open question are claims that something else can invalidate.
 DECAYING_KINDS = ("fact", "open_question")
@@ -78,18 +96,18 @@ class Memory:
         # M-7: how long a decaying kind lives before it is due for review. 0 is OFF, the file's one
         # convention for an unset ceiling: the field is written from here so the demotion pass has
         # something to read, and the number itself is the Chair's (docs/BYLAWS.md §6).
-        self.review_window_days = 0
+        self.review_window_days = DEFAULT_REVIEW_DAYS
         # M-5: the reachability budget. `live_items` alone renders 25 items by
         # (pinned, uses, recency), and since selection is the only thing that increments `uses`,
         # that ordering is its own reward: measured live on 2026-11-16 the 25th executive steering
         # item had 150 uses, so every item written after it was structurally mute. The portfolio
         # below spends the same 25 slots on four groups, and `novelty_slots` is the exploration
         # term — items that have never been surfaced are guaranteed a look.
-        self.steering_slots = 25
-        self.novelty_slots = 2
+        self.steering_slots = DEFAULT_STEERING_SLOTS
+        self.novelty_slots = DEFAULT_NOVELTY_SLOTS
         # R1: and the characters those slots may spend. Slots alone measured ~11,100 chars live —
         # 46% of a 24,000-char bundle — which is what starved the plan and the gold standard.
-        self.steering_chars = 6000
+        self.steering_chars = DEFAULT_STEERING_CHARS
 
     def _review_by(self, kind: str, review_by: str | None) -> str | None:
         """A decaying kind gets a review date unless the caller named one (M-7).
@@ -359,17 +377,15 @@ class Memory:
         writer of memory.db (law 3). `gc` plans it read-only and calls this.
         """
         out: dict = {}
-        windows = (("episodes", "ts", int(retention.get("episodes_days", 0) or 0)),
-                   ("recall_log", "ts", int(retention.get("recall_log_days", 0) or 0)),
-                   ("context_log", "ts", int(retention.get("context_log_days", 0) or 0)))
-        for table, column, days in windows:
-            out[table] = 0
+        for table, column, key in LOG_WINDOWS:
+            days = int(retention.get(key, 0) or 0)
+            out[table] = {"days": days, "rows": 0}
             if days <= 0:
                 continue
             cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             with write_txn(self.conn):
                 cur = self.conn.execute(f"DELETE FROM {table} WHERE {column} < ?", (cutoff,))
-                out[table] = cur.rowcount
+                out[table]["rows"] = cur.rowcount
         return out
 
     # ── consolidation (the write path after every run) ────────────────────

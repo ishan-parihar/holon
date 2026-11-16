@@ -1144,12 +1144,6 @@ class MemoryIsNeverOnTheCriticalPath(KernelCase):
                         f"stage material is what should have yielded: {meta['degraded']}")
 
 
-def plan_full(k) -> dict:
-    """`gc.plan` with every section populated, for a test that needs to hand `apply` a real plan."""
-    from holon.integrity import gc as _gc
-    return _gc.plan(k)
-
-
 class TheMemoryBudgetAndItsDecay(KernelCase):
     """The second memory tranche (docs/design/2026-11-16-memory-architecture-audit.md, M-3..M-7).
 
@@ -1254,7 +1248,8 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         # is not old, so a test that does not move the clock asserts nothing about collection
         k.mconn.execute("UPDATE episodes SET ts='2020-01-01T00:00:00.000000Z'")
         self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 3)
-        self.assertEqual(k.memory.prune_logs({"episodes_days": 0})["episodes"], 0,
+        self.assertEqual(k.memory.prune_logs({"episodes_days": 0})["episodes"],
+                         {"days": 0, "rows": 0},
                          "0 is keep: an instance that named no window collects nothing")
         k.config["retention"]["episodes_days"] = 1
         k.config["retention"]["context_log_days"] = 1
@@ -1267,9 +1262,10 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         # guard that never runs the destructive half is not a guard on the destructive half.
         (k.home.root / "backups").mkdir(parents=True, exist_ok=True)
         k.config["retention"]["backup_max_age_days"] = 0
-        out = gc_mod.apply(k, plan_full(k), force=True)
+        out = gc_mod.apply(k, gc_mod.plan(k), force=True)
         self.assertIn("memory_logs", out, "apply reports what it collected from memory")
-        self.assertEqual(out["memory_logs"]["episodes"], 3, "the named window collected the episodes")
+        self.assertEqual(out["memory_logs"]["episodes"]["rows"], 3,
+                         "the named window collected the episodes")
         self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
 
 
@@ -1448,5 +1444,57 @@ class MemoryCanSayWhatHasExpired(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr[-800:])
             self.assertIn("An old fact", out.stdout)
             self.assertNotIn("A current fact", out.stdout)
+        finally:
+            case.tearDown()
+
+
+class TheRetentionPolicyHasOneHome(unittest.TestCase):
+    """R5/L1 from docs/design/2026-11-17-memory-tranche-red-team.md.
+
+    The three memory-log windows were enumerated in three places — the delete in
+    `Memory.prune_logs`, the count in `gc._memory_log_plan`, and the guard in `gc.apply` — so
+    `gc` could report zero rows to collect while `prune_logs` deleted them. They now read one
+    tuple, and this asserts the config table knows every key in it.
+    """
+
+    def test_every_log_window_is_a_documented_config_key(self):
+        from holon.capabilities.memory import LOG_WINDOWS
+        from holon.execution.service import DEFAULT_CONFIG
+
+        retention = DEFAULT_CONFIG["retention"]
+        for table, _column, key in LOG_WINDOWS:
+            self.assertIn(key, retention,
+                          f"{table}'s window {key} is not in [retention]: a window nothing "
+                          "documents is a window an operator cannot set")
+
+    def test_the_plan_and_the_delete_walk_the_same_tables(self):
+        """The property is equality of the two sets, not a literal: a plan that reports three
+        tables while the delete collects two is the drift this replaces, and only comparing them
+        catches it."""
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+        from tests.helpers import KernelCase
+
+        from holon.capabilities import memory as mem
+        from holon.integrity import gc as gc_mod
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            for i in range(2):
+                k.memory.add_episode("dept:eng", f"old episode {i}")
+            case.k.mconn.execute("UPDATE episodes SET ts='2020-01-01T00:00:00.000000Z'")
+            r = {key: 1 for _t, _c, key in mem.LOG_WINDOWS}
+            k.config["retention"].update(r)
+
+            planned = gc_mod._memory_log_plan(k, r, _dt.now(_tz.utc))
+            collected = k.memory.prune_logs(r)
+            self.assertEqual(set(planned), set(collected),
+                             "the plan and the delete disagree about which tables have a window")
+            self.assertEqual(set(planned), {t for t, _c, _k in mem.LOG_WINDOWS})
+            self.assertEqual(planned["episodes"]["rows"], 2, "the plan did not see the old episodes")
+            self.assertEqual(collected["episodes"]["rows"], 2, "the delete did not collect them")
+            self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
         finally:
             case.tearDown()
