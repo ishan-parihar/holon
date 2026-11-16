@@ -99,9 +99,10 @@ SPECS: dict[str, dict[str, dict[str, F]]] = {
             "kind": F("str", required=True, enum=("decompose",)),
             "rationale": F("text", required=True), "grade": F("grade"),
             # 12 is a decomposition, not a fan-out: every child that names no lane is a full
-            # pipeline (2-6 sessions), so an unbounded list is the one place a body can multiply
-            # the organization's cost by writing a plan. Measured live: 923 of 944 works run
-            # `full`, and no budget bound is on by default.
+            # pipeline (1-15 sessions, measured -- see `grading.SESSIONS_PER_WORK`), so an
+            # unbounded list is the one place a body can multiply the organization's cost by
+            # writing a plan. Measured live: 923 of 944 works run `full`, and no budget bound is
+            # on by default.
             "children": F("list", required=True, min_items=2, max_items=12, items=F("object", fields={
                 **WORK_ITEM, "assignee": F("str"), "risk": F("str", enum=vocab.RISKS), "workdir": F("str"),
                 "after": F("list", items=F("int", lo=0))})),
