@@ -1334,6 +1334,68 @@ def run(k) -> list[dict]:
                 f"--kind wake --cron \"*/15 * * * *\" --stage <stage>`, where <stage> is "
                 f"one it performs: {', '.join(sorted(stages)) or 'none'})")
 
+    # THE TOKEN DIAL SEES OPERATIONS, AND NOTHING SAW THE WAKES.
+    #
+    # `[lanes] max_body_firings_per_day` is the operator's dial on how many agent bodies a
+    # schedule may buy per day, and `_refuse_unattended_bodies` enforces it -- but only inside
+    # `add_operation`, on the path that creates an OPERATION. A WAKE is created by `schedule add`
+    # and never passes through that gate, so the dial governs the door most work uses and is blind
+    # to the other. Measured 2026-11-16 on the live instance: 23 enabled wakes, 22 of them
+    # `*/15 * * * *` (96 firings a day) and one `*/2 * * * *` (720), against a bound of 4 -- so the
+    # dial reads 4 and the instance runs 96 and 720. Nothing reported it, because nothing measured
+    # it: the arithmetic lived in the refusal, and a refusal that never runs computes nothing.
+    #
+    # THIS REPORTS AND DOES NOT REFUSE. A wake is how a body is woken at all; refusing 23 live
+    # schedules on the next tick would take the instance down over a configuration the Chair can
+    # see and choose. And the bound is arguably about a single OPERATION buying a body on every
+    # firing, not about how many employees exist -- so the honest answer is the number per
+    # employee, with the bound beside it, and the decision left where it belongs.
+    _raw_bound = (k.config.get("lanes") or {}).get("max_body_firings_per_day")
+    _bound = 4 if _raw_bound is None else int(_raw_bound)
+    # The arithmetic, local rather than imported: `service` imports this module, so calling
+    # `Kernel._per_day` here would be a circular import. It is the same walk -- how many times the
+    # cron fires in the next 24 hours -- and keeping it local keeps the doctor dependency-free.
+    def _fires_a_day(cron):
+        from holon.execution.cron import Cron
+        try:
+            c = Cron(cron)
+        except Exception:
+            return None        # an unreadable cron is not a reason to report a rate
+        t = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        end = t + timedelta(days=1)
+        n = 0
+        while True:
+            t = c.next_after(t)
+            if t > end:
+                return n
+            n += 1
+
+    for emp in _employees:
+        _wake_rows = q("SELECT id, cron, stage FROM schedules WHERE kind='wake' "
+                       "AND employee_id=? AND enabled=1", emp[0])
+        if not _wake_rows:
+            continue
+        _per_day = {}
+        for _wr in _wake_rows:
+            _n = _fires_a_day(_wr[1])
+            if _n is None:
+                continue
+            _per_day[_wr[0]] = (_n, _wr[2])
+        _total = sum(n for n, _s in _per_day.values())
+        if _total <= _bound:
+            continue            # the negative case: under the bound, nothing to say
+        _detail = ", ".join(f"{_wr[0]} `{_wr[1]}` ({_per_day[_wr[0]][0]}/day"
+                            + (f", stage {_wr[2]}" if _wr[2] else "") + ")"
+                            for _wr in _wake_rows if _wr[0] in _per_day)
+        add("warning", "lanes.wake_firings",
+            f"employee {emp[0]} ({emp[1]}) is woken {_total} times a day by "
+            f"{len(_wake_rows)} enabled wake schedule(s) -- {_detail} -- against "
+            f"`[lanes] max_body_firings_per_day = {_bound}`. The dial is enforced on operations "
+            f"(`holon operation add`) but NOT on wakes: a wake is how a body is woken at all, so "
+            f"this is reported, not refused. Each firing is a body that may be dispatched; if that "
+            f"is intended, say so and raise the bound, and if it is not, widen the cron "
+            f"(`holon schedule disable <id>`, then `holon schedule add --kind wake --cron …`).")
+
     # A3 (2026-10-22 audit): a result's `artifacts` are the permanent record of what it left
     # behind, and until now nothing re-read them — two of six live pointers had already stopped
     # resolving, rotted in `outputs` where only a verifier's glance ever saw them. Re-resolve
