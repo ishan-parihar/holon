@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -619,3 +620,71 @@ class KernelConstruction(unittest.TestCase):
             self.assertEqual(seen.get("actor"), "anonymous",
                              "the MCP stage lookup opened as the Chair: a run token is not the "
                              "Chair, so the constructor's principal must be the narrow one")
+
+
+class TheSkillsAnEmployeeLoadsNameOnlyCommandsItCanReach(unittest.TestCase):
+    """A skill an employee role loads must not name a command the broker refuses.
+
+    The fence itself was well guarded (`test_the_agent_fence_is_derived_from_the_actor_class`);
+    nothing guarded the OTHER direction -- whether the prose an employee reads names only what
+    it may run. Measured 2026-11-16: `holon-memory` declares
+    `roles: [head, researcher, planner, executor, verifier, steward]`, so every employee role
+    loads it, and round 6 added a paragraph naming `memory promote`, `memory pin`,
+    `memory unpin`, `memory retire` and `memory state` -- all five `actor=chair`. An employee
+    following its own skill was refused by the broker, and the refusal names no alternative.
+
+    The gap was introduced by the fix for a different finding: those five were added to close
+    "58 of 158 commands appear in no authored prose", and the count went down while the
+    reader who gained them could not use them. Naming a command is a promise that the reader
+    can run it, so the prose and the fence have to be checked against each other.
+
+    The assertion is on the JOIN, not on a list of five: any employee-loaded skill, any command
+    it names, checked against the derived fence.
+    """
+
+    EMPLOYEE_ROLES = {"executor", "verifier", "researcher", "planner"}
+    INVOCATION = re.compile(r"\$holon\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,3})")
+
+    def _employee_skills(self):
+        out = []
+        for f in sorted((REPO / "holon" / "skills").glob("*/SKILL.md")):
+            head = f.read_text(encoding="utf-8", errors="replace")[:800]
+            m = re.search(r"^roles:\s*\[(.*?)\]", head, re.M)
+            if not m:
+                continue
+            roles = {r.strip() for r in m.group(1).split(",")}
+            if roles & self.EMPLOYEE_ROLES:
+                out.append(f)
+        return out
+
+    def test_no_employee_skill_names_an_unreachable_command_without_saying_so(self):
+        """A command an employee cannot run is allowed in the prose ONLY if the paragraph marks
+        it as the Chair's. Naming it plainly is the defect: the reader follows its own skill and
+        is refused, and the refusal names no alternative."""
+        from holon.mcp import agent_commands
+        fence = {" ".join(t) for t in agent_commands()}
+        known = {" ".join(c.path) for c in REGISTRY}
+        offenders = []
+        for f in self._employee_skills():
+            text = f.read_text(encoding="utf-8", errors="replace")
+            # the paragraph(s) that name unreachable commands must carry the marker
+            paras = [p for p in text.split("\n\n")
+                     if any(m.group(1) in known - fence for m in self.INVOCATION.finditer(p))]
+            for p in paras:
+                if "CHAIR" not in p.upper():
+                    named = sorted({m.group(1) for m in self.INVOCATION.finditer(p)
+                                    if m.group(1) in known - fence})
+                    offenders.append(f"{f.parent.name}: {', '.join(named)}")
+        self.assertEqual([], offenders,
+                         "an employee-loaded skill names a command the broker refuses without "
+                         "marking it as the Chair's: " + "; ".join(offenders))
+
+    def test_the_chair_only_verbs_say_so(self):
+        """The five verbs stay documented -- they are the answer to 'who curates memory' -- but
+        the paragraph must mark them as the Chair's, or an employee reads them as theirs."""
+        text = (REPO / "holon" / "skills" / "holon-memory" / "SKILL.md").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertIn("CHAIR", text,
+                      "the curation verbs are chair-only and the skill must say so")
+        for verb in ("memory promote", "memory pin", "memory retire", "memory state"):
+            self.assertIn(verb, text, f"{verb} is still documented, marked as the Chair's")
