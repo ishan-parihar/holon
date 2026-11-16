@@ -108,7 +108,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon bylaws promote` <slug> | chair | move a draft unit into bylaws/units/ after validation (A10): the ruling that makes a proposed capability part of the organization |
 | `holon bylaws sync` | chair | regenerate the units tables from $HOLON_HOME/bylaws/units/*.toml (the only writer; refuses on a manifest that does not parse) |
 | `holon scope` `--dept` | any | what each department's employees may reach beyond their work's workdir ([scope]) |
-| `holon smoke` `--dept` `--cached` | chair | run the smoke checks: the infrastructure each department runs on ([smoke]); a critical failure blocks that department's agents |
+| `holon smoke` `--dept` `--cached` | chair | RUN the smoke checks: the infrastructure each department runs on ([smoke]); a critical failure blocks that department's agents. This re-runs them and writes the cache (~50s), so reach for it when you need a fresh reading -- `holon doctor` reports the same verdicts from the cache in under a second, and is the better answer to 'is this instance healthy' |
 
 ## capabilities
 
@@ -181,7 +181,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon schedule disable` <schedule_id> | chair | disable a schedule |
 | `holon schedule enable` `--force` <schedule_id> | chair | enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter) |
 | `holon schedule list` | any | schedules |
-| `holon schedule show` `--dispatches` <schedule_id> | any | one automation in full: its row, its next fire, its last fire, and the last outcomes it produced — the single-target read that 'why didn't my job run?' needs |
+| `holon schedule show` `--dispatches` <schedule_id> | any | one HOLON SCHEDULE in full -- its row, its next fire, its last fire, and the last outcomes it produced: the single-target read that 'why didn't my job run?' needs. Restricted to Holon's own schedule table; `holon automation show` covers adopted systemd and timer units too, for the same ref |
 | `holon operation add` `--intent` `--dept` `--cron` `--on` `--lane` `--command` `--steps` `--rubric` `--why` `--deliver` `--workdir` `--task-class` `--risk` `--project` <title> | chair | a recurring job, in the cheapest lane that does it reliably (script, fast, full); the classifier enforces the lane, and with no decision model configured the lane is full and the approver reads why; the operation goes to its approver |
 | `holon operation fire` `--payload` `--payload-file` <schedule_id> | kernel | fire an event operation: the runtime that saw a matching event calls this (once per cooldown, with the payload on the work) |
 | `holon operation import` `--dept` `--apply` <files> | chair | propose operations from legacy cron-job protocols (cron-jobs/*.md); a dry run unless --apply |
@@ -191,7 +191,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon automation reconcile` | chair | observe every adopted unit and write what was seen: the only writer of last_seen, because an agent cannot run systemctl and the registry must not claim what it has not looked at |
 | `holon automation retire` <ref> | chair | remove an adopted row: the inverse `adopt` never had, so a mistaken adoption was permanent and only a hand edit of the store could undo it |
 | `holon automation scan` | chair | every foreign unit this machine has, registered or not: a dry run, because a purpose is a human's sentence |
-| `holon automation show` <ref> | any | one automation in full: its row, its clock, its last outcomes, and where its log is read from |
+| `holon automation show` <ref> | any | one AUTOMATION in full, native or adopted: every row the estate records -- Holon schedules AND adopted systemd/timer units -- with its clock, its last outcomes, its event tail and where its log is read from. Use this when the thing that runs may not be a Holon schedule at all; `holon schedule show` is the same read restricted to Holon's own table, and takes the same ref |
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
 
@@ -221,7 +221,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon lint` `--pack` `--strict` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
-| `holon doctor` `--cold-start` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling) |
+| `holon doctor` `--cold-start` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon gc` `--apply` `--force` | chair | collect what [retention] says is expired: run directories of closed work (a gold standard's and a judged run's result.json and trajectory.json are kept) and old messages. Dry run by default; --apply refuses without a recent backup |
 | `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |

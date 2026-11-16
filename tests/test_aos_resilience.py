@@ -952,14 +952,35 @@ class TheDoctorGatesOnWhatIsBrokenNotOnTheBacklog(KernelCase):
 
     def test_the_backlog_is_not_a_gate(self):
         from holon.cli import _DOCTOR_BACKLOG
-        self.assertIn("cap.undeclared", _DOCTOR_BACKLOG)
-        self.assertIn("fence.open", _DOCTOR_BACKLOG)
+        self.assertIn("capability.undeclared", _DOCTOR_BACKLOG)
+        self.assertIn("bylaws.fence", _DOCTOR_BACKLOG)
         # a dead route is broken NOW: a department is offered a route it cannot run
-        self.assertNotIn("route.dead", _DOCTOR_BACKLOG)
+        self.assertNotIn("bylaws.command", _DOCTOR_BACKLOG)
 
     def test_a_broken_route_still_fails_the_gate(self):
         """The split must not weaken the gate: a declared route that cannot run is a real failure."""
         from holon.cli import _DOCTOR_BACKLOG
-        self.assertNotIn("route.dead", _DOCTOR_BACKLOG,
+        self.assertNotIn("bylaws.command", _DOCTOR_BACKLOG,
                          "a route whose command does not resolve must still fail the doctor")
         self.assertNotIn("coupling.unavailable", _DOCTOR_BACKLOG)
+
+    def test_the_two_health_surfaces_speak_one_id_set(self):
+        """`lint` and `capability doctor` must name the same finding the same way.
+
+        Both ask the same three questions of `units.py`'s three functions -- a route that cannot
+        run, a tool that exists and nothing declares, a department with no command fence -- and
+        they emitted two different id sets for them: `bylaws.command` / `capability.undeclared` /
+        `bylaws.fence` here, `route.dead` / `cap.undeclared` / `fence.open` there. Measured on the
+        live instance: 18 undeclared capabilities, identical file sets under both spellings, so an
+        agent that grepped one surface for the other's id found nothing on the one finding that
+        tells it a tool it needs is undeclared.
+
+        Asserted against lint's own ids, because those are what a FAILED gate prints and what a
+        reader of one searches for.
+        """
+        from holon.cli import _DOCTOR_BACKLOG
+        lint_ids = {"bylaws.command", "capability.undeclared", "bylaws.fence"}
+        self.assertTrue(_DOCTOR_BACKLOG <= lint_ids,
+                        f"a doctor backlog id is not a lint id: {_DOCTOR_BACKLOG - lint_ids}")
+        # and the doctor must not claim a backlog id for a finding lint treats as broken now
+        self.assertFalse(_DOCTOR_BACKLOG & {"bylaws.command", "coupling.unavailable"})

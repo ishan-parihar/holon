@@ -255,7 +255,7 @@ class TheStamperConverts(unittest.TestCase):
 class TheDoctorPrintsEachProblemOnce(unittest.TestCase):
     """The text arm printed the whole problem list and then the broken subset again.
 
-    Measured on a scratch home with one dead route: `route.dead` appeared on two identical lines, so
+    Measured on a scratch home with one dead route: `bylaws.command` appeared on two identical lines, so
     the gate's most important row was the one a reader had learned to skip. The fix prints `_broken`
     once and `_backlog` once, and this asserts the property rather than the layout.
     """
@@ -289,7 +289,7 @@ effect = "read"
                 [sys.executable, "-m", "holon", "--home", str(root), "capability", "doctor"],
                 capture_output=True, text=True, env=env, timeout=120)
             self.assertEqual(r.returncode, 1, "a dead route is a broken problem and must gate")
-            lines = [l for l in r.stdout.splitlines() if "route.dead" in l]
+            lines = [l for l in r.stdout.splitlines() if "bylaws.command" in l]
             self.assertEqual(len(lines), 1,
                              f"the dead route printed {len(lines)} times:\n" + r.stdout)
             # and the backlog, which is printed in full and then summarised, must not be doubled either

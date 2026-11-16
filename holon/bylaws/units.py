@@ -283,7 +283,7 @@ def audit(k, days: int = 7) -> dict:
       exercised  which bricks were in scope for a run, and how often (the `run_capabilities` rows)
       redundant  which services share a `function` -- a candidate generator, NOT a verdict: the
                  reader opens the pairs and rules, because `govern x3` is three distinct verbs
-      missing    what exists and no unit declares (`cap.undeclared`), plus the stages refused for
+      missing    what exists and no unit declares (`capability.undeclared`), plus the stages refused for
                  want of a route
       stale      units nobody has had in scope for `days` -- the reader sees each unit's own
                  `updated_at`, because the table has no "added on" and a proxy for it is a lie
@@ -1148,17 +1148,26 @@ def doctor(k) -> dict:
     `capability_problems` is lint's `bylaws.command` and `capability.undeclared`; `fence_problems`
     is lint's `bylaws.fence`. Both live in lint, and this is the same questions asked by a
     command a fleet runs, rather than only by an operator who remembered to ask.
+
+    **THE IDS ARE LINT'S IDS, NOT A SECOND SET.** This emitted `route.dead`, `cap.undeclared` and
+    `fence.open` while lint emitted `bylaws.command`, `capability.undeclared` and `bylaws.fence`
+    for the same three findings from the same three functions. Measured 2026-11-15: 18
+    undeclared capabilities appeared as `capability.undeclared` in `lint` and as
+    `cap.undeclared` in `capability doctor`, identical file sets -- so an agent that grepped one
+    command's output for the other's rule id found nothing, on the one finding that tells it a tool
+    it needs is undeclared. Two names for one finding is two findings as far as any reader is
+    concerned.
     """
     problems: list[dict] = []
     for p in command_problems(k.home):
-        problems.append({"kind": "route.dead", "where": f"{p['slug']}:{p['service']}",
+        problems.append({"kind": "bylaws.command", "where": f"{p['slug']}:{p['service']}",
                          "message": f"its declared {p['key']} '{p['token']}' resolves to nothing "
                                     "here — every department pooling this unit is offered a route it cannot run"})
     dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
                     for r in (k.scope(d["slug"]).get("roots") or [])]
     for cap in undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
                                        dept_roots):
-        problems.append({"kind": "cap.undeclared", "where": cap["name"],
+        problems.append({"kind": "capability.undeclared", "where": cap["name"],
                          "message": (f"{cap.get('dept')} writes it and runs it, and no unit offers it"
                                      if cap.get("dept") else
                                      f"an executable in the declared capability root '{cap['root']}' "
@@ -1168,7 +1177,7 @@ def doctor(k) -> dict:
     for slug, u in load(k.home)[0].items():
         for d in u["pool_of"]:
             if d in known and not k.scope(d).get("commands") and not k.scope(d).get("act_commands"):
-                problems.append({"kind": "fence.open", "where": f"dept:{d}",
+                problems.append({"kind": "bylaws.fence", "where": f"dept:{d}",
                                  "message": f"pools {slug} but lists no [scope] commands — an empty "
                                             "commands list means ungoverned"})
     return {"declared": k.wconn.execute("SELECT COUNT(*) FROM unit_services").fetchone()[0],

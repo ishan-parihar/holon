@@ -1076,8 +1076,12 @@ def cmd_automation_list(args, k):
         for r in rows) or "no automations")
 
 
-@command("automation show", "any", "one automation in full: its row, its clock, its last outcomes, "
-         "and where its log is read from", arg("ref"), mutates=False)
+@command("automation show", "any", "one AUTOMATION in full, native or adopted: every row the estate "
+         "records -- Holon schedules AND adopted systemd/timer units -- with its clock, its last "
+         "outcomes, its event tail and where its log is read from. Use this when the thing that runs "
+         "may not be a Holon schedule at all; `holon schedule show` is the same read restricted to "
+         "Holon's own table, and takes the same ref",
+         arg("ref"), mutates=False)
 def cmd_automation_show(args, k):
     from holon.execution import automations
     r = automations.show(k, args.ref)
@@ -1545,9 +1549,11 @@ def cmd_operation_list(args, k):
                              for r in rs) or "no operations")
 
 
-@command("smoke", "chair", "run the smoke checks: the infrastructure each department runs on ([smoke]); a "
-         "critical failure blocks that department's agents", arg("--dept"), arg("--cached", action="store_true",
-                                                                               help="the last results, if fresh"))
+@command("smoke", "chair", "RUN the smoke checks: the infrastructure each department runs on ([smoke]); a "
+         "critical failure blocks that department's agents. This re-runs them and writes the cache (~50s), "
+         "so reach for it when you need a fresh reading -- `holon doctor` reports the same verdicts from the "
+         "cache in under a second, and is the better answer to 'is this instance healthy'",
+         arg("--dept"), arg("--cached", action="store_true", help="the last results, if fresh"))
 def cmd_smoke(args, k):
     rs = k.smoke_results() if args.cached else k.run_smoke(args.dept)
     bad = [r for r in rs if not r["ok"]]
@@ -1648,8 +1654,10 @@ def cmd_schedule_list(args, k):
                                + (f" stage={r['stage']}" if r["stage"] else "") for r in rows) or "no schedules")
 
 
-@command("schedule show", "any", "one automation in full: its row, its next fire, its last fire, and the last "
-         "outcomes it produced — the single-target read that 'why didn't my job run?' needs",
+@command("schedule show", "any", "one HOLON SCHEDULE in full -- its row, its next fire, its last fire, and the last "
+         "outcomes it produced: the single-target read that 'why didn't my job run?' needs. Restricted "
+         "to Holon's own schedule table; `holon automation show` covers adopted systemd and timer "
+         "units too, for the same ref",
          arg("schedule_id"), arg("--dispatches", type=int, default=5,
                                  help="how many recent dispatches to include (default 5)"), mutates=False)
 def cmd_schedule_show(args, k):
@@ -2322,7 +2330,12 @@ def cmd_lint(args, k):
     return 1 if errors or (args.strict and lint.strict_fails(warns)) else 0
 
 
-@command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling)",
+@command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the "
+         "operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). "
+         "It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; "
+         "`holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a "
+         "fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they "
+         "were measured",
          arg("--cold-start", action="store_true",
              help="ask the other question: is this instance actually stood up (boundary, "
                   "departments, people, a dispatch that landed), not merely consistent"),
@@ -2896,7 +2909,7 @@ def cmd_capability_doctor(args, k):
     #
     # **EACH PROBLEM IS PRINTED ONCE.** The text arm used to loop over `out["problems"]` and then loop
     # over `_broken` again, so every broken problem appeared twice -- measured on a scratch home with
-    # one dead route, `route.dead` printed two identical lines. A list that repeats its most important
+    # one dead route, `bylaws.command` printed two identical lines. A list that repeats its most important
     # row trains the reader to skim it, which is the opposite of what a gate's output is for.
     _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
     _backlog = [p for p in out["problems"] if p["kind"] in _DOCTOR_BACKLOG]
@@ -2935,7 +2948,7 @@ def cmd_capability_doctor(args, k):
 # healing config opens an incident at 3 consecutive schedule failures -- so it would have paged the
 # operator every three days for a backlog, until the backlog cleared. A page means "something is
 # broken", and spending it on a to-do list is how an operator learns to ignore pages.
-_DOCTOR_BACKLOG = {"cap.undeclared", "fence.open"}
+_DOCTOR_BACKLOG = {"capability.undeclared", "bylaws.fence"}
 
 
 @command("restore", "chair", "restore a backup into this instance (verifies its checksums first)", arg("path", path=True),
