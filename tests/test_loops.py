@@ -172,9 +172,22 @@ class Loops(KernelCase):
         self.assertEqual(len(incident), 1)
         self.assertIn("keep failing", incident[0]["title"])
         self.assertFalse([x for x in self.k.tick()["triggered"] if "incident" in x], "one incident, not one per tick")
-        self.assertIsNone(self.k.dispatch(self.maker, "plan", t["id"]), "it waits before the next try")
+        # A REFUSAL IS A REFUSAL, not a silence. `dispatch()` documents its refusal shape in as
+        # many words (service.py: "None reads as 'the dispatch did not happen', which is the same
+        # as 'the dispatch found nothing' -- and neither of them is what happened"), so it returns
+        # {"stage", "dispatched": False, "why"} and `holon dispatches` is the read side of it.
+        # These two lines asserted `assertIsNone`, written against the superseded contract; the
+        # production behaviour was right and the assertions were stale. Asserting on `dispatched`
+        # and on the `why` text is the stronger claim: it says the dispatch was refused AND names
+        # the cause, rather than only that nothing was returned.
+        refused = self.k.dispatch(self.maker, "plan", t["id"])
+        self.assertFalse(refused["dispatched"], "it waits before the next try")
+        self.assertIn("backing off", refused["why"],
+                      "the refusal names the back-off, which is the whole point of returning it")
         self.k.wconn.execute("UPDATE runs SET ended_at='2000-01-01T00:00:00.000000Z'")
-        self.assertIsNotNone(self.k.dispatch(self.maker, "plan", t["id"]), "and is tried again after its back-off")
+        again = self.k.dispatch(self.maker, "plan", t["id"])
+        self.assertTrue(again and again.get("dispatched") is not False,
+                        "and is tried again after its back-off")
 
     def test_probation_ends_with_a_decision_by_the_head(self):
         newbie = self.k.org.hire(name="Nu", title="Ops engineer", dept="ops", job_description=JD, roles=["executor"],
@@ -863,7 +876,12 @@ class AuditHoldout(Loops):
         self.assertTrue(out.get("audit_sampled"), "a sampled approval says so in its result")
         row = self.k.wconn.execute("SELECT approver FROM audit_samples WHERE task_id=?", (approval["id"],)).fetchone()
         self.assertIsNotNone(row, "the holdout recorded the sample")
-        self.k.judge(approval["id"], "agree", "the plan was sound")
+        # `judge_sample(ref, verdict, note)` is the method that writes a Chair verdict back onto a
+        # sampled approval (service.py:934). This line called `judge` -- the RUBRIC judge, which
+        # takes `(work: dict, env: dict, run: dict | None)` and returns a pass/scores dict -- so it
+        # was passed an id where a dict belongs and then a verdict string where the result env
+        # belongs, and raised AttributeError then TypeError. Two wrong arguments, not one bug.
+        self.k.judge_sample(approval["id"], "agree", "the plan was sound")
         verdict = self.k.wconn.execute("SELECT verdict FROM audit_samples WHERE task_id=?",
                                        (approval["id"],)).fetchone()["verdict"]
         self.assertEqual(verdict, "agree", "the Chair's verdict writes back")
