@@ -34,21 +34,32 @@ PROTOCOL = "2025-06-18"
 AGENT_ACTORS = ("any", "employee")
 # The short list of exceptions, each with its reason, because derivation has to stay closed:
 #   mcp   — the server itself; exposing it would let a harness spawn a nested server
-#   help  — the registry dump; `mcp.tools()` already publishes the schema of every exposed tool
 #   lint  — instance lint is the kernel's self-check on artifacts; an employee runs `doctor`
-#   whoami|submit — MCP-only tools with typed arguments, published separately below
 #   skill check — validates the library, which an employee may read but not author
 #   contract schemas — its `--write DIR` publishes the schemas to a directory an agent names, which
 #                     is a file write outside the workdir: the actor class is `any`, but the write
 #                     reaches where a body must not reach (test_agents_reach_only_agent_commands)
-AGENT_BLOCKLIST = ("mcp", "help", "lint", "whoami", "submit", "skill check", "contract schemas")
-# `whoami|submit` are blocked from the REGISTRY's generic path and published separately, so their
-# agent reach is one decision made in one place. These two are the ones a body must be able to
-# reach -- `whoami` for its identity, `submit` to hand its result in -- and both are typed tools,
-# not the generic flag-forwarding path. The previous arrangement had `BROKER_EXTRA` in `cli.py`
+#
+# **`help` is NOT on this list, and that is deliberate.** It used to be, on the grounds that
+# `mcp.tools()` already publishes every exposed tool's schema. That is true of the MCP door and
+# irrelevant to the other one: the broker check in `cli.main` runs BEFORE the `help` special-case,
+# so a body reaching the kernel through the broker could not list its own commands at all, and the
+# only route left was guessing. Measured 2026-11-16, emulating the broker exactly:
+# `holon help` -> rc=4, "not available to agents", while `status` on the same path answered. `help`
+# takes no home, writes nothing, and is answered before any kernel is opened, which is the whole
+# reason the special-case exists -- so there is nothing for the fence to protect.
+AGENT_BLOCKLIST = ("mcp", "lint", "skill check", "contract schemas")
+#   contract schemas — its `--write DIR` publishes the schemas to a directory an agent names, which
+#                     is a file write outside the workdir: the actor class is `any`, but the write
+#                     reaches where a body must not reach (test_agents_reach_only_agent_commands)
+# `whoami|submit` and `help` are blocked from the REGISTRY's generic path and published
+# separately, so their agent reach is one decision made in one place. `whoami` is a body's
+# identity, `submit` how it hands its result in, and `help` the registry of everything else -- it
+# takes no home, writes nothing, and `cli.main` answers it before any kernel is opened, which is
+# why the special-case exists at all. The previous arrangement had `BROKER_EXTRA` in `cli.py`
 # hand the same three back through the other gate, and `MCP_ONLY` describing the intent while no
 # code read it, so one registry answered two questions depending on the transport.
-AGENT_ALWAYS = ("whoami", "submit")
+AGENT_ALWAYS = ("whoami", "submit", "help")
 
 
 def agent_commands() -> list[tuple[str]]:
