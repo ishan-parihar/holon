@@ -1756,5 +1756,54 @@ class TheSmokePayloadSurvivesAnyShape(KernelCase):
             self.assertTrue(dated, f"a {label} cache was served with no label at all")
 
 
+class ReadOnlyPublishingIsRefused(KernelCase):
+    """`contract schemas --write DIR` wrote 7 files on a `--mode ro` connection.
+
+    The command is `mutates=False` because its default branch is a pure read -- so `--mode ro` let
+    the whole command through, including the branch that does `mkdir` plus `write_text` on a
+    directory the CALLER names. Measured 2026-11-16 with an employee key: rc=0 and 7 schema files
+    on disk. The MCP fence blocks this same command for this same hazard, so the CLI door was
+    wider than the broker's.
+
+    The fix refuses the write inside the handler rather than flipping `mutates=True`, following
+    `charter authority`: a read-only agent must still be able to READ the schemas. Both halves are
+    asserted here, because a refusal that also closed the read would be a different defect.
+    """
+
+    def _args(self, write=None):
+        return types.SimpleNamespace(write=write, stage=None, json=True)
+
+    def test_a_readonly_connection_refuses_the_write(self):
+        from holon.cli import cmd_contract_schemas
+        k = types.SimpleNamespace(readonly=True)
+        with self.assertRaises(PermissionError) as cm:
+            cmd_contract_schemas(self._args(write=str(self.tmp / "out")), k)
+        self.assertIn("--mode ro", str(cm.exception),
+                      "the refusal names the flag to drop, not merely that a write happened")
+        self.assertFalse((self.tmp / "out").exists(),
+                         "and nothing was created on the way to refusing")
+
+    def test_the_read_still_works_under_readonly(self):
+        """The half a `mutates=True` fix would have broken."""
+        from holon.cli import cmd_contract_schemas
+        k = types.SimpleNamespace(readonly=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_contract_schemas(self._args(), k)   # no --write: a pure read
+        self.assertIn("result", buf.getvalue(),
+                      "a read-only agent can still read the contract schemas")
+
+    def test_a_writable_connection_still_publishes(self):
+        """And the writing door is not closed by the guard -- only the read-only one."""
+        from holon.cli import cmd_contract_schemas
+        out = self.tmp / "published"
+        k = types.SimpleNamespace(readonly=False)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_contract_schemas(self._args(write=str(out)), k)
+        self.assertEqual(7, len(sorted(out.glob("*.json"))),
+                         "every stage's schema is still published on a writable connection")
+
+
 if __name__ == "__main__":
     unittest.main()
