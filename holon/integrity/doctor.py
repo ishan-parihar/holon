@@ -1428,6 +1428,30 @@ def run(k) -> list[dict]:
                     which = f"its concurrency ceiling ({use['running']} of {cap.get('max_running_per_dept')} running)"
                 add("warning", "budget.cap", f"{d['slug']} is at {which} with {waiting} ready stages waiting")
 
+    # THE RESULTS CEILING CAN BE ADVISORY, AND THEN SOMETHING MUST STILL SAY SO. `over_budget`
+    # leaves it out when `[budget] results_cap_blocks` is false, which is the point -- a department
+    # that delivered its allowance has succeeded and must keep working. But taking it out of the
+    # blocking set must not take it out of the operator's view: the number is exactly the thing
+    # worth seeing, because it says the department is producing and the queue behind it is growing.
+    # Reported only in the advisory case; when the ceiling blocks, the loop above already says so.
+    for d in k.org.depts():
+        cap = k.budget(d["slug"])
+        if cap.get("results_cap_blocks", True):
+            continue
+        results = cap.get("max_results_per_dept_per_day") or 0
+        if not results:
+            continue
+        use = k.budget_usage(d["id"])
+        if use["results_last_24h"] < results:
+            continue
+        waiting = w.execute("SELECT count(*) FROM tasks WHERE dept_id=? AND stage IS NOT NULL AND status='ready'",
+                            (d["id"],)).fetchone()[0]
+        if waiting:
+            add("warning", "budget.results_advisory",
+                f"{d['slug']} has delivered its result allowance ({use['results_last_24h']} of {results}) "
+                f"and is still working — `results_cap_blocks` is false, so this is a report and not a "
+                f"refusal — with {waiting} ready stages waiting")
+
     # leases
     n = w.execute("SELECT count(*) FROM runs WHERE status='running' AND lease_until < ?", (now(),)).fetchone()[0]
     if n:
