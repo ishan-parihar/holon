@@ -1277,7 +1277,19 @@ class Kernel:
             with write_txn(self.wconn):
                 self.work._event("run", run_id, None, None, f"policy refusal: {note}")
             out["refusals"] = refusals
-        out["memory"] = self._consolidate(work, run, env, emp, stage)
+        # M-1: the result is already committed above, so a memory failure must not be able to fail
+        # the submit — that reads to an agent as "my result was rejected" and invites a retry of a
+        # submission that already landed. The lesson is lost, the work stands, and the loss is on
+        # the run's own trail where a retro can see it. An instance that runs unattended cannot
+        # have its work gated on its bookkeeping.
+        try:
+            out["memory"] = self._consolidate(work, run, env, emp, stage)
+        except Exception as e:
+            out["memory"] = {"error": f"{type(e).__name__}: {e}"}
+            with write_txn(self.wconn):
+                self.work._event("run", run_id, None, None,
+                                 f"memory consolidation failed ({type(e).__name__}: {e}); "
+                                 f"the result stands, the lesson was not recorded")
         out["proposals_routed"] = self._route_proposals(work, env, emp)
         return {**out, "stage": stage}
 
@@ -1809,17 +1821,29 @@ class Kernel:
                 return n
             n += 1
 
-    @classmethod
-    def _fires_often(cls, cron: str, at_most: int = 11) -> bool:
-        """A cron that fires more often than `at_most` times a day buys a body on every firing.
+    def _fires_often(self, cron: str, at_most: int | None = None) -> bool:
+        """A cron that fires more often than the operator's bound buys a body on every firing.
 
         The cheapest full-lane firing is one agent session. A */5 job is 288 of them a day; even an
-        hourly job is 24. The threshold matches the boundary the cast importer in `adapters/`
-        already recognises (it flags a job at `>= 12/day` and enforces nothing) — this is that
-        flag with a decision attached. An unreadable cron is not a reason to refuse an operation,
-        so a parse failure is False."""
+        hourly job is 24.
+
+        **The bound is the operator's, not a constant (2026-11-16).** This read a hardcoded 11 while
+        `_refuse_unattended_bodies` -- the code that actually refuses -- reads
+        `[lanes] max_body_firings_per_day`, default 4. So the survey and the apply disagreed, and
+        they disagreed in the direction the survey's own comment says it exists to prevent: "the
+        apply refuses it, so the survey must too -- otherwise the dry run again reports a clean pool
+        that the apply drops." A `0 */4 * * *` job fires six times a day, which cleared the survey
+        at 11 and was dropped by the apply at 4. Every cron from 5 to 11 firings a day was a
+        reported-clean pool that the apply then refused, and the threshold had been copied from an
+        adapter's advisory flag (`>= 12/day`, enforces nothing) rather than from the bound that
+        binds.
+
+        An unreadable cron is not a reason to refuse an operation, so a parse failure is False."""
+        if at_most is None:
+            raw = self.config["lanes"].get("max_body_firings_per_day")
+            at_most = 4 if raw is None else int(raw)
         try:
-            return cls._per_day(cron) > at_most
+            return self._per_day(cron) > at_most
         except Exception:
             return False  # an unreadable cron is not a reason to refuse an operation
 
