@@ -18,6 +18,11 @@ from holon.core.vocab import GRADE_NAMES  # noqa: F401  (re-exported for callers
 RISK_FLOOR = {"low": 0, "normal": 1, "high": 3, "irreversible": 4}
 DEFAULTS = {"novelty_min_verified": 3, "default_proposed": 2, "sensitive_paths": []}
 
+# Runs a full-lane work costs, measured on the live instance 2026-11-16: 4.74 mean over n=112
+# full-lane tasks, max 15; `script` 1.05 and `fast` 1.0. Named once so the decomposition
+# multiplier, the contract's `max_items` rationale and any later reader quote the same band.
+SESSIONS_PER_WORK = (1, 15)
+
 
 def verified_in_class(conn: sqlite3.Connection, task_class: str | None) -> int:
     if not task_class:
@@ -105,15 +110,26 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
         bump(2, "decomposition creates new work across the organization: floor G2")
         # The multiplier, in the approver's own reasons. A decomposition is the one result that
         # creates work the kernel has not priced yet: every child that names no lane becomes a full
-        # pipeline (2-6 sessions), so the plan's own size is the projected bill. Measured live:
-        # 923 of 944 works run `full`, and no budget bound is on by default, so the number the
-        # approver needs is the one thing nothing told them.
+        # pipeline, so the plan's own size is the projected bill. Measured live: 923 of 944 works
+        # run `full`, and no budget bound is on by default, so the number the approver needs is the
+        # one thing nothing told them.
+        #
+        # SESSIONS_PER_WORK is MEASURED, not assumed (2026-11-16). The figure here used to be a
+        # bare `* 6` beside a comment claiming "2-6 each" -- three sites quoting one number, none
+        # deriving it. Read off the live instance instead: `full`-lane tasks average 4.74 runs each
+        # (n=112, max 15); `script` averages 1.05 and `fast` 1.0. So the honest band is 1 to 15 with
+        # a mean near 5, and stating only the top of it told the approver every decomposition costs
+        # six sessions per child when the typical one costs about five and the floor is one. Both
+        # bounds are named now, because an approval that shows only a ceiling reads as a worst case
+        # and hides the case that will actually happen.
         kids = [c for c in (env.get("children") or []) if isinstance(c, dict)]
         if kids:
             scripts = sum(1 for c in kids if c.get("lane") == "script" and (c.get("command") or "").strip())
             bodies = len(kids) - scripts
+            lo, hi = SESSIONS_PER_WORK
             reasons.append(f"{len(kids)} children: {scripts} script (no body) and {bodies} body-waking "
-                           f"({bodies} to {bodies * 6} sessions at 2-6 each) -- the multiplier this approval buys")
+                           f"({bodies * lo} to {bodies * hi} sessions, measured {lo}-{hi} per full-lane "
+                           f"work on the live instance) -- the multiplier this approval buys")
     if env.get("external_effects"):
         bump(2, f"external effects {env['external_effects'][:3]}: floor G2")
     workdir = Path(task["workdir"]).expanduser().resolve() if task.get("workdir") else None

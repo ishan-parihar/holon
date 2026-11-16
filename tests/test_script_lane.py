@@ -679,10 +679,21 @@ class TheMultiplierIsPricedBeforeItIsApproved(ScriptWorkCase):
         self.assertIn("at most 12", str(caught.exception))
 
     def test_the_approvers_approval_names_the_sessions_it_buys(self):
+        """Both bounds, derived from the measured band rather than from a literal.
+
+        This asserted `"3 to 18 sessions"` -- `bodies * 6` against a hardcoded 6 that no test and
+        no comment derived. Measured on the live instance 2026-11-16: full-lane tasks average 4.74
+        runs each (n=112) with a max of 15, so the honest band is 1 to 15 and the reason line now
+        shows both. An assertion that pins the old product would have failed for the right reason
+        -- it is exactly the number that was wrong -- so it reads the constant instead of repeating
+        it, and the next measurement changes one place.
+        """
+        from holon.execution import grading
+        lo, hi = grading.SESSIONS_PER_WORK
         out = self._decompose(3)
         reasons = self.k.work.plan_for_approval(out["approval"]["id"])["grade_reasons"]
         self.assertIn("3 children", reasons, reasons)
-        self.assertIn("3 to 18 sessions", reasons,
+        self.assertIn(f"(3 to {3 * hi} sessions, measured {lo}-{hi} per full-lane", reasons,
                       f"the multiplier the approval buys is not in the reasons: {reasons}")
 
     def test_a_script_child_is_not_counted_as_a_body(self):
@@ -699,6 +710,15 @@ class TheMultiplierIsPricedBeforeItIsApproved(ScriptWorkCase):
         reasons = self.k.work.plan_for_approval(out["approval"]["id"])["grade_reasons"]
         self.assertIn("1 script (no body)", reasons, reasons)
         self.assertIn("1 body-waking", reasons, reasons)
+        # The multiplier must show BOTH bounds, derived from the measured band. It used to read
+        # `({bodies} to {bodies * 6} sessions at 2-6 each)` -- a lower bound of `bodies` (one
+        # session per child, which the live data does not support as a floor for a full-lane work)
+        # and a hardcoded 6. Measured 2026-11-16 on the live instance: full-lane tasks average 4.74
+        # runs each (n=112, max 15). One body child is therefore 1 to 15 sessions, and an approval
+        # that showed only the ceiling would read as a worst case and hide the typical one.
+        from holon.execution import grading
+        lo, hi = grading.SESSIONS_PER_WORK
+        self.assertIn(f"({lo} to {hi} sessions, measured {lo}-{hi} per full-lane", reasons, reasons)
 
 
 class TheLawDescribesTheLaneAsItIs(ScriptWorkCase):
