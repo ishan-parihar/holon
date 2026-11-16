@@ -239,14 +239,19 @@ def _code_dirty(add) -> None:
         return
     tracked = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("??")]
     untracked = [ln for ln in r.stdout.splitlines() if ln.startswith("??")]
-    if not tracked and not untracked:
-        return
     shadowing = [ln for ln in untracked if ln[3:].startswith("holon" + os.sep)]
+    # A file outside `holon/` is not code the kernel can import, so it cannot be an untested edit
+    # going live on the next tick -- which is the whole finding. Counting it made this check cry
+    # wolf: measured live 2026-11-16, a scratch `.html` at the repo root was the ONLY thing dirty
+    # and `code.dirty` raised an error whose stated remedy ("commit it") was wrong for a scratch
+    # file. This docstring has promised the split since the check was written; the code did not do it.
+    if not tracked and not shadowing:
+        return
     add("error", "code.dirty",
         f"the heartbeat runs this working tree ({root}) and it has {len(tracked)} uncommitted change"
         f"{'' if len(tracked) == 1 else 's'}"
-        + (f" and {len(untracked)} untracked file{'' if len(untracked) == 1 else 's'}" if untracked else "")
-        + (f" ({len(shadowing)} of them inside hol/, so they can shadow an import)" if shadowing else "")
+        + (f" and {len(shadowing)} untracked inside hol/, where they can shadow an import"
+           if shadowing else "")
         + " — an untested, unlinted edit is live in production on the next tick. Commit it, or point "
           "the launcher at a release (`git status --porcelain` names them)")
 
