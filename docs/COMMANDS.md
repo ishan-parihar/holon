@@ -146,6 +146,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory pin` <item_id> | chair | pin an item (every run in its scope sees it) |
 | `holon memory promote` `--to` <item_id> | chair | promote an item to a wider scope |
 | `holon memory retire` <item_id> | chair | retire an item |
+| `holon memory review` `--limit` | chair | what memory is due for review: decaying items past their review date |
 | `holon memory search` `--scope` `--limit` <query> | any | search institutional memory |
 | `holon memory show` <item_id> | any | an item: its content, weight, and its provenance graph |
 | `holon memory state` `--summary` `--focus` `--next` <scope> | chair | read or set a project's checkpoint |

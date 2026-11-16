@@ -211,6 +211,20 @@ class Memory:
         q += " ORDER BY pinned DESC, uses DESC, valid_from DESC LIMIT ?"
         return [dict(r) for r in self.conn.execute(q, [*args, limit])]
 
+    def due_for_review(self, limit: int = 50) -> list[dict]:
+        """Live decaying items whose `review_by` has passed, oldest first (M-7, R2).
+
+        The writer half of M-7 shipped first and the reader half not at all: `review_by` was
+        populated on every decaying item and read by nothing, so memory could represent "expired"
+        and no mechanism could act on it. This is the reader. It reports; demotion stays a Chair
+        call, because a fact that has aged out is a candidate for retirement rather than a row to
+        delete on a timer.
+        """
+        cutoff = (datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM items WHERE superseded_by IS NULL AND review_by IS NOT NULL"
+            " AND review_by < ? ORDER BY review_by ASC LIMIT ?", (cutoff, limit))]
+
     def never_used(self, scopes: Iterable[str], kinds: Iterable[str] | None = None,
                    limit: int = 10) -> list[dict]:
         """Live items selection has never surfaced, oldest first (M-5's novelty group).

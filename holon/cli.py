@@ -2138,6 +2138,23 @@ def cmd_memory_episodes(args, k):
         + (f" (task:{e['task_id']})" if e.get("task_id") else "") for e in eps) or "no matches")
 
 
+@command("memory review", "chair", "what memory is due for review: decaying items past their review date",
+         arg("--limit", type=int, default=50, help="rows to show, oldest first"))
+def cmd_memory_review(args, k):
+    # R2: M-7 shipped the writer and not the reader. `[memory] review_days` writes `items.review_by`
+    # on every fact and open question, and until this command nothing read it — so the organisation
+    # could say "this may be stale" and had no way to ask which ones are. Reporting only: retiring
+    # an item is `memory retire`, a Chair call, because an aged fact is a candidate and not a
+    # scheduled deletion.
+    due = k.memory.due_for_review(args.limit)
+    window = int(k.config["memory"].get("review_days", 0) or 0)
+    _out(args, due, "\n".join(
+        f"{i['review_by'][:10]}  [{i['scope']}] {i['kind']}: {i['content'][:160]}"
+        + (f" (mem:{i['id']}; used {i['uses']}x)" ) for i in due)
+        or (f"nothing is due for review (review_days={window}"
+            + (", nothing is decaying" if window <= 0 else "") + ")"))
+
+
 @command("memory pin", "chair", "pin an item (every run in its scope sees it)", arg("item_id"))
 def cmd_memory_pin(args, k):
     it = k.memory.set_pinned(args.item_id, True)
