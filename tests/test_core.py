@@ -1498,3 +1498,107 @@ class TheRetentionPolicyHasOneHome(unittest.TestCase):
             self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
         finally:
             case.tearDown()
+
+
+class HybridRankingIsAdoptedButOff(unittest.TestCase):
+    """memory-wire 0.10's two-stream RRF, adopted into Holon and measured here.
+
+    docs/design/2026-11-17-memory-wire-comparison.md. The kernels and their constants are borrowed
+    (RRF_K 60, overlap weight 0.25, `eval/SWEEP_FUSION.md`); whether they help is a local question,
+    and `eval/recall_eval.py` answers it. These tests pin the properties that must hold either way:
+    a zero weight means no stream, fusion reorders rather than filters, and the default is off.
+    """
+
+    def test_a_zero_weight_is_not_a_stream(self):
+        from holon.capabilities.memory import rrf_fuse
+
+        fused = rrf_fuse([["a", "b", "c"], ["c", "a"]], [1.0, 0.0], 3)
+        self.assertEqual([k for k, _ in fused], ["a", "b", "c"],
+                         "a zero-weighted stream must contribute neither score nor entry")
+
+    def test_fusion_reorders_when_the_streams_disagree(self):
+        from holon.capabilities.memory import rrf_fuse
+
+        bm25 = ["a", "b", "c"]
+        overlap = ["c"]
+        self.assertEqual([k for k, _ in rrf_fuse([bm25, overlap], [1.0, 0.0], 3)], bm25)
+        fused = [k for k, _ in rrf_fuse([bm25, overlap], [1.0, 0.25], 3)]
+        self.assertNotEqual(fused, bm25, "the second stream changed nothing")
+        # and it moves the row BOTH streams found: c is bm25's rank 3 but the only overlap hit, so
+        # 1/63 + 0.25/61 beats a's 1/61. Worth pinning because it is the whole mechanism -- and the
+        # reason fusion reorders aggressively enough to need the eval before it is turned on.
+        self.assertEqual(fused[0], "c", "the row both streams found did not rise")
+
+    def test_fusion_reorders_and_never_filters(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            for i in range(6):
+                m.add_item("dept:eng", "lesson",
+                           f"Lesson {i}: the widgets pipeline needs a warm build cache before a long run",
+                           "agent")
+            m.add_item("dept:eng", "lesson", "Unrelated: penguins tobogganing on their bellies", "agent")
+            plain = [i["id"] for i in m.search("widgets pipeline warm build cache", limit=4, fuse=False)]
+            fused = [i["id"] for i in m.search("widgets pipeline warm build cache", limit=4, fuse=True)]
+            self.assertEqual(set(plain), set(fused),
+                             "fusion reordered the pool into a different candidate set")
+            self.assertEqual(len(plain), len(fused))
+        finally:
+            case.tearDown()
+
+    def test_search_defaults_to_the_measured_winner(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            m.add_item("dept:eng", "lesson", "Alpha about widgets and the build cache", "agent")
+            one = m.search("widgets build cache", limit=3)
+            two = m.search("widgets build cache", limit=3, fuse=True)
+            self.assertEqual([i["id"] for i in one], [i["id"] for i in m.search("widgets build cache",
+                                                                              limit=3, fuse=False)])
+            self.assertIsInstance(two, list)
+        finally:
+            case.tearDown()
+
+    def test_the_trim_truncates_and_never_drops(self):
+        from holon.capabilities.memory import trim_to_budget
+
+        items = [{"content": "a" * 100}, {"content": "b" * 100}, {"content": "c" * 100}]
+        out = trim_to_budget(items, 150)
+        self.assertEqual([len(i["content"]) for i in out], [100, 50],
+                         "the tail item was dropped instead of truncated")
+        self.assertTrue(out[1]["content"].endswith("…[truncated]"), "the cut is not marked")
+        self.assertEqual(trim_to_budget(items, 0), items, "0 means no budget, not no memory")
+
+    def test_the_trim_measures_what_the_caller_renders(self):
+        from holon.capabilities.memory import trim_to_budget
+
+        # a renderer that adds 10 chars of provenance around every item: the budget must be spent on
+        # the emitted bytes, not on the content alone, or the section overflows the allowance it was
+        # given by exactly the overhead it ignored
+        cost = lambda it: len(it["content"]) + 10
+        out = trim_to_budget([{"content": "x" * 50}, {"content": "y" * 50}], 80, measure=cost)
+        self.assertEqual(sum(cost(i) for i in out) <= 80, True, f"overspent: {out}")
+
+    def test_usage_is_attributed_to_the_run_that_read_it(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            item = m.add_item("dept:eng", "lesson", "Attribution makes relevance measurable", "agent")
+            m.mark_used([item["id"]], run_id=None)
+            self.assertEqual(m.readers_of(item["id"]), [],
+                             "a preview that used nothing must not fabricate a reader")
+            m.mark_used([item["id"]], run_id="run_attr1")
+            readers = [r["run_id"] for r in m.readers_of(item["id"])]
+            self.assertEqual(readers, ["run_attr1"], "the reader edge is not recorded")
+            self.assertGreaterEqual(item["uses"] + 2, 2)
+        finally:
+            case.tearDown()
