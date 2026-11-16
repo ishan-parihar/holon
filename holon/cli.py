@@ -583,6 +583,69 @@ def cmd_dept_list(args, k):
                              for d in ds))
 
 
+@command("dept entrypoints", "any", "what a department RUNS, as declared in [dept.<slug>] -- the other "
+         "half of a department beside its reach (`holon scope`). A department whose scripts are "
+         "undeclared is invisible here, which is the point: `holon lint` fails on the gap",
+         arg("slug", nargs="?", help="one department, or every declared one"),
+         mutates=False)
+def cmd_dept_entrypoints(args, k):
+    eps = k.dept_entrypoints(args.slug)
+    if not eps:
+        _out(args, eps, f"no declared entry points"
+                        + (f" for {args.slug}" if args.slug else " ([dept.<slug>] in holon.toml)")
+            + " -- declare them with [[dept.<slug>.entrypoints]]")
+        return
+    last = None
+    rows = []
+    for e in eps:
+        if last != e["dept"]:
+            rows.append(f"{e['dept']}:")
+            last = e["dept"]
+        rows.append(f"  {'ok ' if e['exists'] else 'MISSING'} {e['name']:<22} {e['command']}"
+                    + (f"\n      {e['help']}" if e["help"] else ""))
+    _out(args, eps, "\n".join(rows))
+    if any(not e["exists"] for e in eps):
+        return 1
+    return None
+
+
+@command("dept run", "employee", "run a declared entry point of a department, with the department's "
+         "alignment context injected. The script still obeys its own scope: this is an address "
+         "for work the department already declares, not a grant to run anything",
+         arg("slug"), arg("name"), arg("args", nargs="*", help="arguments passed through verbatim"),
+         arg("--reason", default="", help="why this is being run; recorded on the audit event"))
+def cmd_dept_run(args, k):
+    ep = k.dept_entrypoint(args.slug, args.name)
+    if not ep["exists"]:
+        _out(args, ep, f"{args.slug}:{args.name} is declared but its script is missing: {ep['path']}")
+        return 1
+    # The alignment context. A department's mission is what tells an agent (or a script that
+    # prints its reasoning) which department it is acting for and why -- without it, a run
+    # produces output no reader can place, and the record cannot say what the work was for.
+    import os
+    import subprocess
+    import sys
+    dept = k.org.dept(args.slug)
+    env = dict(os.environ)
+    env["HOLON_DEPT"] = args.slug
+    env["HOLON_DEPT_NAME"] = dept.get("name") or ""
+    env["HOLON_DEPT_MISSION"] = dept.get("mission") or ""
+    env["HOLON_ENTRYPOINT"] = args.name
+    env["HOLON_HOME"] = str(k.home.root)
+    argv = [*ep["argv"], *args.args]
+    # The command's own head is its script; run it with the current interpreter when it
+    # names a .py file, so a declaration does not have to hard-code an absolute python.
+    head, rest = argv[0], argv[1:]
+    if head.endswith(".py"):
+        argv = [sys.executable, head, *rest]
+    from holon.core.db import log_event, write_txn
+    note = (args.reason or "").strip() or f"{args.slug}:{args.name} run by hand"
+    with write_txn(k.wconn):
+        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}", None, "ran", k.actor, note)
+    proc = subprocess.run(argv, env=env, cwd=str(k.home.root))
+    return proc.returncode
+
+
 @command("dept export", "chair", "write a department's archive: its profile, its people (never their "
          "keys), its reach, its checks, its secret PATHS, its operations and its knowledge bases (G12)",
          arg("slug"), arg("--to", required=True, path=True, help="the directory to write the archive into"))
