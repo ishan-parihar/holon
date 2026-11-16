@@ -792,12 +792,43 @@ class Doctor(KernelCase):
         self.assertEqual(found[0]["severity"], "error",
                          "a warning would be one of the 26 nobody is woken for")
         self.assertIn("1 uncommitted change", found[0]["message"], found[0]["message"])
-        self.assertIn("1 untracked file", found[0]["message"], found[0]["message"])
+        self.assertNotIn("untracked", found[0]["message"],
+                         "a scratch file outside holon/ is not part of this finding")
         with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
              mock.patch("subprocess.run", return_value=types.SimpleNamespace(
                  returncode=0, stdout="", stderr="")):
             clean = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
         self.assertEqual(clean, [], "a clean tree is not a finding")
+
+    def test_a_scratch_file_alone_is_not_an_untested_edit(self):
+        """The check must not cry wolf about a file the kernel cannot import (2026-11-16).
+
+        Measured live: the tree was clean but for one untracked `.html` at the repo root, and
+        `code.dirty` raised an ERROR whose stated remedy was "commit it" -- wrong advice for a
+        scratch artefact, and an error that opens an incident. The finding is about code going
+        live untested; a file outside `holon/` cannot shadow an import, so it is not that.
+        """
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="?? scratch.html\n", stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(found, [], "a scratch file outside holon/ is not a dirty tree")
+
+    def test_an_untracked_file_inside_holon_is_still_an_error(self):
+        """The other half: a file that CAN shadow an import is the case the check exists for.
+
+        `holon/` is on `PYTHONPATH` ahead of anything else, so an untracked module there is
+        importable and can replace a shipped one with no commit and no test.
+        """
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="?? holon/execution/shadow.py\n", stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(len(found), 1, "an untracked module inside holon/ is reported")
+        self.assertEqual(found[0]["severity"], "error")
+        self.assertIn("shadow an import", found[0]["message"], found[0]["message"])
 
     def test_the_dead_stage_check_uses_the_claim_rule(self):
         """`graph.stage_dead` and the claim query must agree on what is dead (2026-11-15).
