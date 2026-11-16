@@ -32,21 +32,23 @@ class Lint(KernelCase):
         self.k.auth.init_chair_key()
         findings = lint.run(self.k)
         self.assertEqual([f for f in findings if f["severity"] == "error"], [])
-        # Scrub findings are the universal repo's law, and the overlay is where it points for
-        # operator context (AGENTS.md). On an overlay-shaped tree the scrub pack deliberately
-        # *downgrades* rather than skips (see pack_scrub), so its findings remain as warnings and
-        # this guard -- which requires the rubric to be wholly clean -- would fail on the tree the
-        # law points at, for the same seam the scrub pack already had. Exclude only `scrub.*`
-        # from the warning count, and only on a tree that is recognisably the overlay; the
-        # universal repo's own warnings still fail here with no exception.
-        scrub = [f for f in findings if f["rule"].startswith("scrub.")]
-        overlay = lint.OVERLAY_MARKERS and any(lint.DIST.joinpath(m).exists() for m in lint.OVERLAY_MARKERS)
-        self.assertEqual([f for f in findings
-                          if f["severity"] == "warning" and not (overlay and f["rule"].startswith("scrub."))], [],
+        # **THE TEST CALLS THE RULE, RATHER THAN RESTATING IT.** This used to re-derive the
+        # overlay marker and the `scrub.` prefix inline, which is the exact drift the
+        # sibling guard below warns about -- "a guard that re-implements the rule would pass
+        # on an unchanged cmd_lint". It had already drifted: the policy gained a second
+        # carve-out and this copy kept applying only the first, so the suite failed on
+        # warnings the gate itself had been taught to allow. One policy, one reader, and the
+        # two can no longer disagree.
+        self.assertFalse(lint.strict_fails(findings),
                          "the distribution carries a rubric warning: "
                          + str([f for f in findings if f["severity"] == "warning"]))
-        if scrub and not overlay:
-            self.fail(f"an unexpected scrub finding on the universal repo: {scrub}")
+        # ...and the carve-out must stay narrow, or `strict_fails` agreeing with itself would
+        # prove nothing. Every warning on this tree must be one the policy names.
+        leaked = sorted({f["rule"] for f in findings if f["severity"] == "warning"
+                         and not lint.strict_exempts(f["rule"])})
+        self.assertEqual([], leaked,
+                         "a warning outside the two carve-outs reached the rubric: "
+                         f"{leaked} -- allowed are {sorted(lint.OVERLAY_OPERATOR_PREFIX + r for r in lint.OPERATOR_CONTENT_RULES)}")
 
     def test_strict_excludes_only_the_overlays_scrub_findings(self):
         """`lint --strict` means warnings fail too -- which is right for the universal repo and
@@ -82,6 +84,22 @@ class Lint(KernelCase):
                         "gone precisely where it applies")
         self.assertTrue(hasattr(L, "OVERLAY_MARKERS") and L.OVERLAY_MARKERS,
                         "the overlay markers the two sides share must exist in one place")
+        # The genome's operator-content rules ride the same carve-out: they are nudges to the
+        # operator, not defects in the distribution, and no code change closes them.
+        for rule in L.OPERATOR_CONTENT_RULES:
+            w = [{"severity": "warning", "rule": rule, "where": "asks", "message": "an ask"}]
+            self.assertFalse(L.strict_fails(w, overlay=True),
+                             f"{rule} still fails --strict on an overlay: the gate stays red on a "
+                             "question only the operator can answer")
+            self.assertTrue(L.strict_fails(w, overlay=False),
+                            f"{rule} stops failing --strict on the universal repo: the law is gone "
+                            "precisely where it applies")
+        # and the predicate is what the rubric tests call, so the two cannot disagree
+        self.assertTrue(L.strict_exempts("genome.W014"), "the predicate names the ask rule")
+        self.assertFalse(L.strict_exempts("genome.W009"),
+                         "an unlinked page is NOT exempt: the rule the genome pack exists for")
+        self.assertFalse(L.strict_exempts("register.drift"),
+                         "and neither is any other rule family")
         # and the command must actually use that rule, not its own count
         src = pathlib.Path(cli.__file__).read_text()
         self.assertIn("strict_fails", src,
@@ -2173,7 +2191,16 @@ class ApiMemoryDrift(KernelCase):
         strict lint was silent about, so an agent running either believed it was clean. The kernel's
         lint now runs the distribution's genome checks as a pack, so the two cannot disagree about a
         page no gate can reach."""
-        self.assertEqual(lint.run(self.k, ["genome"]), [], "the distribution's own genome checks pass")
+        # The genome pack legitimately reports the OPERATOR'S own content -- an ask that has aged,
+        # two design records that overlap -- so "the genome checks pass" means "nothing is wrong
+        # except what the policy allows through on this tree". Same predicate as `strict_fails`,
+        # so the pack and the gate cannot disagree about which findings are defects. Everything
+        # else still has to be empty, including W009 below, which is the rule this test exists
+        # for: a page no gate can reach.
+        genome = lint.run(self.k, ["genome"])
+        self.assertEqual([f for f in genome if not lint.strict_exempts(f["rule"])], [],
+                         "the distribution's own genome checks report a defect: "
+                         f"{[f for f in genome if not lint.strict_exempts(f['rule'])]}")
         self.assertIn("genome", lint.PACKS, "the genome pack is registered")
         # and a page no gate can reach is now reported by the kernel's lint too.
         # The fixture must be a page genuinely orphaned, not one assumed to have a single
