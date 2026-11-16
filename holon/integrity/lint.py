@@ -687,11 +687,30 @@ def pack_bind(k, f: Findings) -> None:
                         f.add("error", "bind.term", _rel(doc), f"'{cells[0]}': `{r}` is not a command")
                 elif re.fullmatch(r"[a-z_]+(\.[A-Za-z_]+)+", r) and not _resolves("holon." + r):
                     f.add("error", "bind.term", _rel(doc), f"'{cells[0]}': `{r}` does not exist in holon")
-    from holon.execution.service import DEFAULT_CONFIG
+    from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
     docs_text = "\n".join(p.read_text() for p in _docs())
     if docs_text:
-        for section, keys in DEFAULT_CONFIG.items():
-            for key in keys:
+        # **THE UNION OF THE TWO REGISTRIES, NOT EITHER ONE.** `DEFAULT_CONFIG` holds the
+        # defaults and `CONFIG_KEYS` the validated key set, and they do not hold the same
+        # sections: `autonomy`, `grading` and `pipeline` are only in DEFAULT_CONFIG, `classes`
+        # only in CONFIG_KEYS. Worse, `[dept]` is declared in CONFIG_KEYS with two keys while
+        # DEFAULT_CONFIG carries an empty dict -- so iterating DEFAULT_CONFIG alone could never
+        # see `entrypoints` or `undeclared`, and the doc-vs-code law skipped the one section an
+        # operator actually writes. Measured 2026-11-16: 23 `[dept.*]` lines across 5 departments
+        # on the live instance, zero of them checkable by this rule.
+        sections: dict[str, set[str]] = {}
+        for registry in (DEFAULT_CONFIG, CONFIG_KEYS):
+            for section, keys in registry.items():
+                # The two registries do not even agree on the SHAPE of a value: DEFAULT_CONFIG
+                # maps a key to its default, CONFIG_KEYS holds a set of names. Taking only
+                # `dict` would silently skip every CONFIG_KEYS section -- which is the whole
+                # point of walking both.
+                if isinstance(keys, dict):
+                    sections.setdefault(section, set()).update(keys)
+                elif isinstance(keys, (set, frozenset, list, tuple)):
+                    sections.setdefault(section, set()).update(keys)
+        for section, keys in sorted(sections.items()):
+            for key in sorted(keys):
                 if key not in docs_text:
                     f.add("error", "bind.config", f"[{section}] {key}", "config key is not documented")
 
