@@ -192,6 +192,45 @@ class ManifestTest(unittest.TestCase):
                 )
 
 
+class GroupHelpNamesEverythingInsideIt(unittest.TestCase):
+    """A group's help line must agree with its own choice list.
+
+    `_group_help` was written because `holon kb --help` rendered `blueprint   blueprint commands`
+    -- a nested group reading as a leaf that does something called "blueprint commands". The fix
+    named the group's children, but only the LEAF commands directly beneath it, so the same help
+    printed `kb commands: seed, list, run` while its choice list read `{seed,list,run,blueprint}`:
+    two lines of one output disagreeing, and the line written to be authoritative the one that
+    left `blueprint` out. Measured 2026-11-16 -- `kb` is the only group with a subgroup, which is
+    exactly why a hand-written check of the other 30 groups would have missed it.
+    """
+
+    def test_every_group_help_line_names_all_of_its_direct_children(self) -> None:
+        groups = {c.path[:i] for c in cli.REGISTRY for i in range(1, len(c.path))}
+        for key in sorted(groups):
+            expected = {c.path[len(key)] for c in cli.REGISTRY
+                        if len(c.path) > len(key) and c.path[:len(key)] == key}
+            line = cli._group_help(key)
+            for child in expected:
+                self.assertIn(
+                    child, line,
+                    f"`holon {' '.join(key)} --help` does not name {child!r}, which is one of its "
+                    f"own children: {line!r}. The choice list shows it and the help line does not, "
+                    f"so the reader trusts the line that is missing it.")
+
+    def test_a_nested_group_is_marked_as_a_group_not_listed_as_a_leaf(self) -> None:
+        """Naming it is not enough: among leaves it reads as a command that does something."""
+        groups = {c.path[:i] for c in cli.REGISTRY for i in range(1, len(c.path))}
+        nested = {g for g in groups if len(g) > 1}
+        self.assertTrue(nested, "the registry is expected to hold at least one nested group")
+        for key in sorted(groups):
+            for child in nested:
+                if len(child) == len(key) + 1 and child[:len(key)] == key:
+                    self.assertIn(
+                        f"{child[-1]} (group)", cli._group_help(key),
+                        f"a nested group must be marked in its parent's help line, or a reader "
+                        f"takes it for a leaf: {cli._group_help(key)!r}")
+
+
 class ConfigSurfaceTest(unittest.TestCase):
     """`holon config show` and `holon config set`: the configuration the Chair cannot otherwise see."""
 
