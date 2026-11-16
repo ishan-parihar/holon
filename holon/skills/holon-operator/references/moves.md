@@ -3,6 +3,21 @@
 The skill's table says which command performs a move. This says what has to be true for the move to
 be safe. A move performed without these is a preference with a command on it.
 
+## measure and name, before any move
+
+- **Measure the capability layer, not only the org.** `$holon cap graph` is every unit, its
+  services and what consumes it; `$holon cap impact <slug>` is everything a change to that unit
+  touches transitively; `$holon capability show <slug>` is one unit in full -- route, contract,
+  taxonomy; `$holon cap audit --days 7` is the operational view (what ran, what is redundant, what
+  nobody used); `$holon cap store <slug>` says where a capability's data lives.
+  `$holon capability doctor` is the STATIC pass/fail a fleet can run on every tick, and
+  `$holon cap integrity` is the AD/RG corpus behind it. The two answer different questions and
+  neither is complete alone.
+- **Name the record that owns the change.** `$holon ad find <term>` searches findings, decisions
+  and design records; `$holon ad show <id>` reads one; `$holon ad index` rebuilds the index after
+  a bulk change to the corpus. A change proposed without the record that governs it is a change
+  somebody will reverse.
+
 ## add
 
 - **A mission only it owns.** Two departments with the same sentence are one department with a
@@ -40,6 +55,12 @@ be safe. A move performed without these is a preference with a command on it.
 
 ## remove
 
+- **`$holon dept remove <slug>` is the move; the three below are what it owes.** The row in
+  `SKILL.md` named only the export and the cancellations, so an agent that followed it did every
+  prerequisite and never retired the department. It is a CRITICAL deletion -- it closes the
+  department, its head and its staff -- and it refuses while live people, a head, open work or
+  schedules remain, so the refusal names what would be lost. `--force` only when the leftovers are
+  intended.
 - **Export first.** `$holon dept export <slug> --to <dir>` takes the profile, the people, the
   reach, the checks, the secret paths, the operations and the knowledge bases. Retiring a system
   without this loses everything the organization learned inside it.

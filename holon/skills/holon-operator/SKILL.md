@@ -9,9 +9,7 @@ version: 1
 # Operating the organization
 
 Every other skill runs **one department, from inside it**. This one runs **the organization**: what
-it is made of, what connects the parts, and what happens when one outgrows its shape. A new agent
-arrives able to do work and unable to change the system that does the work, so the operator's
-reflexes have to be written down to survive them.
+it is made of, what connects the parts, and what happens when one outgrows its shape.
 
 **The long form.** No role is named operator, so no run exports it: the `holon-head` and
 `holon-steward` skills carry the moves; this copy carries the commands behind them.
@@ -46,7 +44,7 @@ a pipeline's** — you propose with evidence, you do not reach around it.
 |---|---|---|
 | **add** a system | `$holon dept create <slug> --name … --mission @m.md --profile <p>` (the `holon-system-design` skill is the full design protocol) | Chair |
 | add a candidate from outside | `$holon venture import <path> --dept <slug> --apply` — every operation lands unapproved, since an import is not an approval | Chair |
-| **remove** one | `$holon dept export <slug> --to <dir>` first, then `$holon task cancel` its live work | Chair |
+| **remove** one | `$holon dept export <slug> --to <dir>`, `task cancel` its live work, then `$holon dept remove <slug>` (CRITICAL: refuses while people, a head, open work or schedules remain; `--force` only if intended) | Chair |
 | **refactor** one | `$holon dept profile <slug> <profile>`, or `$holon hr set-driver <emp> --driver <d>` | Chair |
 | **expand** one | `$holon hr hire …`; a `[scope.dept.<slug>]` root, a `[smoke.dept.<slug>]` check, a task class in `holon.toml` | Chair |
 | **condense** one | `$holon dept profile <slug> <older profile>`; `$holon hr reassign <emp> …`; `$holon gc --apply --force` (the Chair's call — it refuses without a recent backup) | Chair |
