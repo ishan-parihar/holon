@@ -154,6 +154,42 @@ def backups(dest: str, keep: int | None = None) -> list[Path]:
     return found if keep is None else found[-keep:]
 
 
+def unmanaged(dest: str) -> list[dict]:
+    """Directories and files under `dest` that no retention rule carries, largest first.
+
+    `prune()` globs `holon-backup-*`, which is what this kernel names its own copies. Measured on
+    the live instance 2026-11-16: `backups/` held **1.3 GB**, of which **583 MB** sat in five
+    directories with operator-chosen names -- `post-tombstone-2026-11-14` (355 MB),
+    `aos-resilience` (125 MB), `pre-b1-…` (34 MB), `pre-ventures-import-20261024` (31 MB),
+    `pre-purge-…` (28 MB) -- plus a `pre-qf-removal-….tar.gz` beside them. The glob never matched
+    any of them, so the prune reported a clean run while nearly half the disk was unaccounted for,
+    and no retention rule would ever reclaim them or name them.
+
+    **REPORTED, NEVER REMOVED.** They are deliberate snapshots taken before a risky operation --
+    a tombstone, a purge, a ventures import -- and deleting them by pattern would destroy the
+    exact thing the operator kept them for. This is the same distinction `prune()` draws between
+    debris (no manifest, nothing can use it, removed) and a backup (a manifest, kept): an
+    operator-named directory is a third thing, and it belongs to the operator.
+
+    A file directly under `dest` is listed too, because the live instance holds one there.
+    """
+    root = Path(dest).expanduser().resolve()
+    if not root.is_dir():
+        return []
+    out = []
+    for p in sorted(root.iterdir()):
+        if p.name.startswith("holon-backup-"):
+            continue
+        if p.is_dir():
+            size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        elif p.is_file():
+            size = p.stat().st_size
+        else:
+            continue
+        out.append({"path": str(p), "bytes": size, "kind": "dir" if p.is_dir() else "file"})
+    return sorted(out, key=lambda r: r["bytes"], reverse=True)
+
+
 def prune(dest: str, keep: int = 3) -> list[dict]:
     """Drop the older backups, keeping the newest `keep`, and report what was removed.
 

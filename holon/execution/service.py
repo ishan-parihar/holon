@@ -4199,6 +4199,20 @@ class Kernel:
             took = [{"backup": backup.backup(self, dest)["path"]}]
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
+            # **WHAT THE PRUNE CANNOT SEE IS PART OF THE PRUNE'S ANSWER.** The retention record
+            # said what it removed and nothing about what it never looked at. Measured 2026-11-16:
+            # 583 MB of the live instance's 1.3 GB `backups/` sat in five operator-named
+            # directories the `holon-backup-*` glob does not match, so a clean prune line was
+            # printed while nearly half the disk was unaccounted for. They are deliberate
+            # snapshots and `unmanaged()` never removes them; the record now says they exist and
+            # how large they are, so the operator can decide rather than discover it by disk.
+            _unmanaged = backup.unmanaged(dest)
+            if _unmanaged:
+                took.append({"backup_unmanaged": (
+                    f"{sum(r['bytes'] for r in _unmanaged) / 1048576:.0f} MB in "
+                    f"{len(_unmanaged)} entr"
+                    f"{'y' if len(_unmanaged) == 1 else 'ies'} carried by no retention rule: "
+                    + ", ".join(Path(r["path"]).name for r in _unmanaged))})
             return took
         except Exception as e:
             # NOT JUST `OSError`. `shutil.copytree` raises `shutil.Error` when it cannot copy
