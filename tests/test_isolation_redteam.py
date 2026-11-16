@@ -1483,6 +1483,51 @@ class Deployment(KernelCase):
             if f.get("check") == "smoke.critical":
                 self.assertIn("ro-pinned-source", f["message"])
 
+    def test_read_only_doctor_dates_the_verdicts_it_serves(self):
+        """A served cache must say WHEN it was measured, not only that it is stale.
+
+        The guard above proves the read-only path does not discard a stale reading. This one proves
+        the operator can date it. Measured 2026-11-15: `doctor` took 0.70 s on a fresh smoke cache
+        and 48.70 s on a two-day-old one, with byte-identical findings and no timestamp in the text
+        or the JSON -- so `doctor`, whose own help calls itself "the instance's live state", was
+        sometimes reporting a two-day-old smoke verdict and nothing in the answer said which. The
+        cache has always carried `ts`; `smoke_results()` read it to choose between the cache and a
+        re-run and then dropped it, so the one fact that separates a live answer from a stale one
+        never reached a caller.
+
+        Asserted by CHECK NAME and then by the timestamp itself: a substring over every message
+        would find "smoke" in the other smoke lines and prove nothing about this one.
+        """
+        home = self.tmp / "cli-ro-dated-smoke" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"ts": "2000-01-01T00:00:00.000Z",
+                                      "results": [{"ok": False, "critical": False, "dept": None,
+                                                   "name": "ro-dated", "exit_code": 1,
+                                                   "reason": "", "tail": "dated"}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        found = doctor_mod.run(Kernel(Home(home), readonly=True))
+        dated = [f for f in found if f.get("check") == "smoke.verdicts"]
+        self.assertTrue(dated, "a read-only doctor serving a dated cache did not say when the "
+                               "verdicts were measured")
+        self.assertIn("2000-01-01T00:00:00.000Z", dated[0]["message"],
+                      "the finding must carry the cache's own timestamp, or a reader still cannot "
+                      "tell a live answer from a two-day-old one")
+        # and a read-only doctor must not fire it when there is no cache to date: that absence is
+        # `smoke.unreadable`'s finding, and two findings for one silence is noise.
+        fresh = self.tmp / "cli-ro-undated-smoke" / "home"
+        fresh.mkdir(parents=True)
+        K3 = Kernel(Home(fresh))
+        K3.close()
+        found3 = doctor_mod.run(Kernel(Home(fresh), readonly=True))
+        self.assertFalse([f for f in found3 if f.get("check") == "smoke.verdicts"],
+                         "a read-only doctor with no cache reported a verdict timestamp for "
+                         "verdicts that do not exist")
+
 
 if __name__ == "__main__":
     unittest.main()

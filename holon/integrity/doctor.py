@@ -282,6 +282,20 @@ def _smoke_findings(k, add):
                 "the smoke checks were not run and no previous result is cached — this doctor ran "
                 "read-only, so it could not record any. Without --mode ro, or after one tick, "
                 "these findings appear.")
+        else:
+            # A served cache is a reading with a date on it, and the date was the part that went
+            # missing. Measured 2026-11-15: `doctor` took 0.70 s on a fresh cache and 48.70 s on a
+            # two-day-old one, with byte-identical findings and no timestamp in the text or the
+            # JSON -- so an agent that read `doctor` as "the live state" was sometimes reading a
+            # two-day-old smoke verdict, and nothing in the answer said which. The read-only door
+            # serves a stale cache deliberately (re-running writes, and `--mode ro` promises it
+            # will not), which makes the age the one fact that cannot be inferred.
+            ts = k.smoke_verdict_ts()
+            if ts:
+                add("warning", "smoke.verdicts",
+                    f"the smoke findings below were measured at {ts}, not just now — this doctor ran "
+                    "read-only, so it served the cache instead of re-running the checks. `holon smoke` "
+                    "re-runs them (and writes the cache); `holon --mode ro doctor` never will.")
     for r in results:
         if not r["ok"]:
             # How long it took, against the budget it was given. The smoke runner already
