@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -1038,3 +1039,77 @@ class NoDeadVocabulary(unittest.TestCase):
             self.assertGreater(mentions - definition, 0,
                                f"vocab.{name} has no reader: an enumeration nothing consumes is "
                                "two places to change one vocabulary. Delete it, or wire it up")
+
+
+class MemoryIsNeverOnTheCriticalPath(KernelCase):
+    """The 2026-11-16 memory audit (docs/design/2026-11-16-memory-architecture-audit.md, M-1/M-2/M-8).
+
+    Memory is bookkeeping about work; work is the product. Both ends of a run used to write memory
+    unguarded — `compile_context` at dispatch and `Kernel.submit` at completion — so a memory fault
+    could leave a stage with no brief, or return a failure to an agent for a result the kernel had
+    already accepted. On an instance that runs unattended, a memory problem must never present as an
+    outage. These three tests are the guard: each one fails if its half is removed again.
+    """
+
+    def test_a_memory_failure_at_dispatch_still_yields_a_bundle(self):
+        t = self.add("Bundle survives a memory fault", intent="the brief must not depend on bookkeeping")
+        stage = self.k.work.stages(t["id"])[0]
+
+        def boom(*a, **kw):
+            raise sqlite3.OperationalError("database is locked")
+
+        with unittest.mock.patch.object(type(self.k.memory), "mark_used", boom):
+            md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"], run_id="run_x")
+        self.assertIn("Bundle survives a memory fault", md, "the stage still got its work")
+        self.assertTrue(any(d.startswith("memory: usage not recorded") for d in meta["degraded"]),
+                        meta["degraded"])
+
+    def test_a_memory_failure_at_submit_does_not_fail_the_result(self):
+        t = self.add("Submit survives a memory fault", dept="eng", risk="low",
+                     intent="the result must outlive the lesson")
+        self.plan_and_approve(t, planner=self.hod, assignee=self.dev1, writes=[str(self.workdir / "x.md")])
+        c = self.k.claim("execute", self.dev1, task_id=self.k.work.latest(t["id"], "execute")["id"])
+
+        def boom(*a, **kw):
+            raise sqlite3.OperationalError("database is locked")
+
+        with unittest.mock.patch.object(type(self.k.memory), "consolidate", boom):
+            out = self.k.submit(c.run["id"], self.exec_env())
+        self.assertIn("error", out["memory"], out["memory"])
+        self.assertEqual(self.k.work.get(t["id"])["status"], "open",
+                         "the result landed even though the consolidation raised")
+        trail = self.k.wconn.execute("SELECT note FROM events WHERE entity='run' ORDER BY seq DESC LIMIT 1").fetchone()
+        self.assertIn("memory consolidation failed", trail[0])
+
+    def test_the_bundle_logs_its_own_recall(self):
+        t = self.add("Recall is measured", intent="a zero-hit stretch must be visible")
+        stage = self.k.work.stages(t["id"])[0]
+        before = self.k.mconn.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+        compile_context(self.home, self.k.work, self.k.memory, stage["id"], run_id="run_y")
+        rows = [r[0] for r in self.k.mconn.execute(
+            "SELECT question FROM recall_log WHERE question LIKE 'bundle:%'").fetchall()]
+        self.assertTrue(rows, "the bundle performed a recall and recorded nothing")
+        after = self.k.mconn.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+        self.assertEqual(after, before + 1)
+
+    def test_a_binding_budget_truncates_stage_material_and_not_memory(self):
+        m = self.k.memory
+        m.add_item("org", "constraint", "Memory section survives a crowded bundle and binds future runs",
+                   "chair")
+        m.add_item("org", "lesson", "Memory section survives a crowded bundle: what was learned here",
+                   "agent")
+        t = self.add("A crowded bundle", intent="memory must survive the crowd it is crowded by",
+                     project_ref="traj:missing")
+        stage = self.k.work.stages(t["id"])[0]
+        md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"], budget=2000,
+                                   recall_floor=900,
+                                   extra=[("Playbook: a long protocol", "x" * 1200),
+                                          ("Playbook: a second protocol", "y" * 400)])
+        memory_block = md[md.index("## Relevant memory"):]
+        memory_block = memory_block[:memory_block.index("\n## ", 1)] if "\n## " in memory_block[1:] else memory_block
+        self.assertNotIn("truncated to fit budget", memory_block,
+                         f"the recall family was cut mid-content: {memory_block[:200]}")
+        self.assertIn("Memory section survives a crowded bundle", md)
+        self.assertTrue(any("Playbook" in d and ("truncated" in d or "reserved for recall" in d)
+                            for d in meta["degraded"]),
+                        f"stage material is what should have yielded: {meta['degraded']}")

@@ -459,19 +459,41 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     except Exception:
         pass   # fail-open: no index, no tests, no section — the bundle's own discipline
 
-    # render within budget, in priority order (two passes so the gap block can lead); the recall
-    # family is reserved the floor: non-recall sections stop being added once that much remains,
-    # so large stage material cannot crowd out cross-scope recall (KB-1)
+    # render within budget, in priority order (two passes so the gap block can lead).
+    #
+    # The recall family is not merely *skipped* last, it is *cut* last. A shared floor that only
+    # stops non-recall sections from being added still lets `truncated 'Relevant memory'` happen,
+    # and measured live on 2026-11-16 that was the single most common degradation — 134 of 618
+    # bundles reached the agent with memory cut mid-content, and 176 exhausted the budget before
+    # `Precedent` rendered at all. Half a constraint reads as a whole one, which is worse than a
+    # shorter complete one. So the family's actual size is reserved up front (M-8) and everything
+    # else is capped to what is left: stage material is what yields, and it yields to the memory
+    # it should have displaced. `recall_floor` stays the *minimum* reservation, so a bundle whose
+    # memory is small does not reserve more than it needs.
     floor = min(recall_floor, budget // 3)
-    blocks, used, kept = [], 0, []
+    def _is_keep(title: str) -> bool:
+        return title.startswith(RECALL_TITLES + PROTECTED_TITLES)
+    keep_total = sum(len(f"\n## {t}\n\n{body}\n") for t, body in b.sections if _is_keep(t))
+    other_allowance = max(budget - max(keep_total, floor), 0)
+    blocks, used, other_used, kept = [], 0, 0, []
     for title, body in b.sections:
         block = f"\n## {title}\n\n{body}\n"
         remaining = budget - used
         if remaining <= 200:
             b.degraded.append(f"budget exhausted before '{title}'")
             continue
-        if floor and remaining <= floor and not title.startswith(RECALL_TITLES + PROTECTED_TITLES):
-            b.degraded.append(f"reserved for recall before '{title}'")
+        if not _is_keep(title):
+            room = other_allowance - other_used
+            if room <= 200:
+                b.degraded.append(f"reserved for recall before '{title}'")
+                continue
+            if len(block) > room:
+                block = block[: room - 40] + "\n…[truncated to fit budget]\n"
+                b.degraded.append(f"truncated '{title}'")
+            blocks.append(block)
+            used += len(block)
+            other_used += len(block)
+            kept.append(title)
             continue
         if len(block) > remaining:
             block = block[: remaining - 40] + "\n…[truncated to fit budget]\n"
@@ -479,13 +501,32 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         blocks.append(block)
         used += len(block)
         kept.append(title)
+    # M-1: a memory write is never allowed to fail a dispatch. The bundle is the stage's whole
+    # input, so a raise here leaves the stage with no brief at all — and on an instance that runs
+    # unattended that is a memory problem presenting as an outage. The failure goes in the gap
+    # block, which is the first thing the agent reads.
+    try:
+        memory.mark_used(b.used_items)
+    except Exception as e:
+        b.degraded.append(f"memory: usage not recorded ({type(e).__name__}: {e})")
     out = [f"# Context for the {stage} stage of {task_id}\n"]
     if b.degraded:
         # gaps lead: an agent must see what it never got before it reads what it did (KB-1)
         out.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
     md = "".join(out + blocks)
-    memory.mark_used(b.used_items)
+    # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
+    # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number
+    # that would expose a ranking defect (a stretch of zero-hit recalls) was never collected. The
+    # bundle logs here, tagged by stage, beside the context log it already wrote.
     if run_id:
-        memory.log_context(run_id, len(md), budget, kept, b.degraded)
+        try:
+            memory.log_context(run_id, len(md), budget, kept, b.degraded)
+        except Exception as e:
+            b.degraded.append(f"memory: context not logged ({type(e).__name__}: {e})")
+    try:
+        memory.log_recall(f"bundle:{stage} {task['title']}", items=len(b.used_items),
+                          episodes=len(eps), skills=0, gold=0)
+    except Exception as e:
+        b.degraded.append(f"memory: recall not logged ({type(e).__name__}: {e})")
     return md, {"chars": len(md), "budget": budget, "sections": kept, "degraded": b.degraded,
                 "items": b.used_items}
