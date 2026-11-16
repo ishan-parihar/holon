@@ -54,7 +54,10 @@ scheduler is legacy and everything it carried for these four systems is paused.
 
 ## Rollback
 
-`graveyard/<pool>` holds the complete tree. To roll back a route: re-run
-`holon schedule disable` for its lanes and invoke the pool's CLIs from the graveyard
-path (never execute from the graveyard in the normal course — it is a provenance
-archive). Holon's homes are additive; nothing in them deletes organism data.
+The two stacks hold their own rollback, and they are separate: `graveyard/<pool>`
+is the **organism** tree's complete copy, reached from the organism side; the
+**holon** side rolls a route back by re-running `holon schedule disable` for its
+lanes. To invoke a retired pool's CLIs, do it from the graveyard path on the
+organism side — never execute from the graveyard in the normal course, since it is
+a provenance archive. Holon's homes are additive; nothing in them deletes organism
+data.
