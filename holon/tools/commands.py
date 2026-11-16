@@ -42,7 +42,7 @@ FAMILY_ORDER = [
     # found both of them built and unread.
     ("the Chair's surface", "digest", "chair-check"),
     ("communication", "msg"),
-    ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guard", "guards", "incident"),
+    ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
     ("the harness contract", "contract", "classify", "route"),
     ("the instance", "init", "status", "tick", "events", "charter", "metrics", "config", "help"),
@@ -108,6 +108,12 @@ def render() -> str:
         "| Code | Means |",
         "|---|---|",
     ] + [f"| `{c}` | {m} |" for c, m in cli.EXIT_CODES] + [
+        "",
+        "**Output.** Every command answers one JSON value on stdout under `--json` -- an object, or "
+        "an array of rows -- and renders the same value as text without it, so parse `--json`. The "
+        "one exception is `recall`, whose payload is prose. A usage error answers "
+        "`{\"error\": \"usage\", \"message\": …}`; a refusal answers "
+        "`{\"error\": \"<Kind>\", \"message\": …}`.",
         "",
     ]
     for family, rows in by_family():

@@ -262,6 +262,13 @@ GLOBALS_ROW = {
     "mutates": False,
     "offerable": False,
     "help": "the flags every command accepts, before or after the subcommand",
+    # the envelope rule, once: no command stated the SHAPE of its answer (0 of 158), so a caller
+    # could not tell whether to expect an object or an array without running the command. The
+    # per-command payload is the command's own business; the envelope is one rule for all of them.
+    "output": "every command answers one JSON value on stdout: an object, or an array of rows. "
+              "Without --json the same value is rendered as text for a human, so parse --json. "
+              "A usage error answers {\"error\": \"usage\", \"message\": \"} and exits 2. "
+              "A refusal answers {\"error\": \"<Kind>\", \"message\": \"} and exits 1 or 4.",
     # the codes, beside the flags: a caller composing a call needs to know what a non-zero means
     # before it branches on one, and it was documented nowhere.
     "exit_codes": [{"code": c, "means": m} for c, m in EXIT_CODES],
@@ -1978,7 +1985,10 @@ def cmd_memory_show(args, k):
          + "\n" + "\n".join(f"{rel}: {', '.join(refs)}" for rel, refs in links.items()))
 
 
-@command("recall", "any", "one joined answer from the organization's knowledge: memory, episodes, skills, playbooks",
+@command("recall", "any", "one joined answer from the organization's knowledge: memory, episodes, skills, "
+         "playbooks. Answers a markdown STRING -- a `markdown` key holding the whole answer as prose, "
+         "not rows -- the one command whose payload is prose, because the answer is prose; every "
+         "other --json command returns an object or an array of rows",
          arg("question"), arg("--limit", type=int, default=6), arg("--dept"), mutates=False)
 def cmd_recall(args, k):
     """R-1, the join surface: the pull-mode counterpart of the context bundle. Deterministic and
@@ -3425,6 +3435,14 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: `{' '.join(cmd.path)}` is not available to agents", file=sys.stderr)
             return FORBIDDEN
         _FILES = broker.get("files") or {}
+    # `help` is the registry, not the instance: it answers with no home configured, which is
+    # exactly when an agent needs it. Measured: `holon help` with no home and no $HOLON_HOME
+    # exited 2 ("HOLON_HOME is not set"), so the one command that describes the surface was
+    # unreadable before `holon init` -- and `--home <any dir>` was the undocumented workaround.
+    # Nothing else here is special-cased: every other command needs an instance to answer.
+    if cmd.path == ("help",):
+        cmd.fn(args, None)
+        return 0
     k = None
     try:
         from holon.execution.service import Kernel

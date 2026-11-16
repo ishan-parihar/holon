@@ -24,6 +24,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `3` | nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body is free, `operation fire` when the schedule says skip). Not a failure |
 | `4` | refused by the fence: a write under `--mode ro`, a command outside this principal's reach, an actor-class mismatch, a bad intake key. The message names the rule |
 
+**Output.** Every command answers one JSON value on stdout under `--json` -- an object, or an array of rows -- and renders the same value as text without it, so parse `--json`. The one exception is `recall`, whose payload is prose. A usage error answers `{"error": "usage", "message": …}`; a refusal answers `{"error": "<Kind>", "message": …}`.
+
 ## getting started
 
 *what the organization is, who works in it, and who you are to it.*
@@ -146,7 +148,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory show` <item_id> | any | an item: its content, weight, and its provenance graph |
 | `holon memory state` `--summary` `--focus` `--next` <scope> | chair | read or set a project's checkpoint |
 | `holon memory unpin` <item_id> | chair | unpin an item |
-| `holon recall` `--limit` `--dept` <question> | any | one joined answer from the organization's knowledge: memory, episodes, skills, playbooks |
+| `holon recall` `--limit` `--dept` <question> | any | one joined answer from the organization's knowledge: memory, episodes, skills, playbooks. Answers a markdown STRING -- a `markdown` key holding the whole answer as prose, not rows -- the one command whose payload is prose, because the answer is prose; every other --json command returns an object or an array of rows |
 | `holon law show` <doc> | any | the distribution's law docs (read-only): intent, bylaws, contract |
 | `holon ad find` <query> | any | search the organization's findings, decisions and design records by topic |
 | `holon ad index` | chair | rebuild the architecture index from the corpus (the ledger, the design records, the decisions): refuses to complete while a ledger row names a test the suite does not carry |
