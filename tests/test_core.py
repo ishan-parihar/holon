@@ -1270,3 +1270,73 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         self.assertIn("memory_logs", out, "apply reports what it collected from memory")
         self.assertEqual(out["memory_logs"]["episodes"], 3, "the named window collected the episodes")
         self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
+
+
+class TheKeepSetIsBoundedBeforeItCompetes(unittest.TestCase):
+    """The guard the red team found missing (docs/design/2026-11-17-memory-tranche-red-team.md, R1/R8).
+
+    Every earlier memory-bundle test builds a bundle whose keep set fits inside the budget, so every
+    one of them passed while the live defect persisted: 9 of the 15 bundles after M-8 shipped with
+    `truncated 'Relevant memory'`, because role + task + 25 steering items + 10 recall items already
+    exceeded 24,000 chars. Reserving a size that does not fit reserves nothing. These two tests are
+    the shapes the suite never had.
+    """
+
+    def _crowded(self, k, items=30, size=700):
+        for i in range(items):
+            k.memory.add_item("dept:eng", "constraint",
+                              f"Constraint {i} about build hygiene. " + ("y" * size), "chair")
+
+    def test_a_steering_section_as_large_as_the_budget_does_not_starve_the_rest(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            k.memory.steering_chars = 6000
+            self._crowded(k)
+            t = case.add("A crowded department", dept="eng", risk="low",
+                         intent="the plan must survive the constraints")
+            stage = k.work.stages(t["id"])[0]
+            md, meta = compile_context(case.home, k.work, k.memory, stage["id"], budget=24000,
+                                       recall_floor=3600,
+                                       extra=[("Playbook: a long protocol", "x" * 13000)])
+            self.assertNotIn("truncated 'Relevant memory'", meta["degraded"],
+                             f"the recall family was cut mid-content again: {meta['degraded']}")
+            body = md[md.index("Constraints, decisions, preferences"):]
+            body = body[:body.index("\n## ", 1)] if "\n## " in body[1:] else body
+            self.assertLessEqual(len(body), 6200, "the steering section ignored its character cap")
+            # the point of the cap: the playbook was NOT sacrificed either. Before it, the steering
+            # section's ~11,100 chars left no room for stage material and memory was truncated anyway.
+            self.assertIn("Playbook: a long protocol", md,
+                          f"stage material was starved for no reason: {meta['degraded']}")
+            self.assertFalse([d for d in meta["degraded"] if "Playbook" in d], meta["degraded"])
+        finally:
+            case.tearDown()
+
+    def test_when_the_keep_set_alone_exceeds_the_budget_the_gap_block_says_so(self):
+        """The limit of the fix, stated rather than hidden: memory cannot survive a keep set larger
+        than the whole budget, and the agent must be told which section it lost."""
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            k.memory.steering_chars = 0          # no cap: the pathological shape
+            self._crowded(k, items=40, size=900)
+            t = case.add("An impossible department", dept="eng", risk="low",
+                         intent="nothing can fit here")
+            stage = k.work.stages(t["id"])[0]
+            md, meta = compile_context(case.home, k.work, k.memory, stage["id"], budget=4000,
+                                       recall_floor=1200)
+            self.assertIn("Context gaps", md, "a bundle that lost a section must lead with the gap")
+            self.assertLess(md.index("Context gaps"), md.index("## Constraints"),
+                            "gaps lead, they do not trail")
+            # which section is lost depends on the order the budget runs out in; the property is that
+            # the loss is NAMED rather than silent
+            self.assertTrue(any(d.startswith(("truncated '", "budget exhausted before '"))
+                                for d in meta["degraded"]), meta["degraded"])
+        finally:
+            case.tearDown()

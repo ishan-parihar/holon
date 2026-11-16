@@ -234,7 +234,8 @@ DEFAULT_CONFIG = {
     # M-5/M-7 knobs. `0` is OFF for the window, the file's one convention for an unset ceiling:
     # the machinery ships, the number is the Chair's (docs/BYLAWS.md §6). `steering_slots` is the
     # reachability budget and `novelty_slots` the exploration term inside it.
-    "memory": {"promotion_threshold": 2, "review_days": 0, "steering_slots": 25, "novelty_slots": 2},
+    "memory": {"promotion_threshold": 2, "review_days": 0, "steering_slots": 25,
+                  "novelty_slots": 2, "steering_chars": 6000},
     "healing": {"incident_dept": "it", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
@@ -652,6 +653,7 @@ class Kernel:
         self.memory.review_window_days = int(self.config["memory"].get("review_days", 0) or 0)
         self.memory.steering_slots = int(self.config["memory"].get("steering_slots", 25) or 0)
         self.memory.novelty_slots = int(self.config["memory"].get("novelty_slots", 2) or 0)
+        self.memory.steering_chars = int(self.config["memory"].get("steering_chars", 6000) or 0)
         self.org = Org(self.wconn, actor, self.config, self.home)
         self.work.appliers["authority"] = lambda a: self.org.write_authority(
             a["approver"], a["task_class"], a["max_grade"], a["reason"])
