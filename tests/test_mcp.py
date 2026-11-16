@@ -61,16 +61,27 @@ class Protocol(KernelCase):
             self.assertNotIn(c.path, exposed,
                              f"holon {' '.join(c.path)} (actor {c.actor}) must not be exposed")
         always = set(AGENT_ALWAYS)
-        # measured, not inspected: `whoami` and `submit` are the two a body cannot work without,
-        # so their exposure is a behaviour, not a constant. Every other blocklisted command stays
-        # out. This catches an emptied AGENT_ALWAYS as readily as an overfull one, because it
-        # asserts the reachable set, not the list that produced it.
+        # measured, not inspected: `whoami`, `submit` and `help` are the three a body cannot work
+        # without -- its identity, the way it hands its result in, and the registry of everything
+        # else -- so their exposure is a behaviour, not a constant. Every other blocklisted
+        # command stays out. This catches an emptied AGENT_ALWAYS as readily as an overfull one,
+        # because it asserts the reachable set, not the list that produced it.
         self.assertIn(("whoami",), exposed, "a body cannot reach its own identity")
         self.assertIn(("submit",), exposed, "a body cannot hand its result in")
-        restored = {" ".join(p) for p in exposed} & set(mcp.AGENT_BLOCKLIST)
-        self.assertEqual(restored, {"whoami", "submit"},
-                         f"exactly these blocklisted commands are agent-reachable: {sorted(restored)}. "
-                         "whoami and submit must be, and nothing else on the blocklist may be")
+        self.assertIn(("help",), exposed,
+                      "a body cannot discover its own surface: the registry must be reachable")
+        # The intersection is taken against AGENT_ALWAYS, not AGENT_BLOCKLIST: a restored command
+        # is by definition NOT on the blocklist any more (AGENT_ALWAYS wins), so intersecting with
+        # the blocklist measures the wrong set and reports [] for a correct fence. That is the
+        # shape of the drift this guard exists to catch, arriving in the guard itself.
+        restored = {" ".join(p) for p in exposed} & always
+        self.assertEqual(restored, {"whoami", "submit", "help"},
+                         f"exactly the restored commands are agent-reachable: {sorted(restored)}. "
+                         "whoami, submit and help must be, and nothing else outside the actor "
+                         "derivation may be")
+        # and a still-blocklisted command really is out, so the blocklist is not decorative
+        for name in ("lint", "skill check", "contract schemas", "mcp"):
+            self.assertNotIn((name,), exposed, f"`{name}` is blocklisted and must stay out")
 
 
     def test_chair_actions_are_derived_from_the_actor_class_not_hand_listed(self):
@@ -466,13 +477,27 @@ class OneFence(unittest.TestCase):
         an argparse usage error raises `SystemExit`, which propagates and *errors* this test
         rather than passing it -- so an argv that could fail argparse would make the guard
         fail for a reason other than the gate. An argv that always parses keeps the assertion
-        about the gate alone."""
+        about the gate alone.
+
+        **`help` MOVED FROM THE REFUSED SIDE TO THE ADMITTED SIDE, and this guard moved with it.**
+        It used to assert `help` was refused through the broker, on the grounds that
+        `mcp.tools()` publishes every tool's schema. That is true of the MCP door and irrelevant
+        here: the broker check runs BEFORE the `help` special-case, so a body on the CLI/broker
+        path could not list its own commands -- measured 2026-11-16, rc=4 "not available to
+        agents" while `status` answered on the same path. `help` takes no home and writes
+        nothing, so there was nothing for the fence to protect. A still-blocklisted command
+        (`lint`) now carries the refused-side assertion instead, so the guard keeps testing
+        that the gate holds a fence rather than merely that one name is on a list."""
         import holon.cli as cli
-        # `help` is on the blocklist and in no restore list: through the broker it must be refused
-        rc = cli.main(["help"], broker={"token": None, "key": None, "files": {}, "stdin": ""})
+        # a still-blocklisted command through the broker must be refused
+        rc = cli.main(["lint"], broker={"token": None, "key": None, "files": {}, "stdin": ""})
         self.assertEqual(cli.FORBIDDEN, rc,
-                         "the broker admitted `help`, a blocklisted command: the gate carries a "
+                         "the broker admitted `lint`, a blocklisted command: the gate carries a "
                          "list of its own again")
+        # and `help` -- the registry itself -- must now reach a body through the same gate
+        rc = cli.main(["help"], broker={"token": None, "key": None, "files": {}, "stdin": ""})
+        self.assertNotEqual(cli.FORBIDDEN, rc,
+                            "the broker refused `help`: an agent cannot discover its own surface")
         # and a command an agent needs must pass the gate: `plan queue` takes no positional, so
         # nothing downstream can fail it, and a non-FORBIDDEN exit is the gate letting it through
         rc = cli.main(["plan", "queue"], broker={"token": None, "key": None, "files": {}, "stdin": ""})
