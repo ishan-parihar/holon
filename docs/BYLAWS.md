@@ -394,6 +394,19 @@ whenever nothing has said a body is needed:
 - `--why` is the escape, and it now works: the Chair saying why a body must do it is exactly the
   thing that was missing. A `command` is the other answer, and never refused.
 
+**What the cadence rule governs, and what governs the rest (2026-11-16).** The dial is on
+**operations**, because an operation with a cron and a body-waking lane buys a body on every firing:
+its firing is unconditional, so the only question that decides the cost is whether a body is needed.
+A **wake** is a different kind of thing. It wakes an employee who then *claims* — a wake that finds
+no ready work reaches `claim`, which returns `None`, and buys nothing — so a wake's cost is bounded
+at claim time by `[budget] max_runs_per_dept_per_day` (and `max_results_per_dept_per_day`), which is
+the ceiling that actually counts the organisation's spend. An instance can therefore run wakes far
+more often than the dial's bound without spending a body per firing, and extending the dial to wakes
+would throttle a schedule that is not spending anything. Both readings were measured on a live
+instance before this sentence was written: every enabled operation was at or under two firings a day
+against a bound of four, so the dial was constraining nothing, while the enabled wakes ran far faster
+than four a day and were bounded by the budget caps.
+
 **An operation's steps (2026-11-05, G7).** A one-command operation is one decision; a revenue
 operation is mostly cheap decisions with one expensive part. `--steps @FILE` (one JSON list, `-` for
 stdin, `@file` for a file) declares that shape, and the operation runs it:
