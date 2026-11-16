@@ -7,6 +7,12 @@ tags: [capability, registry, dag, architecture, design]
 
 # The capability system — a DAG registry for the two kinds of capability
 
+**Annotation, 2026-11-16:** the doctor rule this record calls `cap.undeclared` below is emitted as
+`capability.undeclared` — the bylaws family was renamed to lint's own ids so one finding carries one
+id across `lint`, `capability doctor` and the bylaws doctor. The prose is left as written, per the
+rule that a design record is never edited past its status line; read the six occurrences below as
+that one rule.
+
 **The ask:** an architecture where (a) a *department's own automation* and a *general capability
 other departments rely on* are both first-class, (b) everything compounds rather than accumulates,
 and (c) the registry is a relational graph — a DAG — that is *fetched* whenever anyone works on,
