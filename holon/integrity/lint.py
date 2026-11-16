@@ -45,6 +45,23 @@ PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "adapters", "api",
 PKG = Path(__file__).resolve().parents[1]
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
 
+
+def _dept_scripts(k, slug: str) -> list[str]:
+    """The script names in a department's own `scripts/` directory.
+
+    Read from the department's declared reach (`scope()`), so a department whose scripts
+    live outside its roots reports none rather than a path the kernel would refuse to
+    cross. Only top-level `*.py` -- a helper in a subdirectory is a library, not a
+    surface, and demanding it be declared would bury the real entry points.
+    """
+    roots = [Path(r) for r in (k.scope(slug).get("roots") or [])]
+    names: list[str] = []
+    for root in roots:
+        d = root / "scripts"
+        if d.is_dir():
+            names += sorted(p.stem for p in d.glob("*.py") if p.name != "__init__.py")
+    return names
+
 # The variable names CONTRACT §1 documents and `ref.env` accepts (2026-10-31: `PATH` was set by
 # the isolated `_exec` merge and absent here, so the rule reported it as undocumented while
 # refusing to accept it as documented — a gate that cannot pass is a gate nobody reads). It is a
@@ -202,8 +219,69 @@ def pack_schema(k, f: Findings) -> None:
                         for r in sub.get("roots", []):
                             if not (r.startswith("/") or r.startswith("~")):
                                 f.add("error", "schema.config", "holon.toml", f"[{where}] roots: {r!r} must be absolute")
-                for key in set(values) - CONFIG_KEYS[section]:
-                    f.add("warning", "schema.config", "holon.toml", f"unknown key [{section}] {key}")
+                if section == "dept":
+                    # [dept.<slug>] declares what a department RUNS. Two failures are worth an
+                    # error rather than a warning, because both make a department's surface lie:
+                    # a declared script that does not exist (the address is advertised, the run
+                    # dies), and two entry points with one name (the address is ambiguous and
+                    # `dept run` picks the first).
+                    for slug, sub in values.items():
+                        try:
+                            k.org.dept(slug)
+                        except LookupError:
+                            f.add("warning", "schema.config", "holon.toml",
+                                  f"[dept.{slug}]: no such department")
+                        if not isinstance(sub, dict):
+                            f.add("error", "schema.config", "holon.toml",
+                                  f"[dept.{slug}] must be a table")
+                            continue
+                        for key in set(sub) - CONFIG_KEYS["dept"]:
+                            f.add("warning", "schema.config", "holon.toml",
+                                  f"unknown key [dept.{slug}] {key}")
+                        seen: dict[str, int] = {}
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict) or not str(e.get("name") or "").strip() \
+                                    or not str(e.get("command") or "").strip():
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}]",
+                                      "an entry point needs both a name and a command")
+                                continue
+                            name = str(e["name"]).strip()
+                            seen[name] = seen.get(name, 0) + 1
+                            ep = next((x for x in k.dept_entrypoints(slug) if x["name"] == name), None)
+                            if ep is not None and not ep["exists"]:
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
+                                      f"declared but missing: {ep['path']}")
+                        for name, n in seen.items():
+                            if n > 1:
+                                f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
+                                      f"declared {n} times -- `dept run {slug} {name}` could only pick one")
+                        # The other direction: a script in the department's scripts/ directory
+                        # that nobody declared. `undeclared` is the explicit, reasoned exception,
+                        # so the answer to "why is this one internal" is written down rather than
+                        # re-argued at every audit.
+                        # Compare on the SCRIPT STEM from `command`, not on the entry point's
+                        # NAME: the two differ by design (`apply` runs apply_job.py), and the
+                        # first version compared names, so every declared script reported itself
+                        # as undeclared -- a gate red on the tree it was added to.
+                        declared_scripts = set()
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict):
+                                continue
+                            parts = str(e.get("command") or "").split()
+                            if parts:
+                                declared_scripts.add(Path(parts[0]).stem)
+                        excuse = {str(x) for x in (sub.get("undeclared") or [])}
+                        for s in _dept_scripts(k, slug):
+                            if s not in declared_scripts and s not in excuse:
+                                f.add("warning", "dept.entrypoint", f"[dept.{slug}] {s}",
+                                      "a script in this department with no declared entry point -- "
+                                      "declare it in [[dept.<slug>.entrypoints]] or name it in "
+                                      "`undeclared` with a reason")
+                # [dept] is keyed by department slug, so its top-level "keys" are slugs --
+                # checked inside the dept branch above, not against CONFIG_KEYS here.
+                if section != "dept":
+                    for key in set(values) - CONFIG_KEYS[section]:
+                        f.add("warning", "schema.config", "holon.toml", f"unknown key [{section}] {key}")
             elif section == "authority":
                 f.add("warning", "schema.config", "holon.toml", "[authority] is legacy: move its keys to [autonomy]")
     for db, conn in (("work", k.wconn), ("memory", k.mconn)):

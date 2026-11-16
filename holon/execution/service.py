@@ -246,6 +246,19 @@ DEFAULT_CONFIG = {
     # the task classes a department's intake key may file. The key itself lives with the
     # scanner; only its hash is stored, and the key can never approve or decide.
     "intake": {"dept": {}},
+    # [dept.<slug>] -- what a department LARUNS, declared where the kernel can see it.
+    #
+    # A department's scripts were reachable only by knowing the path:
+    # `python3 departments/<slug>/scripts/<file>.py`. Measured 2026-11-16: 136 argparse
+    # CLIs across 14 locations, and nothing in the tree declared which of them a
+    # department owns or what one is for -- so `holon` could not list them, an agent
+    # had to guess a filename, and a script could be deleted (or added) with no record
+    # that the department's surface had changed.
+    #
+    # `entrypoints` names them; `undeclared` is the explicit, reasoned exception list,
+    # so a new script is a lint failure until someone either declares it or writes down
+    # why it is internal. Neither key is a grant: reach still comes from [scope].
+    "dept": {},
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
@@ -390,6 +403,11 @@ FAILURE_CAUSES = {
 CONFIG_KEYS = {s: set(v) for s, v in DEFAULT_CONFIG.items() if s not in ("grading", "autonomy", "pipeline")}
 CONFIG_KEYS["budget"] |= {"dept", "employee"}  # [budget.dept.<slug>], [budget.employee.<id>] overrides
 CONFIG_KEYS["scope"].add("dept")   # [scope.dept.<slug>] additions
+CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
+CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
+# [dept.<slug>] -- one level of nesting per department, not the [x.dept.<slug>] shape
+# the four sections above use: the section IS the department, so its keys are a flat set.
+CONFIG_KEYS["dept"] |= {"entrypoints", "undeclared"}
 CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 CONFIG_KEYS["classes"] = set()   # [classes] org = [...], <dept slug> = [...]: checked by lint against departments
@@ -3376,6 +3394,73 @@ class Kernel:
     def scope_fingerprint(self) -> str:
         import hashlib
         return hashlib.sha256(json.dumps(self.scopes(), sort_keys=True).encode()).hexdigest()[:12]
+
+    # ── a department's entry points: what it runs, declared in one place ──
+    #
+    # `scope()` answers "what may this department touch". This answers the other half --
+    # "what does it run" -- which nothing answered. The two together are the department:
+    # reach plus surface. Declaring them is what lets `holon dept` list a department's
+    # commands instead of an agent guessing a filename, and what lets lint fail when a
+    # script appears that nobody declared.
+    def dept_entrypoints(self, dept_slug: str | None = None) -> list[dict]:
+        """Every declared entry point: {dept, name, help, command, argv, path, exists}.
+
+        `command` is a string split with `shlex` (never a shell), so a declaration
+        cannot smuggle a pipeline or a redirect. `path` is the first argv token resolved
+        against the department's roots, and `exists` is the lint's handle: a declaration
+        naming a missing file is a declared surface that cannot run.
+        """
+        import shlex
+        declared = self.config.get("dept") or {}
+        slugs = [dept_slug] if dept_slug else sorted(declared)
+        out: list[dict] = []
+        for slug in slugs:
+            block = declared.get(slug)
+            if not isinstance(block, dict):
+                continue
+            entries = block.get("entrypoints") or []
+            if not isinstance(entries, list):
+                continue
+            for raw in entries:
+                if not isinstance(raw, dict):
+                    continue
+                name = str(raw.get("name") or "").strip()
+                command = str(raw.get("command") or "").strip()
+                if not name or not command:
+                    continue
+                try:
+                    argv = shlex.split(command)
+                except ValueError:
+                    argv = command.split()
+                head = argv[0] if argv else ""
+                # Resolve the script against the department's own roots first, then the
+                # instance root -- a declaration may name `departments/<slug>/...` (instance
+                # relative) or a bare path inside the department.
+                path = Path(head).expanduser() if head else None
+                if path is not None and not path.is_absolute():
+                    roots = [Path(r) for r in self.scope(slug).get("roots") or []]
+                    hit = next((r / path for r in roots if (r / path).exists()), None)
+                    if hit is None:
+                        hit = self.home.root / path
+                    path = hit
+                out.append({
+                    "dept": slug,
+                    "name": name,
+                    "help": str(raw.get("help") or ""),
+                    "command": command,
+                    "argv": argv,
+                    "path": str(path) if path else "",
+                    "exists": bool(path and path.exists()),
+                })
+        return out
+
+    def dept_entrypoint(self, dept_slug: str, name: str) -> dict:
+        """One declared entry point, or LookupError naming what does exist."""
+        found = [e for e in self.dept_entrypoints(dept_slug) if e["name"] == name]
+        if not found:
+            have = ", ".join(e["name"] for e in self.dept_entrypoints(dept_slug)) or "none"
+            raise LookupError(f"no entry point {name!r} in {dept_slug}; declared: {have}")
+        return found[0]
 
     # ── smoke: the infrastructure a department runs on, checked before its agents run ──
     def smoke_checks(self, dept: str | None = None) -> list[dict]:
