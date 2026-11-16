@@ -26,6 +26,42 @@ RECALL_TITLES = ("Relevant memory", "Possibly relevant", "Related past work", "R
                 "Precedent: what the organization already learned")
 # authoritative and small: the floor never sacrifices these, only large stage material does
 PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state")
+# M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
+# one department's binding law and stay behind the write-side fence; the rest is context.
+TRANSFERABLE_KINDS = tuple(k for k in vocab.MEMORY_KINDS if k not in STEERING_KINDS)
+
+
+def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[dict]:
+    """The steering section's four groups, deduped, capped at the configured slots (M-5).
+
+    Order is the priority: ratified (pinned) → task-relevant (bm25) → never surfaced → incumbents.
+    The novelty group is taken before the incumbents on purpose: it is the only group whose whole
+    job is to displace what is already winning.
+    """
+    slots = max(int(getattr(memory, "steering_slots", 25) or 0), 0)
+    if slots <= 0:
+        return []
+    novelty = max(min(int(getattr(memory, "novelty_slots", 2) or 0), slots), 0)
+    chosen: list[dict] = []
+    seen: set[str] = set()
+
+    def take(rows: list[dict]) -> None:
+        for r in rows:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                chosen.append(r)
+
+    take([i for i in memory.live_items(scopes, pinned_only=True, limit=slots)
+          if i["kind"] in STEERING_KINDS])
+    take(memory.search(text, scopes=scopes, kinds=list(STEERING_KINDS), limit=slots)
+         if text.strip() else [])
+    if novelty:
+        take([i for i in memory.never_used(scopes, kinds=list(STEERING_KINDS), limit=novelty)
+              if i["kind"] in STEERING_KINDS])
+    if len(chosen) < slots:
+        take([i for i in memory.live_items(scopes, kinds=list(STEERING_KINDS), limit=slots)
+              if i["kind"] in STEERING_KINDS])
+    return chosen[:slots]
 
 
 @dataclass
@@ -406,7 +442,16 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         parts = [f"{k.replace('_', ' ').title()}: {state[k]}" for k in
                  ("summary", "current_focus", "next_steps", "open_questions") if state.get(k)]
         b.add(f"Project state ({scope})", "\n".join(parts))
-    steering = memory.live_items(scopes, kinds=STEERING_KINDS, limit=25)
+    # the query every memory section below searches on (title + intent is what the run is about)
+    text = f"{task['title']} {task['intent']}"
+    # M-5: the steering section is a portfolio, not a popularity contest. `live_items` ordered by
+    # `uses DESC` is its own reward — selection is what increments `uses` — so the incumbent set
+    # re-rendered forever and everything written later was mute (measured: a 150-use cutoff in the
+    # executive scope, against 268 steering items and 25 slots). Four groups spend the same budget:
+    # what is ratified, what matches this task, what has never been surfaced, and then the
+    # incumbents with whatever is left. The novelty group is the exploration term; without it any
+    # `uses`-aware ranking converges to a monoculture.
+    steering = _steering_portfolio(memory, scopes, text)
     pinned = [i for i in memory.live_items(scopes, pinned_only=True, limit=25) if i["kind"] not in STEERING_KINDS]
     if steering or pinned:
         b.add("Constraints, decisions, preferences (follow these)", _fmt_items(pinned + steering))
@@ -426,10 +471,15 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             b.add("Sibling work", "\n".join(lines))
 
     # 6. recall: relevant memory and episodes, then logbook
-    text = f"{task['title']} {task['intent']}"
     seen = set(b.used_items)
     recall = [i for i in memory.search(text, scopes=scopes, limit=10) if i["id"] not in seen]
-    wider = [i for i in memory.search(text, limit=6) if i["id"] not in seen and i["scope"] not in scopes]
+    # M-6: the read side of the scope fence. The write side is fenced precisely — an employee
+    # writes their own emp:, their department's dept:, a class their department performs — but this
+    # search was unscoped and any kind, so another department's `constraint` could reach this brief
+    # under a heading that does not mark it as their binding law. Facts and lessons travel; steering
+    # content stays with the department that owns it.
+    wider = [i for i in memory.search(text, kinds=TRANSFERABLE_KINDS, limit=6)
+             if i["id"] not in seen and i["scope"] not in scopes]
     if recall:
         b.add("Relevant memory", _fmt_items(recall))
         b.used_items += [i["id"] for i in recall]

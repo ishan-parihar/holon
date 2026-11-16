@@ -1817,6 +1817,34 @@ class Operations(KernelCase):
         self.assertIsNotNone(self.k.claim("plan", self.hod), "a department override raises the cap")
         self.assertEqual(self.k.metrics("eng")["budget"]["running"], 2)
 
+    def test_an_unheard_of_tree_is_carried_and_a_rebuildable_one_is_not(self):
+        """A tree the kernel never heard of is instance state, and the docstring always said so.
+
+        `instance_trees` promised "anything else on disk that is not runtime -- so a tree the
+        kernel has never heard of is still carried", then filtered the fixed `TREES` tuple alone.
+        Both callers read that one derivation, so the backup and the guard agreed with each other
+        about the wrong set and nothing caught it. Measured live: `state/reddit-market-scan-state`
+        -- a file an automation writes and updates -- sat in a tree the manifest never carried,
+        with `backup.uncovered` advising the operator to "add it to backup.TREES", i.e. to edit
+        source for a tree the docstring claimed to carry.
+
+        A rebuildable tree is the opposite case and must stay OUT: a virtualenv is derived, and
+        copying one into every backup is bloat that grows with the model cache.
+        """
+        from holon.integrity import backup
+        state = self.home.root / "automation-state"
+        state.mkdir(parents=True)
+        (state / "scan.json").write_text("{}")
+        (self.home.root / "venv").mkdir(parents=True)
+        (self.home.root / "venv" / "pyvenv.cfg").write_text("x")
+        carried = backup.instance_trees(self.k)
+        self.assertIn("automation-state", carried,
+                      "a tree the kernel has never heard of is carried, not reported")
+        self.assertNotIn("venv", carried, "a rebuildable tree is not state")
+        self.assertEqual([t for t in backup.unnamed_trees(self.k) if t == "automation-state"], [],
+                         "and carrying it is what clears the finding")
+
+
 
 class Retention(KernelCase):
     """H-14 (integration audit): nothing was ever collected. gc collects run directories of

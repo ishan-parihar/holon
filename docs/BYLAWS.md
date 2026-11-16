@@ -135,6 +135,9 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[autonomy]` | `mode` and the keys above; `[autonomy.dept.<slug>]` per department | supervised | §5 |
 | `[pipeline]` | `research`, `shape`, `retro` | auto | §3 |
 | `[memory]` | `promotion_threshold` | 2 | colleagues who must learn a lesson before it is promoted |
+| `[memory]` | `review_days` | 0 (off) | days a `fact` or an `open_question` may live before it is due for review (M-7); written into `items.review_by` at write time, and `0` leaves the field empty. A lesson or a decision is ratified when it is written and never decays. **Off by default** — the window is a judgment about how fast this organization's world moves, so the machinery ships and the Chair names the number |
+| `[memory]` | `steering_slots` | 25 | the reachability budget: how many constraint/decision/preference items one brief's "follow these" section may carry (M-5). Selection is the only thing that increments `uses`, so ordering that section by popularity alone locks it: measured 2026-11-16, the 25th executive item had 150 uses against 268 steering items, and every item written after it was mute. The slots are spent in order — ratified, then task-relevant, then never-surfaced, then the incumbents |
+| `[memory]` | `novelty_slots` | 2 | of `steering_slots`, how many are reserved for items selection has never surfaced (M-5). This is the exploration term: without it any ranking that reads `uses` converges to a monoculture, and an item that was never surfaced is not evidence either way. Set to 0 to restore the pure-popularity ordering |
 | `[healing]` | `incident_dept` | it | department that receives incident work (falls back to executive) |
 | `[healing]` | `lease_expiries_for_incident` | 2 | expired runs of one stage before an incident opens |
 | `[healing]` | `schedule_failures_for_incident` | 3 | consecutive schedule failures before an incident opens |
@@ -145,6 +148,9 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[retention]` | `runs_days` | 0 (keep) | days after a work closes before `holon gc` collects its run directories; a gold standard's or a judged run's `result.json` and `trajectory.json` are kept (H-14) |
 | `[retention]` | `messages_days` | 0 (keep) | days before `holon gc` prunes old messages |
 | `[retention]` | `dispatches_days` | 0 (keep) | days before `holon gc` prunes the dispatch ledger — the rows that say what every wake did and why it refused. **Off by default** (0). The window is a whole number of days, so **one day is the smallest it can express** — and one day covers the doctor's 2-hour crash window, so the liveness check never loses the evidence it reads |
+| `[retention]` | `episodes_days` | 0 (keep) | days before `holon gc` prunes `episodes` — the rows behind "earlier runs of this work" (M-4). Off by default, like every window here: memory's own logs grew on every run with no collection policy, and at the measured rate that is ~1,500 rows a month |
+| `[retention]` | `recall_log_days` | 0 (keep) | days before `holon gc` prunes `recall_log` — the recall sensor (M-2). Keep this long enough to see a stretch of zero-hit recalls; that stretch is the ranking defect's only symptom |
+| `[retention]` | `context_log_days` | 0 (keep) | days before `holon gc` prunes `context_log` — one row per compiled bundle, carrying the sections kept and what was degraded |
 | `[retention]` | `backup_max_age_days` | 7 | `holon gc --apply` refuses without a backup newer than this; `--force` overrides |
 | `[retention]` | `backup_keep` | 3 | backups kept past `gc --apply`; the heartbeat prunes the rest, so the newest three survive a failure run |
 | `[pilot]` | `depts` | [] | pilot departments: anything the grade floor puts at G3 (outside reach) floors at G4 instead — the Chair approves each job, one by one; imported outside-reach operations also start disabled (I1) |

@@ -38,7 +38,7 @@ TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabil
 # Runtime, not state: the databases ride the backup on their own (a consistent copy), the runs are
 # the `--with-runs` switch, the isolation files are derived from the plan, and a backup inside the
 # instance would copy itself into itself.
-RUNTIME_TREES = ("execution", "backups", "isolation")
+RUNTIME_TREES = ("execution", "backups", "isolation", "venv")   # venv: rebuildable, not state
 
 
 def instance_trees(k) -> list[str]:
@@ -48,8 +48,25 @@ def instance_trees(k) -> list[str]:
     has never heard of is still carried. This is the one derivation both the backup and the
     doctor's `backup.uncovered` read, so the copy and the guard cannot disagree about what the
     instance is made of.
+
+    **The second half was missing until 2026-11-16.** The code filtered the fixed `TREES` tuple
+    alone, so "anything else on disk" was a promise the function did not keep -- and the two
+    callers then agreed with each other about the wrong set, which is why nothing caught it: the
+    backup and the guard read one derivation, and that derivation dropped every unheard-of tree.
+    Measured live: `state/reddit-market-scan-state.json`, a file an automation writes and updates,
+    sat in a tree the manifest never carried, reported by `backup.uncovered` with the remedy "add
+    it to backup.TREES" -- an instruction to edit a tuple for a tree the docstring already claimed
+    to carry. A tree the kernel has never heard of is instance state by default; the alternative
+    is that every new automation's data is silently outside the backup until someone reads a
+    warning and edits source.
     """
-    return [t for t in TREES if (k.home.root / t).is_dir()]
+    root = k.home.root
+    try:
+        held = sorted(p.name for p in root.iterdir()
+                      if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        held = []
+    return [t for t in held if t not in RUNTIME_TREES]
 
 
 def unnamed_trees(k) -> list[str]:
