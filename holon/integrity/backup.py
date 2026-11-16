@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -180,8 +181,25 @@ def unmanaged(dest: str) -> list[dict]:
     for p in sorted(root.iterdir()):
         if p.name.startswith("holon-backup-"):
             continue
+        # **A SYMLINK IS AN ENTRY, NEVER A DIRECTORY TO WALK.** `is_dir()` follows the link, so a
+        # link pointing OUTSIDE `dest` had its target's bytes counted here -- measured 2026-11-16,
+        # a link to a 100,000 B tree reported 100,000 B that lives outside the backup root, and
+        # `rglob` would have walked the target too. A link pointing nowhere matched neither
+        # `is_dir()` nor `is_file()` and was dropped, so a dangling entry in the backup directory
+        # was invisible to the report and to every rule above it. Both are reported by their own
+        # size (the link, not the target) and never entered: what the operator put in the backup
+        # root is theirs to see, and what it points at is not ours to measure.
+        if p.is_symlink():
+            try:
+                size = p.lstat().st_size
+            except OSError:
+                size = 0
+            out.append({"path": str(p), "bytes": size, "kind": "link",
+                        "target": os.readlink(p) if os.path.lexists(p) else None})
+            continue
         if p.is_dir():
-            size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+            size = sum(f.stat().st_size for f in p.rglob("*")
+                       if f.is_file() and not f.is_symlink())
         elif p.is_file():
             size = p.stat().st_size
         else:
