@@ -16,9 +16,18 @@
 #   1. copy the new upstream build over the vendored file
 #   2. re-apply the F1 rules          (scripts/genome_apply_f1.py)
 #   3. re-pin the sha256              (holon/capabilities/kb.py GENOME_SHA256)
+#   4. record the new VERSION          (kb.py's `# genome <version>` provenance line)
 #
 # Step 3 is the one that is easy to miss and that makes every test RED: the KB
 # capability refuses to load a vendored CLI whose bytes do not match the pin.
+# Step 4 was missing entirely, and its absence was invisible for four re-vendors:
+# the checksum moves WITH the file, so it is always consistent with a stale
+# provenance comment. kb.py still read "genome 2026.10.27-13 (vendored in
+# 6c3542c)" while the tree was on 2026.11.05-15 -- the one line naming the
+# upstream baseline for the next re-vendor, naming a build three versions old.
+# guard: GenomePin.test_the_recorded_version_matches_the_vendored_cli. This step
+# is also what keeps that guard and this script from disagreeing: the guard reads
+# VERSION from the vendored file and this writes it into the comment.
 #
 # Usage: scripts/revendor_genome.sh <path-to-upstream-genome>
 #   Exits non-zero if the F1 rules are still absent after step 2, or if the
@@ -36,10 +45,10 @@ echo "1/3 vendor: $SRC -> $VENDOR"
 cp "$SRC" "$VENDOR"
 chmod +x "$VENDOR"
 
-echo "2/3 re-apply the F1 rules"
+echo "2/4 re-apply the F1 rules"
 python3 scripts/genome_apply_f1.py
 
-echo "3/3 re-pin the sha256"
+echo "3/4 re-pin the sha256"
 NEW="$(python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$VENDOR")"
 python3 - "$NEW" "$PIN" <<'PY'
 import re, pathlib, sys
@@ -67,3 +76,20 @@ if want != got:
 print("pin matches the bytes on disk")
 PY
 echo "done: holon/vendor/genome.py is $(python3 "$VENDOR" --version)"
+
+echo "4/4 record the new VERSION in the provenance line"
+NEWVER="$(python3 -c "import re,sys;print(re.search(r'^VERSION = .([^\"]+).', open(sys.argv[1]).read(), re.M).group(1))" "$VENDOR")"
+python3 - "$NEWVER" "$PIN" <<'PY'
+import pathlib, sys
+ver, pin = sys.argv[1], pathlib.Path(sys.argv[2])
+lines = pin.read_text().split("\n")
+for i, ln in enumerate(lines):
+    if ln.startswith("# genome "):
+        lines[i] = f"# genome {ver} (vendored by scripts/revendor_genome.sh)"
+        pin.write_text("\n".join(lines))
+        print(f"provenance line {i + 1} now names {ver}")
+        break
+else:
+    print("no `# genome <version>` line found - refusing to guess", file=sys.stderr)
+    sys.exit(1)
+PY
