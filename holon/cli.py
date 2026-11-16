@@ -2936,10 +2936,21 @@ def cmd_capability_doctor(args, k):
         out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
                                 "message": f"the AD/RG coupling could not run: {e}"})
         _coupling_bad = 1
+    # **ONE SPLIT, READ BY BOTH ARMS.** This was computed twice -- once inside the JSON branch and
+    # again for the text branch -- from the same list by the same rule. Two copies of one predicate
+    # is one copy that can be corrected and one that cannot, and the JSON arm's copy was the one
+    # nothing printed: a reader comparing the exit code with the text output would be comparing two
+    # computations. The comments below explain the split once, for both.
+    #
+    # Split the problems into BROKEN (a declared route that cannot run, a coupling that cannot load)
+    # and BACKLOG (work to do: executables nobody declared, fences nobody closed). The gate fails on
+    # the first and counts the second, because a daily page spent on a to-do list is a page the
+    # operator stops reading. The backlog is printed either way -- it is still work, and it still has
+    # an owner; it just does not wake anyone at 06:00.
+    _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
     if args.json:
         out = {**out, "coupling": coupling}
         _out(args, out)
-        _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
         return 1 if (_broken or _coupling_bad) else 0
     # The two health views answer different questions and neither is complete alone: this one is
     # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
@@ -2948,17 +2959,11 @@ def cmd_capability_doctor(args, k):
     # and it is a ranked report a human reads. Naming the seam is the integration; merging two
     # different shapes would cost the fleet its gate.
     print("not answered here (the operational questions): holon cap audit --days 7")
-    # Split the problems into BROKEN (a declared route that cannot run, a coupling that cannot load)
-    # and BACKLOG (work to do: executables nobody declared, fences nobody closed). The gate fails on
-    # the first and counts the second, because a daily page spent on a to-do list is a page the
-    # operator stops reading. The backlog is printed either way -- it is still work, and it still has
-    # an owner; it just does not wake anyone at 06:00.
     #
     # **EACH PROBLEM IS PRINTED ONCE.** The text arm used to loop over `out["problems"]` and then loop
     # over `_broken` again, so every broken problem appeared twice -- measured on a scratch home with
     # one dead route, `bylaws.command` printed two identical lines. A list that repeats its most important
     # row trains the reader to skim it, which is the opposite of what a gate's output is for.
-    _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
     _backlog = [p for p in out["problems"] if p["kind"] in _DOCTOR_BACKLOG]
     for p in _broken:
         print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
