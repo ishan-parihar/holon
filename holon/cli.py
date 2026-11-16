@@ -31,6 +31,20 @@ from holon.core.paths import Home, HomeNotSet
 
 NOTHING, FORBIDDEN = 3, 4
 
+
+class UsageError(ValueError):
+    """The invocation was wrong: nothing ran, and the caller should fix the call and retry.
+
+    `EXIT_CODES` promises exit 2 for this class, and `_parse` keeps that promise for argparse's own
+    usage errors. A command raising a plain `ValueError` did not: `holon dispatch` with no `--as`
+    printed `--as <emp_id> is required` and exited 1, the code that means "the command ran and
+    failed" -- so an agent branching on the code read a typo in its own argv as a server-side fault.
+    Measured on the live instance before the fix: rc=1 for a missing required flag.
+
+    A `ValueError` subclass so every existing `except ValueError` still catches it; `main()` catches
+    it FIRST, which is what routes it to 2.
+    """
+
 # The exit codes, as the one table every surface renders. The codes were real and undocumented:
 # measured 2026-11-15, 13 commands branch on a non-zero an agent must act on and exactly ONE said
 # so in its help (`claim`, "exit 3 if none"); no code was documented anywhere, including 4 -- which
@@ -47,11 +61,11 @@ EXIT_CODES = (
         "by a rule. The message names which"),
     (2, "the invocation was wrong -- a bad flag, a missing or malformed argument, an unknown command, "
         "or no home configured. Nothing ran; the usage text names the accepted form"),
-    (str(NOTHING), "nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body "
-                   "is free, `operation fire` when the schedule says skip). Not a failure"),
-    (str(FORBIDDEN), "refused by the fence: a write under `--mode ro`, a command outside this "
-                     "principal's reach, an actor-class mismatch, a bad intake key. The message "
-                     "names the rule"),
+    (NOTHING, "nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body "
+              "is free, `operation fire` when the schedule says skip). Not a failure"),
+    (FORBIDDEN, "refused by the fence: a write under `--mode ro`, a command outside this "
+                "principal's reach, an actor-class mismatch, a bad intake key. The message names "
+                "the rule"),
 )
 
 
@@ -411,7 +425,7 @@ def _me(args, k, required: bool = True) -> str | None:
             raise PermissionError(f"authenticated as {p.employee_id}; --as {args.as_} is not allowed")
         return p.employee_id
     if required and not args.__dict__.get("as_"):
-        raise ValueError("--as <emp_id> is required")
+        raise UsageError("--as <emp_id> is required")
     as_ = args.__dict__.get("as_")
     if as_ == p.actor:
         # the Chair naming itself as an employee: without this it becomes `emp:chair`, a sender no
@@ -1258,7 +1272,7 @@ def cmd_verify(args, k):
              "the isolated agent user through the runner. Required with --prepare under isolation"))
 def cmd_dispatch(args, k):
     if not args.as_:
-        raise ValueError("--as <emp_id> is required")
+        raise UsageError("--as <emp_id> is required")
     if args.prepare:
         if k.isolation and not args.runs_as_agent_user:
             raise PermissionError("--prepare under isolation needs --runs-as-agent-user: a supervisor that "
@@ -3495,6 +3509,17 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         return cmd.fn(args, k) or 0
     except HomeNotSet as e:
         print(f"holon: {e}", file=sys.stderr)
+        return 2
+    except UsageError as e:
+        # FIRST, ahead of the `(LookupError, ValueError, ...)` bucket below: a usage error is a
+        # statement about the argv, and answering it as a failure sends the caller to the wrong
+        # half of the contract. Same JSON shape as argparse's own usage errors (`_parse`), so the
+        # one class has one answer however it was raised.
+        if getattr(args, "json", False):
+            print(json.dumps({"error": "usage", "message": str(e)}))
+        else:
+            print(f"holon: {e}", file=sys.stderr)
+            print("holon: error: the invocation was wrong; nothing ran", file=sys.stderr)
         return 2
     except (PermissionError, AuthError) as e:
         print(f"holon: not allowed: {e}", file=sys.stderr)
