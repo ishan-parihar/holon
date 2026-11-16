@@ -119,6 +119,34 @@ class Contract(unittest.TestCase):
         self.assertEqual(extract_last_json('noise {"a": 1} more {"b": {"c": 2}} tail'), {"b": {"c": 2}})
         self.assertIsNone(extract_last_json("no json here"))
 
+    def test_the_per_call_usage_path_never_fabricates_a_cost(self):
+        """A cost of `None` is honest; a cost of 0.0 would read as "free" (2026-11-16).
+
+        Neither usage parser had a test. The per-call path (`usage_from_lines`, what a driver's
+        `usage_line` regex feeds) sums tokens from each call's line and hardcodes `cost: None` --
+        correctly, because a usage line carries no price. That matters more than it looks: the
+        kernel writes `metrics.get("cost")` straight into the `runs.cost` column, so a `0.0` here
+        would persist as a measurement and every "what did this cost" query would answer zero
+        instead of "unknown". Measured live: `execute` and `verify` runs carry 218K and 474K
+        tokens and not one row has a cost, because no harness in use emits one -- so the column is
+        NULL, which is the truthful state, and BYLAWS §6 says what that means for `cost_per_run`.
+        """
+        from holon.execution.drivers import usage_from_lines, usage_of
+        pattern = r"in=(?P<tokens_in>\d+) out=(?P<tokens_out>\d+)"
+        got = usage_from_lines(pattern, "in=10 out=2\nin=5 out=3\n")
+        self.assertEqual(got["tokens_in"], 15, "tokens sum over the calls")
+        self.assertEqual(got["tokens_out"], 5)
+        self.assertIsNone(got["cost"], "a usage line has no price; unknown is not free")
+        self.assertIsNone(usage_from_lines(pattern, "nothing to parse"),
+                          "no match is unknown, not a zero-token run")
+        # and the JSON path DOES read a price when the harness prints one
+        self.assertEqual(usage_of({"usage": {"input_tokens": 7}, "total_cost_usd": 0.25})["cost"], 0.25)
+        self.assertIsNone(usage_of({"usage": {"input_tokens": 7}})["cost"],
+                          "a summary with no price is unknown too, not free")
+        # the aggregate is what work._finish writes: a run stopped after its agent submitted
+        with_no_price = usage_of({"usage": {"input_tokens": 7}})
+        self.assertEqual(with_no_price["tokens_in"], 7, "tokens still measured without a price")
+
 
 class Migrations(unittest.TestCase):
     def test_concurrent_log_event_writers_leave_one_unbroken_chain(self):
