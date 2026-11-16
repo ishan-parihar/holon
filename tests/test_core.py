@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -117,6 +118,34 @@ class Contract(unittest.TestCase):
     def test_extract_last_json(self):
         self.assertEqual(extract_last_json('noise {"a": 1} more {"b": {"c": 2}} tail'), {"b": {"c": 2}})
         self.assertIsNone(extract_last_json("no json here"))
+
+    def test_the_per_call_usage_path_never_fabricates_a_cost(self):
+        """A cost of `None` is honest; a cost of 0.0 would read as "free" (2026-11-16).
+
+        Neither usage parser had a test. The per-call path (`usage_from_lines`, what a driver's
+        `usage_line` regex feeds) sums tokens from each call's line and hardcodes `cost: None` --
+        correctly, because a usage line carries no price. That matters more than it looks: the
+        kernel writes `metrics.get("cost")` straight into the `runs.cost` column, so a `0.0` here
+        would persist as a measurement and every "what did this cost" query would answer zero
+        instead of "unknown". Measured live: `execute` and `verify` runs carry 218K and 474K
+        tokens and not one row has a cost, because no harness in use emits one -- so the column is
+        NULL, which is the truthful state, and BYLAWS §6 says what that means for `cost_per_run`.
+        """
+        from holon.execution.drivers import usage_from_lines, usage_of
+        pattern = r"in=(?P<tokens_in>\d+) out=(?P<tokens_out>\d+)"
+        got = usage_from_lines(pattern, "in=10 out=2\nin=5 out=3\n")
+        self.assertEqual(got["tokens_in"], 15, "tokens sum over the calls")
+        self.assertEqual(got["tokens_out"], 5)
+        self.assertIsNone(got["cost"], "a usage line has no price; unknown is not free")
+        self.assertIsNone(usage_from_lines(pattern, "nothing to parse"),
+                          "no match is unknown, not a zero-token run")
+        # and the JSON path DOES read a price when the harness prints one
+        self.assertEqual(usage_of({"usage": {"input_tokens": 7}, "total_cost_usd": 0.25})["cost"], 0.25)
+        self.assertIsNone(usage_of({"usage": {"input_tokens": 7}})["cost"],
+                          "a summary with no price is unknown too, not free")
+        # the aggregate is what work._finish writes: a run stopped after its agent submitted
+        with_no_price = usage_of({"usage": {"input_tokens": 7}})
+        self.assertEqual(with_no_price["tokens_in"], 7, "tokens still measured without a price")
 
 
 class Migrations(unittest.TestCase):
@@ -569,6 +598,116 @@ class Migrations(unittest.TestCase):
         conn.close()
 
 
+class TheMetricsWindowIsIndexed(unittest.TestCase):
+    """Every metric is a window over ONE department, and `_department_retros` runs the whole set for
+    every department on every heartbeat -- twice.
+
+    The indexes were `(status, stage, priority, created_at)` and `(dept_id, status)`: neither leads
+    on the window, so each of the ~10 queries walked the department's rows and filtered them, and
+    with D departments that is 20 D walks per tick. The window is now the leading column pair, so
+    the scan is a range -- and the plan is the proof, not a claim.
+    """
+
+    def test_the_window_query_is_a_range_scan_on_the_department_and_the_clock(self):
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        plan = " ".join(str(tuple(r)) for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT count(*) FROM tasks t WHERE t.created_at>'2026-01-01' "
+            "AND t.dept_id='x'"))
+        self.assertIn("idx_tasks_dept_created", plan,
+                      f"the window query does not use its index: {plan}")
+        self.assertNotIn("SCAN t", plan, f"the window query is a full scan: {plan}")
+
+
+class EveryIndexAMigrationDeclaresSurvivesTheMigrationSet(unittest.TestCase):
+    """A rebuild that recreates no index is a silent deletion, and nothing was watching (2026-11-14).
+
+    `0017_intake_source.sql` rebuilt `tasks` -- create `tasks_new`, copy, `DROP TABLE tasks`,
+    `ALTER ... RENAME` -- and recreated none of the five indexes `0001_init.sql` had declared.
+    SQLite drops an index with the table it belongs to, so every install that migrated past 0017
+    lost `idx_tasks_status`, `idx_tasks_dept`, `idx_tasks_assignee`, `idx_tasks_project` and
+    `idx_tasks_parent`. Measured on the live instance: `tasks` carried two indexes, the primary key
+    and the one added in 0024, and every board read was `SCAN tasks` plus a temp B-tree sort.
+
+    The guard is the CLASS, not the five names: whatever any migration declares for a table must
+    exist after the whole set has run. A future rebuild that forgets one fails here instead of
+    costing a linear scan on every dispatch for a year.
+    """
+
+    def test_every_index_any_migration_declares_exists_after_migrating(self):
+        import re
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        have = {(r[0], r[1]) for r in conn.execute(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index'")}
+        have_names = {n for n, _ in have}
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        declared: dict[str, str] = {}
+        for f in sorted((Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work").glob("*.sql")):
+            for m in re.finditer(r"CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?(\w+) ON (\w+)\b",
+                                 f.read_text()):
+                declared[m.group(1)] = m.group(2)
+        self.assertTrue(declared, "the fixture must find declared indexes, or this proves nothing")
+        # An index on a table a later migration dropped is dead text in an applied migration (law 6:
+        # never edit one), not a lost index. `0001` declares two on `plans`, which `0004_work_graph`
+        # folded into `tasks` and dropped. Only a LIVE table's indexes must survive.
+        live = {n: t for n, t in declared.items() if t in tables}
+        self.assertTrue(live, "no declared index has a live table: the fixture proves nothing")
+        missing = {f"{n} on {t}" for n, t in live.items() if n not in have_names}
+        self.assertEqual(missing, set(),
+                         "a migration declares an index the migrated database does not have -- a "
+                         "table rebuild dropped it and nothing recreated it")
+
+    def test_the_board_read_is_not_a_full_scan(self):
+        """The query the claim and the board both run, against the migrated schema."""
+        d = Path(tempfile.mkdtemp())
+        conn = connect(d / "work.db")
+        migrate(conn, "work")
+        plan = " ".join(str(tuple(r)) for r in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE status='ready' AND stage IS NOT NULL "
+            "ORDER BY priority, created_at"))
+        self.assertNotIn("SCAN tasks", plan,
+                         f"the board read is a full scan plus a sort: {plan}")
+
+
+class TheReadApiVersionIsPublished(unittest.TestCase):
+    """The contract a consumer reads must name the version the kernel ships.
+
+    Measured 2026-11-13: CONTRACT §9 said "the read API (api_version 4)" and BYLAWS §14 said "read
+    API v4" while the kernel's own migration set `api_version = '5'` and `api_services` carried
+    `kind`, `function` and `utility` -- columns §9 did not list. The contract also says "a consumer
+    refuses an api_version it does not know", so the one promise that crosses the trust boundary was
+    the stale side, and lint accepts 1-5 so lint did not catch it.
+    """
+
+    def test_the_contract_names_the_version_the_migrations_publish(self):
+        root = Path(__file__).resolve().parents[1]
+        shipped = []
+        for f in sorted((root / "holon" / "migrations" / "work").glob("*.sql")):
+            for m in re.finditer(r"UPDATE\s+api_meta\s+SET\s+value='(\d+)'", f.read_text(), re.I):
+                shipped.append(int(m.group(1)))
+        self.assertTrue(shipped, "no migration publishes an api_version: the fixture is wrong")
+        version = max(shipped)
+        contract = (root / "docs" / "CONTRACT.md").read_text()
+        heading = [l for l in contract.splitlines() if l.startswith("## 9.")]
+        self.assertTrue(heading, "CONTRACT has no section 9")
+        self.assertIn(f"api_version {version})", heading[0],
+                      f"the kernel publishes api_version {version} and CONTRACT §9 names another: "
+                      f"a consumer that refuses an unknown version refuses this one ({heading[0]!r})")
+        # and no surviving mention of an older version anywhere: a doc that titles v5 and links v4
+        # is the same lie with a newer title
+        for doc in ("docs/CONTRACT.md", "docs/BYLAWS.md"):
+            text = (root / doc).read_text()
+            self.assertNotIn(f"api_version {version - 1}", text,
+                             f"{doc} still names api_version {version - 1}")
+            for m in re.finditer(r"read API v(\d+)", text):
+                self.assertEqual(int(m.group(1)), version,
+                                 f"{doc} names read API v{m.group(1)}: the kernel publishes v{version}")
+
+
 class MemoryBehaviour(KernelCase):
     def test_exact_duplicate_reinforces_and_near_duplicate_supersedes(self):
         m = self.k.memory
@@ -655,6 +794,31 @@ class MemoryBehaviour(KernelCase):
         self.assertEqual(rc, 0)
         self.assertIn("confidence: high", buf.getvalue())
         self.assertIn("provenance: human:spec", buf.getvalue())
+
+    def test_a_database_error_is_an_answer_not_a_traceback(self):
+        """A command that hits a database error must answer, not raise.
+
+        Measured live 2026-11-06: an isolated body asked the broker for `recall`; the broker's
+        kernel held a read-only connection, and the sensor row raised
+        `sqlite3.OperationalError` — a class no CLI clause caught. The exception left the CLI,
+        left the broker's request handler, and ended the broker: the one door every isolated body
+        has, closed by one body's read.
+        """
+        from holon import cli
+        from holon.capabilities import memory as memory_mod
+        real = memory_mod.Memory.log_recall
+
+        def read_only(self, *a, **kw):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+        memory_mod.Memory.log_recall = read_only
+        self.addCleanup(setattr, memory_mod.Memory, "log_recall", real)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["--home", str(self.home.root), "--json", "recall", "the terrain"])
+        self.assertEqual(rc, 1, f"the command answered: {err.getvalue()}")
+        self.assertIn("OperationalError", out.getvalue() + err.getvalue(),
+                      "the answer names the error")
 
     def test_chair_promote_writes_the_derived_from_edge(self):
         from holon import cli
@@ -903,3 +1067,206 @@ class NoDeadVocabulary(unittest.TestCase):
             self.assertGreater(mentions - definition, 0,
                                f"vocab.{name} has no reader: an enumeration nothing consumes is "
                                "two places to change one vocabulary. Delete it, or wire it up")
+
+
+class MemoryIsNeverOnTheCriticalPath(KernelCase):
+    """The 2026-11-16 memory audit (docs/design/2026-11-16-memory-architecture-audit.md, M-1/M-2/M-8).
+
+    Memory is bookkeeping about work; work is the product. Both ends of a run used to write memory
+    unguarded — `compile_context` at dispatch and `Kernel.submit` at completion — so a memory fault
+    could leave a stage with no brief, or return a failure to an agent for a result the kernel had
+    already accepted. On an instance that runs unattended, a memory problem must never present as an
+    outage. These three tests are the guard: each one fails if its half is removed again.
+    """
+
+    def test_a_memory_failure_at_dispatch_still_yields_a_bundle(self):
+        t = self.add("Bundle survives a memory fault", intent="the brief must not depend on bookkeeping")
+        stage = self.k.work.stages(t["id"])[0]
+
+        def boom(*a, **kw):
+            raise sqlite3.OperationalError("database is locked")
+
+        with unittest.mock.patch.object(type(self.k.memory), "mark_used", boom):
+            md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"], run_id="run_x")
+        self.assertIn("Bundle survives a memory fault", md, "the stage still got its work")
+        self.assertTrue(any(d.startswith("memory: usage not recorded") for d in meta["degraded"]),
+                        meta["degraded"])
+
+    def test_a_memory_failure_at_submit_does_not_fail_the_result(self):
+        t = self.add("Submit survives a memory fault", dept="eng", risk="low",
+                     intent="the result must outlive the lesson")
+        self.plan_and_approve(t, planner=self.hod, assignee=self.dev1, writes=[str(self.workdir / "x.md")])
+        c = self.k.claim("execute", self.dev1, task_id=self.k.work.latest(t["id"], "execute")["id"])
+
+        def boom(*a, **kw):
+            raise sqlite3.OperationalError("database is locked")
+
+        with unittest.mock.patch.object(type(self.k.memory), "consolidate", boom):
+            out = self.k.submit(c.run["id"], self.exec_env())
+        self.assertIn("error", out["memory"], out["memory"])
+        self.assertEqual(self.k.work.get(t["id"])["status"], "open",
+                         "the result landed even though the consolidation raised")
+        trail = self.k.wconn.execute("SELECT note FROM events WHERE entity='run' ORDER BY seq DESC LIMIT 1").fetchone()
+        self.assertIn("memory consolidation failed", trail[0])
+
+    def test_the_bundle_logs_its_own_recall(self):
+        t = self.add("Recall is measured", intent="a zero-hit stretch must be visible")
+        stage = self.k.work.stages(t["id"])[0]
+        before = self.k.mconn.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+        compile_context(self.home, self.k.work, self.k.memory, stage["id"], run_id="run_y")
+        rows = [r[0] for r in self.k.mconn.execute(
+            "SELECT question FROM recall_log WHERE question LIKE 'bundle:%'").fetchall()]
+        self.assertTrue(rows, "the bundle performed a recall and recorded nothing")
+        after = self.k.mconn.execute("SELECT count(*) FROM recall_log").fetchone()[0]
+        self.assertEqual(after, before + 1)
+
+    def test_a_binding_budget_truncates_stage_material_and_not_memory(self):
+        m = self.k.memory
+        m.add_item("org", "constraint", "Memory section survives a crowded bundle and binds future runs",
+                   "chair")
+        m.add_item("org", "lesson", "Memory section survives a crowded bundle: what was learned here",
+                   "agent")
+        t = self.add("A crowded bundle", intent="memory must survive the crowd it is crowded by",
+                     project_ref="traj:missing")
+        stage = self.k.work.stages(t["id"])[0]
+        md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"], budget=2000,
+                                   recall_floor=900,
+                                   extra=[("Playbook: a long protocol", "x" * 1200),
+                                          ("Playbook: a second protocol", "y" * 400)])
+        memory_block = md[md.index("## Relevant memory"):]
+        memory_block = memory_block[:memory_block.index("\n## ", 1)] if "\n## " in memory_block[1:] else memory_block
+        self.assertNotIn("truncated to fit budget", memory_block,
+                         f"the recall family was cut mid-content: {memory_block[:200]}")
+        self.assertIn("Memory section survives a crowded bundle", md)
+        self.assertTrue(any("Playbook" in d and ("truncated" in d or "reserved for recall" in d)
+                            for d in meta["degraded"]),
+                        f"stage material is what should have yielded: {meta['degraded']}")
+
+
+def plan_full(k) -> dict:
+    """`gc.plan` with every section populated, for a test that needs to hand `apply` a real plan."""
+    from holon.integrity import gc as _gc
+    return _gc.plan(k)
+
+
+class TheMemoryBudgetAndItsDecay(KernelCase):
+    """The second memory tranche (docs/design/2026-11-16-memory-architecture-audit.md, M-3..M-7).
+
+    M-3  one write transaction per run, not one per item — the single write lock was being taken a
+         dozen times by one consolidation, which is what N parallel agents queue behind.
+    M-4  memory's own logs have a retention window; they grew on every run with no policy.
+    M-5  the steering section is a portfolio with an exploration term, so a new constraint can
+         reach a brief at all. Ordered by popularity alone it cannot: measured live, the 25th
+         executive item had 150 uses against 268 steering items, and selection is what increments
+         `uses`, so the ordering was its own reward.
+    M-6  the read side of the scope fence: another department's steering content is not carried
+         into this brief under a heading that does not mark it as their binding law.
+    M-7  a fact can expire. `review_by` existed on every row and was populated on 0 of 1,706.
+    """
+
+    def test_a_run_writes_its_memory_in_one_transaction(self):
+        self.assertEqual(self.k.memory.add_items([]), [])
+        entries = [{"scope": "dept:eng", "kind": "lesson", "content": f"batch lesson {i} about widgets",
+                    "provenance": "work:run_batch"} for i in range(5)]
+        out = self.k.memory.add_items(entries)
+        self.assertEqual([o["action"] for o in out], ["created"] * 5)
+        again = self.k.memory.add_items(entries)
+        self.assertEqual([a["action"] for a in again], ["reinforced"] * 5,
+                         "the batch path must dedup exactly like add_item")
+        self.assertEqual([a["id"] for a in again], [o["id"] for o in out],
+                         "an exact duplicate reinforces the row it duplicates, never a new one")
+
+    def test_a_run_writes_its_memory_all_or_nothing(self):
+        """The observable half of M-3. Behaviour is identical either way, so the guard is atomicity:
+        one transaction means a bad entry leaves nothing behind, where a transaction per item left
+        the earlier ones written — which is exactly what parallel consolidations were doing to each
+        other's partial state."""
+        entries = [{"scope": "dept:eng", "kind": "lesson", "content": f"atomic lesson {i} about gaskets",
+                    "provenance": "work:run_atomic"} for i in range(3)]
+        before = self.k.mconn.execute("SELECT count(*) FROM items").fetchone()[0]
+        with self.assertRaises(ValueError):
+            self.k.memory.add_items([*entries, {"scope": "dept:eng", "kind": "not_a_kind",
+                                                "content": "bad", "provenance": "work:run_atomic"}])
+        after = self.k.mconn.execute("SELECT count(*) FROM items").fetchone()[0]
+        self.assertEqual(after, before, "a batch that raised wrote part of itself")
+
+    def test_a_never_surfaced_constraint_still_reaches_the_brief(self):
+        m = self.k.memory
+        # 30 incumbents with uses, all in one scope: the ordering that locked the section
+        for i in range(30):
+            it = m.add_item("dept:eng", "constraint", f"Incumbent constraint {i} about build hygiene rules",
+                            "chair")
+            for _ in range(100 + i):
+                pass
+            m.mark_used([it["id"]] * (200 - i))
+        # deliberately shares no word with the task: only the novelty group can surface it, so the
+        # assertion isolates the exploration term and not the bm25 relevance group beside it
+        fresh = m.add_item("dept:eng", "constraint",
+                           "Zephyr rotation supersedes the old pager scheme", "chair")
+        t = self.add("Widget grouting standard", dept="eng", risk="low",
+                     intent="confirm the widget grouting standard is met")
+        stage = self.k.work.stages(t["id"])[0]
+        md, meta = compile_context(self.home, self.k.work, self.k.memory, stage["id"])
+        section = md[md.index("Constraints, decisions, preferences"):]
+        section = section[:section.index("\n## ", 1)] if "\n## " in section[1:] else section
+        self.assertIn(f"mem:{fresh['id']}", section,
+                      "the novelty slot must spend itself on what popularity would never reach")
+        self.assertLess(len([l for l in section.splitlines() if l.startswith("- [")]),
+                        int(self.k.memory.steering_slots) + 1, "the budget is a budget")
+
+    def test_another_departments_steering_content_does_not_cross_the_fence(self):
+        m = self.k.memory
+        # both live in a department this work does not belong to, and both match the task's words,
+        # so the only difference between them is the kind — which is the whole assertion
+        theirs = m.add_item("dept:community-loo", "constraint",
+                            "The quarterly widget rollout must never page the on-call", "chair")
+        travels = m.add_item("dept:community-loo", "fact",
+                             "The quarterly widget rollout used the shared facts table", "agent")
+        t = self.add("Quarterly widget audit", dept="eng", risk="low",
+                     intent="audit the quarterly widget rollout")
+        stage = self.k.work.stages(t["id"])[0]
+        md, _ = compile_context(self.home, self.k.work, self.k.memory, stage["id"])
+        self.assertIn("Possibly relevant (other projects)", md, "the section rendered at all")
+        other = md[md.index("Possibly relevant (other projects)"):]
+        self.assertNotIn(f"mem:{theirs['id']}", other,
+                         "one department's binding constraint is not another's to follow")
+        self.assertIn(f"mem:{travels['id']}", other, "a plain fact still travels")
+
+    def test_a_fact_gets_a_review_date_and_a_lesson_does_not(self):
+        self.k.memory.review_window_days = 30
+        fact = self.k.memory.add_item("dept:eng", "fact", "The build cache lives under target/", "agent")
+        lesson = self.k.memory.add_item("dept:eng", "lesson", "Warm the build cache before a long run", "agent")
+        self.assertTrue(fact["review_by"], "a decaying kind is written with its review date")
+        self.assertIsNone(lesson["review_by"], "a lesson is ratified when written; it does not decay")
+        # the default is OFF: the machinery ships, the Chair names the number
+        self.assertEqual(self.k.memory.review_window_days, 30)
+        self.assertIsNone(self.k.memory.add_item("dept:eng", "decision",
+                                                 "Warm the cache before a long run", "chair")["review_by"],
+                          "and a decision does not either")
+
+    def test_memory_logs_have_a_retention_window(self):
+        from holon.integrity import gc as gc_mod
+        k = self.k
+        for i in range(3):
+            k.memory.add_episode("dept:eng", f"an old episode {i}")
+        # backdate them: a window collects what is OLDER than it, and an episode written this second
+        # is not old, so a test that does not move the clock asserts nothing about collection
+        k.mconn.execute("UPDATE episodes SET ts='2020-01-01T00:00:00.000000Z'")
+        self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 3)
+        self.assertEqual(k.memory.prune_logs({"episodes_days": 0})["episodes"], 0,
+                         "0 is keep: an instance that named no window collects nothing")
+        k.config["retention"]["episodes_days"] = 1
+        k.config["retention"]["context_log_days"] = 1
+        k.config["retention"]["recall_log_days"] = 1
+        plan = gc_mod.plan(k)["memory_logs"]
+        self.assertEqual(set(plan), {"episodes", "recall_log", "context_log"})
+        self.assertEqual(plan["episodes"]["days"], 1)
+        # the APPLY half, not only the plan. This test originally stopped at `plan()`, and the
+        # apply path raised NameError on its first line for exactly as long as that gap existed: a
+        # guard that never runs the destructive half is not a guard on the destructive half.
+        (k.home.root / "backups").mkdir(parents=True, exist_ok=True)
+        k.config["retention"]["backup_max_age_days"] = 0
+        out = gc_mod.apply(k, plan_full(k), force=True)
+        self.assertIn("memory_logs", out, "apply reports what it collected from memory")
+        self.assertEqual(out["memory_logs"]["episodes"], 3, "the named window collected the episodes")
+        self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)

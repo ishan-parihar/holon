@@ -37,7 +37,7 @@ import os
 import re
 import shutil
 import tomllib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.core.db import now, write_txn
@@ -70,9 +70,24 @@ def load(home) -> tuple[dict[str, dict], list[str]]:
         for s in services:
             if not s.get("id") or not s.get("command"):
                 problems.append(f"{f.name}: a service needs an id and a command (its entry point)")
+        # `scope` names which of the two kinds of capability this is: `org` (a shared
+        # capability any entitled run may use) or `dept` (a department's own automation, pooled
+        # by exactly one). It defaults to `org`, which is what every unit was before the column
+        # existed -- so the default is not a guess, it is the history.
+        scope = m.get("scope") or "org"
+        if scope not in ("org", "dept"):
+            problems.append(f"{f.name}: scope must be 'org' or 'dept' (got {scope!r})")
+            continue
         units[slug] = {"charter": m.get("charter", ""), "category": m.get("category", ""),
                        "tier": m.get("tier", ""), "roots": m.get("roots") or [],
-                       "owner": m.get("owner", ""),
+                       "owner": m.get("owner", ""), "scope": scope,
+                       # a capability whose store is not beside its brick SAYS SO, and the
+                       # resolver reads this rather than guessing a sibling: the logbook's split
+                       # put `store/` beside `brick/`, which a `<root>/store` rule would miss.
+                       "store": (m.get("store") or None),
+                       # a version is the operator's own mark on a change, so a manifest may
+                       # omit it; `updated_at` is always stamped by sync.
+                       "version": (m.get("version") or None),
                        "pool_of": m.get("pool_of") or [], "consumed": m.get("consumed") or [],
                        "services": services, "mtime": _mtime(f), "file": f.name}
     return units, problems
@@ -125,16 +140,20 @@ def sync(k) -> dict:
         k.wconn.execute("DELETE FROM unit_services")
         k.wconn.execute("DELETE FROM unit_edges")
         for slug, u in units.items():
-            k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner, synced_at)"
-                            " VALUES (?,?,?,?,?,?,?)",
+            k.wconn.execute("INSERT INTO units (slug, charter, category, tier, roots, owner,"
+                            " scope, version, store, updated_at, synced_at)"
+                            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (slug, u["charter"], u["category"], u["tier"], json.dumps(u["roots"]),
-                             u.get("owner"), now()))
+                             u.get("owner"), u.get("scope") or "org", u.get("version"),
+                             u.get("store"), now(), now()))
             for s in u["services"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_services (slug, service, command, accepts,"
-                                " returns, effect, args, output, note, health) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                " returns, effect, args, output, note, health, kind, function, utility)"
+                                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (slug, s["id"], s.get("command"), s.get("accepts"), s.get("returns"),
-                                 s.get("effect"), s.get("args"), s.get("output"),
-                                 s.get("note"), s.get("health")))
+                                  s.get("effect"), s.get("args"), s.get("output"),
+                                  s.get("note"), s.get("health"),
+                                  s.get("kind"), s.get("function"), s.get("utility")))
             for d in u["pool_of"]:
                 k.wconn.execute("INSERT OR REPLACE INTO unit_edges VALUES (?,?,?)", (slug, "pool", d))
             for c in u["consumed"]:
@@ -235,6 +254,17 @@ def validate(k) -> list[str]:
             if not other or other not in slugs or \
                     not any(s["id"] == service for s in units[other]["services"]):
                 problems.append(f"{u['file']}: consumes '{c}', which no unit offers (bind.service)")
+    # **THE GRAPH MUST BE ACYCLIC, AND THE CHECK IS HERE BECAUSE HERE IS WHERE IT IS CHEAP.**
+    #
+    # `consumed` makes the capability layer a DAG: `cap fetch` walks the closure, `cap impact`
+    # walks the reverse, and both are only meaningful if the walk terminates. Two capabilities
+    # that each consume the other is a plausible mistake -- a shared helper gets split, each half
+    # names the other -- and it is invisible in the manifests: every edge looks fine alone.
+    #
+    # The rule is one DFS over the declared edges, run at validate time (so `sync` refuses it and
+    # lint reports it), not at query time: a cycle that reaches a query is a cycle somebody has
+    # already built, and the error then names a traversal rather than the two manifests to fix.
+    problems.extend(_cycles(units))
     stale = [(slug, u) for slug, u in units.items() for _ in [0]
              if _synced_at(k, slug) and _synced_at(k, slug) < u["mtime"]]
     if stale:
@@ -242,6 +272,292 @@ def validate(k) -> list[str]:
         problems.append(f"bylaws stale: {slug}'s manifest is newer than the last sync "
                         f"(run `holon bylaws sync`)")
     return problems
+
+
+def audit(k, days: int = 7) -> dict:
+    """The daily infrastructure audit: what the capability layer did, and what it should do about it.
+
+    Four questions, each with a decision attached -- a report that only counts is a dashboard, and
+    a dashboard is not work:
+
+      exercised  which bricks were in scope for a run, and how often (the `run_capabilities` rows)
+      redundant  which services share a `function` -- a candidate generator, NOT a verdict: the
+                 reader opens the pairs and rules, because `govern x3` is three distinct verbs
+      missing    what exists and no unit declares (`capability.undeclared`), plus the stages refused for
+                 want of a route
+      stale      units nobody has had in scope for `days` -- the reader sees each unit's own
+                 `updated_at`, because the table has no "added on" and a proxy for it is a lie
+
+    The report is deliberately short: at most a handful of lines per question, ranked, with the
+    count inline. A report nobody reads is a cost, and fifty rows is a data dump.
+    """
+    # **THE SAME FORMAT AS EVERY STORED STAMP.** `.isoformat()` on an aware UTC datetime writes a
+    # `+00:00` suffix, while the kernel's `now()` writes `Z` -- and a lexicographic comparison of
+    # the two decides a same-second boundary on the suffix: `'...:00.000000Z' >= '...:00.123456+00:00'`
+    # is False, and `'...:00.500000Z' >= '...:00.123456+00:00'` is also False, because `Z` (0x5A)
+    # sorts below `+` (0x2B). The staleness check is exactly that boundary, so the window is built
+    # in the stored format rather than converted afterwards.
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    w = k.wconn
+    exercised = [{"unit": r["unit"], "runs": r["n"], "last": r["last"]} for r in w.execute(
+        "SELECT rc.unit, count(DISTINCT rc.run_id) n, max(r.started_at) last"
+        " FROM run_capabilities rc JOIN runs r ON r.id = rc.run_id"
+        " WHERE r.started_at >= ? GROUP BY rc.unit ORDER BY n DESC", (since,))]
+    # **A COLLISION IS ACROSS UNITS, NOT ACROSS SERVICES.** The grouping counted rows, so two services
+    # inside ONE unit sharing a `function` read as redundancy -- measured 2026-11-15, all five reported
+    # groups were single-unit, so the report's headline redundancy number was non-zero and never meant
+    # anything. The question is "which two units both claim this job", which is `count(DISTINCT slug)`.
+    redundant = [{"function": r["function"], "services": r["who"].split(",")} for r in w.execute(
+        "SELECT function, group_concat(slug || ':' || service) who FROM unit_services"
+        " WHERE function IS NOT NULL AND function <> '' GROUP BY function"
+        " HAVING count(DISTINCT slug) > 1 ORDER BY count(*) DESC")]
+
+    dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
+                  for r in (k.scope(d["slug"]).get("roots") or [])]
+    missing = undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                      dept_roots)
+
+    exercised_units = {e["unit"] for e in exercised}
+    # **THE EXCLUSION WAS DEAD, AND A CHECK THAT CANNOT FIRE IS WORSE THAN NONE.** It skipped a
+    # unit whose `updated_at` was newer than the window, to spare a brick added on Monday the
+    # accusation of being unused by Friday. But `sync` stamps `updated_at` on EVERY unit on EVERY
+    # run (measured 2026-11-14: all 25 carry the same second, the last sync), so after any sync
+    # every unit is "younger than the window" and the list is empty at every window -- 1 day and
+    # 365 days both report 0 stale. What it actually measured was "the registry itself is stale",
+    # which is a different question with a different owner.
+    #
+    # The signal it wanted -- when this unit was ADDED -- is not in the table, and `updated_at`
+    # is not a proxy for it. So the check asks only what the data supports: no run in the window.
+    # A unit added yesterday appears there, which is true and useful, and its `updated_at` is in
+    # the row so the reader can see how new it is rather than guessing.
+    stale = []
+    for r in w.execute("SELECT slug, updated_at, synced_at FROM units"):
+        if r["slug"] in exercised_units:
+            continue
+        stale.append({"unit": r["slug"], "updated_at": r["updated_at"] or r["synced_at"] or ""})
+    # **THE DENOMINATOR'S OWN CHECK.** A run that was dispatched and has no closure row means the
+    # recording did not happen -- and without this, the auditor reads "0 exercised" as "nothing
+    # ran" rather than "the recording broke". The absence is visible from the data, so it is
+    # reported rather than inferred from an exception nobody logged.
+    # Bounded by the moment recording began: the migration that created the table, not the window.
+    # Without the bound, every run that predates the table counts as a gap forever and the number
+    # trains the reader to ignore it (measured 2026-11-14: 130 "unrecorded" on a table created an
+    # hour earlier, all of them legitimately older than the recording).
+    # The stored name carries its extension (`0026_run_capabilities.sql`); matching without it
+    # finds nothing, `began` is None, and the bound silently does not apply -- measured: 130
+    # "unrecorded" persisted after the first fix because the lookup missed by three characters.
+    began = w.execute("SELECT applied_at FROM schema_migrations"
+                      " WHERE name LIKE '0026_run_capabilities%'").fetchone()
+    floor = max(since, began[0]) if began and began[0] else since
+    unrecorded = w.execute(
+        "SELECT count(*) FROM runs r WHERE r.started_at >= ? AND NOT EXISTS"
+        " (SELECT 1 FROM run_capabilities rc WHERE rc.run_id = r.id)", (floor,)).fetchone()[0]
+    # **HOW MANY PROPOSED UNITS WAIT.** A draft is the adoption queue made visible, and the audit
+    # is where the answer to "what is the layer missing" belongs. Until 2026-11-14 the four drafts
+    # were invisible to every query, so the Chair's promote queue had no count.
+    drafts = graph(k).get("drafts", [])
+    return {"days": days, "exercised": exercised, "redundant": redundant,
+            "unrecorded": unrecorded, "recording_since": floor, "drafts": drafts,
+            "missing": [{"name": m["name"], "dept": m.get("dept")} for m in missing],
+            "stale": stale,
+            "counts": {"units": w.execute("SELECT count(*) FROM units").fetchone()[0],
+                       "exercised": len(exercised), "redundant": len(redundant),
+                       "missing": len(missing), "stale": len(stale), "unrecorded": unrecorded,
+                       "drafts": len(drafts)}}
+
+
+def store(k, slug: str) -> Path:
+    """Where a capability's DATA lives: `$HOLON_HOME/capabilities/<slug>/store`.
+
+    **The one rule that makes a brick relocatable.** A brick is code and belongs in the
+    distribution; its store is data and belongs in the instance. A brick that names its own
+    absolute path cannot be published and run elsewhere -- the path is wrong, and the store it
+    opens is the old one. Measured 2026-11-14: 24 of 47 declared service commands carry an
+    absolute or `~` path, and `crm/bin/rel-intel` still names `~/organism/organism/foundations/
+    relationship-crm`, a tree the organism dissolved.
+
+    The resolver is deliberately dumb: one directory, derived from the instance root and the unit
+    name, created on demand. A capability that needs a different layout declares it in its manifest
+    (`store = "..."`), which is the escape hatch for a store that is not a directory (a single db
+    file) or that lives beside its department.
+    """
+    # No mkdir: asking where a store WOULD be is not a write, and a resolver with a side effect
+    # turns every read into a mutation of the instance. The capability creates its own directory
+    # when it first writes.
+    #
+    # **THE STORE IS BESIDE THE BRICK, AND THE BRICK'S LOCATION IS THE MANIFEST'S, NOT OURS.**
+    # Deriving it from `$HOLON_HOME` alone assumes every capability lives at
+    # `$HOLON_HOME/capabilities/<slug>` -- true of every unit today, and the standard layout the
+    # design names. But the manifest's `roots` is the authoritative statement of where the code
+    # actually is (measured 2026-11-14: an instance moved to another root keeps its old absolute
+    # roots, so `$HOLON_HOME` and the real tree disagree, and a store derived from the former would
+    # be granted beside code that is not there). The first root is the brick; its `store` sibling
+    # is the data. The `$HOLON_HOME` path stays the fallback for a unit with no root.
+    row = k.wconn.execute("SELECT roots, store FROM units WHERE slug=?", (slug,)).fetchone()
+    if not row:
+        raise ValueError(f"no unit {slug!r}")
+    if row[1]:                                  # the manifest declared it: that is the answer
+        return Path(row[1])
+    roots = json.loads(row[0] or "[]")
+    if roots:                                   # else the sibling of the first root (the brick's)
+        return Path(roots[0]) / "store"
+    return k.home.root / "capabilities" / slug / "store"
+
+
+def graph(k) -> dict:
+    """The capability layer as a graph: every unit, its services, and its two edge sets.
+
+    `consumes` is the DAG's spine (unit -> unit: a capability depends on another). `pool` is the
+    other direction (unit -> department: who may use it). The reverse of `consumes` is derived
+    here rather than stored, so there is one source of truth for the edge and no second table to
+    keep in step.
+    """
+    units = {r["slug"]: dict(r) for r in k.wconn.execute(
+        "SELECT slug, charter, category, tier, owner, scope, version, updated_at, roots FROM units")}
+    services: dict[str, list[dict]] = {}
+    for r in k.wconn.execute("SELECT slug, service, effect FROM unit_services ORDER BY slug, service"):
+        services.setdefault(r["slug"], []).append({"service": r["service"], "effect": r["effect"]})
+    # **`consumes` STORES A REF, `pool` STORES A SLUG, AND THE COLUMN IS ONE COLUMN.** Measured
+    # 2026-11-14: the edges read `('campaigns', 'crm:rel-intel')` -- `other` is `unit:service`,
+    # because `sync` writes the manifest's `consumed` entry verbatim. Treating it as a unit slug
+    # made `cap fetch campaigns` die with `KeyError: 'strategy:compass'` and made every `impact`
+    # answer "consumed by 0": the walk was looking for a node named `strategy:compass` and never
+    # found one. The ref is normalized to its unit here, so the graph is over units, as designed.
+    consumes: dict[str, list[str]] = {}
+    for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes' ORDER BY slug"):
+        consumes.setdefault(r["slug"], []).append(r["other"].rpartition(":")[0] or r["other"])
+    pooled: dict[str, list[str]] = {}
+    for r in k.wconn.execute("SELECT slug, other FROM unit_edges WHERE kind='pool' ORDER BY slug"):
+        pooled.setdefault(r["slug"], []).append(r["other"])
+    # **THE PROPOSALS ARE PART OF THE LAYER'S PICTURE, NOT A SEPARATE PILE.** A draft is a unit
+    # that does not exist yet, and until 2026-11-14 no query read the draft directory at all: four
+    # proposals sat on disk while `cap graph`, `cap audit` and `capability list` each answered from
+    # the tables alone, so an agent could not discover what was coming and the Chair's queue had no
+    # view. They are carried HERE rather than folded into `units`, because they are not in the
+    # registry -- a draft that renders as a unit reads as one, and the whole point of a draft is
+    # that it changes nothing until the Chair promotes it.
+    drafts = []
+    ddir = k.home.root / "bylaws" / "drafts"
+    if ddir.is_dir():
+        for f in sorted(ddir.glob("*.toml")):
+            try:
+                d = tomllib.loads(f.read_text())
+            except (tomllib.TOMLDecodeError, OSError):
+                continue
+            drafts.append({"slug": f.stem, "charter": d.get("charter", ""),
+                           "services": [s.get("id") for s in (d.get("services") or []) if s.get("id")]})
+    return {"units": units, "services": services, "consumes": consumes, "pool": pooled,
+            "drafts": drafts,
+            "used_by": {u: sorted(s2 for s2, outs in consumes.items() if u in outs)
+                        for u in units}}
+
+
+def _walk(edges: dict[str, list[str]], start: str) -> list[str]:
+    """Every node reachable from `start`, start included, in dependency order (dependencies first).
+
+    Iterative, because a closure is exactly the walk that must not blow the stack on a graph that
+    grew while nobody was looking.
+
+    **The mark is set on PUSH, not on emit, and that is the whole of the cycle guard.** The first
+    version marked a node only when it was emitted (post-order), so a node sitting on the stack as
+    "pending" was not marked at all -- and in a cycle A->B->A each traversal pushed A again, forever.
+    Measured 2026-11-14: `_walk({'a':['b'],'b':['a']}, 'a')` did not return (killed at 15 s). A
+    graph `validate` refuses can still exist in a stale instance or a manifest edited after the last
+    sync, and `cap fetch` and the brief both walk it: the failure was a hung dispatch, not an error.
+    """
+    order: list[str] = []
+    seen: set[str] = set()
+    stack = [(start, False)]
+    while stack:
+        n, done = stack.pop()
+        if done:
+            # No dedup here: the push guard above admits a node once, so its `(n, True)` marker is
+            # pushed once and this emits once. The first attempt deduped against `seen` -- which the
+            # push guard had already filled -- and so emitted nothing at all (measured: every walk
+            # returned `[]`). One guard, one job: `seen` keeps the walk finite, this stays trivial.
+            order.append(n)
+            continue
+        if n in seen:                       # marked on PUSH, not on emit
+            continue
+        seen.add(n)
+        stack.append((n, True))
+        for m in edges.get(n, ()):          # dependencies are walked before the node is emitted
+            if m not in seen:
+                stack.append((m, False))
+    return order
+
+
+def closure(k, slug: str, edges: dict | None = None) -> list[str]:
+    """A unit and everything it transitively consumes -- what a body must be able to see to use it.
+
+    The order is dependencies first, so a reader can follow it top to bottom: the substrate before
+    the thing built on it. `edges` lets a caller that already built the graph pass it in: the
+    command that prints a unit's closure and its impact was building the same graph three times.
+
+    **`edges` IS THE GRAPH, EXACTLY AS `impact` TAKES IT.** The two functions had one parameter name
+    and two meanings -- this one wanted `graph()["consumes"]`, that one wanted `graph()` -- so every
+    caller that passed the graph got `_walk` over a dict whose keys are `units`/`services`/`consumes`
+    and whose `.get(slug)` is always empty. Measured 2026-11-15 at all three call sites in `cli.py`:
+    `cap graph --unit crm` printed `consumes: infra, logbook` and `closure: crm` on adjacent lines,
+    and `cap fetch campaigns` returned the unit alone. A parameter that means two things is a silent
+    wrong answer; a caller passing the wrong shape now gets a refusal that names the fix.
+    """
+    g = edges if edges is not None else graph(k)
+    if "consumes" not in g:
+        raise ValueError("closure() takes the graph (as impact() does), not its 'consumes' map; "
+                         "pass graph(k) or nothing at all")
+    return _walk(g["consumes"], slug)
+
+
+def impact(k, slug: str, edges: dict | None = None) -> list[str]:
+    """Everything that transitively consumes `slug` -- what a change to it touches.
+
+    The reverse walk over the same edge set, with the start node dropped: `closure` includes the
+    unit itself because a body must *see* it, and `impact` excludes it because the question is
+    what *else* breaks. This is the query that makes a version bump mean something: the number of
+    units it reaches is the blast radius, computed rather than remembered.
+    """
+    g = edges if edges is not None else graph(k)
+    return [u for u in _walk(g["used_by"], slug) if u != slug]
+
+
+def _cycles(units: dict[str, dict]) -> list[str]:
+    """Every dependency cycle in the declared `consumed` graph, as one finding per cycle.
+
+    Edges are unit-level: `consumed` names `other:service`, and the service is resolved against
+    that unit's services before the edge is drawn (a ref that names no service is `bind.service`'s
+    finding, not a graph problem). The DFS colours nodes so a back edge is found in one pass, and
+    the cycle is reported as the path that closes it -- which names the manifests to open.
+    """
+    edges: dict[str, set[str]] = {}
+    for slug, u in units.items():
+        out: set[str] = set()
+        for c in u["consumed"]:
+            other, _, service = c.rpartition(":")
+            if other and other in units and any(s["id"] == service for s in units[other]["services"]):
+                out.add(other)
+        edges[slug] = out
+
+    WHITE, GREY, BLACK = 0, 1, 2
+    colour = {s: WHITE for s in units}
+    stack: list[str] = []
+    found: list[str] = []
+
+    def walk(n: str) -> None:
+        colour[n] = GREY
+        stack.append(n)
+        for m in sorted(edges.get(n, ())):
+            if colour.get(m) == GREY:                      # a back edge: the stack is the cycle
+                found.append(" -> ".join(stack[stack.index(m):] + [m]))
+            elif colour.get(m) == WHITE:
+                walk(m)
+        stack.pop()
+        colour[n] = BLACK
+
+    for s in sorted(units):
+        if colour[s] == WHITE:
+            walk(s)
+    return [f"capability graph: a dependency cycle: {c} (bylaws/units/*.toml `consumed`)" for c in found]
 
 
 def _synced_at(k, slug: str) -> str | None:
@@ -319,17 +635,62 @@ def capabilities_for(conn, dept_slug: str | None) -> list[dict]:
     (`pool_of = ["*"]` — the browser, comms — so department-less work still sees them, C-G4),
     surfaces first. Each service carries its route `note` (which to prefer) and its `health`
     command (which is down), and its `effect` — a write route is offered to act stages only."""
+    # The edge table is read ONCE for the whole brief, not once per unit offered: `_deps` scanned
+    # it for every unit, so a brief offering 21 units did 21 scans and 21 IN queries to render a
+    # dependency line. One read, passed down.
+    edge_rows = list(conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"))
     out = []
     for u in conn.execute(
-            "SELECT u.slug, u.charter, u.owner, u.category FROM unit_edges e JOIN units u ON u.slug=e.slug"
+            "SELECT u.slug, u.charter, u.owner, u.category, u.version FROM unit_edges e"
+            " JOIN units u ON u.slug=e.slug"
             " WHERE e.kind='pool' AND (e.other=? OR e.other='*') ORDER BY (u.category<>'surface'), u.slug",
             (dept_slug,)).fetchall():
         services = conn.execute(
             "SELECT service, command, accepts, returns, effect, note, health, args, output"
             " FROM unit_services WHERE slug=? ORDER BY service", (u["slug"],)).fetchall()
+        # **THE CLOSURE RIDES ALONG, AS CONTEXT RATHER THAN AS A GRANT.** A body that may use
+        # `crm` does not thereby gain `infra` -- pooling grants presence and reads, never the pen,
+        # and a dependency is not a second capability the department chose. What the body needs is
+        # to KNOW what the route it was handed runs on, because a capability whose substrate moved
+        # is a capability whose behaviour moved with it. So each unit carries its transitive
+        # `consumes` with versions, and the brief renders it as one line.
+        #
+        # Measured 2026-11-14: 0 of 25 units declared an edge, so this renders nothing today and
+        # starts paying the moment the edges are real. That is the point of building it now rather
+        # than after the declarations: the brief cannot be retrofitted with a fact it never had.
         out.append({"slug": u["slug"], "charter": u["charter"], "owner": u["owner"],
-                    "category": u["category"], "services": [dict(s) for s in services]})
+                    "category": u["category"], "version": u["version"],
+                    "deps": _deps(conn, u["slug"], edge_rows),
+                    "services": [dict(s) for s in services]})
     return out
+
+
+def _deps(conn, slug: str, edges: list | None = None) -> list[dict]:
+    """A unit's transitive `consumes`, dependencies first, each with its version.
+
+    Read straight from the edge table rather than through `closure(k)`, because this runs inside a
+    brief build with a connection and no kernel: the walk is the same and the inputs are two
+    queries. A cycle (which `validate` refuses, but a stale instance can hold) is guarded by the
+    `seen` set, so a brief still renders.
+    """
+    # ONE WALK, TWO READERS. This was a second copy of `_walk` -- and the two had already diverged
+    # where it mattered: the copy marked a node when it POPPED, so it survived a cycle, while
+    # `_walk` marked on emit and hung on one (measured 2026-11-14: `_walk({'a':['b'],'b':['a']})`
+    # never returned). Two implementations of one traversal is how a fix lands in one and not the
+    # other, so the brief now reads the edges and calls the same walk the kernel does.
+    if edges is None:
+        edges = list(conn.execute("SELECT slug, other FROM unit_edges WHERE kind='consumes'"))
+    adj: dict[str, list[str]] = {}
+    for s, o in edges:
+        adj.setdefault(s, []).append(o.rpartition(":")[0] or o)     # `unit:service` -> unit
+    order = [u for u in _walk(adj, slug) if u != slug]
+    if not order:
+        return []
+    rows = {r["slug"]: r for r in conn.execute(
+        "SELECT slug, version, updated_at FROM units WHERE slug IN ("
+        + ",".join("?" * len(order)) + ")", tuple(order))}
+    return [{"unit": u, "version": rows[u]["version"] if u in rows else None,
+             "updated_at": rows[u]["updated_at"] if u in rows else None} for u in order]
 
 
 def emit(k) -> Path:
@@ -347,10 +708,25 @@ def emit(k) -> Path:
         lines.append(f"{u['charter']}\n")
         lines.append((f"owner: {u['owner']} · " if u["owner"] else "")
                      + f"pooled by: {', '.join(pool) or 'nobody'} · consumes: {', '.join(consumed) or 'nothing'}\n")
+        # WHERE THE DATA LIVES, because the registry is the one page a reader opens to find out and
+        # the manifest declares it without the view rendering it. Absent for a unit with no store
+        # (a pure-code capability has nothing to separate), so this adds a line only where there is
+        # one. The path is shown as the kernel resolves it, not as the manifest spells it.
+        store = (u["store"] if "store" in u.keys() else None)
+        if store is None:
+            roots = json.loads(u["roots"] or "[]")
+            store = str(Path(roots[0]) / "store") if roots else None
+        # ONLY WHEN THERE IS ONE. A capability that has not been split has no store directory, and
+        # naming the path it would have is a promise the tree does not keep -- measured: the first
+        # version printed "store (data)" for campaigns, crm, identity and infra, all still flat.
+        if store and Path(store).exists():
+            lines.append(f"store (data): `{store}`\n")
         for s in k.wconn.execute("SELECT * FROM unit_services WHERE slug=?", (u["slug"],)):
             lines.append(f"- **{u['slug']}:{s['service']}** — `{s['command']}`"
                          f" (accepts: {s['accepts'] or '?'}; returns: {s['returns'] or '?'}"
                          + (f"; effect {s['effect']}" if s["effect"] else "")
+                         + (f"; {s['kind']}/{s['function']}/{s['utility']}"
+                            if (s["kind"] or s["function"] or s["utility"]) else "")
                          + (f"; prefer: {s['note']}" if s["note"] else "")
                          + (f"; health `{s['health']}`" if s["health"] else "") + ")")
         lines.append("")
@@ -410,6 +786,30 @@ def draft(k, slug: str, charter: str, service: str, command: str, accepts: str =
     d = drafts_dir(k.home)
     d.mkdir(parents=True, exist_ok=True)
     out = d / f"{slug}.toml"
+    # A DRAFT MERGES; it never overwrites. Measured 2026-11-12: a department that declared
+    # its second capability under the same slug lost the first, because the draft body was
+    # written fresh every time — and the registry's whole promise is that an item keeps its
+    # entry. The manifest is the record; adding a service to it is an edit, not a rewrite.
+    existing = ""
+    if out.exists():
+        try:
+            existing = out.read_text(encoding="utf-8")
+        except OSError:
+            existing = ""
+    if existing.strip():
+        import tomllib as _tomllib
+        try:
+            prior = _tomllib.loads(existing)
+        except Exception as exc:
+            raise ValueError(f"the draft {out.name} does not parse, so a new service cannot be "
+                             f"added to it: {exc}") from exc
+        if any(s.get("id") == service for s in prior.get("services", [])):
+            raise ValueError(f"the draft {out.name} already declares a service {service!r}")
+        # keep the prior manifest's header AND its services, then append the new one
+        head, _, prior = existing.partition("[[services]]")
+        out.write_text(head.rstrip("\n") + "\n\n[[services]]" + prior.rstrip("\n")
+                       + "\n\n" + "\n".join(body[body.index("[[services]]"):]).strip() + "\n")
+        return out
     out.write_text("\n".join(body) + "\n")
     return out
 
@@ -436,3 +836,349 @@ def promote(k, slug: str, principal: str) -> Path:
         raise ValueError("; ".join(problems))
     f.unlink()
     return staged
+
+
+def acknowledged(home, dept: str) -> dict:
+    """What a department has said is NOT a capability, with the reason.
+
+    The completeness check names every executable nothing declares. It found 48 of them on the
+    live instance and the number has only grown, because "undeclared" is not a state an owner
+    can CLEAR: an entry point that is research scratch, a one-off analysis, or a dead file is
+    not a capability and never will be, and nothing lets its owner say so. A warning nobody
+    can clear is a warning nobody reads.
+
+    So an owner states it once, in their own department's file, with a reason — and the check
+    stops naming it. The reason is the point: "not a capability" without why is indistinguishable
+    from silence, and the next owner cannot tell a retired file from a missing declaration.
+
+    The file lives at `$HOLON_HOME/bylaws/acknowledged/<dept>.toml`, because it is the
+    DEPARTMENT'S OWN statement about ITS OWN work — instance specifics, not distribution.
+    """
+    # `home` arrives as either a `Home` object (the kernel's) or a str (a test's scratch dir):
+    # the two callers in this distribution pass it differently, and both are right.
+    root = getattr(home, "root", home)
+    path = Path(root) / "bylaws" / "acknowledged" / f"{dept}.toml"
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        raise ValueError(f"{path}: {e}") from None
+    out: dict = {}
+    for row in data.get("entry") or []:
+        resolved = str(Path(str(row["path"])).expanduser().resolve())
+        out[resolved] = row.get("reason") or "not a capability"
+    return out
+
+
+def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | None = None) -> list[dict]:
+    """Executables the organization OWNS that no unit declares.
+
+    **The gap this closes.** Every check the registry had was about a declaration's
+    correctness: `bylaws.command` asks whether a declared route resolves, `bylaws.fence`
+    whether a pooling department has a fence, `bind.service` whether a consumed ref is
+    offered. None of them asks whether a capability that EXISTS is DECLARED — so a
+    registry can be perfectly consistent and 90% empty, and an agent that needs a tool
+    the organization already owns is told nothing and writes its own.
+
+    Measured 2026-11-12 on the live instance: one unit and two services, against a
+    machine carrying fourteen working interaction surfaces and eight-seven scripts in
+    the distribution's own `tools/`. The tools were installed and reachable; they were
+    simply not in the registry, because nothing in the registry could notice absence.
+
+    **What counts as a capability.** Two shapes, and only two, because a check that
+    cries wolf over a hundred venv helpers is a check nobody reads:
+
+    * a **symlink on PATH whose target lies under a declared root** — the operator
+      chose to put this on PATH, which is exactly the choice that makes it something an
+      agent would reach for; and
+    * an **executable in a declared root's own `bin/` directory** — the conventional
+      entry-point directory, where a repository puts the commands it means to publish.
+
+    A file inside a virtualenv's `lib/`, a `__pycache__`, a `node_modules`, a
+    non-executable, and a third-party binary the operator did not link into a
+    first-party tree are all **not** capabilities. The check looks at what is REACHABLE
+    and OWNED, because that is what the registry is for.
+
+    The declared set is the basename of every service's command: a unit that names
+    `/opt/bin/tool` declares `tool`, because that is the name a body reads and the name
+    a symlink carries. A command that names the binary after a subcommand
+    (`switchpost mcp-call`) declares the binary too.
+
+    **A DEPARTMENT'S OWN SCRIPTS.** The two shapes above only see what the operator
+    PUBLISHED. A department that writes a script into its own pool and runs it from a
+    protocol has published nothing, so it was invisible — and the invisible ones are
+    exactly the ones that matter, because a script nobody declared is the one a body
+    cannot find. Measured 2026-11-12 on the live instance: **46 executable entry points
+    across five departments' own pools, with no registry entry** — 30 in pioneer, 9 in
+    career-pipeline, 5 in architectural-leads, 4 in oss-growth, 2 in freelance-agency.
+
+    So `dept_roots` (the path, the department) adds the third shape: an **executable in a
+    department's own entry-point directory** — `bin`, `scripts`, `cron-jobs`, `jobs`,
+    `automations` — which is where a department puts the things it runs. A file that is
+    not executable is not a capability: a library module a script imports is not something
+    a body invokes, and calling it one would bury the finding in noise.
+    """
+    if not roots and not dept_roots:
+        return []
+    declared: set[str] = set()
+    declared_real: set[str] = set()
+    try:
+        manifests, _ = load(home)
+    except Exception:
+        manifests = {}
+    for u in manifests.values():
+        for s in u.get("services", []):
+            raw = (s.get("command") or "").strip()
+            if not raw:
+                continue
+            # A COMMAND IS NOT ITS FIRST TOKEN. `python3 /pool/scripts/measure.py` declares
+            # the SCRIPT; taking `raw.split()[0]` declared `python3` and nothing else — so the
+            # engine's own four scripts were reported undeclared by the very manifest that
+            # declares them. Measured 2026-11-12: the check named `measure.py`,
+            # `readiness.py`, `gate.py` and `health.py` in oss-growth, all four of them
+            # declared services whose command is an absolute path, because the walker stopped
+            # at the interpreter.
+            #
+            # So EVERY token is a candidate, and the ones that resolve are the declaration: an
+            # absolute or relative path is a file, a bare name is a PATH command. A capability
+            # is whatever the command RUNS, however many tokens it takes to say it.
+            #
+            # And a binary is one binary however it is named: `cloakctl` and `cloakctl-mcp` are
+            # two symlinks to one executable, and a declaration of either must cover both.
+            # Comparing names alone reported the same executable twice — once as undeclared
+            # under each of its names — which is the check crying wolf about one tool. The
+            # resolved path is what settles it, so a resolved declaration covers every name.
+            for token in raw.split():
+                if not token or token.startswith("-"):
+                    continue
+                declared.add(Path(token).name)
+                declared.add(token)
+                resolved = resolve_token(token)
+                if resolved:
+                    try:
+                        declared_real.add(str(Path(resolved).resolve()))
+                    except OSError:
+                        pass
+    bases: list[Path] = []
+    for root in roots or []:
+        b = Path(root).expanduser()
+        try:
+            b = b.resolve()
+        except OSError:
+            continue
+        if b.is_dir():
+            bases.append(b)
+    if not bases and not dept_roots:
+        return []
+    path_dirs = [Path.home() / ".local" / "bin", Path.home() / "bin",
+                 Path("/usr/local/bin"), Path("/usr/bin")]
+    out: list[dict] = []
+    seen: set[str] = set()
+    for base in bases:
+        # (1) a published `bin/` directory inside the root
+        bindir = base / "bin"
+        if bindir.is_dir():
+            for entry in sorted(bindir.iterdir()):
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                if not os.access(entry, os.X_OK) or entry.name in declared:
+                    continue
+                if entry.name in seen:
+                    continue
+                seen.add(entry.name)
+                out.append({"name": entry.name, "path": str(entry), "root": str(base)})
+        # (2) a PATH symlink INTO the root — what the operator published
+        for d in path_dirs:
+            if not d.is_dir():
+                continue
+            try:
+                entries = sorted(d.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_symlink():
+                    continue
+                try:
+                    real = entry.resolve()
+                except OSError:
+                    continue
+                if not any(str(real).startswith(str(b) + os.sep) for b in bases):
+                    continue
+                name = entry.name
+                if name in declared or name in seen or real.name in declared:
+                    continue
+                if str(real) in declared_real:
+                    continue
+                seen.add(name)
+                out.append({"name": name, "path": str(entry), "root": str(base)})
+    # (3) a DEPARTMENT'S OWN entry point — what it wrote and runs, published to nobody
+    for path, dept in (dept_roots or []):
+        base = Path(path).expanduser()
+        if not base.is_dir():
+            continue
+        # what THIS department has said is not a capability, resolved so a file moved between
+        # two declared roots is still the same file
+        try:
+            ack = acknowledged(home, dept)
+        except ValueError:
+            ack = {}
+        for sub in base.rglob("*"):
+            if not sub.is_dir() or sub.name not in _ENTRY_DIRS:
+                continue
+            if any(x in sub.parts for x in ("__pycache__", "node_modules", ".git", ".venv",
+                                            "site-packages", "target", "vendor")):
+                continue
+            for entry in sorted(sub.iterdir()):
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                if not os.access(entry, os.X_OK):
+                    continue
+                # A TEST is not a route. `test_x.py`, `x_test.py` and `conftest.py` are the
+                # suite's own machinery: nothing a body invokes, and counting them would bury
+                # the finding in the noise of a department that keeps a test next to its script.
+                if entry.name == "__init__.py" or entry.name == "conftest.py":
+                    continue
+                if entry.name.startswith("test_") or entry.stem.endswith("_test"):
+                    continue
+                name = entry.name
+                if name in declared or name in seen:
+                    continue
+                # the OWNER'S STATEMENT beats the scanner's inference: a file the department
+                # has said is research scratch is named no more, and the check's remaining
+                # findings are the ones nobody has cleared
+                if str(entry.resolve()) in ack:
+                    continue
+                seen.add(name)
+                out.append({"name": name, "path": str(entry), "root": str(base),
+                            "dept": dept, "shape": "department"})
+    return out
+
+
+# ── the registry, queryable (the dimension an agentic loop sorts on) ──────────
+#
+# Before these three functions the registry answered "what exists" and nothing else. A body
+# that needed a route to publish had to read every `note` as prose, because the only fields a
+# service carried were a command, an effect and a free-text note. Measured 2026-11-12: the
+# live instance carried 38 declared services and 175 undeclared entry points across 70 trees,
+# with no dimension to sort either set by — so "which route publishes, and which do I prefer?"
+# was answerable only by a human reading the whole registry.
+#
+# `query` is the search: filter by kind, function, utility, owner, unit, effect, the department
+# that may use it, or free text over the note; sort by any column. `one` is the show. `doctor`
+# is the check that runs on a fleet interval rather than only at audit time.
+#
+# `architecture` is DERIVED, never stored: a capability in a `surface` unit is surface-layer,
+# in an `external` unit is external, otherwise pool-layer. A stored architecture field would
+# be a second source of truth for a fact the unit's category already owns — the drift class
+# `bind.term` exists to prevent.
+
+# where a department puts the things it RUNS (its own entry points)
+_ENTRY_DIRS = ("bin", "scripts", "cron-jobs", "jobs", "automations")
+
+_ARCHITECTURE = {"surface": "surface", "external": "external"}
+
+
+def _architecture(category: str) -> str:
+    return _ARCHITECTURE.get(category or "", "pool")
+
+
+def query(k, kind: str = "", function: str = "", utility: str = "", unit: str = "",
+          owner: str = "", effect: str = "", dept: str = "", text: str = "",
+          sort: str = "function") -> list[dict]:
+    """Search the registry. Every filter is an exact match except `text`, which is a substring
+    over the note and the charter — the human's question turned into a filter."""
+    where, params = ["1=1"], []
+    for col, val in (("kind", kind), ("function", function), ("utility", utility),
+                     ("u.slug", unit), ("u.owner", owner), ("effect", effect)):
+        if val:
+            where.append(f"{col}=?")
+            params.append(val)
+    if dept:
+        # "*" is an org-wide surface: every department may use it
+        where.append("(e.other=? OR e.other='*')")
+        params.append(dept)
+    if text:
+        where.append("(s.note LIKE ? OR u.charter LIKE ? OR s.command LIKE ?)")
+        params.extend([f"%{text}%"] * 3)
+    order = {"function": "s.function, s.kind, u.slug", "kind": "s.kind, s.function, u.slug",
+             "utility": "s.utility, s.function, u.slug", "unit": "u.slug, s.function, s.kind",
+             "owner": "u.owner, s.function, u.slug", "command": "s.command, u.slug, s.function",
+             "service": "s.service, u.slug, s.function"}.get(sort, "s.function, s.kind, u.slug")
+    rows = k.wconn.execute(
+        f"SELECT u.slug unit, u.category, u.charter, u.owner, s.*,"
+        f" (SELECT group_concat(DISTINCT e2.other) FROM unit_edges e2"
+        f"   WHERE e2.slug=u.slug AND e2.kind='pool') pooled_to"
+        f" FROM unit_services s JOIN units u ON u.slug=s.slug"
+        f" LEFT JOIN unit_edges e ON e.slug=u.slug AND e.kind='pool'"
+        f" WHERE {' AND '.join(where)} GROUP BY u.slug, s.service ORDER BY {order}",
+        params).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["architecture"] = _architecture(d.get("category"))
+        d.pop("category", None)
+        out.append(d)
+    return out
+
+
+def one(k, cid: str) -> dict | None:
+    """one capability in full: `<unit>:<service>`, or by a command whose basename is unique."""
+    if ":" in cid:
+        unit, service = cid.split(":", 1)
+    else:
+        found = [r for r in query(k, unit=cid) if Path(r["command"].split()[0]).name == cid]
+        if len(found) == 1:
+            return found[0]
+        found = [r for r in query(k) if r["service"] == cid]
+        if len(found) == 1:
+            return found[0]
+        return None
+    rows = query(k, unit=unit)
+    for r in rows:
+        if r["service"] == service:
+            return r
+    return None
+
+
+def doctor(k) -> dict:
+    """The capability layer's integrity, as one answer: what resolves, what has a closed fence,
+    and — the direction every other check misses — what exists and nothing declares.
+
+    `capability_problems` is lint's `bylaws.command` and `capability.undeclared`; `fence_problems`
+    is lint's `bylaws.fence`. Both live in lint, and this is the same questions asked by a
+    command a fleet runs, rather than only by an operator who remembered to ask.
+
+    **THE IDS ARE LINT'S IDS, NOT A SECOND SET.** This emitted `route.dead`, `cap.undeclared` and
+    `fence.open` while lint emitted `bylaws.command`, `capability.undeclared` and `bylaws.fence`
+    for the same three findings from the same three functions. Measured 2026-11-15: 18
+    undeclared capabilities appeared as `capability.undeclared` in `lint` and as
+    `cap.undeclared` in `capability doctor`, identical file sets -- so an agent that grepped one
+    command's output for the other's rule id found nothing, on the one finding that tells it a tool
+    it needs is undeclared. Two names for one finding is two findings as far as any reader is
+    concerned.
+    """
+    problems: list[dict] = []
+    for p in command_problems(k.home):
+        problems.append({"kind": "bylaws.command", "where": f"{p['slug']}:{p['service']}",
+                         "message": f"its declared {p['key']} '{p['token']}' resolves to nothing "
+                                    "here — every department pooling this unit is offered a route it cannot run"})
+    dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
+                    for r in (k.scope(d["slug"]).get("roots") or [])]
+    for cap in undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
+                                       dept_roots):
+        problems.append({"kind": "capability.undeclared", "where": cap["name"],
+                         "message": (f"{cap.get('dept')} writes it and runs it, and no unit offers it"
+                                     if cap.get("dept") else
+                                     f"an executable in the declared capability root '{cap['root']}' "
+                                     "that no unit offers")
+                                    + " — an agent needing this route is told nothing"})
+    known = {d["slug"] for d in k.org.depts()}
+    for slug, u in load(k.home)[0].items():
+        for d in u["pool_of"]:
+            if d in known and not k.scope(d).get("commands") and not k.scope(d).get("act_commands"):
+                problems.append({"kind": "bylaws.fence", "where": f"dept:{d}",
+                                 "message": f"pools {slug} but lists no [scope] commands — an empty "
+                                            "commands list means ungoverned"})
+    return {"declared": k.wconn.execute("SELECT COUNT(*) FROM unit_services").fetchone()[0],
+            "problems": problems}

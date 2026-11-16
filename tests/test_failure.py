@@ -1,0 +1,308 @@
+"""Why a run failed must be on the run, not only in a log file.
+
+Measured on the live instance on 2026-11-06: 362 failed and timed out runs, 341 of them failures,
+and the cause of every one of them was in a log file under the instance. The terrain audit read
+them by hand and found four causes behind them — 263 permission faults, 40 route timeouts, 23
+missing libraries, a handful of configuration and deadline cases. Nothing the operator could use
+showed that: the Command Center's run ledger rendered a wall of "failed", the native `holon_run`
+returned a raw log tail, and the incident the kernel opened for a stage that kept failing carried a
+decision model's guess ("Likely cause (decision model, 89%)") instead of a measurement.
+
+So the kernel reads the run's own log once, when the run ends, and writes what it says on the run
+row. These guards hold that: the class is written, it is the vocabulary's, the evidence quotes the
+signature that decided it, and the two deadline cases stay apart.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from holon.core import vocab
+from holon.core.db import write_txn
+from holon.execution import failure
+from tests.helpers import KernelCase
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TheClassifier(KernelCase):
+    """The rules, against the log lines the live corpus actually carried."""
+
+    def _log(self, text, name="driver.log"):
+        run_dir = self.home.run_dir("run_probe")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / name
+        path.write_text(text)
+        return path
+
+    def test_every_class_it_can_return_is_one_the_vocabulary_carries(self):
+        """Law 5: the enumeration lives in one place. A class the vocabulary does not carry is a
+        second vocabulary, and the next reader has to guess which one is the law."""
+        logs = [
+            "Permission denied (os error 13)",
+            'Error: Provider API error: HTTP 504 - {"code":"upstream_timeout"}',
+            "error while loading shared libraries: libonnxruntime.so.1.24.4",
+            "Error: Configuration error: Invalid TOML in '/x/observe.toml'",
+            '{"reason":"tool aft_bash has neither an allow entry nor a standing grant"}',
+            "--- stdout ---\n\n--- stderr ---\ntimed out after 1800s",
+            "--- stdout ---\nhello\n--- stderr ---\ndriver timed out after 3600s",
+            "nothing to see here",
+        ]
+        for text in logs:
+            cls, _ = failure.classify_log(self._log(text))
+            self.assertIn(cls, vocab.FAILURE_CLASSES,
+                          f"the classifier returned {cls!r}, which the vocabulary does not carry")
+
+    def test_a_permission_fault_and_a_refused_tool_call_are_different_causes(self):
+        """Measured 2026-11-06: a log can carry BOTH — a harness that could not spawn a
+        subprocess and a policy that refused its calls. The class must be the fault, and the
+        evidence must quote the line that decided it: an operator who reads a refusal and fixes
+        the policy when the binary was not executable has fixed the wrong thing."""
+        log = self._log(
+            'WARN AFT bridge unavailable at startup, error: Agent error: aft: failed to spawn '
+            'subprocess: Permission denied (os error 13)\n'
+            '{"policy_rule":"policy.json:escalate","reason":"tool aft_bash has neither an allow '
+            'entry nor a standing grant and the seat is in lockdown mode"}\n')
+        cls, evidence = failure.classify_log(log)
+        self.assertEqual(cls, "permission")
+        self.assertIn("Permission denied", evidence)
+        self.assertNotIn("standing grant", evidence)
+
+    def test_a_harness_that_never_spoke_is_not_one_that_spoke_and_ran_out_of_time(self):
+        """The two deadline cases are different repairs: "it never started working" and "it worked
+        and did not finish". Measured on the live corpus, the current fleet's failures are the
+        first — four Harness runs whose stdout was empty and whose stderr said the deadline."""
+        silent = self._log("$ dsh --profile holon '...'\n[cwd] /x\n[exit] 124\n"
+                           "--- stdout ---\n\n--- stderr ---\ntimed out after 1800s\n")
+        self.assertEqual(failure.classify_log(silent)[0], "no_output")
+        spoke = self._log("$ dsh --profile holon '...'\n[cwd] /x\n[exit] 124\n"
+                          "--- stdout ---\nI am thinking about it\n--- stderr ---\ntimed out after 1800s\n")
+        self.assertEqual(failure.classify_log(spoke)[0], "deadline")
+
+    def test_a_log_longer_than_the_window_still_counts_as_spoke(self):
+        """The stdout section can start before the window this read covers — measured on a 453 KB
+        log whose stdout section ended 8 KB from the end. Reading only the tail must not turn a
+        harness that worked into one that never spoke."""
+        body = "x" * 20000 + "\n--- stderr ---\ndriver timed out after 3600s\n"
+        log = self._log("--- stdout ---\n" + body)
+        self.assertEqual(failure.classify_log(log)[0], "deadline")
+
+    def test_a_log_that_is_not_there_is_not_a_log_that_says_nothing(self):
+        """Twelve runs on the live instance carry a log_path whose file was collected. The operator
+        has to be able to tell "the log is gone" from "the log does not say"."""
+        cls, evidence = failure.classify_log(self.home.run_dir("run_gone") / "driver.log")
+        self.assertEqual(cls, "unknown")
+        self.assertIn("not there", evidence)
+
+
+class TheRunCarriesItsCause(KernelCase):
+    """The write: the class lands on the run row, and every reader sees it."""
+
+    def _failed_run(self, log_text):
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        self.assertIsNotNone(claimed, "a plan stage was claimable")
+        run_id = claimed.run["id"]
+        run_dir = self.home.run_dir(run_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "driver.log").write_text(log_text)
+        self.k.work.set_run_paths(run_id, str(run_dir / "BRIEF.md"), str(run_dir / "driver.log"))
+        self.k.work.release(run_id, "failed", "the harness died")
+        return run_id
+
+    def test_a_failed_run_carries_the_cause_read_from_its_own_log(self):
+        run_id = self._failed_run(
+            "$ dsh --profile holon '...'\n[cwd] /x\n[exit] 1\n"
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        row = self.k.work.get_run(run_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["failure_class"], "permission",
+                         "the run row does not say why it failed")
+
+    def test_the_deciding_line_is_kept_beside_the_class(self):
+        """`_close_run` discarded it: `cls, _evidence = classify_log(...)`. That was survivable only
+        while the log file survived, and `gc` collects the run directory of closed work — so the
+        class outlived the evidence and became an assertion nobody could check. The line the class
+        was read from now rides on the row (0030)."""
+        run_id = self._failed_run(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        evidence = self.k.work.get_run(run_id)["failure_evidence"]
+        self.assertTrue(evidence, "the evidence is on the row, not only in the log")
+        self.assertIn("Permission denied", evidence)
+        # and it survives the log being collected: this is the whole point of keeping it
+        log = self.k.work.get_run(run_id)["log_path"]
+        if log and Path(log).exists():
+            Path(log).unlink()
+        self.assertEqual(self.k.work.get_run(run_id)["failure_class"], "permission")
+        self.assertIn("Permission denied", self.k.work.get_run(run_id)["failure_evidence"])
+
+    def test_run_log_prints_a_short_log_once(self):
+        """`lines[:head]` and `lines[-tail:]` each run off their own end, so a file shorter than
+        head+tail was printed TWICE with no marker. Measured on the live instance: 587 of 713 run
+        logs (82%, median 88 lines) are under the default 240 — so this was the common case."""
+        import io
+        from contextlib import redirect_stdout
+        from holon.cli import main
+        run_id = self._failed_run("--- stderr ---\nboom\n")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["--home", str(self.home.root), "--json", "run", "log", run_id, "--tail", "200"])
+        text = json.loads(buf.getvalue())["text"]
+        body = [ln for ln in text.splitlines() if ln.strip()]
+        self.assertEqual(len(body), len(set(body)),
+                         f"a short log is shown once: {body}")
+
+    def test_the_run_command_shows_the_cause_too(self):
+        """`holon run show` is what the native `holon_run` tool calls: the class has to be on that
+        answer, or the agent still has to read the log itself."""
+        run_id = self._failed_run(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: Provider API error: HTTP 504 - {\"code\":\"upstream_timeout\"}\n")
+        out = self._cli(["run", "show", run_id])
+        self.assertEqual(out["run"]["failure_class"], "route_timeout")
+
+    def _cli(self, argv):
+        """The kernel's own command line, the way the native tool calls it."""
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from holon.cli import main
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["--home", str(self.home.root), "--json"] + argv)
+        return json.loads(buf.getvalue())
+
+    def test_a_succeeded_run_carries_no_cause(self):
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        run_dir = self.home.run_dir(claimed.run["id"])
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "driver.log").write_text("all good\n")
+        self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"), str(run_dir / "driver.log"))
+        self.k.work.release(claimed.run["id"], "succeeded", "done")
+        self.assertIsNone(self.k.work.get_run(claimed.run["id"])["failure_class"])
+
+    def _chair_cli(self, argv):
+        """The command line as the Chair: `run classify` is a write, so it is the Chair's to run."""
+        import io
+        from contextlib import redirect_stdout
+
+        from holon.cli import main
+
+        if not self.k.auth.chair_key_path().exists():
+            self.k.auth.init_chair_key()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["--home", str(self.home.root), "--json"] + argv)
+        return json.loads(buf.getvalue())
+
+    def test_the_sweep_classifies_the_runs_that_failed_before_the_rule_existed(self):
+        """The corpus the Command Center's Cause column was built to explain: 362 failed runs,
+        every one written before the rule landed. The column was there, and empty — the surface
+        was built and the evidence was not behind it."""
+        run_id = self._failed_run(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        with write_txn(self.k.work.conn):
+            self.k.work.conn.execute("UPDATE runs SET failure_class=NULL WHERE id=?", (run_id,))
+        self.assertIsNone(self.k.work.get_run(run_id)["failure_class"])
+
+        out = self._chair_cli(["run", "classify"])
+
+        self.assertEqual(out["classified"], 1, "the sweep did not reach the run that failed first")
+        self.assertEqual(out["classes"], {"permission": 1})
+        self.assertEqual(self.k.work.get_run(run_id)["failure_class"], "permission")
+
+    def test_the_sweep_never_overwrites_a_class_the_kernel_wrote_when_the_run_ended(self):
+        run_id = self._failed_run(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        out = self._chair_cli(["run", "classify"])
+        self.assertEqual(out["classified"], 0, "the sweep rewrote a class that was already there")
+        self.assertEqual(self.k.work.get_run(run_id)["failure_class"], "permission")
+
+
+class TheIncidentNamesTheMeasuredCause(KernelCase):
+    """The incident is what the organization acts on. It must carry a measurement."""
+
+    def test_the_incident_names_the_measured_cause_and_not_a_models_guess(self):
+        """Measured 2026-11-06 on the live instance: the incidents read "Likely cause (decision
+        model, 89%): environment: a missing tool, file, permission, credential or network path" —
+        a guess, while the corpus said 263 of the failures were one permission fault. The kernel
+        now knows, so the incident says so — and it says so with the decision model OFF, because a
+        measurement does not need a model to be believed."""
+        work = self.add(dept="eng")
+        for _ in range(3):  # `run_failures_for_incident` is 3
+            claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+            self.assertIsNotNone(claimed, "the plan stage was claimable again")
+            run_dir = self.home.run_dir(claimed.run["id"])
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "driver.log").write_text(
+                "--- stdout ---\n\n--- stderr ---\n"
+                "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+            self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"),
+                                      str(run_dir / "driver.log"))
+            self.k.work.release(claimed.run["id"], "failed", "the harness died")
+        opened = self.k._incidents([])
+        incidents = [i for i in opened if "runs keep failing" in str(i.get("title", ""))]
+        self.assertTrue(incidents, f"no incident was opened for the failing stage: {opened}")
+        intent = str(self.k.work.get(incidents[0]["incident"])["intent"])
+        self.assertIn("Measured cause: permission", intent)
+        self.assertNotIn("Likely cause (decision model", intent)
+
+
+class TheCommandCenterShowsTheCause(KernelCase):
+    """The seam: the kernel writes the cause, the Command Center's own query reads it.
+
+    An interface package is done only when one test crosses the seam with the other side's real
+    artifact — so this runs the dashboard's own SQL against a real instance the kernel wrote.
+    """
+
+    def test_the_runs_page_reads_the_cause_from_the_kernel(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        if shutil.which("sqlite3") is None:
+            self.skipTest("sqlite3 is not installed")
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        run_dir = self.home.run_dir(claimed.run["id"])
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "driver.log").write_text(
+            "--- stdout ---\n\n--- stderr ---\n"
+            "Error: failed to spawn subprocess: Permission denied (os error 13)\n")
+        self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"), str(run_dir / "driver.log"))
+        self.k.work.release(claimed.run["id"], "failed", "the harness died")
+        self.k.close()  # the read-only reader must not race the writer
+
+        script = """
+import { runRows } from '__LIB__/query.js';
+import { Holon } from '__LIB__/holon.js';
+const holon = new Holon({ home: process.env.HOLON_HOME, command: ['/bin/true'], timeoutMs: 5000,
+  actionTimeoutMs: 5000, cacheTtlMs: 0, allowActions: false, refreshMs: 20000,
+  dshHome: process.env.HOLON_HOME, configPath: '' }, process.env);
+const { rows } = await runRows(holon, { limit: 50 });
+const row = rows.find((r) => r.status === 'failed');
+console.log(JSON.stringify({ found: Boolean(row), cause: row && row.failure_class }));
+"""
+        lib = (ROOT / "adapters" / "deepseek-harness" / "dashboard" / "lib").as_uri()
+        with tempfile.TemporaryDirectory(prefix="holon-dashboard-cause-") as tmp:
+            path = Path(tmp) / "guard.mjs"
+            path.write_text(script.replace("__LIB__", lib))
+            out = subprocess.run([node, str(path)], capture_output=True, text=True, timeout=120,
+                                 env={**os.environ, "HOLON_HOME": str(self.home.root)})
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        got = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertTrue(got["found"], f"the run ledger did not carry the failed run: {got}")
+        self.assertEqual(got["cause"], "permission")
+
+
+if __name__ == "__main__":
+    unittest.main()

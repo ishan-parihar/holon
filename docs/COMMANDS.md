@@ -14,6 +14,18 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `any` | anyone holding any credential, plus the kernel calling itself |
 | `kernel` | the heartbeat's own calls, never a person or an agent |
 
+**Exit codes.** Every command answers with one of these. They were real and documented nowhere -- 13 commands branch on a non-zero an agent must act on, and exactly one said so in its help.
+
+| Code | Means |
+|---|---|
+| `0` | ok |
+| `1` | the command ran and failed: a lookup missed, a check found something, a write was refused by a rule. The message names which |
+| `2` | the invocation was wrong -- a bad flag, a missing or malformed argument, an unknown command, or no home configured. Nothing ran; the usage text names the accepted form |
+| `3` | nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body is free, `operation fire` when the schedule says skip). Not a failure |
+| `4` | refused by the fence: a write under `--mode ro`, a command outside this principal's reach, an actor-class mismatch, a bad intake key. The message names the rule |
+
+**Output.** Every command answers one JSON value on stdout under `--json` -- an object, or an array of rows -- and renders the same value as text without it, so parse `--json`. The one exception is `recall`, whose payload is prose. A usage error answers `{"error": "usage", "message": …}`; a refusal answers `{"error": "<Kind>", "message": …}`.
+
 ## getting started
 
 *what the organization is, who works in it, and who you are to it.*
@@ -22,6 +34,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon org` | any | the org chart |
 | `holon hr activate` `--reason` <employee> | chair | activate an employee |
+| `holon hr authority` `--reason` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
 | `holon hr fire` `--reason` `--successor` <employee> | chair | retire an employee; memory passes to the successor |
 | `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` | chair | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
@@ -50,6 +63,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon task list` `--status` `--project` `--dept` `--assignee` `--stage` `--stages` `--limit` | any | work nodes (or stages with --stages) |
 | `holon task replan` `--note` <task_id> | chair | queue a fresh plan stage |
 | `holon task retry` <task_id> | chair | give failed work another execution attempt |
+| `holon task script` `--intent` `--command` `--dept` `--workdir` `--task-class` `--risk` `--acceptance` `--write` <title> | employee | a one-off script work: the kernel runs the command, with no body and no tokens; the approver its grade names must approve it before it runs |
 | `holon task show` <task_id> | any | one work node: its pipeline, outputs, children and conversation |
 | `holon task supersede` `--note` <task_id> | chair | withdraw a finished result whose record no longer resolves (the remedy doctor's artifacts.dangling names: the work's history stays, its standing changes, its artifact pins are retired) |
 | `holon task tree` <task_id> | any | the holarchy under a work node |
@@ -60,12 +74,15 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon plan show` <ref> | any | a plan awaiting (or past) approval: by approval, plan or work id |
 | `holon claim` `--as` `--stage` `--driver` `--task` | employee | claim the next ready stage you may do (exit 3 if none) |
 | `holon submit` `--file` <run_id> | employee | hand in a run's result (result.json, or --file) |
+| `holon run classify` | chair | classify the failed runs' logs and write the cause on their rows (the Command Center's run ledger reads it) |
 | `holon run finish` `--exit` <run_id> | kernel | a supervisor hands a finished body in: salvage result.json, submit it, run the checks and the judge (CONTRACT §12) |
 | `holon run heartbeat` <run_id> | employee | extend a run's lease on long work |
+| `holon run log` `--tail` `--head` <run_id> | any | a run's own log, head and tail with the elision named: the read that answers 'what actually happened?' without leaving the kernel |
 | `holon run show` <run_id> | any | a run and its stage |
 | `holon run-script` <stage_id> | kernel | run a ready script-lane stage (the heartbeat spawns this) |
 | `holon verify` `--note` <task_id> <verdict> | chair | verify a result yourself |
-| `holon dispatch` `--as` `--stage` `--task` `--schedule` `--prepare` `--runs-as-agent-user` | kernel | claim a stage for an employee and run its harness driver |
+| `holon dispatch` `--as` `--stage` `--task` `--schedule` `--dispatch-id` `--prepare` `--runs-as-agent-user` | kernel | claim a stage for an employee and run its harness driver |
+| `holon dispatches` `--limit` `--dept` | any | the dispatch ledger: what every dispatch did, and why it refused |
 | `holon post-execute` <work_id> | kernel | run a handed-in result's machine checks and rubric judge (the heartbeat spawns this) |
 | `holon audit attest` `--note` | chair | sign, with the Chair key, that the chain's break at seq N has been seen and the rows that follow are accepted (G2): the honest act for a chain that cannot be healed, recorded as a hash-chained event so it cannot be denied later |
 | `holon audit judge` `--note` <ref> <verdict> | chair | re-judge a sampled approval |
@@ -80,19 +97,36 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon dept create` `--name` `--mission` `--parent` `--profile` <slug> | chair | create a department from a bylaws profile |
+| `holon dept entrypoints` <slug> | any | what a department RUNS, as declared in [dept.<slug>] -- the other half of a department beside its reach (`holon scope`). A department whose scripts are undeclared is invisible here, which is the point: `holon lint` fails on the gap |
 | `holon dept export` `--to` <slug> | chair | write a department's archive: its profile, its people (never their keys), its reach, its checks, its secret PATHS, its operations and its knowledge bases (G12) |
 | `holon dept import` <archive> | chair | create a department from an archive (G12). The archive's checksums are verified first: a tampered archive is refused, and nothing is created. Every operation lands unapproved: an import is not an approval |
 | `holon dept list` | any | departments |
 | `holon dept profile` `--reason` <slug> <profile> | chair | change a department's bylaws profile |
 | `holon dept profiles` | any | available bylaws profiles |
+| `holon dept remove` `--reason` `--force` <dept> | chair | retire a department and everything it owns. A CRITICAL deletion: it closes the department, its head and its staff, and it refuses when the department still holds live people, a head, open work or schedules -- pass --force only when the leftovers are intended. Chair-only: an agent under an autonomous workflow cannot remove a department on its own judgement, and the refusal names what would be lost |
 | `holon dept roles` <slug> | any | the department's role slots and who fills them |
+| `holon dept run` `--reason` <slug> <name> <args> | employee | run a declared entry point of a department, with the department's alignment context injected. The script still obeys its own scope: this is an address for work the department already declares, not a grant to run anything |
 | `holon venture import` `--dept` `--apply` <path> | chair | read a venture's four artifacts (_org.yaml, cron-jobs/, smoke.yaml, scripts/) and make them a department. A dry run unless --apply; every operation lands unapproved, because an import is not an approval |
 | `holon bylaws draft` `--charter` `--service` `--command` `--accepts` `--returns` `--note` `--args` `--health` `--pool-of` `--owner` <slug> | employee | propose a unit manifest from a capability your department keeps running ad hoc (A10): it lands in bylaws/drafts/ and changes nothing until the Chair promotes it |
 | `holon bylaws emit` | chair | derive bylaws/registry.md from the synced units (U3): the unit tree, the services each offers, and the consumption graph |
 | `holon bylaws promote` <slug> | chair | move a draft unit into bylaws/units/ after validation (A10): the ruling that makes a proposed capability part of the organization |
 | `holon bylaws sync` | chair | regenerate the units tables from $HOLON_HOME/bylaws/units/*.toml (the only writer; refuses on a manifest that does not parse) |
 | `holon scope` `--dept` | any | what each department's employees may reach beyond their work's workdir ([scope]) |
-| `holon smoke` `--dept` `--cached` | chair | run the smoke checks: the infrastructure each department runs on ([smoke]); a critical failure blocks that department's agents |
+| `holon smoke` `--dept` `--cached` | chair | RUN the smoke checks: the infrastructure each department runs on ([smoke]); a critical failure blocks that department's agents. This re-runs them and writes the cache (~50s), so reach for it when you need a fresh reading -- `holon doctor` reports the same verdicts from the cache in under a second, and is the better answer to 'is this instance healthy' |
+
+## capabilities
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon capability doctor` | any | the capability layer's integrity check: every declared route that resolves, every pooled unit with a closed fence, and every first-party capability that nothing declares (the same finding lint reports, as a command a fleet can run) |
+| `holon capability list` `--kind` `--function` `--utility` `--unit` `--owner` `--effect` `--dept` `--text` `--sort` | any | search the capability registry: every route this organization owns, by kind, function, utility, owner, unit or free text. The dimension an agentic loop sorts on (holon capability list --function publish --utility core) |
+| `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
+| `holon cap audit` `--days` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
+| `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
+| `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
+| `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
+| `holon cap integrity` `--unit` | any | the AD/RG coupling: every decision and regression record resolved to the check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, and the one number that matters -- how many records the system actually enforces |
+| `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
 
 ## knowledge
 
@@ -116,7 +150,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory show` <item_id> | any | an item: its content, weight, and its provenance graph |
 | `holon memory state` `--summary` `--focus` `--next` <scope> | chair | read or set a project's checkpoint |
 | `holon memory unpin` <item_id> | chair | unpin an item |
-| `holon recall` `--limit` `--dept` <question> | any | one joined answer from the organization's knowledge: memory, episodes, skills, playbooks |
+| `holon recall` `--limit` `--dept` <question> | any | one joined answer from the organization's knowledge: memory, episodes, skills, playbooks. Answers a markdown STRING -- a `markdown` key holding the whole answer as prose, not rows -- the one command whose payload is prose, because the answer is prose; every other --json command returns an object or an array of rows |
 | `holon law show` <doc> | any | the distribution's law docs (read-only): intent, bylaws, contract |
 | `holon ad find` <query> | any | search the organization's findings, decisions and design records by topic |
 | `holon ad index` | chair | rebuild the architecture index from the corpus (the ledger, the design records, the decisions): refuses to complete while a ledger row names a test the suite does not carry |
@@ -146,15 +180,31 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon schedule add` `--as` `--kind` `--cron` `--stage` `--plan` | chair | when an employee wakes (wake) or a recurring plan fires (recurring): a wake schedule is what dispatches a body at all |
+| `holon schedule command` `--command` `--workdir` <schedule_id> | chair | repoint a schedule's command: the fix `schedule.dead` tells you to make, which no verb could make — the command lives in the approved plan's output body, so a script that moved left the clock firing at a path that no longer exists |
+| `holon schedule cron` <schedule_id> <cron> | chair | move a schedule's clock (5-field cron, UTC): recomputes the next fire from now. A schedule whose clock was wrong had no way to be corrected — the cron was fixed at insert, so the only fix was to disable and re-create the schedule, losing its history |
 | `holon schedule disable` <schedule_id> | chair | disable a schedule |
 | `holon schedule enable` `--force` <schedule_id> | chair | enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter) |
 | `holon schedule list` | any | schedules |
-| `holon operation add` `--intent` `--dept` `--cron` `--on` `--lane` `--command` `--steps` `--rubric` `--why` `--deliver` `--workdir` `--task-class` `--risk` `--project` <title> | chair | a recurring job, in the cheapest lane that does it reliably (script, fast, full); the classifier enforces the lane and the operation goes to its approver |
+| `holon schedule show` `--dispatches` <schedule_id> | any | one HOLON SCHEDULE in full -- its row, its next fire, its last fire, and the last outcomes it produced: the single-target read that 'why didn't my job run?' needs. Restricted to Holon's own schedule table; `holon automation show` covers adopted systemd and timer units too, for the same ref |
+| `holon operation add` `--intent` `--dept` `--cron` `--on` `--lane` `--command` `--entrypoint` `--steps` `--rubric` `--why` `--deliver` `--workdir` `--task-class` `--risk` `--project` <title> | chair | a recurring job, in the cheapest lane that does it reliably (script, fast, full); the classifier enforces the lane, and with no decision model configured the lane is full and the approver reads why; the operation goes to its approver |
 | `holon operation fire` `--payload` `--payload-file` <schedule_id> | kernel | fire an event operation: the runtime that saw a matching event calls this (once per cooldown, with the payload on the work) |
 | `holon operation import` `--dept` `--apply` <files> | chair | propose operations from legacy cron-job protocols (cron-jobs/*.md); a dry run unless --apply |
 | `holon operation list` | any | operations: lane, schedule, firings and outcomes |
+| `holon automation adopt` `--backend` `--unit` `--purpose` `--dept` `--owner` `--cadence` `--health` | chair | record a foreign automation (a systemd timer or a crontab entry) so the registry can see it, report on it, and disable it — it keeps its own clock |
+| `holon automation list` `--tier` `--dept` `--state` | any | every automation on this machine, one row each, the native and the adopted tiers sorted together — the one call that answers 'what runs here?' |
+| `holon automation reconcile` | chair | observe every adopted unit and write what was seen: the only writer of last_seen, because an agent cannot run systemctl and the registry must not claim what it has not looked at |
+| `holon automation retire` <ref> | chair | remove an adopted row: the inverse `adopt` never had, so a mistaken adoption was permanent and only a hand edit of the store could undo it |
+| `holon automation scan` | chair | every foreign unit this machine has, registered or not: a dry run, because a purpose is a human's sentence |
+| `holon automation show` <ref> | any | one AUTOMATION in full, native or adopted: every row the estate records -- Holon schedules AND adopted systemd/timer units -- with its clock, its last outcomes, its event tail and where its log is read from. Use this when the thing that runs may not be a Holon schedule at all; `holon schedule show` is the same read restricted to Holon's own table, and takes the same ref |
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
+
+## the Chair's surface
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon digest` `--all` | chair | what needs the Chair now, as structured rows: one per item, with the kind (decision/question/incident/notice), the id and the verb that resolves it. A channel renders these; it does not have to parse prose |
+| `holon chair-check` <identity> | chair | is this channel identity the Chair? the seam an inbound channel adapter resolves a sender through (H8) |
 
 ## communication
 
@@ -175,7 +225,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon lint` `--pack` `--strict` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
-| `holon doctor` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling) |
+| `holon doctor` `--cold-start` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon gc` `--apply` `--force` | chair | collect what [retention] says is expired: run directories of closed work (a gold standard's and a judged run's result.json and trajectory.json are kept) and old messages. Dry run by default; --apply refuses without a recent backup |
 | `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |

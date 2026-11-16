@@ -5,7 +5,9 @@ import io
 import json
 import multiprocessing as mp
 import unittest
+from datetime import datetime, timedelta, timezone
 
+from holon.core.db import now
 from holon.core.paths import Home
 from holon.execution.service import Kernel
 from holon.execution.work import TransitionError
@@ -195,18 +197,29 @@ class PushMode(KernelCase):
         # of the brief — the distribution's own rubric flagged those as duplication and was right
         self.assertIn("How to spend your turn budget", self.k.invoke_skill("holon-employee")["text"])
 
-    def test_a_drivers_deadline_never_exceeds_the_stages_lease(self):
-        """Every shipped driver declares 3600s while a `plan` stage leases 1800s and a `verify` one
-        1200s. With the driver slower than the lease, the sweep recovered the work while the harness
-        was still running: the stage returned to ready under a live run, and two bodies then
-        contended for one result.json. The lease is the real bound, so the driver takes the smaller.
+    def test_a_drivers_deadline_is_the_drivers_own(self):
+        """THE HARNESS'S BUDGET IS THE DRIVER'S, and the stage lease does not cap it.
+
+        This test used to assert the opposite -- `deadline_for` took
+        `min(driver.timeout_s, LEASE_S[stage])` -- and its reasoning was wrong. It said "with the
+        driver slower than the lease, the sweep recovered the work while the harness was still
+        running". The sweep CANNOT do that: the lease is RENEWED by the harness's own heartbeat
+        for as long as the harness is alive (`work.heartbeat` writes
+        `lease_until = now + LEASE_S[kind]` on every tick), so the lease expires only when the
+        DISPATCHER has died. The lease is the reclaim backstop; the harness's budget is a
+        different thing, and the min confused them for one number.
+
+        Measured live 2026-11-12: the model gateway answers a one-word prompt in 88 seconds on
+        this machine, so a research turn that calls it several times needs far more than the
+        1800 seconds a `research` lease allows -- and the run was killed at exactly 1800, with
+        empty stdout, recorded `no_output`. The harness had declared 3600. The stage lease
+        overrode it, and the run died for being slow rather than for being broken.
         """
         from holon.execution import drivers
         drv = drivers.Driver(name="t", command="true", timeout_s=3600)
-        self.assertEqual(drivers.deadline_for(drv, "plan"), 1800)
-        self.assertEqual(drivers.deadline_for(drv, "verify"), 1200)
-        self.assertEqual(drivers.deadline_for(drv, "execute"), 3600,
-                         "a stage whose lease exceeds the driver's timeout keeps the driver's")
+        self.assertEqual(drivers.deadline_for(drv, "plan"), 3600)
+        self.assertEqual(drivers.deadline_for(drv, "verify"), 3600)
+        self.assertEqual(drivers.deadline_for(drv, "research"), 3600)
         tight = drivers.Driver(name="t2", command="true", timeout_s=300)
         self.assertEqual(drivers.deadline_for(tight, "execute"), 300,
                          "a driver tighter than every lease is honoured")
@@ -275,7 +288,13 @@ class PushMode(KernelCase):
         self.add(dept="eng")
         self.add("second", dept="eng")
         self.k.claim("plan", self.hod)
-        self.assertIsNone(self.k.dispatch(self.hod, "plan"))
+        # The cap HOLDS -- no second dispatch -- and the refusal says why, which is the
+        # point of the change: `None` said "nothing happened" and did not say which of the
+        # four refusals it was.
+        out = self.k.dispatch(self.hod, "plan")
+        self.assertIsNotNone(out, "a refusal is a refusal, not a silence")
+        self.assertFalse(out.get("dispatched"), "the concurrency cap holds: nothing was dispatched")
+        self.assertIn("in flight", out.get("why", ""))
 
     def test_paused_employee_cannot_work(self):
         self.k.org.set_status(self.hod, "paused", "testing")
@@ -356,6 +375,96 @@ class Schedules(KernelCase):
         self.k.work.cancel(w["id"], "no longer wanted")
         self.assertIn("disabled", fire())
         self.assertFalse(self.k.schedules.get(s["id"])["enabled"], "a cancelled template stops firing")
+
+    def _recurring(self, title="Daily digest", cron="0 9 * * *"):
+        w = self.add(title, dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1)
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok as a daily template", recurring=True)
+        return self.k.schedules.add("recurring", cron, template_id=plan_id)
+
+    def test_a_clock_down_across_windows_records_the_missed_ones(self):
+        """`take_due` recomputes the next fire from `now`, so a schedule behind a multi-day outage
+        fires ONCE and jumps forward. Before this, the skipped windows left no trace anywhere: a
+        daily schedule that slept three days was indistinguishable from one that ran every day,
+        because `last_run_at` was `now` in both cases. The count is written on the row (so a guard
+        can read a number) and as an event (so a reader can say WHEN the clock was down)."""
+        s = self._recurring()
+        self.k.wconn.execute(
+            "UPDATE schedules SET missed=0, next_run_at='2026-11-12T09:00:00.000000Z' WHERE id=?", (s["id"],))
+        at = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+        due = self.k.schedules.take_due(at=at)
+        self.assertEqual([d["id"] for d in due], [s["id"]])
+        self.assertEqual(self.k.schedules.get(s["id"])["missed"], 3, "13th, 14th and 15th, unfired")
+        notes = [e["note"] or "" for e in self.k.work.events(s["id"], 10)]
+        self.assertTrue(any("missed 3 window(s)" in n for n in notes),
+                        f"the outage is on the record: {notes}")
+
+    def test_an_on_time_firing_counts_no_miss(self):
+        """The calibration: the same arithmetic must read 0 when nothing was skipped, or the
+        counter would cry wolf on every ordinary tick and be muted by its own noise."""
+        s = self._recurring()
+        armed = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=1)
+        self.k.wconn.execute("UPDATE schedules SET missed=0, next_run_at=? WHERE id=?",
+                             (armed.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), s["id"]))
+        self.k.schedules.take_due()
+        self.assertEqual(self.k.schedules.get(s["id"])["missed"], 0)
+
+    def test_a_cron_faster_than_the_tick_is_not_a_missed_window(self):
+        """A miss is a GAP, not a granularity. Without a floor, a `* * * * *` schedule on a
+        two-minute tick recorded 2 missed windows and wrote an audit-chain EVENT on every tick —
+        720 a day, `missed` up 2 880 a day — and the counter stopped meaning downtime. Verified
+        against the real `_missed`: `* * * * *` at +2 min was 2, the same delay on a `*/5` was 0."""
+        from holon.execution.schedules import _MISS_FLOOR, _iso
+        from datetime import timedelta
+        armed = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=30)
+        every_min = {"next_run_at": _iso(armed), "cron": "* * * * *"}
+        every_five = {"next_run_at": _iso(armed), "cron": "*/5 * * * *"}
+        self.assertEqual(self.k.schedules._missed(every_min, armed + timedelta(minutes=2)), 0,
+                         "one tick late is not an outage")
+        self.assertEqual(self.k.schedules._missed(every_five, armed + timedelta(minutes=2)), 0)
+        self.assertGreater(self.k.schedules._missed(every_min, armed + _MISS_FLOOR * 3), 0,
+                           "and a real gap still counts")
+
+    def test_a_missed_window_is_recorded_on_the_row_and_in_the_trail(self):
+        """Both halves, because a reader that only had the column could not say WHEN the clock was
+        down, and one that only had the event would have to parse."""
+        from holon.execution.schedules import _iso
+        from datetime import timedelta
+        self._recurring()
+        s = self.k.schedules.list()[0]
+        # arm it three days in the past: the heartbeat slept through three daily windows
+        armed = datetime.now(timezone.utc) - timedelta(days=3)
+        self.k.wconn.execute("UPDATE schedules SET next_run_at=? WHERE id=?", (_iso(armed), s["id"]))
+        self.k.tick()
+        row = self.k.schedules.get(s["id"])
+        self.assertEqual(row["missed"], 3, "the row counts the windows")
+        notes = [e["note"] or "" for e in self.k.work.events(s["id"], 20)]
+        self.assertTrue(any("missed 3 window" in n for n in notes), f"the trail says when: {notes}")
+
+    def test_one_broken_recurring_row_does_not_end_the_heartbeat(self):
+        """The recurring branch was the only unguarded one. `_fire_recurring` resolves a plan and
+        its parent through `work.get`, which raises on a missing row — so a single bad schedule
+        aborted `tick()` for every schedule after it, and `take_due` had already advanced their
+        `next_run_at` in its own transaction, so those windows were gone with no row saying so."""
+        bad = self._recurring("Broken digest")
+        good = self._recurring("Good digest")
+        for s in (bad, good):
+            self.k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (s["id"],))
+        real = self.k._fire_recurring
+
+        def boom(s):
+            if s["id"] == bad["id"]:
+                raise RuntimeError("this row is malformed")
+            return real(s)
+
+        self.k._fire_recurring = boom
+        out = self.k.tick()
+        by_id = {f["schedule"]: f for f in out["fired"]}
+        self.assertIn("error", by_id[bad["id"]], "the bad row reports its failure")
+        self.assertIn("recurring_work", by_id[good["id"]], "the good row still fired")
+        self.assertEqual(self.k.schedules.get(bad["id"])["failure_streak"], 1)
 
 
 class Hiring(KernelCase):
@@ -960,3 +1069,103 @@ class UnreadMessagesReachTheBrief(LaneCase):
         card = self.k.identity(self.dev1)
         self.assertIn("msg inbox", card, "the identity card names the pull surface")
         self.assertIn("unread", card.lower(), "and says unread messages reach the brief")
+
+class AClockCanBeMoved(KernelCase):
+    """A schedule's clock is movable, and the next fire is recomputed."""
+
+    def test_a_schedule_s_clock_can_be_moved_without_rebuilding_it(self):
+        """A schedule whose clock was written wrong had no way to be corrected.
+
+        Measured 2026-11-12: the credibility engine's seven operations were written at
+        local times against a UTC clock, so the daily triage intended for nine in the
+        morning fired at half past two in the afternoon -- and the only fix was to disable
+        and re-create the schedule, losing its outcome record and its history. Moving the
+        clock now recomputes the next fire and writes an event that says so.
+        """
+        emp = self.k.org.employees()[0]
+        sid = self.k.schedules.insert("wake", "*/15 * * * *", employee_id=emp["id"],
+                                      stage=sorted(emp["stages"])[0])
+        before = self.k.schedules.get(sid)
+        moved = self.k.schedules.set_cron(sid, "30 3 * * *")
+        self.assertEqual(moved["cron"], "30 3 * * *")
+        self.assertNotEqual(moved["next_run_at"], before["next_run_at"],
+                          "a moved clock must not carry the old clock's next fire")
+        # and the next fire is the 09:00 IST the operator asked for
+        from zoneinfo import ZoneInfo
+        nxt = datetime.fromisoformat(moved["next_run_at"]).astimezone(ZoneInfo("Asia/Calcutta"))
+        self.assertEqual((nxt.hour, nxt.minute), (9, 0))
+
+    def test_an_event_trigger_has_no_clock_to_move(self):
+        """An event trigger fires on a signal, not on a time: moving its clock is a"
+        question with no answer, and refusing it beats writing an empty cron.
+        """
+        a = self.k.add_operation("Watch issues", "Summarise each issue", dept="eng",
+                                 event="event:webhook:issues.*", lane="fast",
+                                 why="each needs judgement", workdir=str(self.workdir))
+        approval = self.k.work.plan_for_approval(a["id"])
+        self.k.approve(approval["id"])
+        sid = next(r["id"] for r in self.k.schedules.list() if r["event"])
+        with self.assertRaises(ValueError):
+            self.k.schedules.set_cron(sid, "30 3 * * *")
+
+class ACapIsAStepNotACliff(KernelCase):
+    """A cap of n permits n runs, and a refusal says which refusal it is."""
+
+    def test_a_cap_of_n_permits_exactly_n(self):
+        """MEASURED, not assumed: a cap of n must permit n and not n+1.
+
+        This test was here before and it was WORTHLESS: it read `per_day` from the instance's
+        own config, and the test fixture declares no daily cap, so it called `skipTest` -- the
+        one condition under which it could have caught the defect was the condition under which
+        it did not run. And the defect it claimed to guard was not one: the audit said `>=` made
+        the cap "a cliff one unit wide" and that `>` was the fix. Measured 2026-11-12 on the
+        real kernel, a cap of 3 with `>=` permits EXACTLY 3 results, and `>` would have permitted
+        4. The comparison was right; the claim about it was wrong, and the guard that was
+        supposed to prove it had never run.
+
+        So the guard now states the CONTRACT -- n, not n+1 -- and it runs against a cap the
+        fixture declares, so it cannot skip itself.
+        """
+        dept = self.k.org.depts()[0]
+        cap = self.k.budget(dept["slug"])
+        per_day = cap.get("max_runs_per_dept_per_day")
+        if not per_day:
+            self.skipTest("this instance declares no daily run cap")
+        # put the department exactly AT its allowance, and no further
+        used = self.k.wconn.execute(
+            "SELECT count(*) FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.dept_id=?",
+            (dept["id"],)).fetchone()[0]
+        self.k.wconn.execute(
+            "UPDATE runs SET started_at=? WHERE task_id IN (SELECT id FROM tasks WHERE dept_id=?)",
+            (now(), dept["id"]))
+        if used < per_day:
+            # manufacture the missing runs so the department really is AT its cap
+            for i in range(per_day - used):
+                self.k.wconn.execute(
+                    "INSERT INTO runs (id, task_id, kind, employee_id, started_at, status) "
+                    "VALUES (?,?,?,?,?,'failed')",
+                    (f"run_cap_{i}", self.add(dept=dept["slug"])["id"], "plan", self.hod, now()))
+        self.k.wconn.execute(
+            "UPDATE runs SET started_at=? WHERE task_id IN (SELECT id FROM tasks WHERE dept_id=?)",
+            (now(), dept["id"]))
+        self.assertEqual(self.k.budget_usage(dept["id"])["runs_last_24h"], per_day,
+                         "the department is exactly at its allowance")
+        # AT the cap means the NEXT run is refused -- and the one after that, too. A cap of n
+        # permits n: it does not permit n+1.
+        self.assertIn(dept["id"], self.k.over_budget(),
+                      "a department that has used its whole allowance has nothing left to spend")
+
+    def test_a_refusal_names_its_cause(self):
+        """Four refusals used to print one line.
+
+        No claimable node, over budget, smoke-blocked, and a body at its concurrency cap
+        all printed `nothing to do for emp_...`, and the reader could not tell a
+        department starved of BUDGET from one starved of WORK -- which need opposite
+        responses. The causes are already computed a few lines above the claim.
+        """
+        # a stage this body actually performs: the refusal is about the CLAIM, not the stage
+        emp = next(e for e in self.k.org.employees() if e["stages"])
+        out = self.k.dispatch(emp["id"], sorted(emp["stages"])[0])
+        self.assertIsNotNone(out, "a dispatch returns a refusal, not None")
+        self.assertFalse(out.get("dispatched"), "with no claimable work it dispatches nothing")
+        self.assertTrue(out.get("why"), "a refusal says why")

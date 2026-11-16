@@ -19,8 +19,8 @@ function PlaybookList({ playbooks, onOpen }) {
     h(Pill, { tone: 'brand' }, 'playbook'))));
 }
 
-function KbRow({ name, kb }) {
-  return h('div', { className: 'hd-list-item' },
+function KbRow({ name, kb, onOpen }) {
+  return h('div', { key: name, className: 'hd-list-item hd-list-item--click', onClick: () => onOpen(name, kb) },
     h('div', { className: 'hd-row-main' },
       h('div', { className: 'hd-row-title' }, name),
       h('div', { className: 'hd-row-sub' },
@@ -29,9 +29,42 @@ function KbRow({ name, kb }) {
     h(Pill, { tone: 'ok' }, 'seeded'));
 }
 
-function KbList({ kbs }) {
+function KbList({ kbs, onOpen }) {
   const rows = kbs && typeof kbs === 'object' ? Object.entries(kbs) : [];
-  return h('div', { className: 'hd-list' }, rows.map(([name, kb]) => h(KbRow, { key: name, name, kb })));
+  return h('div', { className: 'hd-list' }, rows.map(([name, kb]) => h(KbRow, { key: name, name, kb, onOpen })));
+}
+
+/**
+ * One knowledge base, in depth: what it holds, whether it is clean, and the verbs the kernel
+ * offers on it.
+ *
+ * The verbs are the kernel's own list (`kb run`'s manifest carries it), so a base may be found,
+ * shown, linted, woken, and — with the Chair's confirmation — written, without the dashboard
+ * keeping a copy of what a knowledge base may do.
+ */
+function KbDrawer({ name, kb, onClose, onAction }) {
+  const { data, error, loading, reload } = useApi('kb', { slug: name }, { poll: 0 });
+  const { data: catalogue } = useSharedApi('commands', {}, { poll: 0 });
+  const row = (catalogue?.commands || []).find((command) => command.command === 'kb run');
+  const verbs = (row?.args || []).find((arg) => arg.name === 'verb')?.choices || [];
+  const runVerb = (verb) => onAction({
+    command: 'kb run', title: `kb run ${name} ${verb}`,
+    description: 'Runs one genome verb in this knowledge base. The kernel decides what the verb may do.',
+    prefill: { slug: name, verb },
+  });
+  return h(Drawer, { open: true, title: name, sub: kb?.blueprint || 'knowledge base', onClose },
+    h(ErrorBox, { error, onRetry: reload }),
+    loading && !data ? h(Loading) : null,
+    h(Card, null, h(KV, { rows: [
+      ['Department', kb?.dept || 'org'], ['Blueprint', kb?.blueprint || '—'],
+      ['Created', kb?.created ? fmtTime(kb.created) : '—'],
+    ] })),
+    h(Card, { title: t('Commands'), sub: verbs.length ? t('The verbs the kernel offers') : null },
+      verbs.length
+        ? h('div', { className: 'hd-inline' }, verbs.map((verb) => h(Btn, { key: verb, size: 'sm', onClick: () => runVerb(verb) }, verb)))
+        : h(Empty, null, t('The kernel offers no verb for this base.'))),
+    data && data.lint ? h(Card, { title: t('Lint') }, h(Pre, { text: data.lint, maxHeight: 160 })) : null,
+    data && data.wake ? h(Card, { title: t('What it holds') }, h(Prose, { text: data.wake, limit: 6000 })) : null);
 }
 
 function MemoryList({ memory, onOpen }) {
@@ -57,6 +90,7 @@ function KnowledgePage({ onAction }) {
   const [query, setQuery] = React.useState('');
   const [view, setView] = React.useState('skills');
   const [selected, setSelected] = React.useState(null);
+  const [kb, setKb] = React.useState(null);
   const { data, error, loading, reload } = useApi('knowledge', { q: query, limit: 20 }, { poll: 0 });
   const ask = () => { const next = input.trim(); if (next) { setQuery(next); setView('recall'); } };
   const tabs = [
@@ -109,7 +143,8 @@ function KnowledgePage({ onAction }) {
         : view === 'episodes' ? (Array.isArray(data.episodes) && data.episodes.length ? h(Card, { title: t('Episodes') }, h(EpisodeList, { episodes: data.episodes })) : h(Empty, null, data.episodes?.error?.message || 'No episode matches'))
           : view === 'skills' ? h(Card, { title: t('Skills'), flush: false }, h(SkillList, { skills: data.skills || [], onOpen: openSkill }))
             : view === 'playbooks' ? h(Card, { title: t('Playbooks') }, h(PlaybookList, { playbooks: data.playbooks || [], onOpen: openPlaybook }))
-              : h(Card, { title: t('Knowledge bases') }, h(KbList, { kbs: data.kbs })),
+              : h(Card, { title: t('Knowledge bases') }, h(KbList, { kbs: data.kbs, onOpen: (name, row) => setKb({ name, row }) })),
+    kb ? h(KbDrawer, { name: kb.name, kb: kb.row, onClose: () => setKb(null), onAction }) : null,
     selected ? h(EntityDrawer, {
       title: selected.title, sub: selected.sub, families: selected.families, values: selected.values,
       facts: selected.facts, onClose: () => setSelected(null), onAction,

@@ -7,4 +7,4 @@ schedule keeps failing. What it cannot see, you can:
   approval waiting for days.
 - Work that waits on an approval for longer than the department's cadence: tell the head with
   the ids, and propose re-routing or more delegated authority.
-- A backlog growing older (`$holon metrics --dept <slug>`): propose re-assignment or a hire.
+- A backlog growing older (the oldest stage's age is in your brief): propose re-assignment or a hire.

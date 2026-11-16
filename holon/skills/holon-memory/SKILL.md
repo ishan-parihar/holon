@@ -22,6 +22,14 @@ Memory is how the organization outlives every session. It is scoped from you out
 3. **Add directly** only knowledge that did not come from a run:
    `$holon memory add --scope dept:<slug> --kind fact --content "…" --provenance "<source>"`.
    Employees write their own and their department's scopes; the organization scope grows by promotion.
+4. **Curate what is already there.** The verbs behind the outcomes above, which this skill used to
+   describe without naming. **These are the CHAIR's, not yours** -- an employee that runs one is
+   refused by the broker, because each is `actor=chair`: `$holon memory promote <id> --to
+   dept:<slug>` (or `--to org`) grows the organization's scope, `$holon memory pin <id>` /
+   `$holon memory unpin <id>` mark an item every run in its scope must see, `$holon memory retire
+   <id>` withdraws one that is wrong or stale, and `$holon memory state <project>` reads or sets a
+   project's checkpoint. Name them in a proposal (`$holon msg send chair "…" --as <your id>`)
+   rather than reaching for them: if a fact you wrote is wrong, say so and let the Chair retire it.
 
 | Kind | For |
 |---|---|

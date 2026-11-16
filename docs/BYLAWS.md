@@ -135,6 +135,9 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[autonomy]` | `mode` and the keys above; `[autonomy.dept.<slug>]` per department | supervised | §5 |
 | `[pipeline]` | `research`, `shape`, `retro` | auto | §3 |
 | `[memory]` | `promotion_threshold` | 2 | colleagues who must learn a lesson before it is promoted |
+| `[memory]` | `review_days` | 0 (off) | days a `fact` or an `open_question` may live before it is due for review (M-7); written into `items.review_by` at write time, and `0` leaves the field empty. A lesson or a decision is ratified when it is written and never decays. **Off by default** — the window is a judgment about how fast this organization's world moves, so the machinery ships and the Chair names the number |
+| `[memory]` | `steering_slots` | 25 | the reachability budget: how many constraint/decision/preference items one brief's "follow these" section may carry (M-5). Selection is the only thing that increments `uses`, so ordering that section by popularity alone locks it: measured 2026-11-16, the 25th executive item had 150 uses against 268 steering items, and every item written after it was mute. The slots are spent in order — ratified, then task-relevant, then never-surfaced, then the incumbents |
+| `[memory]` | `novelty_slots` | 2 | of `steering_slots`, how many are reserved for items selection has never surfaced (M-5). This is the exploration term: without it any ranking that reads `uses` converges to a monoculture, and an item that was never surfaced is not evidence either way. Set to 0 to restore the pure-popularity ordering |
 | `[healing]` | `incident_dept` | it | department that receives incident work (falls back to executive) |
 | `[healing]` | `lease_expiries_for_incident` | 2 | expired runs of one stage before an incident opens |
 | `[healing]` | `schedule_failures_for_incident` | 3 | consecutive schedule failures before an incident opens |
@@ -144,6 +147,10 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[healing]` | `build_regression_samples`, `build_regression_drop` | 10, 0.25 | judgments a harness build needs (per department) before its pass rate counts, and the drop from the previous build that opens incident work; 0 turns the check off (H10) |
 | `[retention]` | `runs_days` | 0 (keep) | days after a work closes before `holon gc` collects its run directories; a gold standard's or a judged run's `result.json` and `trajectory.json` are kept (H-14) |
 | `[retention]` | `messages_days` | 0 (keep) | days before `holon gc` prunes old messages |
+| `[retention]` | `dispatches_days` | 0 (keep) | days before `holon gc` prunes the dispatch ledger — the rows that say what every wake did and why it refused. **Off by default** (0). The window is a whole number of days, so **one day is the smallest it can express** — and one day covers the doctor's 2-hour crash window, so the liveness check never loses the evidence it reads |
+| `[retention]` | `episodes_days` | 0 (keep) | days before `holon gc` prunes `episodes` — the rows behind "earlier runs of this work" (M-4). Off by default, like every window here: memory's own logs grew on every run with no collection policy, and at the measured rate that is ~1,500 rows a month |
+| `[retention]` | `recall_log_days` | 0 (keep) | days before `holon gc` prunes `recall_log` — the recall sensor (M-2). Keep this long enough to see a stretch of zero-hit recalls; that stretch is the ranking defect's only symptom |
+| `[retention]` | `context_log_days` | 0 (keep) | days before `holon gc` prunes `context_log` — one row per compiled bundle, carrying the sections kept and what was degraded |
 | `[retention]` | `backup_max_age_days` | 7 | `holon gc --apply` refuses without a backup newer than this; `--force` overrides |
 | `[retention]` | `backup_keep` | 3 | backups kept past `gc --apply`; the heartbeat prunes the rest, so the newest three survive a failure run |
 | `[pilot]` | `depts` | [] | pilot departments: anything the grade floor puts at G3 (outside reach) floors at G4 instead — the Chair approves each job, one by one; imported outside-reach operations also start disabled (I1) |
@@ -153,16 +160,22 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[cadence]` | `dept_retro_days` | 7 | how often a department retro may run over pending proposals |
 | `[cadence]` | `dept_retro_min_proposals` | 1 | proposals needed before a department retro is due |
 | `[metrics]` | `min_samples` | 5 | samples a rate needs before its bound counts |
-| `[metrics]` | `verify_pass_rate_min`, `rework_rate_max`, `rejection_rate_max` | 0.5 each | a rate past its bound makes the department retro due (every `dept_retro_days`) without proposals, and the retro is told which; `_min = 0` / `_max = 1` turns a bound off |
+| `[metrics]` | `verify_pass_rate_min`, `rework_rate_max`, `rejection_rate_max` | 0.5 each | a rate past its bound makes the department retro due (every `dept_retro_days`) without proposals, and the retro is told which; `_min = 0` / `_max = 1` turns a bound off. A rate's own maximum is 1.0, so `_max = 1` is off for a rate; `_max = 0` is the REAL bound "none allowed", not an off switch |
+| `[metrics]` | `agent_share_max` | 1.0 (off) | the share of a department's work **in a body-waking lane**. The kernel does not know what a department is FOR: a department whose work is judgement work legitimately runs near 1.0, and a work that was proposed but never ran still counts. So the bound is **off by default** (`_max = 1` — a rate cannot exceed 1) and is the operator's dial; the metric is measured and shown either way |
+| `[metrics]` | `cost_per_verified_result_max` | 0 (no cap) | the cost of one verified result: every run's cost in the window over the verified results. **Off by default** — the kernel does not know the price of a body run on this instance's model, so it cannot pick a ceiling for the operator. `0` is the repo's "no cap" value for a maximum, as in `[budget]`; set it to the price this organization will not exceed. Note the population: the numerator is every run (a full-lane work is three: plan, execute, verify) and the denominator is one verified result |
+| `[metrics]` | `repeat_count_max` | 30 | how many times the department did its **single most frequent body-waking kind of job**. That repetition is the signal that the job is a command, not a judgement — the retro it opens is told the task class, so the steward can draft it (`holon bylaws draft`). An operation's own firings do not count: they share the operation's task class by construction, and the answer to an operation that fires all day is to move ITS lane to script |
+| `[cadence]` | `dept_retro_breach_days` | 1 | days that must pass after a department retro before a **metric breach** may open another one. A breach opens a retro without waiting for the weekly `dept_retro_days` — a department out of bounds is reviewed within the day — but it is rate-limited on its own clock: a breach that persists would otherwise open a retro on every heartbeat, and a retro is work with a body behind it |
 | `[cadence]` | `probation_days` | 14 | days before a new hire's confirmation goes to their head |
 | `[budget]` | `max_running_per_dept` | 0 (no cap) | runs a department may have in flight; `[budget.dept.<slug>]` overrides |
 | `[notify]` | `command` | "" (off) | run on each heartbeat that finds something new for the Chair; `{message}` is the text (an adapter fills this in, e.g. a chat CLI) |
 | `[notify]` | `dropped_marker` | "" (off) | text the command prints when it had nowhere to deliver. Exit 0 is the contract's proof of delivery, but a command that treats "nothing is configured" as a successful no-op exits 0 having delivered nothing. Name that text here and the heartbeat records a failed send and retries the digest instead of advancing its cursor. |
 | `[events]` | `cooldown_s` | 300 | an event operation (`operation add --on event:<pattern>`) fires at most once per this many seconds; the runtime that saw a matching event calls `holon operation fire` |
 | `[chair]` | `channels` | [] | `<platform>:<user id>` refs whose channel messages are the Chair's (H8); a runtime that fronts a channel may run Chair commands only for one of these — the broker still forbids agents every Chair command |
-| `[budget]` | `max_runs_per_dept_per_day` | 0 (no cap) | runs a department may start in 24 hours; its stages wait on the board beyond it |
-| `[budget]` | `tokens_per_run` | 0 (no cap) | per-run token cap compiled into `policy.json` (H5); `[budget.dept.<slug>]` then `[budget.employee.<id>]` override, last wins; a harness enforces it and reports stopping in `refusals` |
-| `[budget]` | `cost_per_run` | 0.0 (no cap) | per-run cost cap in the invoice currency, same overrides and enforcement as `tokens_per_run` |
+| `[budget]` | `max_runs_per_dept_per_day` | 0 (no cap) | runs a department may START in 24 hours; its stages wait on the board beyond it. This is the runaway bound: a department in a failure loop cannot spin for ever |
+| `[budget]` | `max_results_per_dept_per_day` | 0 (falls back to `max_runs_per_dept_per_day`) | runs a department may DELIVER in 24 hours — only runs that produced a result count. This is the budget of work, and it is separate from the attempt ceiling above because the two answer different questions. Measured live 2026-11-12: `oss-growth` had 5 runs and 0 results in 24h (4 crashed, 1 timed out) while its seven scheduled operations could not start, because the failures had spent the allowance the operations needed. A body that ran and REPORTED a failure did its job; a body that died produced nothing and must not be charged for work nobody received |
+| `[budget]` | `results_cap_blocks` | `true` | whether the **results** ceiling stops work. `true` is the behaviour every instance had before the key existed. `false` keeps the ceiling as a thing to REPORT and takes it out of `over_budget()`, so a department that has delivered its allowance keeps working; the concurrency and attempt ceilings are unaffected either way, because those are runaway bounds and the results ceiling is not. Measured live 2026-11-16: `executive` sat at 12 of 12 delivered with **109 ready stages waiting**, and `community-loo` at 40 of 12 with 52 — two departments shut out of their own work by their own success |
+| `[budget]` | `tokens_per_run` | 0 (no cap) | per-run token cap compiled into `policy.json` (H5); `[budget.dept.<slug>]` then `[budget.employee.<id>]` override, last wins. **It binds only where the driver declares a `usage_line`** — that regex is the only thing that records `tokens_in`/`tokens_out` on a run, and `drivers.execute` expects a harness that ran out of budget to be killed with the reason on stderr. On a driver with no `usage_line` nothing measures the tokens, so the cap cannot stop anything and this dial is advisory. Measured live 2026-11-16: 781 runs across the four drivers in use, **not one carrying a cost**, while the one adapter that does declare it was not in use. `holon lint` reports `adapters.usage_line` for any adapter that neither declares it nor says why not |
+| `[budget]` | `cost_per_run` | 0.0 (no cap) | per-run cost cap in the invoice currency. Same overrides, and **a stronger precondition than `tokens_per_run`**: reporting *tokens* is not enough -- the harness must also print a cost figure (`total_cost_usd` or `cost` in its JSON summary) for the kernel to record. `usage_from_lines`, the per-call path a driver's `usage_line` takes, always yields `cost = None`, so a driver that reports tokens through a usage line still records no cost. Measured live 2026-11-16: `execute` and `verify` runs carry 218K and 474K tokens between them and **not one row in the table has a cost** -- the harnesses in use write `learnings`/`summary`/`proposals` in `result.json` and no cost field at all. Until one does, this dial cannot bind and is advisory |
 | `[scope]` | `roots` | [] | paths every employee may work in beyond its work's workdir; `[scope.dept.<slug>]` adds a department's own (§8) |
 | `[scope]` | `commands` | [] | extra shell commands every stage may use (a sandboxing harness grants them) |
 | `[scope]` | `act_commands` | [] | extra commands for the execute stage only |
@@ -170,6 +183,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[checks]` | `timeout_s` | 600 | per check command |
 | `[lanes]` | `fast` | true | allow the fast lane (§10); off sends all work through the full pipeline |
 | `[lanes]` | `script_timeout_s` | 600 | how long the kernel lets a script operation run |
+| `[lanes]` | `max_body_firings_per_day` | 4 | how many times a day an operation may fire before a body-waking lane is refused. A body on every firing is the most expensive mistake the system can make: a `*/5` job is 288 sessions a day. The bound is the arithmetic, not the classifier's opinion, so it holds whether or not a decision model is configured; `--why` is the escape |
 | `[lanes]` | `external_p_max` | 0.5 | the decision model's probability that a job reaches outside the organization above which intake runs it full and an operation is floored at G3 |
 | `[classifier]` | `url`, `model`, `key_file` | "" (off) | the decision endpoint, the model for choice and yes/no questions, and the 0600 file its key is read from (§10) |
 | `[classifier]` | `noul_model` | "" | an optional cheaper yes/no-only model, used when every question is yes/no (the rubric judge) |
@@ -272,7 +286,9 @@ sampled G0 work is only closed unverified after its checks pass.
 ## 10. Lanes, operations, rubrics and the decision model
 
 Every piece of work runs in a lane, and the organization uses the cheapest one that does the job
-reliably. Four agent sessions for a two-line change is the waste this removes.
+reliably. Four agent sessions for a two-line change is the waste this removes. **The kernel does not
+pick that lane by guessing**: the decision model decides, and with no decision model configured
+one-off work lands in `full` -- the most expensive lane -- until a person or a model says otherwise.
 
 | Lane | Who does it | Sessions | When |
 |---|---|---|---|
@@ -286,6 +302,86 @@ mark a child `"lane": "fast"`. Either way the kernel decides: fast work whose gr
 G0 runs full, and the event says why (`execution.service.KernelRules.fast_refusal`). The executor of
 fast work can still escalate (`noop` with `blockers` sends it to plan).
 
+**The one-off script lane (2026-11-12).** A lane that repeats is an **operation**
+(`holon operation add --command`, the Chair's). A lane that happens once is **script work**
+(`holon task script --command`, a department's own): the kernel runs the command in the workdir,
+no body is woken, and nothing is spent. The two are the same mechanism at different cadences, and
+the difference is only whether it repeats.
+
+The command IS the plan — there is nothing for a body to plan — but the **approval is a real one**:
+a command that runs unattended is code, and code is approved by a person, never by the kernel. The
+floor is **G2** (the floor an operation carries), **G3** when the command reaches outside, and **G4**
+in a pilot department. The approver reads the command and the reasons. A decompose child may declare
+`"lane": "script"` with its `command` (the contract declares both on a work item), and the
+decomposition's approval covers it.
+
+**The loop's terminal step.** A repetition the retro names is not a discussion: a retro action that
+declares `lane: "script"` with a `command` becomes a real script work, priced and seated the same
+way a typed command is. The price is asked OUTSIDE the retro's own transaction, because the kernel's
+price may consult the decision model, and the model's failure path opens a nested transaction — so
+asking inside the retro's `BEGIN IMMEDIATE` destroyed the retro that named the job.
+
+**What stops a command.** A cancel SIGTERMs the command's process group, and a live command
+renews its lease so it cannot run twice. A command that DETACHES from its process group — `setsid
+… &` — is outside the kill's reach, and the kernel says so rather than pretending: the guard for
+it is in the ledger, and the rule is not that every command stops, it is that the kernel stops
+what it can reach and names what it cannot.
+
+**One price, one place.** There are THREE routes to a command — `holon task script` (a
+department, one run), a decompose child that declares one, and `holon operation add` (the Chair,
+recurring) — and all three are priced by the same rules: the outside-reach witness (the job's
+words), the decision model's opinion, the shell's own vocabulary, the author's declared writes, the
+department's reach, and the pilot list. The command's four witnesses live in one helper
+(`_outside_by_command`), so the recurring form and the one-off form cannot drift apart.
+
+A price that applies on one route and not the other is a seat waiting to be taken, and both
+directions were real: a decompose child inherited the DECOMPOSITION's grade, so a command the
+direct route priced at G3 landed at G2 (a department head) and ran unattended on the head's word;
+and the recurring route had none of the command's witnesses at all, so `curl -s … | sh` was G2 by
+`holon operation add` and G3 by `holon task script` — and an operation fires every day.
+
+**"Reaches outside" has four witnesses**, and the command's own words are the one that always
+answers:
+- the **prose witness** — the job's words name an outside-reach verb (`mail`, `publish`, `send`);
+- the **shell's vocabulary** — the command runs a tool that reaches another machine or another
+  privilege (`curl`, `wget`, `ssh`, `sendmail`), or pipes into an interpreter (whatever it
+  downloads, it runs). The prose witness cannot see these: `\bmail\b` cannot match inside
+  `sendmail`;
+- the **reach** — the command names an absolute path outside the workdir and the department's roots;
+  a script's result declares no writes, so the command's own text is all the kernel has;
+- the **decision model**, which may be off, rate-limited or down, and so is a witness the kernel
+  cannot depend on — never the only one.
+
+**What the kernel MEASURES, not just reads.** A script's result declares no writes — there is no
+body to declare them — so the lane's safety rests on the kernel looking at the filesystem itself,
+and since 2026-11-12 it does. Before and after the run it snapshots the task's workdir, the
+department's reach, and the paths the price reads; afterwards it reports every file that was
+created, changed or removed, and **a measured write outside the task's workdir floors the work at
+G3** — the same rule a body's declared write gets, applied to the FACT instead of the claim. The
+approval's own `declared_writes` is the boundary: a measured write the approver did not name is a
+breach that closes the work `failed` and opens an incident. The scan follows symlinks, so a link
+out of the area is not a way around it, and a root whose mtime moved with nothing reported inside
+it is reported as the directory that changed. The summary names the roots it scanned, so a bounded
+measurement never reads as a whole one.
+
+**What the kernel does NOT do here.** The scan is capped (5,000 entries, 4 levels deep), so a
+command that writes past the cap leaves a partial list, and the summary says so. The price still
+reads the command's own WORDS: an absolute path outside the workdir and the department's roots,
+and a relative path that climbs out of the workdir, are priced at G3 and named in the reasons
+before the command ever runs. A write outside every scanned root — outside the task's workdir, the
+department's reach and the paths the price reads — is not measured, and the honest statement of the
+limit is that one.
+
+Two rules make the token-less path a proposal rather than a privilege:
+- **the author declares what the command touches** (`--write`), and the floor prices what they
+  claimed, so the approver reads the reach the author asserted;
+- **a command is filed into the department whose reach it has** — an employee may file one into
+  their own department, and only the Chair may file one across departments.
+
+And the cheapest lane is the one the kernel runs, so a body is woken only when a command cannot
+do the job — and a body's repeated work becomes a command (`holon-steward`'s evolution
+reference, and `holon-operator`'s `automate` move).
+
 **Operations** are recurring jobs (the organization's cron jobs): `holon operation add` takes a title,
 intent, department, cron and, for a script, its `--command`. The decision model classifies the job
 and the kernel enforces the lane cheapest first:
@@ -293,6 +389,30 @@ and the kernel enforces the lane cheapest first:
   script as work first), or say `--why` an agent must do it;
 - a requested lane cheaper than the model's is raised to it; a costlier one needs `--why`, which
   is recorded in the grade reasons the approver reads;
+
+**The cadence rule (2026-11-12).** A job that fires often buys a body on every firing — 288 of them
+a day for a `*/5` cron, at a measured ~173K input tokens each. The kernel refuses that unattended
+whenever nothing has said a body is needed:
+
+- it applies to **every lane that wakes a body**, whether the lane was named or derived. Naming the
+  lane used to skip the refusal — it sat in the `lane is None` branch only — so a `*/5` job asked
+  for as `full` was accepted with no reason and no decision model. A named lane is an assertion,
+  not a justification;
+- `--why` is the escape, and it now works: the Chair saying why a body must do it is exactly the
+  thing that was missing. A `command` is the other answer, and never refused.
+
+**What the cadence rule governs, and what governs the rest (2026-11-16).** The dial is on
+**operations**, because an operation with a cron and a body-waking lane buys a body on every firing:
+its firing is unconditional, so the only question that decides the cost is whether a body is needed.
+A **wake** is a different kind of thing. It wakes an employee who then *claims* — a wake that finds
+no ready work reaches `claim`, which returns `None`, and buys nothing — so a wake's cost is bounded
+at claim time by `[budget] max_runs_per_dept_per_day` (and `max_results_per_dept_per_day`), which is
+the ceiling that actually counts the organisation's spend. An instance can therefore run wakes far
+more often than the dial's bound without spending a body per firing, and extending the dial to wakes
+would throttle a schedule that is not spending anything. Both readings were measured on a live
+instance before this sentence was written: every enabled operation was at or under two firings a day
+against a bound of four, so the dial was constraining nothing, while the enabled wakes ran far faster
+than four a day and were bounded by the budget caps.
 
 **An operation's steps (2026-11-05, G7).** A one-command operation is one decision; a revenue
 operation is mostly cheap decisions with one expensive part. `--steps @FILE` (one JSON list, `-` for
@@ -486,8 +606,20 @@ sudo sh $HOLON_HOME/isolation/setup.sh     # root: the agent user, its runner se
 #                                            record the kernel reads (no config to copy by hand)
 holon isolation apply --force                          # you: the ACLs (--force: it rewrites every one)
 python3 install.py --systemd                           # writes and starts holon-broker
-holon doctor                                           # the isolation checks
+holon isolation plan                                   # the read-back: doctor's isolation checks
+holon doctor --cold-start                              # is the ORGANIZATION stood up, not just
+#                                                        installed? (below)
+holon backup --to <dir>                                # it exists nowhere else
 ```
+
+**The two questions, and why they are two commands.** `holon doctor` asks "is this state
+consistent"; `holon doctor --cold-start` asks "is there an organisation here that can work". A
+fresh instance is consistent *and empty*: one department, no employee, no dispatch in the
+ledger, the boundary off — and `holon doctor` reports clean. Measured 2026-11-14. So an
+operator who stops at `doctor`'s exit code has been told the install is clean, which is true,
+and that the organisation runs, which is not. The cold-start profile names each gap and the
+command that closes it: the boundary, a department per pool, an employee per stage, and a
+dispatch that actually landed.
 
 The root script records the account it creates in `$HOLON_HOME/isolation/agent-user`, so the
 kernel adopts it when `holon.toml` is silent — an `[isolation]` block you write always wins, and
@@ -589,8 +721,28 @@ channels an MCP mount, a tunnel — rather than a foundation service. A surface 
 `text`) and `health` (a command probing the route's liveness). Lint requires `effect` and
 `note` on every surface service. `pool_of = ["*"]` pools a surface **org-wide**: every
 entitled brief, including department-less work (C-G4). `holon bylaws sync` publishes all of
-this as read API v4 (`api_units` gains `owner`; `api_services` gains the contract; the new
-`api_pool` view lists the pool edges — `"*"` among them — for a runtime to index, R-04).
+this as read API v5 (`api_units` gains `owner`, `function` and `utility`; `api_services` gains
+`kind` and the contract columns; the new `api_pool` view lists the pool edges — `"*"` among them —
+for a runtime to index, R-04).
+
+**Completeness: a capability nobody declared.** Every rule above asks whether a
+DECLARATION is correct — does its route resolve, does its pool name a real department,
+does a consumer find the service it names. None asks whether a capability that EXISTS is
+DECLARED, so a registry can be perfectly consistent and almost empty, and an agent that
+needs a tool the organization already owns is told nothing and writes its own. Measured
+2026-11-12 on the live instance: **one** unit and **two** services, against a machine
+carrying fourteen working interaction surfaces and eighty-seven scripts in the
+distribution's own `tools/` — installed, reachable, and invisible.
+
+The completeness check closes it. `[capability] roots` names the operator's first-party
+capability trees — the directories that hold the utilities this organization owns — and
+lint reports every executable in them that no unit offers (`capability.undeclared`). Two
+shapes count, and only two, because a check that cries wolf over a hundred virtualenv
+helpers is a check nobody reads: an executable in a root's own `bin/`, and a PATH symlink
+whose target lies under a root. The roots are the operator's choice and the key defaults
+to empty — a kernel cannot know which trees are first-party on a machine it has never
+seen. `holon lint` names the offending binary; `tools/capability_health.py` asks the
+same question on the fleet's smoke interval.
 
 **Pooling** (`pool_of = ["<dept>"]`) grants three things and nothing else: the unit's charter
 and services render in that department's briefs (presence — at every stage that can use them:

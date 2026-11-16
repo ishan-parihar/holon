@@ -116,7 +116,7 @@ server (`holon mcp`, run-token authenticated). The full contract for harness aut
 
 ## How it works
 
-- **Lanes.** Work runs cheapest-first: a script the kernel runs, one fast session for operation
+- **Lanes.** Work runs cheapest-first, and the classifier picks the lane: with no decision model configured, one-off work lands in `full`. A script the kernel runs, one fast session for operation
   work, the full pipeline when it is needed. Each operation has a rubric, and its last verified
   run is its gold standard, shown to the next executor and its judge.
 - **Learning loops.** Every stage's learnings consolidate into employee memory; failures and
@@ -147,7 +147,9 @@ $HOLON_HOME/
 Docs: [INTENT](docs/INTENT.md) · [BYLAWS](docs/BYLAWS.md) (departments, roles, every config key)
 · [CONTRACT](docs/CONTRACT.md) (for harness authors) · [ARCHITECTURE](docs/ARCHITECTURE.md) (how
 the kernel, the instance and the agents fit together) · [COMMANDS](docs/COMMANDS.md) (every
-command, generated from the registry) · [the skills library](holon/skills) ·
+command, generated from the registry) · [TOOLS](docs/TOOLS.md) (the distribution's own
+scripts, and where each is declared — a capability, or one row in this index) ·
+[the skills library](holon/skills) ·
 [adapter READMEs](adapters/), which record what each real harness does ·
 [STATUS](docs/STATUS.md) (the live index: where Holon sits, standing decisions, what is next) ·
 [the design corpus](docs/design/README.md) (dated records and how to read them) ·

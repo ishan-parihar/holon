@@ -283,8 +283,11 @@ class Lint(KernelCase):
         d = self.tmp / "dist"
         (d / "tests").mkdir(parents=True)
         (d / "tests" / "test_x.py").write_text("def test_kept():\n    pass\n")
-        (d / "AGENTS.md").write_text("# x\n\n## Regression ledger\n\n| Found | Defect | Guard |\n|---|---|---|\n"
-                                     "| a | b | `test_kept` |\n| a | c | `test_gone` |\n| a | d | none |\n")
+        (d / "AGENTS.md").write_text("# x\n")
+        (d / "docs").mkdir(parents=True, exist_ok=True)
+        (d / "docs" / "REGRESSION.md").write_text("# Regression ledger\n\n| Found | Defect | Guard |\n"
+                                                  "|---|---|---|\n"
+                                                  "| a | b | `test_kept` |\n| a | c | `test_gone` |\n| a | d | none |\n")
         f = lint.Findings()
         with mock.patch.object(lint, "DIST", d):
             lint._guards(f)
@@ -292,6 +295,84 @@ class Lint(KernelCase):
         self.assertIn("test_gone", msgs)
         self.assertIn("no guard test", msgs)
         self.assertNotIn("test_kept", msgs)
+
+    def test_an_agents_md_over_the_instruction_budget_fails_lint(self):
+        """AGENTS.md is read by every agent that starts work on this kernel, and the workspace
+        truncates it at 65,536 bytes: over the budget, the file loses its tail WITHOUT A WORD.
+
+        Measured 2026-11-13: AGENTS.md was 310,292 bytes -- 4.7x the budget -- and 137 of its 398
+        ledger rows were visible, so an agent could not read a third of the kernel's own memory.
+        The ledger moved to `docs/REGRESSION.md` and this check is what keeps it there.
+        """
+        d = self.tmp / "dist"
+        (d / "tests").mkdir(parents=True)
+        (d / "tests" / "test_x.py").write_text("def test_kept():\n    pass\n")
+        (d / "docs").mkdir(parents=True, exist_ok=True)
+        (d / "docs" / "REGRESSION.md").write_text(
+            "# Regression ledger\n\n| Found | Defect | Guard |\n|---|---|---|\n| a | b | `test_kept` |\n")
+        (d / "AGENTS.md").write_text("# x\n" + ("a filler line of the laws\n" * 4000))
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d):
+            lint._guards(f)
+        msgs = " ".join(x["message"] for x in f)
+        self.assertIn("truncates", msgs,
+                      "an AGENTS.md over the instruction budget is a lint error, not a silent cut")
+        self.assertIn("65536", msgs, "the finding names the budget it broke")
+
+    def test_the_distributions_agents_md_fits_the_instruction_budget(self):
+        """The real file, so the check above cannot be wired to a fixture that never ships."""
+        root = Path(__file__).resolve().parents[1]
+        size = (root / "AGENTS.md").stat().st_size
+        self.assertLessEqual(size, lint.INSTRUCTION_BUDGET_BYTES,
+                             f"AGENTS.md is {size} bytes: the workspace truncates it at "
+                             f"{lint.INSTRUCTION_BUDGET_BYTES} and the cut is silent")
+
+    def test_the_scrub_pack_sees_the_directories_the_law_forbids(self):
+        """The law says "nothing personal lands in this repo"; the gate has to SEE the places it lands.
+
+        Measured 2026-11-13: `tools/` carried the operator's Notion workspace URL and id (tracked),
+        and `_kernel/` carried 291 tracked files, 145 MB of the operator's personal Notion dumps and
+        this host's absolute paths. `SCRUB_PATHS` scanned `archive/`, `docs/` and `tests/`, so the
+        145 MB was invisible to `holon lint --strict` -- 1 error, 8 warnings, and none of them the
+        tree. And the tree is now gitignored, which the pack must understand: a gitignored working
+        tree is not the distribution.
+        """
+        import subprocess
+        d = self.tmp / "dist"
+        (d / "docs").mkdir(parents=True)
+        (d / "tools").mkdir()
+        (d / "_kernel").mkdir()
+        home = "/home" + "/" + "oper" + "ator"
+        Path(d / "docs" / "a.md").write_text(f"reads {home}/work here\n")
+        Path(d / "tools" / "b.py").write_text(f"PATH = \"{home}/notion\"\n")
+        Path(d / "_kernel" / "c.md").write_text(f"dump from {home}/exports\n")
+        paths = (("DOCS", "docs"), ("TOOLS", "tools"), ("KERNEL", "_kernel"))
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d), mock.patch.object(lint, "SCRUB_PATHS", paths), \
+             mock.patch.object(lint, "_ignored_paths", return_value=set()):
+            lint.pack_scrub(None, f)
+        wheres = " ".join(x["where"] for x in f)
+        self.assertIn("docs/a.md", wheres)
+        self.assertIn("tools/b.py", wheres, "the scrub pack does not scan tools/")
+        self.assertIn("_kernel/c.md", wheres, "the scrub pack does not scan _kernel/")
+        # a gitignored tree is the operator's desk, not the distribution
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d), mock.patch.object(lint, "SCRUB_PATHS", paths), \
+             mock.patch.object(lint, "_ignored_paths", return_value={"_kernel/c.md"}):
+            lint.pack_scrub(None, f)
+        wheres = " ".join(x["where"] for x in f)
+        self.assertIn("tools/b.py", wheres, "the tools/ file must still be scanned")
+        self.assertNotIn("_kernel/c.md", wheres,
+                         "a gitignored working tree is not the distribution and is not scanned")
+
+    def test_the_shipped_scrub_paths_cover_the_directories_the_law_forbids(self):
+        """The paths above are the pack's own; these are the ones that ship."""
+        paths = [p for _, p in lint.SCRUB_PATHS]
+        self.assertIn("docs", paths)
+        self.assertIn("tests", paths)
+        self.assertIn("tools", paths, "the directory that carried a Notion workspace URL is not scanned")
+        self.assertIn("_kernel", paths, "the directory that carried 145 MB is not scanned")
+
 
     def test_a_doc_with_frontmatter_still_has_its_title_seen(self):
         """The corpus convention is YAML frontmatter (status/date/description) before the title;
@@ -356,7 +437,7 @@ class Lint(KernelCase):
         API — a consumer that opened the database read-only must never see a view drift under it
         silently."""
         conn = self.k.wconn
-        self.assertEqual(conn.execute("SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "4")
+        self.assertEqual(conn.execute("SELECT value FROM api_meta WHERE key='api_version'").fetchone()[0], "5")
         self.assertEqual(lint.run(self.k, ["api"]), [])
         conn.execute("DROP VIEW api_board")
         conn.execute("DROP VIEW api_messages")
@@ -364,7 +445,7 @@ class Lint(KernelCase):
         found = lint.run(self.k, ["api"])
         self.assertEqual({f["rule"] for f in found}, {"api.views"})
         self.assertTrue(any("api_board missing" in f["message"] for f in found))
-        self.assertTrue(any("api_messages columns ('id', 'ts') do not match api_version 4" in f["message"]
+        self.assertTrue(any("api_messages columns ('id', 'ts') do not match api_version 5" in f["message"]
                             for f in found))
         self.k.mconn.execute("DROP VIEW api_memory")
         self.assertTrue(any("api_memory columns" in f["message"] for f in lint.run(self.k, ["api"])),
@@ -558,9 +639,305 @@ class Lint(KernelCase):
             self.assertTrue(all(x["severity"] != "error" for x in found),
                             f"the scrub pack reports errors on an overlay-shaped tree: {found}")
 
+    def test_an_adapter_that_cannot_report_usage_must_say_so(self):
+        """The token caps bind only where a driver can report usage, so silence is the defect.
+
+        `[budget] tokens_per_run` is compiled into every run's `policy.json`, and
+        `drivers.execute` documents that a harness which ran out of budget is killed with the
+        reason on stderr. What connects them is the driver's `usage_line` -- the only thing that
+        writes `tokens_in`/`tokens_out` onto a run. Measured live 2026-11-16: 781 runs across four
+        drivers, **not one carrying a cost**, because none declared `usage_line` -- so a cap BYLAWS
+        described as enforced was measuring nothing, and an operator who set it believed spend was
+        bounded. A warning, not an error: the fix is a sentence in an adapter's README.
+        """
+        from unittest import mock
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        try:
+            (root / "adapters").mkdir()      # the rule globs DIST/adapters/*/driver.toml
+            silent = root / "adapters" / "silent"
+            silent.mkdir()
+            (silent / "driver.toml").write_text('prompt_template = "x"\n')
+            (silent / "README.md").write_text("An adapter that says nothing about usage.\n")
+            declared = root / "adapters" / "declared"
+            declared.mkdir()
+            (declared / "driver.toml").write_text(
+                'usage_line = \'token_usage input=(?P<tokens_in>[0-9]+)\'\n')
+            explained = root / "adapters" / "explained"
+            explained.mkdir()
+            (explained / "driver.toml").write_text('prompt_template = "x"\n')
+            (explained / "README.md").write_text(
+                "Headless prints no token-usage line; there is no `usage_line`.\n")
+            with mock.patch.object(lint, "DIST", root):
+                found = lint.run(self.k, packs=("adapters",))
+        finally:
+            for p in root.rglob("*"):
+                p.unlink() if p.is_file() else None
+            for p in sorted(root.rglob("*"), reverse=True):
+                p.rmdir() if p.is_dir() else None
+            root.rmdir()
+        # Three adapters, exactly one finding: the silent one is reported and the other two are
+        # not. Counting is what proves all three branches at once -- a declared `usage_line` and a
+        # README that explains its absence are both excused, and neither can hide a real silence.
+        self.assertEqual(len(found), 1,
+                         "only the adapter that neither declares `usage_line` nor explains it")
+        self.assertEqual(found[0]["rule"], "adapters.usage_line")
+        self.assertEqual(found[0]["severity"], "warning",
+                         "the fix is a sentence in a README, not a kernel change")
+
+
+
+
+class DoctorDisarmedBody(KernelCase):
+    """A disabled wake schedule was reported as a stage mismatch.
+
+    Measured 2026-11-12: three employees' wake schedules were disabled and named a
+    stage their roles still perform, and the finding told the reader the stage was
+    wrong — so the fix it named was beside the point and the one command that worked
+    (`schedule enable`) was not the one it offered. A wrong reason is worse than no
+    reason: it sends the reader to the wrong half of the code."""
+
+    def test_a_disabled_wake_is_named_as_disabled(self):
+        from holon.integrity import doctor as doctor_mod
+        k, org = self.k, self.k.org
+        org.create_dept("growth", "Growth", "Grow things")
+        emp = org.hire(name="Nina", title="Operator", dept="growth",
+                      job_description="JD", slot="maker", driver="fake", reason="r",
+                      status="active")["id"]
+        sid = k.schedules.add("wake", "*/15 * * * *", employee_id=emp, stage="execute")
+        # ... and it is DISABLED: that is the state the live instance was in, and the
+        # schedule's stage is one the employee still performs
+        k.schedules.set_enabled(sid["id"], False)
+        # A second, ARMED body — because with only one employee the instance-level finding
+        # ("no employee has a live wake schedule") fires instead, and the per-body one,
+        # which is the finding that names the schedule, is not reached.
+        armed = org.hire(name="Omar", title="Operator", dept="growth", job_description="JD",
+                         slot="checker", driver="fake", reason="r", status="active")["id"]
+        k.schedules.add("wake", "*/15 * * * *", employee_id=armed, stage="verify")
+        found = [f for f in doctor_mod.run(k) if f.get("check") == "schedule.nowake"
+                and emp in f["message"]]
+        self.assertTrue(found, "the finding reaches the body")
+        self.assertIn("disabled", found[0]["message"].lower(), found[0]["message"])
+        self.assertNotIn("no longer perform", found[0]["message"], found[0]["message"])
+
+    def test_the_doctor_report_is_capped_per_check_and_says_how_many_it_folded(self):
+        """A report whose size tracks history rather than findings is a report nobody reads.
+
+        Measured on the live instance: 1,334 lines and 329,769 bytes carrying 53 distinct messages,
+        because `incident.guard` emitted one warning per closed incident with no guard and no waiver
+        -- 1,274 of them -- on every heartbeat. The incident path already capped at ten per check;
+        the surface a person reads did not.
+        """
+        many = [{"severity": "warning", "check": "incident.guard", "message": f"row {i}"}
+                for i in range(doctor.PER_CHECK_CAP + 7)]
+        capped = doctor.cap_repeats(many)
+        self.assertEqual(len(capped), doctor.PER_CHECK_CAP,
+                         "a check is reported at most PER_CHECK_CAP times")
+        self.assertIn("7 more of this check are not shown", capped[-1]["message"],
+                      "and the fold line says how many were withheld")
+        self.assertIn("17 times in total", capped[-1]["message"])
+        few = [{"severity": "warning", "check": "a", "message": "one"},
+               {"severity": "warning", "check": "b", "message": "two"}]
+        self.assertEqual(doctor.cap_repeats(few), few, "a quiet report is left exactly as it is")
+
+    def test_the_doctor_run_actually_caps_its_own_report(self):
+        """The other half: the cap is WIRED, not merely correct.
+
+        A guard on `cap_repeats` alone would pass with the function deleted from `run` -- which is
+        the mutation that matters, because the defect was the uncapped surface, not the helper.
+        """
+        calls = []
+        real = doctor.cap_repeats
+
+        def spy(findings):
+            calls.append(len(findings))
+            return real(findings)
+
+        self.k.auth.init_chair_key()
+        with mock.patch.object(doctor, "cap_repeats", spy):
+            doctor.run(self.k)
+        self.assertTrue(calls, "doctor.run does not cap its report: the 1,334-line surface is back")
+        self.assertGreater(calls[0], 0, "and it capped a non-empty report")
+
+    def test_two_migrations_sharing_a_number_fail_the_lint(self):
+        """Ordering by the tail of a filename is not an ordering, and a rename after an apply breaks
+        every instance that already carries the stamp.
+
+        Measured 2026-11-14: an index migration was written as 0025 while 0025 was taken, the
+        heartbeat applied it to the LIVE instance within a minute (it imports the working tree), and
+        renumbering it to 0027 one minute later made every `holon` run refuse the instance with
+        "migrated by a newer Holon (unknown work migrations)". The repair was an UPDATE of one stamp
+        row. The collision is now a lint error, before any instance can apply it.
+        """
+        self.assertEqual(lint.duplicate_migration_numbers(
+            ["0025_units_scope_version.sql", "0026_run_capabilities.sql"]), [],
+            "distinct numbers are fine")
+        dupes = lint.duplicate_migration_numbers(
+            ["0025_units_scope_version.sql", "0025_restore_task_indexes.sql", "0026_x.sql"])
+        self.assertEqual(dupes, [("0025", sorted(["0025_restore_task_indexes.sql",
+                                                  "0025_units_scope_version.sql"]))],
+                         "one number, two files: the exact shape that took the live instance down")
+        # and the live tree carries none
+        findings = lint.run(self.k)
+        self.assertEqual([f for f in findings if "share the number" in f.get("message", "")], [],
+                         "this tree has colliding migration numbers")
+        self.assertEqual(lint.duplicate_migration_numbers([]), [], "no files, no collisions")
+
+    def test_a_ledger_row_naming_no_existing_test_fails_the_lint(self):
+        """`ref.guard` must ask whether a row's guard EXISTS, not whether it looks like one.
+
+        The docs were held to `defined`; the rows were held only to "contains a backticked
+        test-looking word". A row could therefore read as guarded while naming nothing that runs --
+        and the ledger is what the next agent reads to find out what stops a defect coming back.
+        Measured 2026-11-14: all 385 live rows name a real test, so this closes a gap in the check
+        rather than a hole in the ledger, and the mutation is what proves the check bites.
+        """
+        text = (ROOT / "docs" / "REGRESSION.md").read_text()
+        self.addCleanup(self._restore_ledger, text)
+        rows = text.splitlines()
+        for i, r in enumerate(rows):
+            if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
+                rows[i] = r.replace("`test_a_ledger_row_naming_no_existing_test_fails_the_lint`",
+                                    "`test_this_guard_does_not_exist_anywhere`")
+                break
+        else:
+            self.fail("the fixture row is gone: this guard proves nothing")
+        (ROOT / "docs" / "REGRESSION.md").write_text("\n".join(rows) + "\n")
+        findings = lint.run(self.k)
+        # a lint finding names its check under `rule`; a doctor finding under `check`
+        def name_of(f):
+            return f.get("rule") or f.get("check")
+        hit = [f for f in findings
+               if name_of(f) == "ref.guard" and "names no test that exists" in f.get("message", "")]
+        self.assertTrue(hit, "a row naming a test that does not exist is not a guard")
+
+    def _restore_ledger(self, text):
+        (ROOT / "docs" / "REGRESSION.md").write_text(text)
 
 
 class Doctor(KernelCase):
+    def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
+        """The heartbeat must not run untested code without saying so (2026-11-14).
+
+        `~/.local/bin/holon` on the operator's host is a symlink into the checkout, and `bin/holon`
+        sets PYTHONPATH to the checkout root -- so the timer that fires every two minutes imports the
+        WORKING TREE, not a release. An edit that has not been committed, linted or tested is
+        therefore live in production within one tick, and nothing reported it. The measured case:
+        another session's uncommitted `_invariant_triggers` ran four shell commands per heartbeat and
+        `holon doctor` said nothing.
+
+        An ERROR and not a warning, because `_doctor` escalates only errors -- the shape of the 26
+        mute checks this audit found.
+        """
+        from unittest import mock
+        dirty = " M holon/execution/service.py\n?? scratch.txt\n"
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout=dirty, stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(len(found), 1, "a dirty tree the heartbeat runs is reported once")
+        self.assertEqual(found[0]["severity"], "error",
+                         "a warning would be one of the 26 nobody is woken for")
+        self.assertIn("1 uncommitted change", found[0]["message"], found[0]["message"])
+        self.assertNotIn("untracked", found[0]["message"],
+                         "a scratch file outside holon/ is not part of this finding")
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="", stderr="")):
+            clean = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(clean, [], "a clean tree is not a finding")
+
+    def test_a_scratch_file_alone_is_not_an_untested_edit(self):
+        """The check must not cry wolf about a file the kernel cannot import (2026-11-16).
+
+        Measured live: the tree was clean but for one untracked `.html` at the repo root, and
+        `code.dirty` raised an ERROR whose stated remedy was "commit it" -- wrong advice for a
+        scratch artefact, and an error that opens an incident. The finding is about code going
+        live untested; a file outside `holon/` cannot shadow an import, so it is not that.
+        """
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="?? scratch.html\n", stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(found, [], "a scratch file outside holon/ is not a dirty tree")
+
+    def test_an_untracked_file_inside_holon_is_still_an_error(self):
+        """The other half: a file that CAN shadow an import is the case the check exists for.
+
+        `holon/` is on `PYTHONPATH` ahead of anything else, so an untracked module there is
+        importable and can replace a shipped one with no commit and no test.
+        """
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", return_value=types.SimpleNamespace(
+                 returncode=0, stdout="?? holon/execution/shadow.py\n", stderr="")):
+            found = [f for f in doctor.run(self.k) if f["check"] == "code.dirty"]
+        self.assertEqual(len(found), 1, "an untracked module inside holon/ is reported")
+        self.assertEqual(found[0]["severity"], "error")
+        self.assertIn("shadow an import", found[0]["message"], found[0]["message"])
+
+    def test_the_dead_stage_check_uses_the_claim_rule(self):
+        """`graph.stage_dead` and the claim query must agree on what is dead (2026-11-15).
+
+        They did not. Round 3's fix made a retro on a `done` or `failed` work claimable -- the review
+        of a failure has to outlive the failure -- and this check went on calling exactly those stages
+        dead, because it asked "is the work closed" and never "can this stage be claimed". Measured
+        live: 52 stages, every one a false error, and 10-plus of them were the loop's own terminal
+        step. `cancelled` stays dead: the Chair stopped that work, and there is nothing to review.
+        """
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='failed' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it failed")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        dead = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                and retro["id"] in f.get("message", "")]
+        self.assertEqual(dead, [],
+                         "the review of a failure is not a dead stage: it is claimable by design")
+        # and the stages that ARE dead are still reported -- the check is not simply switched off
+        other = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                 and retro["id"] not in f.get("message", "")]
+        self.assertTrue(other, "a plan stage on a failed work is still dead, and still reported")
+
+    def test_a_cancelled_work_makes_its_stages_dead_again(self):
+        """The other half: `cancelled` is the one status that IS dead for a retro."""
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET status='cancelled' WHERE id=?", (work["id"],))
+        retro = self.k.work.add_retro(work["id"], "why it was stopped")
+        self.k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (retro["id"],))
+        dead = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
+                and retro["id"] in f.get("message", "")]
+        self.assertTrue(dead, "a cancelled work's stages are dead: nothing it produces can land")
+
+    def test_every_doctor_check_survives_a_populated_instance(self):
+        """One bad line in one check must not take the sensor down (2026-11-14).
+
+        `q = lambda sql, *a: w.execute(sql, a)` collects its parameters into a TUPLE, so a call that
+        passes a tuple binds a tuple: `graph.approval_stale` raised
+        `ProgrammingError: Error binding parameter 1: type 'tuple' is not supported` on every run,
+        and `holon doctor` -- the surface the heartbeat, the Chair and every agent read -- stopped
+        working entirely. It was committed and live for minutes before anything ran it, because no
+        test called `doctor.run` on a kernel with approvals in it.
+
+        `_doctor` calls `doctor.run` unprotected in the middle of the heartbeat's heal chain, so a
+        raise there also skips everything after it in that chain, the backup included. This guard is
+        the cheap half: prove the checks run. The expensive half -- isolating one from the chain -- is
+        recorded as still open.
+        """
+        self.k.auth.init_chair_key()
+        work = self.add(dept="eng")
+        self.plan_and_approve(work, writes=[])
+        findings = doctor.run(self.k)          # must not raise
+        self.assertTrue(findings, "a populated instance produces findings, or this proves nothing")
+
+    def test_an_installed_package_has_no_tree_to_be_dirty(self):
+        """A wheel has no `.git`, so the check must neither report nor raise."""
+        from unittest import mock
+        with mock.patch.object(doctor, "_distribution_root", return_value=self.tmp / "nowhere"):
+            doctor._code_dirty(lambda *a, **k: self.fail(f"a package with no .git reported: {a}"))
+
     def test_a_cold_started_instance_is_not_reported_as_a_stale_checkout(self):
         """A fresh, perfectly healthy cold start reported `code.root` on itself.
 
@@ -586,6 +963,30 @@ class Doctor(KernelCase):
                          "a cold start is never a stale checkout")
         self.assertIn("isolation.off", dr.stdout + dr.stderr,
                         "the cold start says what is missing: agents run as the kernel's user")
+
+    def test_the_cold_start_profile_asks_the_other_question(self):
+        """`holon doctor` answers "is this consistent"; a cold install needs "is it stood up".
+
+        A fresh instance is consistent AND EMPTY: one department, no employee, no dispatch in
+        the ledger, the boundary off -- and `holon doctor` reports clean. Measured 2026-11-14.
+        So an operator who stops at the doctor's exit code has been told the install is clean,
+        which is true, and that the organisation runs, which is not.
+
+        The guard is the pair, end to end: the ordinary doctor says nothing about an empty
+        organisation, and the cold-start profile names every gap with the command that closes it.
+        """
+        from holon.integrity import doctor
+        plain = {f["check"] for f in doctor.run(self.k)}
+        cold = {f["check"] for f in doctor.cold_start(self.k)}
+        self.assertFalse(any(c.startswith("coldstart.") for c in plain),
+                         "the ordinary doctor does not ask the cold-start question")
+        # a KernelCase has employees and a dispatch history, so what is missing is the boundary
+        self.assertIn("coldstart.isolation", cold,
+                      "the cold-start profile names the boundary when it is not configured")
+        for f in doctor.cold_start(self.k):
+            if f["check"] == "coldstart.isolation":
+                self.assertIn("holon isolation plan", f["message"],
+                              "the finding names the command that closes it")
 
     def test_an_ungraded_task_cannot_take_the_fast_lane(self):
         """Measured 2026-11-03 while re-measuring G9. Live, the 52 approve-stage rows break
@@ -700,11 +1101,34 @@ class Doctor(KernelCase):
         c = self.k.claim("execute", self.dev1)
         self.k.submit(c.run["id"], self.exec_env())
         self.k.verify(t["id"], "pass", "ok")
-        self.assertEqual([f["check"] for f in doctor.run(self.k)],
-                         ["isolation.off", "backup.same_device"],
-                         "healthy, except that agents still run as the kernel's user (a warning "
-                         "until isolated) and the backups go to the same device as the instance "
-                         "(a warning until `[healing] backup_to` points elsewhere)")
+        # What a HEALTHY bare instance reports, and why each row is legitimate:
+        #   isolation.off      -- agents still run as the kernel's user (until `holon isolation apply`)
+        #   backup.same_device -- the backups sit on the instance's own disk (until `[healing] backup_to`)
+        #   guards.empty       -- no `[checks.class]` and no Chair-authored guard: the fixture has none
+        #   metrics.unpriced   -- the fixture's one run records no cost (a priced model would set it)
+        #   code.dirty         -- the checkout this run executes from has uncommitted work
+        #
+        # All five are warnings about the DEPLOYMENT, not faults in the instance. What must NOT
+        # appear is a finding about a store the instance never had: `extstore.missing` fired twice
+        # here (trajectory.db, logbook.db) on an instance where NOTHING creates either, because the
+        # loop warned on the absence its own comment calls fine. That is what this asserts.
+        #
+        # `code.dirty` is the one row that depends on the CHECKOUT rather than on the fixture, so it
+        # is permitted but not required: a clean tree drops it, and a test that demanded it would
+        # go red on every clean run. Asserting the absence of every defect class is the half that
+        # does not move.
+        found = {f["check"] for f in doctor.run(self.k)}
+        deployment = {"isolation.off", "backup.same_device", "guards.empty", "metrics.unpriced",
+                      "code.dirty"}
+        self.assertNotIn("extstore.missing", found,
+                         "an absent optional store is the normal state, not a finding")
+        self.assertNotIn("extstore.version", found)
+        self.assertTrue(found <= deployment,
+                        f"a healthy instance reported something that is not a deployment "
+                        f"warning: {sorted(found - deployment)}")
+        self.assertTrue({"isolation.off", "backup.same_device", "guards.empty",
+                         "metrics.unpriced"} <= found,
+                        f"the fixture's own deployment warnings did not all appear: {sorted(found)}")
 
     def test_a_rewritten_audit_trail_is_detected(self):
         self.add(dept="eng")
@@ -879,6 +1303,87 @@ class Doctor(KernelCase):
                           "a check touching the department's own tree partly is still ours")
             k.close()
 
+    def test_a_failing_check_carries_the_duration_and_the_budget_it_was_given(self):
+        """The smoke runner already measures both (`run_smoke` records `seconds`; the check
+        declares `timeout`), and the doctor was showing neither — so a check that flaps read as
+        a check that is simply broken.
+
+        Measured live on 2026-11-06: the `model gateway` probe budgets itself at 60 s inside a
+        120 s check, the route's median is ~50 s, and the finding said "failed" with no number.
+        The one fact that explains the flap was the one fact the doctor dropped: a duration
+        against the budget is the measurement; the binary was the flap.
+        """
+        k = self.k
+        k.config["smoke"] = {"every_min": 5, "dept": {"eng": {"checks": [
+            {"name": "slow-route", "cmd": "sh -c 'sleep 2; exit 1'", "critical": True, "timeout": 120,
+             "reason": "a route that answers slowly"},
+        ]}}}
+        k.run_smoke()
+        findings = [f for f in doctor.run(k) if f["check"] == "smoke.critical"]
+        self.assertTrue(findings, "the failing check is reported")
+        msg = findings[0]["message"]
+        self.assertIn("120s budget", msg,
+                      f"the finding names the budget the check was given: {msg}")
+
+    # ── the clock columns had no reader ──────────────────────────────────────────────────────
+    # Measured 2026-11-15: `grep next_run_at|last_run_at integrity/doctor.py` returned nothing.
+    # Every schedule check is about whether the work CAN be done; none is about whether the row
+    # will ever fire. These are that missing reader.
+
+    def _armed(self, cron="0 9 * * *", **cols):
+        """An enabled recurring schedule, with `cols` written straight onto the row."""
+        w = self.add("Daily digest", dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1)
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok as a daily template", recurring=True)
+        s = self.k.schedules.add("recurring", cron, template_id=plan_id)
+        if cols:
+            sets = ", ".join(f"{k}=?" for k in cols)
+            self.k.wconn.execute(f"UPDATE schedules SET {sets} WHERE id=?", (*cols.values(), s["id"]))
+        return s
+
+    def test_a_schedule_with_no_next_fire_is_stalled(self):
+        s = self._armed(next_run_at=None)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "an enabled schedule that can never fire is reported")
+        self.assertEqual(found[0]["severity"], "error")
+
+    def test_a_schedule_long_past_its_own_cadence_is_stalled(self):
+        from datetime import datetime, timedelta, timezone
+        stale = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        s = self._armed(cron="0 9 * * *", next_run_at=stale)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a daily schedule three days past its fire is stalled")
+        # the calibration: one minute past a */5 is a live clock, and must stay silent
+        soon = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        ok = self._armed(cron="*/5 * * * *", next_run_at=soon)
+        quiet = [f for f in doctor.run(self.k) if f["check"] == "schedule.stalled" and ok["id"] in f["message"]]
+        self.assertEqual(quiet, [], "a */5 one minute late is within its own grace")
+
+    def test_a_schedule_whose_command_is_gone_is_dead(self):
+        """The pre-flight the heartbeat only did at fire time. `lint` resolves every enabled
+        operation's command and never runs in the tick or the doctor, so this is that check,
+        ahead of the firing it was written to prevent."""
+        w = self.add("Dead digest", dept="eng", task_class="digest")
+        approval = self.plan(w, writes=[], assignee=self.dev1, lane="script",
+                             command="/home/ishanp/definitely-not-here-1451.py")
+        plan_id = self.k.work.needs(approval["id"])[0]
+        self.k.approve(approval["id"], note="ok", recurring=True)
+        s = self.k.schedules.add("recurring", "0 9 * * *", template_id=plan_id)
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.dead" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a schedule pointing at a missing script is reported")
+        self.assertIn("definitely-not-here", found[0]["message"])
+
+    def test_a_schedule_with_no_approved_output_is_dead(self):
+        """The row `schedule.dead` exists for that the INNER JOIN in the staffing check drops:
+        no output row, so the plan resolves to nothing and the schedule has nothing to run."""
+        s = self._armed()
+        plan_id = self.k.wconn.execute(
+            "SELECT template_id FROM schedules WHERE id=?", (s["id"],)).fetchone()[0]
+        self.k.wconn.execute("DELETE FROM outputs WHERE task_id=?", (plan_id,))
+        found = [f for f in doctor.run(self.k) if f["check"] == "schedule.dead" and s["id"] in f["message"]]
+        self.assertEqual(len(found), 1, "a schedule with no approved output is reported")
+
 
 class Operations(KernelCase):
     def test_the_heartbeat_backs_the_instance_up(self):
@@ -938,11 +1443,15 @@ class Operations(KernelCase):
         its trees from the works' own workdirs, so a NEW backup covers them. A work whose
         tree appeared after the last backup is what the doctor names."""
         from holon.integrity import backup
-        wd = self.home.root / "operation-output"
-        wd.mkdir(parents=True)
-        # take a backup BEFORE the work exists: the manifest carries the fixed trees only
+        # Take the backup FIRST, then create the tree. The order is the whole scenario -- a
+        # workdir that exists when the backup runs is carried by it, and the finding is about
+        # the one that appeared afterwards. (The premise used to hold without the ordering,
+        # because `instance_trees` only ever returned the fixed set; now that it walks the disk,
+        # a directory that exists before the backup is state and is carried, which is the fix.)
         backup.backup(self.k, str(self.tmp / "bk"))
         self.k.config["healing"]["backup_to"] = str(self.tmp / "bk")
+        wd = self.home.root / "operation-output"
+        wd.mkdir(parents=True)
         self.add("operation output", dept="eng", workdir=str(wd))
         findings = [f for f in doctor.run(self.k) if f["check"] == "backup.uncovered"]
         self.assertTrue(findings, "doctor must report a workdir inside the instance that the "
@@ -1157,6 +1666,77 @@ class Operations(KernelCase):
         kept = {d.name for d in backup.backups(dest, keep=2)}
         self.assertTrue(all(Path(g["path"]).name not in kept for g in gone), "the newest survive")
 
+    def test_what_no_retention_rule_carries_is_reported_not_removed(self):
+        """`prune()` globs `holon-backup-*` -- what this kernel names its own copies.
+
+        Measured 2026-11-16 on the live instance: `backups/` held 1.3 GB, of which 583 MB sat in
+        five directories with operator-chosen names (`post-tombstone-2026-11-14` at 355 MB,
+        `aos-resilience`, `pre-b1-...`, `pre-ventures-import-20261024`, `pre-purge-...`) plus a
+        `pre-qf-removal-....tar.gz` beside them. The glob matched none, so the prune printed a
+        clean run while nearly half the disk was unaccounted for and no rule would ever reclaim
+        them.
+
+        They are deliberate snapshots taken before a risky operation, so the answer is to NAME
+        them, not to extend the removal pattern: deleting them by a broader glob would destroy the
+        exact thing the operator kept them for. `unmanaged()` is that report -- the same
+        distinction `prune()` already draws between debris (no manifest: removed) and a backup
+        (a manifest: kept), with the operator's own snapshot as the third case."""
+        from holon.integrity import backup
+        dest = self.tmp / "bk-unmanaged"
+        dest.mkdir(parents=True)
+        backup.backup(self.k, str(dest))                    # the one the prune knows about
+        (dest / "post-tombstone-2026-11-14").mkdir()        # the ones it does not
+        (dest / "post-tombstone-2026-11-14" / "work.db").write_bytes(b"x" * 4096)
+        (dest / "pre-removal.tar.gz").write_bytes(b"y" * 2048)
+        unmanaged = backup.unmanaged(str(dest))
+        names = {Path(r["path"]).name for r in unmanaged}
+        self.assertIn("post-tombstone-2026-11-14", names,
+                      "an operator-named snapshot must be named by what no rule carries")
+        self.assertIn("pre-removal.tar.gz", names, "a file in the backup dir is listed too")
+        self.assertNotIn(next(d.name for d in dest.glob("holon-backup-*")), names,
+                         "a kernel-named backup is carried by the retention rule: it must not"
+                         " appear in the unmanaged report")
+        # largest first: the one that fills the disk is the one to read
+        self.assertEqual(unmanaged, sorted(unmanaged, key=lambda r: r["bytes"], reverse=True))
+        # and the prune must NOT take them: the report replaces a deletion, it is not one
+        before = {n: (dest / n).exists() for n in names}
+        backup.prune(str(dest), keep=1)
+        self.assertTrue(all((dest / n).exists() == before[n] for n in names),
+                        "unmanaged() must report; extending the prune's pattern would delete"
+                        " the operator's own snapshots")
+
+    def test_a_symlink_is_reported_by_its_own_size_and_never_walked(self):
+        """A link is an entry the operator put there; what it points at is not ours to measure.
+
+        `is_dir()` follows a link, so a link pointing OUTSIDE the backup root had its target's
+        bytes counted as if they lived inside -- measured 2026-11-16, a link to a 100,000 B tree
+        reported 100,000 B, and `rglob` would have walked the target too. A link pointing nowhere
+        matched neither `is_dir()` nor `is_file()` and was dropped, so a dangling entry was
+        invisible to the report and to every rule above it. Both are now reported as links, by the
+        link's own size, with the target named for the reader.
+        """
+        from holon.integrity import backup
+        dest = self.tmp / "bk-links"
+        dest.mkdir(parents=True)
+        (dest / "realdir").mkdir()
+        (dest / "realdir" / "f").write_bytes(b"a" * 500)
+        (dest / "dangling").symlink_to(dest / "nope")            # points nowhere
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "big.bin").write_bytes(b"z" * 100000)
+        (dest / "escape").symlink_to(outside, target_is_directory=True)
+        by_name = {Path(r["path"]).name: r for r in backup.unmanaged(str(dest))}
+        self.assertIn("dangling", by_name,
+                      "a dangling symlink was dropped instead of reported")
+        self.assertEqual(by_name["dangling"]["kind"], "link")
+        self.assertIn("escape", by_name)
+        self.assertLess(by_name["escape"]["bytes"], 1000,
+                        "a link's size is the LINK's, not its target's: the report would claim "
+                        "the backup root holds bytes that live outside it")
+        self.assertEqual(by_name["realdir"]["bytes"], 500,
+                         "a real directory is still measured by its contents")
+        self.assertEqual(by_name["escape"]["kind"], "link")
+
     def test_a_backup_in_the_same_second_does_not_collide(self):
         """Two backups in the same second (a manual `holon backup` beside the heartbeat's, or a
         restored instance re-running the same tick) shared one path, and `mkdir` failed with
@@ -1240,6 +1820,34 @@ class Operations(KernelCase):
         self.k.config["budget"] = {"max_running_per_dept": 0, "dept": {"eng": {"max_running_per_dept": 2}}}
         self.assertIsNotNone(self.k.claim("plan", self.hod), "a department override raises the cap")
         self.assertEqual(self.k.metrics("eng")["budget"]["running"], 2)
+
+    def test_an_unheard_of_tree_is_carried_and_a_rebuildable_one_is_not(self):
+        """A tree the kernel never heard of is instance state, and the docstring always said so.
+
+        `instance_trees` promised "anything else on disk that is not runtime -- so a tree the
+        kernel has never heard of is still carried", then filtered the fixed `TREES` tuple alone.
+        Both callers read that one derivation, so the backup and the guard agreed with each other
+        about the wrong set and nothing caught it. Measured live: `state/reddit-market-scan-state`
+        -- a file an automation writes and updates -- sat in a tree the manifest never carried,
+        with `backup.uncovered` advising the operator to "add it to backup.TREES", i.e. to edit
+        source for a tree the docstring claimed to carry.
+
+        A rebuildable tree is the opposite case and must stay OUT: a virtualenv is derived, and
+        copying one into every backup is bloat that grows with the model cache.
+        """
+        from holon.integrity import backup
+        state = self.home.root / "automation-state"
+        state.mkdir(parents=True)
+        (state / "scan.json").write_text("{}")
+        (self.home.root / "venv").mkdir(parents=True)
+        (self.home.root / "venv" / "pyvenv.cfg").write_text("x")
+        carried = backup.instance_trees(self.k)
+        self.assertIn("automation-state", carried,
+                      "a tree the kernel has never heard of is carried, not reported")
+        self.assertNotIn("venv", carried, "a rebuildable tree is not state")
+        self.assertEqual([t for t in backup.unnamed_trees(self.k) if t == "automation-state"], [],
+                         "and carrying it is what clears the finding")
+
 
 
 class Retention(KernelCase):
@@ -1691,9 +2299,10 @@ class MarkdownTables(KernelCase):
         **has no fenced block at all** (measured: 0 fences, 153 table rows), so the mutation's
         "after a fence" condition was never true and nothing was skipped: the mutation was a
         null test, which is the same failure in the other direction. This version uses
-        `AGENTS.md`, measured to carry a fence at line 73 with 174 table rows after it, and
-        breaks one of those rows."""
-        doc = ROOT / "AGENTS.md"
+        `docs/INTENT.md`, measured to carry a fence at line 16 with 40 table rows after it, and
+        breaks one of those rows. (AGENTS.md was the fixture until the regression ledger moved
+        out of it: at 11.6 KB it no longer carries a table after its first fence.)"""
+        doc = ROOT / "docs" / "INTENT.md"
         original = doc.read_text()
         try:
             lines = original.splitlines(keepends=True)

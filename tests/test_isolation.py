@@ -8,6 +8,7 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -56,6 +57,36 @@ class Isolated(KernelCase):
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         return code, out.getvalue(), err.getvalue()
+
+    def test_one_failed_request_does_not_end_the_broker(self):
+        """The broker is the only door an isolated body has; one bad request must not close it.
+
+        Measured live 2026-11-06: one body's `recall` raised a database error inside the broker's
+        kernel, the traceback left the request handler, and the service was gone — every other
+        body on the instance lost the organization at once. The handler now answers the request
+        that broke and the loop serves the next one.
+        """
+        from holon import cli
+        # a command whose kernel raises something the CLI does not catch: the broker's own
+        # handler must survive it and answer, and the next request must still be served.
+        original = cli.main
+        calls = {"n": 0}
+
+        def exploding(argv, broker=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("attempt to write a readonly database")
+            return original(argv, broker=broker)
+
+        cli.main = exploding
+        self.addCleanup(setattr, cli, "main", original)
+        code, out, err = self.agent("status")
+        self.assertNotEqual(code, 0, "the failed request is answered, not swallowed")
+        self.assertIn("readonly database", err, f"the client is told what happened: {err}")
+        # and the broker is still there for the next body
+        code, out, err = self.agent("status")
+        self.assertEqual(code, 0, f"the broker still answers after a failed request: {err}")
+        self.assertTrue(out.strip(), "the next request got its answer")
 
     def test_a_harness_runs_through_the_runner_and_hands_its_result_in_through_the_broker(self):
         decoy = self.tmp / "decoy"  # where a direct `holon --home $HOLON_HOME` would go: the broker ignores it
@@ -221,6 +252,74 @@ class Setup(KernelCase):
                         "the KB tree is inside the agent user's read reach")
         self.assertFalse(any(kb_root == p or kb_root in p.parents for p in writes),
                          "the KB tree is never a write: the kernel is its writer")
+
+    def test_a_driver_declares_the_trees_its_harness_must_read(self):
+        """A harness loads files the kernel cannot name for it: its bundle, its posture configs.
+
+        Measured live 2026-11-06: the adapter installer granted the agent user read on the
+        bundle it copied, and the next `holon isolation apply --force` undid it — the plan's
+        deny sweep fences every tree the kernel's reach does not name, and the kernel may not
+        name a harness's tree (law 2). So the driver declares it, as data, and the plan grants
+        it: the grant and the deny sweep read the same list, and the order stops mattering.
+        """
+        bundle = self.home.root / "adapters" / "fake" / "plugin"
+        bundle.mkdir(parents=True)
+        (bundle / "index.js").write_text("// the bundle\n")
+        driver = self.home.drivers_dir / "fake.toml"
+        driver.write_text(
+            'name = "fake"\ncommand = "true"\n'
+            f'reads = ["{bundle}"]\n')
+        reach = isolation.reach(self.k)
+        reads = [p.resolve() for p in reach["reads"]]
+        self.assertIn(bundle.resolve(), reads,
+                      "a driver's declared read tree is in the agent user's reach")
+        writes = [p.resolve() for p in reach["writes"]]
+        self.assertFalse(any(bundle.resolve() == p or bundle.resolve() in p.parents for p in writes),
+                         "a harness's own tree stays a read: the agent may not rewrite its own fence")
+
+    def test_the_instance_owner_can_still_read_the_trees_the_agent_may_write(self):
+        """The kernel's own backup copies the trees the agent may write.
+
+        Measured live 2026-11-06: every harness-owned file under the adapters tree answered
+        Permission denied to the kernel. The harness creates its own state as the agent user, and
+        POSIX gives the directory's owner no permission on those files — so `holon backup` raised
+        shutil.Error on all of them and the instance had NO valid backup, on the one machine where
+        the organization exists nowhere else. The plan now carries a default grant for the
+        instance's own user on every tree the agent may write: a default acl is the only one that
+        reaches the files the agent creates LATER (an access acl on the directory does not).
+        """
+        import shutil
+        from holon.execution import isolation as iso
+        me = getpass.getuser()
+        self.home.config_file.write_text(self.pipeline + f'\n[isolation]\nagent_user = "{me}"\n')
+        self.k.close()
+        self.k = Kernel(self.home)
+        plan = iso.setup_plan(self.k)
+        cmds = [" ".join(c) for c in plan["acl"]]
+        for tree in plan["writes"]:
+            if not Path(tree).is_dir():
+                continue
+            # The owner is the current user here and the agent is too (setfacl refuses an entry for
+            # an account that does not exist), so the grant is identified by its MODE: the owner
+            # gets `rX`, the agent gets `rwX`. A write tree carrying only the agent's grant is the
+            # defect this guard is for.
+            self.assertTrue(
+                any(c.startswith("setfacl -R -d -m") and f"u:{me}:rX" in c and tree in c for c in cmds),
+                f"the plan must leave the instance owner able to read {tree}: the kernel's backup "
+                f"copies it, and the agent's own files carry no permission for the owner")
+        # and the grant is one that works: applied to a real tree, a file written afterwards
+        # inherits the owner's read.
+        probe = self.k.home.root / "owner-read-probe"
+        probe.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, probe, ignore_errors=True)
+        subprocess.run(["setfacl", "-R", "-d", "-m", f"u:{me}:rX", str(probe)],
+                       capture_output=True, text=True, timeout=20, check=True)
+        made = probe / "written-later"
+        made.write_text("the agent's own file\n")
+        acl = subprocess.run(["getfacl", "-p", str(made)], capture_output=True, text=True,
+                             timeout=20).stdout
+        self.assertIn(f"user:{me}:r", acl,
+                      "a file written in a tree carrying the owner's default grant inherits it")
 
     def test_isolate_apply_refuses_without_force(self):
         """`isolate apply` rewrites the ACLs of the whole instance — the boundary between the
@@ -429,7 +528,12 @@ class Setup(KernelCase):
         started a runner. Measured 2026-10-23: `readlink: missing operand`, rc 0.
 
         This runs the unit's own Environment=PATH against its own resolution, so the two halves are
-        proved together rather than each looking fine alone."""
+        proved together rather than each looking fine alone.
+
+        **AND A FLAKY GUARD IS A GUARD PEOPLE IGNORE.** It failed once in three runs of the
+        six-suite gate -- not at the defect it guards, but at its own setup: the address was a
+        fixed name, so a runner left over from another test held it and the new one exited on
+        EADDRINUSE. The address is unique per run now."""
         import subprocess, re as _re
         self.home.config_file.write_text(self.pipeline + '\n[isolation]\nagent_user = "agent"\n')
         self.k.close()
@@ -437,6 +541,16 @@ class Setup(KernelCase):
         script = isolation.setup_plan(self.k)["root_script"]
         env_line = next((l for l in script.splitlines() if l.startswith("Environment=PATH=")), None)
         self.assertIsNotNone(env_line, "the unit must declare the PATH systemd omits")
+        # The unit reads the address it serves AT START, from the home it is pointed at. The
+        # root script is what writes that file, so the test writes it too -- otherwise the
+        # start shell would exit for a reason that has nothing to do with the PATH resolution
+        # this guard is about, and the guard would be proving its own setup instead.
+        home_line = next((l for l in script.splitlines() if l.startswith("Environment=HOLON_HOME=")), None)
+        self.assertIsNotNone(home_line, "the unit must name the home it serves")
+        holon_home = home_line[len("Environment=HOLON_HOME="):]
+        addr = f"@holon-runner-testaddress-{os.getpid()}-{id(self)}"
+        (Path(holon_home) / "isolation").mkdir(parents=True, exist_ok=True)
+        (Path(holon_home) / "isolation" / "runner-address").write_text(addr + "\n")
         # expand what systemd expands, and keep the rest as the unit writes it
         # systemd expands %h to the user's home; the test's ambient PATH has no ~/bin on it (measured:
         # shutil.which("holon") is None outside an interactive login shell), so the guard must
@@ -453,7 +567,7 @@ class Setup(KernelCase):
         # thing being proved; a nonzero rc or a `missing operand` means it did not.
         started, err = False, ""
         try:
-            r = subprocess.run(["env", "-i", f"PATH={path_value}", "sh", "-c", cmd],
+            r = subprocess.run(["env", "-i", f"PATH={path_value}", f"HOLON_HOME={holon_home}", "sh", "-c", cmd],
                                capture_output=True, text=True, timeout=20)
             rc, err = r.returncode, r.stderr or ""
         except subprocess.TimeoutExpired as e:
@@ -694,6 +808,58 @@ class Setup(KernelCase):
         self.assertEqual(fenced, [],
                          "a directory the plan walks through is also named by the deny sweep: "
                          "the agent is granted the target and fenced off the doorway to it")
+
+    def test_one_path_is_granted_once_and_the_strongest_mode_wins(self):
+        """A path that is both a WRITE target and a READ target was granted twice — rwX, then
+        rX — and setfacl recalculates the mask from the named-user entry, so the second call
+        OVERWROTE the first and the mask came down with it. The write was granted and then
+        taken away by a read.
+
+        Measured live 2026-11-12: every department's write target carried `user:<agent>:r-x`
+        where `rwx` was needed, and `holon isolation apply` said so on every run — "the ACL's
+        mask reduces the grant, so it is inert". It was invisible for two reasons: the health
+        gate was blind (the runner was not running) and a department with no employees has
+        nobody to notice. The moment either changed, every write in every department failed
+        at once.
+        """
+        from holon.execution import isolation as iso
+        plan = iso.setup_plan(self.k)
+        agent = (self.k.config.get("isolation") or {}).get("agent_user") or ""
+        modes = {}
+        for cmd in plan["acl"]:
+            # the AGENT's ACCESS grant only: a DEFAULT acl ("-d") is a different ACL, and the
+            # owner's own default grant is not the agent's at all
+            if cmd[0] != "setfacl" or "-R" not in cmd or "-m" not in cmd or "-d" in cmd:
+                continue
+            spec = cmd[cmd.index("-m") + 1]
+            if ":" not in spec:
+                continue
+            # A MASK IS NOT A GRANT. `u:<owner>:rX,m::rwx` is two entries in one command: the
+            # owner's named entry and the mask that is the ceiling for every named entry. The
+            # mask RAISES what the entries say; it cannot lower a grant, and it is the reason
+            # the agent's own recursive grant stopped being inert.
+            parts = [p for p in spec.split(",") if not p.startswith("m::")]
+            if len(parts) != 1 or ":" not in parts[0]:
+                continue
+            user, mode = parts[0].rsplit(":", 1)
+            if agent and not user.endswith(agent):
+                continue
+            path = Path(cmd[-1])
+            # ONE PATH, ONE GRANT, PER USER. Two DIFFERENT users may be granted on one path —
+            # the agent and the operator — and that is the whole point of the boundary: two
+            # identities, two reaches, one tree. What must never happen is one identity being
+            # granted twice on a path, because the later grant can lower the earlier one.
+            key = (path, user)
+            if key in modes:
+                self.fail(f"{path} is granted to {user} twice ({modes[key]} then {mode}): "
+                          "the later grant can lower the first")
+            modes[key] = mode
+        # the strongest mode wins, so a path that is both writable and readable is writable
+        for (path, user), mode in modes.items():
+            if mode == "rX":
+                self.assertNotIn(path, {p for (p, u), m in modes.items()
+                                        if m == "rwX" and u == user},
+                                 "a path cannot be both rwX and rX after dedupe")
 
     def test_the_applied_acl_matches_what_the_plan_would_write(self):
         """Measured live 2026-10-30. The plan derives the traversal the runpath needs (`_chain`
@@ -1009,6 +1175,57 @@ class Setup(KernelCase):
         self.assertNotIn(str(d / "result.json"), granted,
                          "the result stays the agent's own file, not a granted read")
 
+    def test_a_driver_whose_binary_is_not_executable_still_keeps_its_tree(self):
+        """A body that cannot start is a body that cannot start; the boundary must not make it worse.
+
+        Measured live 2026-11-13: the jcode driver's tree kept losing the agent's traversal.
+        The driver is a `~/.local/bin` symlink into a version store's `current` directory, and
+        `shutil.which()` answers only whether the file is executable RIGHT NOW. When a driver's
+        installer swapped that symlink, the whole tree dropped out of the reach -- and the deny
+        sweep, which fences every sibling the reach does not name, FENCED the install. The
+        doctor reported two `isolation.reach` errors with no cause named anywhere, more than
+        once.
+
+        The fix: an absolute path that does not resolve to an executable file is still a tree
+        the body will walk, so its chain is named for traversal whether or not the file is
+        executable at this instant. A grant of `x` on a directory is not access; the sweep's
+        fence is what costs the department its body.
+        """
+        import os as _os
+        import shutil as _shutil
+        launcher = Path(self.home.root) / "fakebin" / "agent"
+        store = Path(self.home.root) / ".store" / "versions" / "1.0"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "agent").write_text("#!/bin/sh\n")
+        (store / "agent").chmod(0o755)
+        current = Path(self.home.root) / ".store" / "current"
+        if current.exists() or current.is_symlink():
+            current.unlink()
+        _os.symlink(str(store / "agent"), str(current))
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        _os.symlink(str(current), str(launcher))
+        # the launcher is NOT executable right now: `which()` will not find it
+        launcher.chmod(0o644)
+        self.assertIsNone(_shutil.which(str(launcher)),
+                          "the precondition: the binary does not resolve as executable")
+        # and the instance declares a driver that runs it
+        self.home.drivers_dir.mkdir(parents=True, exist_ok=True)
+        (self.home.drivers_dir / "store-driver.toml").write_text(
+            f'name = "store-driver"\ncommand = "{launcher} run"\ntimeout_s = 60\n')
+        k2 = Kernel(self.home)
+        try:
+            chains = {str(p) for p in isolation.setup_plan(k2)["chains"]}
+            self.assertIn(str(store), chains,
+                          "the version directory the chain walks through stays named")
+            self.assertIn(str(store.parent), chains,
+                          "and so does its parent: the fence works on siblings, and the tree's "
+                          "root is a sibling of everything else in the home")
+            # (on the live instance the home sits UNDER the kernel user's home, so the whole
+            # chain up to it is named too -- measured there: /home/ishanp/.jcode and
+            # /home/ishanp/.jcode/builds are both in the plan's chains)
+        finally:
+            k2.close()
+
     def test_skill_names_cannot_climb_out_of_the_library(self):
         from holon.capabilities.skills import SkillError
         with self.assertRaises(SkillError):
@@ -1030,10 +1247,20 @@ class Setup(KernelCase):
         plan = isolation.setup_plan(self.k)
         default = Path(plan["setup_script"])
         self.assertTrue(default.is_absolute(), "the default is a path, not a filename a caller must place")
-        self.assertFalse(default.is_relative_to("/tmp"),
-                         "the default must not live in a dir wiped per boot or cleared at 10 days")
-        self.assertTrue(str(self.home.root) in str(default),
-                        "the default lives inside the instance, where holon backup carries it")
+        # **DURABILITY IS ABOUT THE INSTANCE, NOT ABOUT `/tmp`.** This asserted
+        # `not default.is_relative_to("/tmp")`, which can never hold in a test run: `KernelCase`
+        # builds its home with `tempfile.mkdtemp()`, so the instance root IS under `/tmp` and every
+        # correct answer -- the durable one included -- is "relative to /tmp". The suite failed on
+        # the assertion rather than on the defect it exists to catch. What the 2026-10-25 incident
+        # actually requires is that the script lands inside the instance tree, where `holon backup`
+        # carries it and a later step finds it on any day of any uptime -- so assert THAT, against
+        # the root the kernel resolved, and the volatile-directory property becomes a fact about the
+        # tree rather than a coincidence of where the harness puts its temp files.
+        self.assertTrue(default.is_relative_to(self.home.root),
+                        f"the default lives inside the instance, where holon backup carries it "
+                        f"({default} is not under {self.home.root})")
+        self.assertEqual(default.parent, self.home.root / "isolation",
+                         "and it sits in the instance's own isolation/ directory")
 
     def test_the_printed_sequence_names_the_durable_path_it_writes(self):
         """The printed step 1 and the file the command writes must be the same file. With no

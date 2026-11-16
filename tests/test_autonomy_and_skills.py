@@ -184,6 +184,48 @@ class Vocabulary(unittest.TestCase):
             target = lib / rel if rel.startswith("holon-") else lib / "holon-system-design" / rel
             self.assertTrue(target.exists(), f"{index.name} names {rel}, which does not resolve")
 
+    def test_every_pointer_the_vocabulary_index_names_carries_its_topic(self):
+        """A pointer that resolves is not the same as a pointer that is TRUE.
+
+        The index sent "Units and pooling" to `holon-operator/SKILL.md`, which resolved — and
+        carried no unit content at all. A path check cannot see that: the file exists. The
+        index's promise is "this is where you read this topic", so every file it names must
+        actually carry the topic.
+        """
+        repo = Path(__file__).resolve().parents[1]
+        lib = repo / "holon" / "skills"
+        index = lib / "holon-system-design" / "references" / "vocabulary.md"
+        stop = {"the", "and", "for", "with", "that", "this", "from", "what", "which", "when",
+                "its", "are", "was", "one", "own", "per", "a", "an", "of", "to", "in", "on"}
+
+        def resolve(rel):
+            if rel.startswith("holon-"):
+                return lib / rel
+            if rel.startswith("docs/"):
+                return repo / rel
+            return lib / "holon-system-design" / rel
+
+        checked = 0
+        for line in index.read_text().splitlines():
+            if not line.startswith("| ") or line.startswith("| Topic") or line.startswith("|---"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 3:
+                continue
+            topic, where = cells[0], cells[1]
+            words = [w.lower() for w in re.findall(r"[A-Za-z]+", topic)
+                     if len(w) >= 4 and w.lower() not in stop]
+            for rel in re.findall(r"`([A-Za-z][A-Za-z0-9_./-]*\.md)`", where):
+                target = resolve(rel)
+                text = rel.lower().replace("/", " ").replace(".md", " ")
+                if target.exists():
+                    text += " " + target.read_text().lower()
+                checked += 1
+                self.assertTrue(any(w.rstrip("s") in text for w in words),
+                                f"{index.name} points {rel} at '{topic}', and that file carries no "
+                                f"such content: it is a pointer that resolves and says nothing")
+        self.assertTrue(checked, "the index has rows to check")
+
     def test_a_design_skill_cites_only_references_it_carries(self):
         lib = Path(__file__).resolve().parents[1] / "holon" / "skills"
         skill = lib / "holon-system-design"
@@ -274,19 +316,60 @@ class Skills(KernelCase):
     def test_a_head_still_carries_the_heads_skills(self):
         """The filter removes what the roles do not hold, never what they do: a head
         (head+planner+verifier) still sees the head skill, the planner skill and the verifier
-        skill. `holon-operator` is NOT in the head's set: the `mine` rule is by the skill's
-        name (holon-<role>), and no role is called `operator` — the operator skill's own
-        `roles:` tag ([head, steward]) governs `check`, not the export. The plan's text
-        claimed a head keeps it; this test corrects that claim, measured."""
+        skill, and nothing a role does not hold.
+
+        `holon-operator` and `holon-system-design` ARE in the head's set, and that is the fix, not
+        a regression: they declare `roles: [head, steward]`, and until 2026-11-14 the export asked
+        a DIFFERENT question from the catalog -- by skill NAME (`holon-<role>`) rather than by the
+        skill's own frontmatter -- so `skill list --as head` listed them and no run directory ever
+        contained them. The export and the catalog now ask one question."""
         self.add(dept="eng")
         c = self.k.claim("plan", self.hod)
         exported = sorted(p.name for p in (c.brief_dir / "skills").iterdir())
         for kept in ("holon-head", "holon-planner", "holon-verifier", "holon-employee",
-                     "holon-collaboration", "holon-memory"):
+                     "holon-collaboration", "holon-memory", "holon-operator",
+                     "holon-system-design"):
             self.assertIn(kept, exported, f"the head's run keeps {kept}")
         self.assertNotIn("holon-researcher", exported, "eng has no researcher role")
-        self.assertNotIn("holon-operator", exported,
-                         "no role is named operator: the export follows the mine rule, not the roles tag")
+        self.assertNotIn("holon-steward", exported,
+                         "the steward skill names the steward role, which a head does not hold")
+
+    def test_the_operators_moves_reach_the_roles_the_export_names(self):
+        """`holon-operator` was never exported, so the one skill that said how to change the
+        system's shape reached nobody — and not by `skill show` either, because an observer's
+        fence is 31 POSIX read tools with no `holon` in it. Measured before the fix: a head's
+        exported skills named no move at all, and the move table existed only in a file no run
+        carried.
+
+        The move material now travels in the two skills the export DOES produce for those roles
+        (`holon-head`, `holon-steward`), and `holon-operator` is the reference copy for whoever
+        lands the change. This guard reads the EXPORTED copy, not the library: a merge into a
+        skill the export never produces would leave the defect exactly where it was.
+        """
+        self.add(dept="eng")
+        c = self.k.claim("plan", self.hod)
+        head = (c.brief_dir / "skills" / "holon-head" / "SKILL.md").read_text()
+        for move in ("add", "remove", "refactor", "expand", "condense", "heal", "evolve", "automate"):
+            self.assertIn(f"**{move}**", head, f"the head's exported skill names no {move} move")
+        self.assertIn("repeated work becomes a command", head,
+                      "the head's exported skill does not carry the rule")
+        self.assertIn("holon-operator", head,
+                      "the head's exported skill does not point at the operator's long form")
+
+        steward = self.k.org.hire(name="Ed", title="Steward", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="capacity",
+                                  status="active")["id"]
+        w = self.k.work.add_work("Department retro: the week", "retro the week",
+                                 dept=self.k.org.dept("eng")["id"], source="chair",
+                                 requested_by="chair", task_class="retro")
+        self.k.work.add_retro(w["id"], "a proposal arrived")
+        retro = self.k.claim("retro", steward)
+        self.assertIsNotNone(retro, "the retro stage should be claimable by the steward")
+        stew = (retro.brief_dir / "skills" / "holon-steward" / "SKILL.md").read_text()
+        for move in ("evolve", "automate", "heal"):
+            self.assertIn(f"**{move}**", stew, f"the steward's exported skill names no {move} move")
+        self.assertIn("repeated work becomes a command", stew,
+                      "the steward's exported skill does not carry the rule")
 
     def test_the_stage_role_skill_is_never_filtered_out(self):
         """Whatever the roles, the brief's own role skill must survive the filter: a verifier's

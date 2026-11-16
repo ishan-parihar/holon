@@ -44,11 +44,47 @@ BUDGET = ("Read the context and your skill, and consult **at most three more sou
           "not read Holon's own source to plan. When the budget is spent, write the result with what "
           "you have: a thin result is rework, an unfinished run is nothing.")
 
+# The lane ladder and what a body costs, rendered into every stage's brief (2026-11-12). One place,
+# every stage — so the rule reaches the agent that decides, not only the Chair who reads the law.
+#
+# The measurement that made it a rule: one body run spends ~173K input tokens (live instance,
+# 2026-10-31; the same figure `complexity_floor` prices an `agent` step at). A body woken for work
+# a command could do is therefore the most expensive mistake the organization makes, and the rule
+# was in BYLAWS §10 and in the kernel's grading — reachable only by an agent that volunteered
+# `holon law show bylaws`, and structurally unreachable by a planner, because the plan-stage
+# grade-floor section carried no `steps` for `complexity_floor` to price.
+#
+# A budget the reader cannot act on is a hope, so this section names the action: say it in your
+# result, and the kernel turns it into work (a one-off `holon task script`, or a recurring
+# operation) that an approver approves and no body ever runs.
+LANES = ("**Cheapest lane first, and the cheapest one has to be ASKED for.** **script** is the kernel "
+         "running an approved command — no body, and nothing spent; **fast** is one body; **full** is "
+         "two to six. Work starts in `full`, because the kernel will not guess that a piece of work "
+         f"is deterministic. **One body run costs a measured {vocab.BODY_RUN_INPUT_TOKENS}** "
+         f"(live instance, {vocab.BODY_RUN_MEASURED_ON}).\n\n"
+         "So: if this job can be a command, say so — name it in your result (`proposals`), or name "
+         "the kind of job the department keeps repeating. A body's repeated work becomes a command: "
+         "the department's operator drafts it, an approver reads the command before it runs, and "
+         "after that the kernel runs it with no body and nothing spent.\n\n"
+         "The department's own numbers — the cost of one verified result, and the share of its work "
+         "in a body-waking lane — are measured, and past a bound a department retro is due.")
+
 
 def holon_command(home: Home) -> str:
-    """How an agent invokes the kernel from any shell. Prefers an installed `holon` command so a
-    harness can allowlist `holon` without allowlisting the Python interpreter."""
-    exe = "holon" if shutil.which("holon") else f"{shlex.quote(sys.executable)} -m holon"
+    """How an agent invokes the kernel from any shell, as an ABSOLUTE command.
+
+    It said `holon` when an installed launcher was on the *kernel's* PATH — and the agent's PATH is
+    not the kernel's. Measured 2026-11-14 inside the isolation: the runner's PATH is
+    `/usr/local/sbin:/usr/local/bin:/usr/bin`, the launcher lives in `~/.local/bin`, and
+    `command -v holon` finds nothing — so a brief that told a body to run `holon …` told it to run
+    a name that does not resolve, and the broker (which is the whole point: it authorizes by run
+    token) was never reached. Invoking the launcher by absolute path returns the live answer
+    (`rc=0`), and the agent can already execute the distribution's `bin/holon` and read its package,
+    so the absolute path is the whole fix: the agent gets the CLI without the kernel's authority,
+    because the CLI is a thin client that forwards to the broker.
+    """
+    found = shutil.which("holon")
+    exe = shlex.quote(found) if found else f"{shlex.quote(sys.executable)} -m holon"
     return f"{exe} --home {shlex.quote(str(home.root))}"
 
 
@@ -99,6 +135,10 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
     # the redundancy the bridge plan set out to remove, and the kernel's own lint says so
     # ("dry.paragraph"). The budget is the kernel's rule, so the kernel states it.
     md = md.rstrip() + "\n\n## Your budget\n\n" + BUDGET
+    # The lane ladder and the price of a body, rendered here for every stage — one copy, every
+    # brief. The rule decides which lane a job takes and what a body's repeat costs, so it belongs
+    # where the body reads, not only in the law the Chair reads.
+    md = md.rstrip() + "\n\n## What a body costs\n\n" + LANES
     if scope and (scope["roots"] or scope.get("read_roots") or scope["commands"] or scope["act_commands"]):
         cmds = scope["commands"] + (scope["act_commands"] if vocab.POSTURE[stage] == "act" else [])
         md = md.rstrip() + "\n\n## Your reach\n\n" + (
@@ -135,8 +175,20 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
     # library — nothing is lost, only un-auto-loaded.
     names: list[str] | None = None
     if employee:
+        # The NAME rule is a naming convention, and the CATALOG reads a different one: `skill list
+        # --as head` maps a role to a skill by the skill's own frontmatter (`roles: [head,
+        # steward]`), while this export maps it by name (`holon-<role>`). Measured 2026-11-13:
+        # `holon-operator` and `holon-system-design` both declare `roles: [head, steward]`, so the
+        # catalog lists them for a head or a steward and NO run directory ever contained them --
+        # the only route to them was `holon skill invoke`, which an observe fence does not grant.
+        # So the export now asks the same question the catalog asks, and adds the name convention
+        # beside it: one set, two ways of being named, neither of them a secret.
+        held = set(employee["roles"])
+        by_frontmatter = {m["name"] for m in lib.catalog(dept)
+                          if held & set(m.get("roles") or [])}
         names = sorted({"holon-employee", "holon-collaboration", "holon-memory"}
-                      | {f"holon-{r}" for r in employee["roles"]}
+                      | {f"holon-{r}" for r in held}
+                      | by_frontmatter
                       | set(employee.get("skills") or []) | {skill})
     lib.export(d / "skills", variables, names=names, dept=dept)
     # The envelope's schema, written beside the brief rather than pointed at in the distribution.

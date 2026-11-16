@@ -77,29 +77,82 @@ class ManifestTest(unittest.TestCase):
                                  f"`holon {row['command']}` prints or mints a credential; a browser "
                                  f"must not reach it")
 
+    def _commands_and_the_arguments_they_resolve(self) -> dict:
+        """{command: {argument name: "text" | "path"}}, read from the SOURCE, not the manifest.
+
+        The manifest says what a command DECLARES; the body says what it RESOLVES. The gap
+        between them is the whole defect class: an argument the body reads as a file but the
+        declaration does not mark is one the console offers the browser.
+
+        So the two are read side by side, per command. The pairing is by AST, not by name: the
+        first version of this guard matched an `_text_arg(args.X)` call site against ANY
+        command's argument named X, and `task add --acceptance` (read as a file by its body)
+        passed because a DIFFERENT command declared a text-marked `--acceptance`. That is the
+        blind spot the 2026-11-07 red team walked through.
+        """
+        import ast
+        tree = ast.parse((REPO / "holon" / "cli.py").read_text())
+        out: dict = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            command, declared = None, {}
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call) or getattr(dec.func, "id", "") != "command":
+                    continue
+                command = dec.args[0].value if dec.args else None
+                for a in dec.args[1:]:
+                    if not isinstance(a, ast.Call) or getattr(a.func, "id", "") != "arg":
+                        continue
+                    name = a.args[0].value if a.args else None
+                    kind = None
+                    for kw in a.keywords:
+                        if kw.arg == "text" and getattr(kw.value, "value", False):
+                            kind = "text"
+                        if kw.arg == "path" and getattr(kw.value, "value", False):
+                            kind = "path"
+                    if name:
+                        declared[name.lstrip("-").replace("-", "_")] = kind
+            if not command:
+                continue
+            resolved = {}
+            for sub in ast.walk(node):
+                if not isinstance(sub, ast.Call):
+                    continue
+                fn = getattr(sub.func, "id", "")
+                if fn not in ("_text_arg", "_read"):
+                    continue
+                if (sub.args and isinstance(sub.args[0], ast.Attribute)
+                        and isinstance(sub.args[0].value, ast.Name)
+                        and sub.args[0].value.id == "args"):
+                    resolved[sub.args[0].attr] = "text" if fn == "_text_arg" else "path"
+            out[command] = {"declared": declared, "resolved": resolved}
+        return out
+
     def test_every_argument_the_kernel_resolves_as_a_file_is_marked(self) -> None:
         """The `_text_arg` calls are where a value becomes a file read or stdin.
 
         Measured 2026-11-05: `holon task add --intent @/etc/passwd` pasted a file into the work
         graph. The console refuses a `@`-prefixed value, but only if the manifest says the argument
-        is file-resolvable — so every `_text_arg` call site has to carry the marker.
+        is file-resolvable — so every `_text_arg` call site has to carry the marker, ON THE
+        COMMAND THAT RESOLVES IT.
+
+        Measured 2026-11-07: `task add --acceptance` resolved its value as a file (a `@`-prefixed
+        value was read from disk) while the declaration left it unmarked, and the console —
+        which refuses a file-resolvable argument only if the manifest says so — offered the
+        browser a file read. The first version of this guard matched by NAME across commands and
+        passed it, because a different command declared a text-marked `--acceptance`.
         """
-        source = (REPO / "holon" / "cli.py").read_text()
-        marked = set()
-        for row in cli.manifest():
-            for arg in row["args"]:
-                if arg["text"]:
-                    marked.add((row["command"], arg["name"]))
-        # every `_text_arg(args.X)` in a command body has a marked argument of that name
-        import re
-        for match in re.finditer(r"_text_arg\(args\.(\w+)\)", source):
-            name = match.group(1)
-            self.assertTrue(
-                any(command and arg_name == name for command, arg_name in marked),
-                f"holon/cli.py resolves args.{name} as a file or stdin, but no argument of that "
-                f"name carries the `text` marker; the console would accept a value the kernel "
-                f"reads as a file",
-            )
+        for command, body in self._commands_and_the_arguments_they_resolve().items():
+            for name, kind in body["resolved"].items():
+                if kind != "text":
+                    continue
+                self.assertEqual(
+                    body["declared"].get(name), "text",
+                    f"`holon {command} --{name.replace('_', '-')}` resolves its value as a file or "
+                    f"stdin (`_text_arg`), but the argument does not carry the `text` marker; the "
+                    f"console would accept a value the kernel reads as a file",
+                )
 
     def test_every_argument_the_kernel_executes_is_marked(self) -> None:
         """A `shell` argument is a command line. The D-01 red team made one of these reachable."""
@@ -117,6 +170,65 @@ class ManifestTest(unittest.TestCase):
                               ("contract schemas", "write"), ("isolation plan", "write")):
             self.assertIn((command, name), marked,
                           f"`holon {command} --{name}` names a path; it must carry the `path` marker")
+
+    def test_every_argument_the_kernel_reads_as_a_file_is_marked_as_a_path(self) -> None:
+        """The other half of the same fence, and the half a fixed list could not see.
+
+        Measured 2026-11-07: `holon submit --file` read the path the body was given (`_read`)
+        while the declaration left it unmarked, so the console offered the browser a file read —
+        the same escape as the `--acceptance` one, reached through a different door. The list
+        above names the paths a person remembered; this one reads every `_read(args.X)` call
+        site in the source and checks the command that owns it.
+        """
+        for command, body in self._commands_and_the_arguments_they_resolve().items():
+            for name, kind in body["resolved"].items():
+                if kind != "path":
+                    continue
+                self.assertEqual(
+                    body["declared"].get(name), "path",
+                    f"`holon {command} --{name.replace('_', '-')}` reads the path it is given "
+                    f"(`_read`), but the argument does not carry the `path` marker; the console "
+                    f"would offer the browser a file read",
+                )
+
+
+class GroupHelpNamesEverythingInsideIt(unittest.TestCase):
+    """A group's help line must agree with its own choice list.
+
+    `_group_help` was written because `holon kb --help` rendered `blueprint   blueprint commands`
+    -- a nested group reading as a leaf that does something called "blueprint commands". The fix
+    named the group's children, but only the LEAF commands directly beneath it, so the same help
+    printed `kb commands: seed, list, run` while its choice list read `{seed,list,run,blueprint}`:
+    two lines of one output disagreeing, and the line written to be authoritative the one that
+    left `blueprint` out. Measured 2026-11-16 -- `kb` is the only group with a subgroup, which is
+    exactly why a hand-written check of the other 30 groups would have missed it.
+    """
+
+    def test_every_group_help_line_names_all_of_its_direct_children(self) -> None:
+        groups = {c.path[:i] for c in cli.REGISTRY for i in range(1, len(c.path))}
+        for key in sorted(groups):
+            expected = {c.path[len(key)] for c in cli.REGISTRY
+                        if len(c.path) > len(key) and c.path[:len(key)] == key}
+            line = cli._group_help(key)
+            for child in expected:
+                self.assertIn(
+                    child, line,
+                    f"`holon {' '.join(key)} --help` does not name {child!r}, which is one of its "
+                    f"own children: {line!r}. The choice list shows it and the help line does not, "
+                    f"so the reader trusts the line that is missing it.")
+
+    def test_a_nested_group_is_marked_as_a_group_not_listed_as_a_leaf(self) -> None:
+        """Naming it is not enough: among leaves it reads as a command that does something."""
+        groups = {c.path[:i] for c in cli.REGISTRY for i in range(1, len(c.path))}
+        nested = {g for g in groups if len(g) > 1}
+        self.assertTrue(nested, "the registry is expected to hold at least one nested group")
+        for key in sorted(groups):
+            for child in nested:
+                if len(child) == len(key) + 1 and child[:len(key)] == key:
+                    self.assertIn(
+                        f"{child[-1]} (group)", cli._group_help(key),
+                        f"a nested group must be marked in its parent's help line, or a reader "
+                        f"takes it for a leaf: {cli._group_help(key)!r}")
 
 
 class ConfigSurfaceTest(unittest.TestCase):

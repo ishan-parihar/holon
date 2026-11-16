@@ -4,6 +4,7 @@
 |---|---|---|
 | 2026-10-15 | `docs/archive/2026-10-15-remaining-implementation-gaps.md` | the first implementation-gaps register; superseded in place by the 16th, then the 18th handoff, then the 2026-10-25 successor |
 | 2026-10-16 | `docs/archive/2026-10-16-remaining-implementation-gaps.md` | the second of the same register; superseded by the 17th, then the 18th handoff, then the 2026-10-25 successor |
+| 2026-10-16 | `docs/archive/2026-10-16-platform-ops-capability-system-body.md` | the C-track's design record — the gaps C-G1…C-G7 and the plan C1–C6; superseded in place on 2026-11-12 by the build record, which owns the question |
 | 2026-10-17 | `docs/archive/2026-10-17-remaining-implementation-gaps.md` | the register at the K-wave boundary; superseded by the 18th handoff, then the 2026-10-25 successor |
 | 2026-10-18 | `docs/archive/2026-10-18-remaining-gaps-handoff.md` | the 18th's handoff record, the last of the four-generation chain; superseded by the 2026-10-25 successor, which re-measures every row |
 | 2026-10-24 | `docs/archive/2026-10-24-remaining-gaps-outline-plan.md` | the outline's operator-context original, archived beside its public successor `docs/design/2026-10-25-remaining-gaps-outline-plan.md` (2026-10-25: re-measured and reordered around the staffing gate that landed between the two records) |

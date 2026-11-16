@@ -105,7 +105,7 @@ def hire_command(conn: sqlite3.Connection, dept_id: str | None, missing: list[st
     else:
         # no vocabulary mapping: name the stage-free form and let the reader decide
         parts.append("--roles " + ",".join(missing))
-    parts.append("--driver " + _a_configured_driver(home))
+    parts.append("--driver " + _a_configured_driver(home, conn, dept_id))
     # `hr hire` requires four more flags a department's charter cannot derive -- the operator
     # chooses who is hired, what they are called and why. Measured 2026-10-27 on the live
     # instance: the printed command named only --dept/--slot/--driver, so running it verbatim
@@ -120,8 +120,8 @@ def hire_command(conn: sqlite3.Connection, dept_id: str | None, missing: list[st
     return "holon hr hire " + " ".join(parts)
 
 
-def _a_configured_driver(home=None) -> str:
-    """A driver the instance actually configures, for a command the operator will run.
+def _a_configured_driver(home=None, conn=None, dept_id=None) -> str:
+    """A driver the instance actually runs, for a command the operator will run.
 
     Found 2026-10-27 by validating the claim "the command the note names runs": the note
     printed `--driver <driver>`, and `--driver` is **required** -- so the printed command was
@@ -129,13 +129,29 @@ def _a_configured_driver(home=None) -> str:
     class the gate exists to close, one layer up: the operator's command refuses, so the fix
     is named, and the fix refuses too. `holon drivers` enumerates what the instance has, so
     the note names one of those. The first in name order is deterministic, and the guard
-    asserts the named one is in `drivers.available(home)`."""
+    asserts the named one is in `drivers.available(home)`.
+
+    Measured 2026-11-06: the first in name order was a driver nobody ran. The live instance
+    ran its bodies on one harness and kept four more configured, so a hire note could name a
+    harness the organization had never dispatched -- and a *new* hire is exactly the moment
+    the fleet's harness has to be named. The driver the organization actually runs is now
+    preferred: the department's own (a hire that fills a gap in that department follows the
+    department), else the organization's most common, else the first configured (the old
+    fallback, unchanged).
+    """
     try:
         from holon.execution import drivers as D
-        if home is not None:
-            names = sorted(D.available(home))
-            if names:
-                return names[0]
+        names = sorted(D.available(home)) if home is not None else []
+        if conn is not None:
+            for scope in (dept_id, None):
+                sql = ("SELECT driver, count(*) n FROM employees WHERE driver IS NOT NULL "
+                       "AND trim(driver) <> ''" + (" AND dept_id=?" if scope else "") +
+                       " GROUP BY driver ORDER BY n DESC, driver")
+                for row in conn.execute(sql, (scope,) if scope else ()):
+                    if row[0] in names:
+                        return row[0]
+        if names:
+            return names[0]
     except Exception:
         pass
     return "generic-shell"  # the distribution's own builtin: always safe to name
@@ -168,9 +184,27 @@ def staffing_note(conn: sqlite3.Connection, dept_id: str | None, lane: str, home
 
 KINDS = vocab.SCHEDULE_KINDS
 
+# How late a schedule may be claimed before the lateness is called a MISSED window rather than the
+# heartbeat's ordinary cadence. See `Schedules._missed`.
+_MISS_FLOOR = timedelta(minutes=10)
+
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse(s: str) -> datetime:
+    """The inverse of `_iso`, tolerant of the shapes a schedule row can actually hold.
+
+    `_iso` writes microseconds and a `Z`; a row written by an older build, or by a hand edit,
+    may not carry them. `fromisoformat` takes `Z` from 3.11 (the distribution's floor) but not
+    a missing offset, so a naive stamp is read as UTC — which is what every writer means.
+    """
+    t = str(s).strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    dt = datetime.fromisoformat(t)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 class Schedules:
@@ -227,6 +261,39 @@ class Schedules:
     def list(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM schedules ORDER BY kind, created_at")]
 
+    def set_cron(self, sid: str, cron: str) -> dict:
+        """Move an existing schedule's clock, and recompute its next fire.
+
+        There was no way to do this: the cron is fixed at insert, so a schedule whose clock
+        was written wrong had to be disabled and re-created — and the next fire, the outcome
+        record and the history went with it. Measured 2026-11-12: the credibility engine's
+        seven operations were written at local times against a UTC clock, so the daily triage
+        intended for nine in the morning fired at half past two in the afternoon, and the
+        clock could not be corrected without rebuilding the schedule.
+
+        The cron is re-validated (the same rule `insert` uses) and the next fire recomputed
+        from this instant, so a moved clock never carries a stale `next_run_at` from the old one.
+        """
+        s = self.get(sid)
+        # AN EVENT TRIGGER IS A `recurring` SCHEDULE CARRYING AN EVENT AND NO CRON. Its kind
+        # is not the distinguishing field — the empty cron is — so a schedule with no clock
+        # to begin with is refusing to have one invented for it. Measured while landing this:
+        # the first version checked `kind == "event"`, which is never true, so the refusal
+        # never fired and an event schedule could be handed a wall-clock cron it never used.
+        if s.get("event") or not (s.get("cron") or "").strip():
+            raise ValueError(f"{sid} fires on an event, not on a time: it has no clock to move")
+        c = Cron(cron) if cron else None
+        if not cron:
+            raise ValueError(f"{sid} is a recurring schedule: it needs a clock")
+        nxt = _iso(c.next_after(datetime.now(timezone.utc))) if c else None
+        with write_txn(self.conn):
+            # `schedules` carries no `updated_at`: the record of a clock's movement is the
+            # event below, and a column nothing reads is a column that lies.
+            self.conn.execute("UPDATE schedules SET cron=?, next_run_at=? WHERE id=?",
+                              (cron, nxt, sid))
+        self.work._event("schedule", sid, s["cron"], cron, "clock moved", actor="kernel")
+        return self.get(sid)
+
     def set_enabled(self, sid: str, enabled: bool, *, force: bool = False) -> dict:
         s = self.get(sid)
         # The enable gate (2026-10-25 red-team): a recurring schedule whose lane needs a body,
@@ -274,16 +341,61 @@ class Schedules:
 
     def take_due(self, at: datetime | None = None) -> list[dict]:
         """Atomically advance every due schedule to its next fire time and return them.
-        Event triggers have no clock — they fire through `holon operation fire`, never by time."""
+        Event triggers have no clock — they fire through `holon operation fire`, never by time.
+
+        The advance is computed from `at`, so a clock that was down across several windows fires
+        ONCE and jumps forward: the windows in between are skipped. Until this counted them, a
+        daily schedule behind a three-day outage was indistinguishable from one that ran every
+        day — `last_run_at` was `now` either way, and the only trace of the outage was a tick
+        stamp written by a different process.
+
+        The skipped windows are written as an event on the schedule (and counted on the row, so
+        `schedule.missed` can read a number rather than parse prose). This does NOT replay them:
+        a missed window is recorded, never caught up. A workstation that was asleep is not a
+        workstation that owes work.
+        """
         at = at or datetime.now(timezone.utc)
         due = []
         with write_txn(self.conn):
             for s in self.conn.execute("SELECT * FROM schedules WHERE enabled=1 AND event IS NULL AND next_run_at <= ?",
                                         (_iso(at),)).fetchall():
-                self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=? WHERE id=?",
-                                  (_iso(at), _iso(Cron(s["cron"]).next_after(at)), s["id"]))
+                missed = self._missed(s, at)
+                self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=?, missed=missed+? WHERE id=?",
+                                  (_iso(at), _iso(Cron(s["cron"]).next_after(at)), missed, s["id"]))
+                if missed:
+                    # The event is the durable half; the column is the queryable half. Both are
+                    # written here because a reader that only had the column could not say WHEN
+                    # the clock was down, and one that only had the event would have to parse.
+                    self.work._event("schedule", s["id"], None, None,
+                                     f"missed {missed} window(s) while the clock was down "
+                                     f"(the heartbeat did not tick between {_iso(_parse(s['next_run_at']))} "
+                                     f"and {_iso(at)}); not replayed", actor="kernel")
                 due.append(dict(s))
         return due
+
+    def _missed(self, s, at: datetime) -> int:
+        """How many of this schedule's windows were due between its recorded next fire and `at`.
+
+        The schedule was armed for `s['next_run_at']`, and `take_due` only selects rows whose
+        `next_run_at <= at` — so the firing now being served IS that armed window, and every match
+        strictly after it and up to `at` went unfired. That is `count_after(armed, at)`.
+
+        An on-time firing is therefore 0: `next_after` starts one minute past its argument, so a
+        schedule claimed within its own minute counts nothing. A `*/5` job claimed six minutes
+        late counts 1 (the 5-minute mark it slept through).
+        """
+        try:
+            armed = _parse(s["next_run_at"])
+        except (TypeError, ValueError):
+            return 0  # an unparseable next fire is schedule.stalled's finding, not this one's
+        # THE FLOOR: A MISS IS A GAP, NOT A GRANULARITY. Without it, a cron whose period is shorter
+        # than the heartbeat's counts windows the heartbeat could never have served — a `* * * * *`
+        # schedule on a two-minute tick recorded 2 missed windows and wrote an audit-chain EVENT on
+        # every tick (720 a day, `missed` up 2 880 a day), and the counter stopped meaning downtime.
+        # Ten minutes is above any plausible tick interval and below any window worth calling missed.
+        if at - armed < _MISS_FLOOR:
+            return 0
+        return max(0, Cron(s["cron"]).count_after(armed, at))
 
     def record_outcome(self, sid: str, ok: bool) -> None:
         with write_txn(self.conn):

@@ -188,11 +188,122 @@ function MaintenancePanel({ onAction }) {
       h(Btn, { icon: 'plus', onClick: () => onAction({ title: 'Back up', description: 'Writes a consistent copy under the instance backups directory.', action: 'backup.run', payload: { confirm: 'BACKUP' }, submit: 'Back up' }) }, t('Back up'))));
 }
 
+function GuardsPanel({ guards }) {
+  const rows = Array.isArray(guards) ? guards : [];
+  return h(Card, { title: t('Incident guards'), sub: `${rows.length} registered` }, rows.length
+    ? h('div', { className: 'hd-list' }, rows.map((row) => h('div', { key: row.work_id || row.name, className: 'hd-list-item' },
+      h('div', { className: 'hd-row-main' },
+        h('div', { className: 'hd-row-title' }, row.name || '—'),
+        h('div', { className: 'hd-row-sub' },
+          h('span', null, row.check || '—'),
+          h('span', null, row.incident || '—'),
+          row.timeout ? h('span', null, row.timeout + 's') : null)))))
+    : h(Empty, null, t('No guards registered')));
+}
+
+function AuthorityPanel({ rows }) {
+  const list = Array.isArray(rows) ? rows : [];
+  return h(Card, { title: t('Approval authority'), sub: `${list.length} rows` }, list.length
+    ? h('div', { className: 'hd-table-wrap' }, h('table', { className: 'hd-table' },
+      h('thead', null, h('tr', null, ['Approver', 'Class', 'Up to', 'Reason'].map((c) => h('th', { key: c, className: 'hd-th' }, c)))),
+      h('tbody', null, list.map((row, i) => h('tr', { key: (row.approver || '?') + ':' + (row.task_class || '?') + ':' + i, className: 'hd-tr' },
+        h('td', { className: 'hd-td' }, row.approver || '—'),
+        h('td', { className: 'hd-td' }, row.task_class || '*'),
+        h('td', { className: 'hd-td' }, 'G' + (row.max_grade ?? '—')),
+        h('td', { className: 'hd-td hd-tiny' }, row.reason || '—'))))))
+    : h(Empty, null, t('No authority rows')));
+}
+
+/**
+ * The widgets the operations page is made of.
+ *
+ * Each widget names the kernel command it reads, so a widget whose capability the kernel drops
+ * is marked unavailable instead of showing an empty card: the page follows the organization as
+ * it evolves. Which of the widgets the page shows, and in what order, is the Chair's.
+ */
+const OPS_WIDGETS = [
+  { id: 'maintenance', title: 'Maintenance', command: null, render: (d, act) => h(MaintenancePanel, { onAction: act }) },
+  { id: 'health', title: 'Health', command: 'doctor', render: (d, act) => h(HealthPanel, { doctor: d.doctor, onAction: act }) },
+  { id: 'audit', title: 'Audit chain', command: 'audit walk', render: (d) => h(AuditPanel, { audit: d.audit }) },
+  { id: 'guards', title: 'Incident guards', command: 'guards', render: (d) => h(GuardsPanel, { guards: d.guards }) },
+  { id: 'schedules', title: 'Schedules', command: 'schedule list', render: (d, act) => h(SchedulesPanel, { schedules: d.schedules, onAction: act }) },
+  { id: 'operations', title: 'Operations', command: 'operation list', render: (d) => h(OperationsPanel, { operations: d.operations }) },
+  { id: 'drivers', title: 'Drivers', command: 'drivers', render: (d, act) => h(DriversPanel, { drivers: d.drivers, onAction: act }) },
+  { id: 'metrics', title: 'Metrics', command: 'metrics', render: (d) => h(MetricsPanel, { metrics: d.metrics }) },
+  { id: 'scopes', title: 'Scopes', command: 'scope', render: (d) => h(ScopesPanel, { scope: d.scope }) },
+  { id: 'autonomy', title: 'Autonomy', command: 'charter autonomy', render: (d) => h(AutonomyPanel, { rows: d.autonomy }) },
+  { id: 'authority', title: 'Approval authority', command: 'charter authority', render: (d) => h(AuthorityPanel, { rows: d.authority }) },
+  { id: 'law', title: 'Law', command: 'law show', render: () => h(LawPanel, null) },
+  { id: 'backups', title: 'Backups', command: null, render: (d, act) => h(BackupsPanel, { backups: d.backups, onAction: act }) },
+];
+
+const OPS_LAYOUT_KEY = 'holon.ops.layout';
+
+/** The Chair's widget layout: this browser's choice, not instance state. */
+function readOpsLayout() {
+  try {
+    const raw = window.localStorage.getItem(OPS_LAYOUT_KEY);
+    const value = raw ? JSON.parse(raw) : null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
+function writeOpsLayout(layout) {
+  try { window.localStorage.setItem(OPS_LAYOUT_KEY, JSON.stringify(layout)); } catch { /* a browser without storage */ }
+}
+
+/** The widgets in the Chair's order; a widget the code gained since the layout was saved appears last. */
+function orderedWidgets(layout) {
+  const known = OPS_WIDGETS.map((widget) => widget.id);
+  const order = (Array.isArray(layout?.order) ? layout.order : []).filter((id) => known.includes(id));
+  for (const id of known) if (!order.includes(id)) order.push(id);
+  return order.map((id) => OPS_WIDGETS.find((widget) => widget.id === id));
+}
+
+function WidgetConfig({ layout, onChange, onClose }) {
+  const hidden = new Set(Array.isArray(layout?.hidden) ? layout.hidden : []);
+  const widgets = orderedWidgets(layout);
+  const move = (id, delta) => {
+    const next = widgets.slice();
+    const index = next.findIndex((widget) => widget.id === id);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= next.length) return;
+    const [widget] = next.splice(index, 1);
+    next.splice(target, 0, widget);
+    onChange({ ...layout, order: next.map((w) => w.id) });
+  };
+  const toggle = (id, show) => {
+    const rest = (Array.isArray(layout?.hidden) ? layout.hidden : []).filter((x) => x !== id);
+    onChange({ ...layout, hidden: show ? rest : [...rest, id] });
+  };
+  return h(Modal, {
+    open: true, title: t('Widgets'), sub: t('What the operations page shows, and in what order.'),
+    onClose,
+    footer: h(React.Fragment, null,
+      h(Btn, { onClick: () => { onChange({}); onClose(); } }, t('Reset')),
+      h(Btn, { variant: 'primary', onClick: onClose }, t('Done'))),
+  }, h('div', { className: 'hd-list' }, widgets.map((widget, index) => h('div', { key: widget.id, className: 'hd-list-item' },
+    h('input', { type: 'checkbox', checked: !hidden.has(widget.id), onChange: (e) => toggle(widget.id, e.target.checked) }),
+    h('div', { className: 'hd-row-main' },
+      h('div', { className: 'hd-row-title' }, widget.title),
+      h('div', { className: 'hd-row-sub' }, widget.command || t('the instance'))),
+    h('div', { className: 'hd-inline' },
+      h(Btn, { size: 'sm', disabled: index === 0, onClick: () => move(widget.id, -1) }, '↑'),
+      h(Btn, { size: 'sm', disabled: index === widgets.length - 1, onClick: () => move(widget.id, 1) }, '↓'))))));
+}
+
 function OpsPage({ onAction }) {
   const { data, error, loading, reload } = useApi('ops', {}, { poll: 30000 });
+  const { data: catalogue } = useSharedApi('commands', {}, { poll: 0 });
+  const [layout, setLayout] = React.useState(() => readOpsLayout());
+  const [configuring, setConfiguring] = React.useState(false);
   if (!data && loading) return h(Loading, null);
   if (!data) return h('div', { className: 'hd-page' }, h(ErrorBox, { error, onRetry: reload }));
   const act = (spec) => onAction({ ...spec, after: () => { reload(); if (spec.after) spec.after(); } });
+  const hidden = new Set(Array.isArray(layout.hidden) ? layout.hidden : []);
+  const offered = new Set((catalogue?.commands || []).map((command) => command.command));
+  const widgets = orderedWidgets(layout).filter((widget) => !hidden.has(widget.id));
+  const change = (next) => { setLayout(next); writeOpsLayout(next); };
   return h('div', { className: 'hd-page' },
     h(PageHead, { title: t('Operations'), sub: 'Health, audit, schedules, drivers, scopes and backups in one operating surface.', actions: h(React.Fragment, null,
       h(Btn, { icon: 'plus', size: 'sm', onClick: () => onAction({
@@ -203,16 +314,13 @@ function OpsPage({ onAction }) {
         command: 'operation add', title: t('New operation'),
         description: 'Adds a recurring operation for a department: its intent, its cadence, its lane and what it delivers.',
       }) }, t('New operation')),
+      h(Btn, { icon: 'settings', size: 'sm', onClick: () => setConfiguring(true) }, t('Widgets')),
       h(IsolationPlanButton, null), h(Btn, { icon: 'refresh', size: 'sm', onClick: reload }, t('Refresh'))) }),
     h(ErrorBox, { error, onRetry: reload }),
     h(ErrorBox, { error: degradationError(data) }),
-    h('div', { className: 'hd-grid' },
-      h(MaintenancePanel, { onAction: act }),
-      h(HealthPanel, { doctor: data.doctor, onAction: act }),
-      h('div', { className: 'hd-grid2' }, h(AuditPanel, { audit: data.audit }), h(SchedulesPanel, { schedules: data.schedules, onAction: act })),
-      h(OperationsPanel, { operations: data.operations }),
-      h(DriversPanel, { drivers: data.drivers, onAction: act }),
-      h('div', { className: 'hd-grid2' }, h(MetricsPanel, { metrics: data.metrics }), h(ScopesPanel, { scope: data.scope })),
-      h('div', { className: 'hd-grid2' }, h(AutonomyPanel, { rows: data.autonomy }), h(LawPanel, null)),
-      h(BackupsPanel, { backups: data.backups, onAction: act })));
+    configuring ? h(WidgetConfig, { layout, onChange: change, onClose: () => setConfiguring(false) }) : null,
+    h('div', { className: 'hd-grid', style: { gridTemplateColumns: 'repeat(auto-fit,minmax(320px,1fr))' } },
+      widgets.map((widget) => (widget.command && !offered.has(widget.command)
+        ? h(Card, { key: widget.id, title: widget.title, sub: widget.command }, h(Empty, null, t('The kernel no longer offers this.')))
+        : widget.render(data, act)))));
 }

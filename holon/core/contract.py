@@ -28,6 +28,7 @@ class F:
     items: "F | None" = None
     fields: dict = field(default_factory=dict)
     min_items: int = 0
+    max_items: int = 0              # 0 = no cap; a list over it is refused where the body is written
     max_chars: int | None = None
     required_if: tuple | None = None   # (other_field, value): required when other_field == value
     lo: int | None = None
@@ -97,7 +98,12 @@ SPECS: dict[str, dict[str, dict[str, F]]] = {
         "decompose": {
             "kind": F("str", required=True, enum=("decompose",)),
             "rationale": F("text", required=True), "grade": F("grade"),
-            "children": F("list", required=True, min_items=2, items=F("object", fields={
+            # 12 is a decomposition, not a fan-out: every child that names no lane is a full
+            # pipeline (1-15 sessions, measured -- see `grading.SESSIONS_PER_WORK`), so an
+            # unbounded list is the one place a body can multiply the organization's cost by
+            # writing a plan. Measured live: 923 of 944 works run `full`, and no budget bound is
+            # on by default.
+            "children": F("list", required=True, min_items=2, max_items=12, items=F("object", fields={
                 **WORK_ITEM, "assignee": F("str"), "risk": F("str", enum=vocab.RISKS), "workdir": F("str"),
                 "after": F("list", items=F("int", lo=0))})),
         },
@@ -197,6 +203,9 @@ def _check(path: str, v: Any, f: F, problems: list[str]) -> None:
             return
         if len(v) < f.min_items:
             problems.append(f"'{path}' must have at least {f.min_items} items")
+        if f.max_items and len(v) > f.max_items:
+            problems.append(f"'{path}' must have at most {f.max_items} items: it has {len(v)}. A child that "
+                            f"names no lane is a full pipeline, so an unbounded list is an unbounded bill")
         for i, x in enumerate(v):
             _check(f"{path}[{i}]", x, f.items, problems)
     elif t == "object":
@@ -332,6 +341,30 @@ def validate(stage: str, env: Any) -> dict:
     problems: list[str] = []
     _fields("", env, {**variants[key], **COMMON}, problems)
     problems.extend(_artifact_paths(env))
+    if env.get("kind") == "decompose":
+        # A script child with no command is the shape the contract allows and the kernel cannot
+        # run: `WORK_ITEM` declares `command` optional, so a decompose plan validated, reached the
+        # approve stage, and then RAISED inside `_add_work` — rolling back the whole approval and
+        # leaving the approver an opaque message naming no child. Refusing it where the body is
+        # WRITTEN means the planner is told which child, and the approval that follows never runs.
+        for i, c in enumerate(env.get("children") or []):
+            if isinstance(c, dict) and c.get("lane") == "script" and not (c.get("command") or "").strip():
+                problems.append(f"'children[{i}]' ({c.get('title') or 'untitled'}) declares lane 'script' "
+                                f"but no command: the kernel runs the command, and a script work has "
+                                f"nothing else in its plan")
+    if stage == "retro":
+        # The same shape on the loop's terminal step, and worse: `submit_retro` creates each action
+        # INSIDE the retro's own transaction, so `lane: "script"` with no command raised there and
+        # rolled back the WHOLE retro -- the output, the stage, the proposals. Measured: the body
+        # that followed the brief lost its work for one missing word, and the loss surfaced as a
+        # stage that "timed out". A steward that names a command says what it is; one that does not
+        # is asking for a body to look at it.
+        for i, a in enumerate(env.get("actions") or []):
+            if isinstance(a, dict) and a.get("lane") == "script" and not (a.get("command") or "").strip():
+                problems.append(f"'actions[{i}]' ({a.get('title') or 'untitled'}) declares lane 'script' "
+                                f"but no command: the kernel runs the command, and a retro action has "
+                                f"nothing else in it. Name the command, or drop the lane and let a "
+                                f"body do the work")
     if isinstance(env.get("steps"), list):
         problems.extend(step_problems("steps", env["steps"]))
     if problems:
@@ -449,6 +482,8 @@ def _schema(f: F) -> dict:
         s = {"type": "array", "items": _schema(f.items)}
         if f.min_items:
             s["minItems"] = f.min_items
+        if f.max_items:
+            s["maxItems"] = f.max_items
     else:
         s = _object(f.fields)
     if f.doc:

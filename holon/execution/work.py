@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from holon.core import contract, vocab
 from holon.core.db import log_event, now, write_txn
+from holon.execution import failure
 from holon.core.ids import new_id
 from holon.execution.staleness import fingerprint
 
@@ -67,6 +68,27 @@ class Claimant:
 class Rules:
     """Bylaws decisions the graph asks about. The kernel subclasses this with the department's
     profile and track record; the defaults run the minimal pipeline plan → approve → execute → verify."""
+
+    def price_script(self, spec: dict) -> tuple[int, list[str]]:
+        """The price of a command that runs unattended: the grade floor and the reasons for it.
+
+        The kernel owns this. A command's price depends on the department's reach, the pilot list,
+        the decision model and the command's own words — none of which the graph knows, and the
+        graph is where a decompose's children are created. Without the kernel there is no price,
+        and no price means no seat: the command would run on nobody's word.
+        """
+        raise RuntimeError("a script work must be priced by the kernel")
+
+    def script_action_prices(self, work: dict, actions: list[dict],
+                             actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
+        """The price AND the seat for each of `work`'s actions that asks for a COMMAND, by index.
+
+        The kernel owns this, and it must happen OUTSIDE the caller's transaction: the price may
+        consult the decision model, and the model's own failure path opens a nested transaction —
+        so asking inside `submit_retro`'s `BEGIN IMMEDIATE` destroyed the whole retro. See the note
+        at the call site, and the same note at `decide`'s, which is the first copy of this defect.
+        """
+        raise RuntimeError("a script action must be priced by the kernel")
 
     def first_stage(self, work: dict) -> str:
         return "plan"
@@ -452,6 +474,27 @@ class Work:
                         (who.id,)).fetchone()[0] >= max_running:
                     return None
                 q = f"SELECT t.* FROM tasks t WHERE t.status='ready' AND t.stage IN ({','.join('?' * len(stages))})"
+                # A stage whose WORK is closed is not work. The claim query never asked whether
+                # the parent was still live, and the kernel's two incident-closure paths close a
+                # work with `_set` -- which writes the work's status and touches no stage -- so a
+                # closed incident left its `research` stage `ready` and claimable. Measured on the
+                # live instance (2026-11-13): 746 claimable stages belonged to works that were
+                # `done`, `failed` or `cancelled`, and the FIRST row this query returned (priority
+                # 1, oldest first) was a stage on an incident closed eight days earlier. An agent
+                # that woke spent a whole body session on work that was already over. The work's
+                # own comment says it: "a stage left ready there is still claimable".
+                # A retro is the one stage that CANNOT land, and exists to say so. `_finish`
+                # preserves it on a `done` or `failed` work on purpose (below), so the review of a
+                # failure survives the failure -- and then this guard, added by `cd8092e`, declared
+                # `failed` dead and the orphan reaper cancelled the stage. Measured live
+                # (2026-11-14): 8 failed works carried a retro child, every one cancelled, and zero
+                # retro runs existed on any failed parent. The one stage that exists to learn from a
+                # failure was the one stage that could never run. `cancelled` is still dead: that is
+                # the Chair stopping the work, not a result to review.
+                q += (" AND (EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND "
+                      "w.status NOT IN ('done','failed','cancelled')) OR (t.stage='retro' AND "
+                      "EXISTS (SELECT 1 FROM tasks w WHERE w.id=t.parent_id AND "
+                      "w.status<>'cancelled')))")
                 q += " AND t.lane='script' AND t.stage='execute'" if kernel else \
                     " AND NOT (t.lane='script' AND t.stage='execute')"
                 q += " AND NOT (t.stage='verify' AND coalesce(t.blocked_reason,'') IN (?,?))"
@@ -541,8 +584,47 @@ class Work:
             "UPDATE runs SET status=?, ended_at=?, exit_code=?, tokens_in=coalesce(?, tokens_in),"
             " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost) WHERE id=?",
             (status, now(), exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"), metrics.get("cost"), run_id))
+        if status in ("failed", "timeout"):
+            # Why it failed, read from the harness's own log while the log is still the record of
+            # the run. A run row that said only "failed" made every reader go to the log file
+            # separately: the 2026-11-06 terrain audit read 362 of them by hand to find four
+            # causes behind 341 failures. The class is written here, once, so the ledger, the
+            # native tool and the incident all answer the same way.
+            cls, evidence = failure.classify_log(run.get("log_path"))
+            # The evidence is kept beside the class (0030). It was discarded here — `cls, _evidence`
+            # — which was survivable only while the log file survived. `gc` collects the run
+            # directory of closed work, so the class outlives the log it was read from, and from
+            # then on the class is an assertion nobody can check. Bounded to 2000 characters: it is
+            # a diagnostic pointer, not a second transcript.
+            self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
+                              (cls, (evidence or "")[:2000] or None, run_id))
         self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None)
         return run
+
+    def classify_failures(self) -> dict:
+        """Classify the failed runs' logs and write the cause on their rows.
+
+        The class is written when a run ends (`_close_run`), so a run that failed before the
+        rule existed carries none. The Command Center's run ledger reads that column, and the
+        corpus it was built to explain — 362 failed and timed out runs, every one of them
+        written before the rule landed — was all of them. The column was there, and empty:
+        the surface was built, the evidence was not behind it. This is the sweep that fills it,
+        with the same rule and the same answer.
+
+        Only rows with no class are touched, so the sweep never overwrites a class the kernel
+        wrote when the run ended, and running it twice changes nothing.
+        """
+        rows = [dict(r) for r in self.conn.execute(
+            "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') AND failure_class IS NULL"
+        ).fetchall()]
+        counts: dict[str, int] = {}
+        with write_txn(self.conn):
+            for r in rows:
+                cls, evidence = failure.classify_log(r["log_path"])
+                self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
+                                  (cls, (evidence or "")[:2000] or None, r["id"]))
+                counts[cls] = counts.get(cls, 0) + 1
+        return {"classified": len(rows), "classes": counts}
 
     def heartbeat(self, run_id: str) -> dict:
         run = self.get_run(run_id)
@@ -678,6 +760,26 @@ class Work:
             raise TransitionError("nobody decides their own plan")
         return decider
 
+    def _script_prices(self, ref: str) -> dict[int, tuple[int, list[str], str | None]]:
+        """The price of each script child in a decomposition, by its index among the children.
+
+        Read and a call to the kernel — no transaction, no write. The kernel's price may consult
+        the decision model, and that is exactly why it happens here and not inside `decide`'s
+        transaction: see the note at the call site.
+        """
+        approval = self.resolve_approval(ref)
+        body = self.plan_for_approval(approval["id"])["output"]["body"]
+        if body.get("kind") != "decompose":
+            return {}
+        work = self.get(approval["parent_id"])
+        # The SAME seam the retro's actions ask (`script_action_prices`): a decompose child and a
+        # retro action are the same shape -- a title, an intent, a command, a lane, a department --
+        # so one assembly of the witnesses AND THE SEAT serves two routes. The seat is what was
+        # missing here: this route priced the child at G3 and then ran it on the decomposition's
+        # decider, so "the Chair's call" was a number in a field on one route only.
+        return self.rules.script_action_prices(work, list(body.get("children") or []),
+                                               body.get("author"))
+
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
                review_run: str | None = None) -> dict:
         """Approve or reject a plan. The Chair may decide any; an employee only what is routed to them.
@@ -689,6 +791,14 @@ class Work:
             raise ValueError("a rejection needs a note: it is what the planner learns from")
         children: list[str] = []
         operations: list[dict] = []
+        # The price of a command is computed BEFORE the transaction opens. It may consult the
+        # decision model, and a network call inside a write transaction holds the instance's
+        # write lock for the round-trip — and the model's own failure path opens a NESTED
+        # transaction on the same connection, which SQLite refuses. Measured: a dead model made
+        # the approval raise "cannot start a transaction within a transaction", and the whole
+        # decomposition rolled back — the approval left `ready` and zero children created. A
+        # model being down must not cost the organization a plan.
+        prices = self._script_prices(ref) if decision == "approve" else {}
         with write_txn(self.conn):
             approval = self.resolve_approval(ref)
             if approval["status"] not in ("ready", "claimed"):
@@ -710,13 +820,55 @@ class Work:
                     self.conn.execute("UPDATE tasks SET recurring=1 WHERE id=?", (plan["id"],))
                 if body["kind"] == "decompose":
                     self._set(work["id"], "waiting", f"split by {plan['id']}", decider)
-                    for c in body["children"]:
+                    for i, c in enumerate(body["children"]):
                         if c.get("cron"):
                             operations.append({**c, "dept": c.get("dept") or work["dept_id"], "parent": work["id"],
                                              "objective_id": work["objective_id"] or (
                                                  work["id"] if work["task_class"] == "objective" else None)})
                             continue
                         needs = [children[i] for i in c.get("after") or [] if isinstance(i, int) and 0 <= i < len(children)]
+                        if c.get("lane") == "script":
+                            # The contract declares `command` on exactly this shape (WORK_ITEM), so a
+                            # decompose child may ask for the token-less lane. It used to raise here —
+                            # `_add_work` refuses a script work on the ordinary expansion path — so the
+                            # one declared way to ask for a script raised, and killed the whole
+                            # approval. The decomposition's approval covers the command: it is in the
+                            # plan the approver read.
+                            # The command is priced by the SAME rules as a direct `task script`.
+                            # It used to inherit the DECOMPOSITION's grade, so a command the direct
+                            # route prices at G3 (the Chair) landed at G2 (a department head) and
+                            # ran unattended on the head's word — a price that applied on one
+                            # route and not the other was a seat waiting to be taken.
+                            child_dept = c.get("dept") or work["dept_id"]
+                            if i not in prices:
+                                raise TransitionError(
+                                    f"child {i} ({c.get('title')}) asks for the script lane and was not "
+                                    f"priced: a command runs unattended, and a command with no price "
+                                    f"runs on nobody's word")
+                            grade, reasons, seat = prices[i]
+                            # The decomposition's approval covers the child ONLY when the decider
+                            # is the seat the child's own price names. Measured 2026-11-13: the
+                            # child priced at G3 ("the Chair's call"), the seat that price names
+                            # was the Chair, and the child's approve stage was the DEPARTMENT
+                            # HEAD -- already done.
+                            inherited = (decider == seat)
+                            reasons = [*reasons, ("approved with the decomposition that declared it"
+                                                  if inherited else
+                                                  f"its own price names the {seat} as its approver, so it "
+                                                  "is approved on its own seat, not on the decomposition's")]
+                            child = self._script_work(
+                                title=c["title"], intent=c["intent"], command=c.get("command") or "",
+                                approver=seat, decided_by=decider if inherited else None,
+                                grade=grade, reasons=reasons,
+                                dept=child_dept, assignee=c.get("assignee"),
+                                requested_by=f"emp:{body['author']}" if body.get("author") else decider,
+                                priority=c.get("priority", work["priority"]), source="agent",
+                                task_class=c.get("task_class", work["task_class"]),
+                                risk=c.get("risk", work["risk"]), workdir=c.get("workdir"),
+                                max_attempts=work["max_attempts"], needs=needs, parent_id=work["id"],
+                                acceptance=c.get("acceptance"))
+                            children.append(child["id"])
+                            continue
                         child = self._add_work(
                             c["title"], c["intent"], acceptance=c.get("acceptance"), parent_id=work["id"],
                             dept=c.get("dept") or work["dept_id"], assignee=c.get("assignee"),
@@ -793,10 +945,16 @@ class Work:
                 self._retry_or_fail(work, self.get(node["id"]), f"verification failed: {note}", actor)
         return {"node": self.get(node["id"]), "work": self.get(work["id"])}
 
-    def skip_verification(self, work_id: str, note: str, by: str = "sampling") -> dict:
+    def skip_verification(self, work_id: str, note: str, by: str = "sampling",
+                          failed: bool = False) -> dict:
         """Close work without a verifier: trusted work sampled out, or a result its rubric judge passed (`by`).
         The result stays unverified (verified IS NULL), so it never counts toward anyone's earned authority
-        or trust, and never becomes a gold standard."""
+        or trust, and never becomes a gold standard.
+
+        `failed` closes the work as a FAILURE instead of a success. It is for the case where the
+        checks -- not a verifier -- found the work unacceptable: a command that wrote more than
+        its approval allowed is not "done", and the record that says otherwise is the defect.
+        """
         with write_txn(self.conn):
             v = self.latest(work_id, "verify", "ready")
             if v is None:
@@ -804,28 +962,67 @@ class Work:
             self.conn.execute("UPDATE outputs SET verifier_note=?, verified_by=? WHERE task_id=? "
                               "AND kind='execute'", (note, by, self.needs(v["id"])[0]))
             self._set(v["id"], "cancelled", note, "kernel")
-            self._finish(self.get(work_id), "done", note, "kernel")
+            self._finish(self.get(work_id), "failed" if failed else "done", note, "kernel")
         return self.get(work_id)
 
     def submit_retro(self, run_id: str, env: dict, exit_code: int | None = 0) -> dict:
         """A retro's actions become new work in the department: changes to playbooks, skills, staffing or
         the bylaws go through the same pipeline as any other work."""
         created, operations = [], []
+        actions = list(env.get("actions") or [])
+        # A body says "this repeated job should be a command" and THIS is where it becomes one — the
+        # terminal step of the loop the whole discipline exists to close. The price and the seat are
+        # computed BEFORE the transaction opens: the kernel's price may consult the decision model,
+        # and the model's own failure path opens a nested transaction on this same connection, which
+        # SQLite refuses. Measured, with the ask inside the transaction: the raise rolled the whole
+        # retro back, the work stayed `open`, the stage stayed `claimed`, and nothing was created.
+        # The body obeyed the brief and lost its work. Same defect `decide` already had on the
+        # decompose route; this is its second copy.
+        run_now, node_now = self.get_run(run_id), self.get(self.get_run(run_id)["task_id"])
+        work_now, actor_now = self.get(node_now["parent_id"]), (
+            f"emp:{run_now['employee_id']}" if run_now["employee_id"] else None)
+        prices = (self.rules.script_action_prices(work_now, actions, actor_now)
+                  if any(p.get("lane") == "script" and not p.get("cron")
+                         and (p.get("command") or "").strip() for p in actions) else {})
         with write_txn(self.conn):
             run, node, work, actor = self._begin_submit(run_id, "retro", exit_code)
             objective = work["task_class"] == "objective"
             self._output(node["id"], run_id, "retro", env, env.get("summary"))
             self._set(node["id"], "done", "retro done", actor, outcome="done")
-            for p in env.get("actions") or []:
+            for i, p in enumerate(actions):
                 if p.get("cron"):  # a new operation: a proposal for its approver (a retro approves nothing)
                     operations.append({**p, "dept": p.get("dept") or work["dept_id"],
                                      "objective_id": work["id"] if objective else work["objective_id"]})
                     continue
+                if p.get("lane") == "script" and (p.get("command") or "").strip():
+                    if i not in prices:   # the price was dropped between the two reads: refuse
+                        raise TransitionError(f"action {i} asks for a command and was not priced: "
+                                              "the retro cannot create it, and the rest of the retro "
+                                              "stands")
+                    grade, reasons, approver = prices[i]
+                    child = self._script_work(
+                        title=p["title"], intent=p["intent"], command=p["command"],
+                        grade=grade, reasons=reasons, approver=approver,
+                        dept=p.get("dept") or work["dept_id"], workdir=p.get("workdir"),
+                        task_class=p.get("task_class") or "improvement",
+                        risk=p.get("risk", "normal"), acceptance=p.get("acceptance"),
+                        assignee=p.get("assignee"), priority=p.get("priority", 3),
+                        source="audit", requested_by=actor, parent_id=work["id"] if objective else None,
+                        writes=list(p.get("writes") or []))
+                    created.append(child["id"])
+                    continue
+                # A `lane: "script"` with no command cannot reach here -- the contract refuses it
+                # where the body is written -- but if one does, the retro must not die for it:
+                # dropping the lane and letting a body do the work is what the steward asked for
+                # by not naming a command, and a retro that rolls back is a retro nobody gets.
+                lane = p.get("lane") or "full"
+                if lane == "script" and not (p.get("command") or "").strip():
+                    lane = "full"
                 created.append(self._add_work(
                     p["title"], p["intent"], acceptance=p.get("acceptance"), dept=p.get("dept") or work["dept_id"],
                     requested_by=actor, source="audit", task_class=p.get("task_class") or "improvement",
                     priority=p.get("priority", 3), parent_id=work["id"] if objective else None,
-                    lane=p.get("lane") or "full")["id"])
+                    lane=lane)["id"])
             if objective and env.get("objective_met"):
                 self._finish(work, "done", f"objective met: {env.get('summary', '')[:300]}", actor)
             elif work["status"] == "open" and not self._active_stages(work["id"]):
@@ -1027,6 +1224,69 @@ class Work:
             approval = self._add_stage(work, "approve", [plan["id"]], approver=approver,
                                        assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
         return approval
+
+    def script_work(self, **kw) -> dict:
+        """A SCRIPT work: the kernel runs `command` in the workdir, with NO body and NO tokens.
+
+        This is the one-off twin of an operation's script lane. `holon operation add --command` is
+        the recurring form; this is the single-run form a department writes for itself.
+
+        The command IS the plan, so the plan stage is written and done — there is nothing for a
+        body to plan. The APPROVAL is a real one: a command that runs unattended is code, and code
+        is approved by a person, never by the kernel (BYLAWS §10). `decided_by` is set only where
+        an approval already covers this command (a decompose child inside an approved
+        decomposition); otherwise an approve stage is created and left for `approver`.
+
+        `writes` is what the author declares the command touches. The grade floor prices a declared
+        write outside the department's reach, so the approver reads the reach the author claimed.
+
+        This owns its transaction; `_script_work` is the same thing without one, for a caller that
+        already holds one (`decide`, creating a child inside an approval).
+        """
+        # One copy of the raise lives in `_script_work`, below, which every route goes through.
+        with write_txn(self.conn):
+            return self._script_work(**kw)
+
+    def _script_work(self, *, title: str, intent: str, command: str, approver: str | None = None,
+                     decided_by: str | None = None, grade: int = 2, reasons: list[str] | None = None,
+                     dept: str | None = None, workdir: str | None = None, task_class: str | None = None,
+                     risk: str = "normal", acceptance: str | None = None, assignee: str | None = None,
+                     priority: int = 3, source: str | None = None, requested_by: str | None = None,
+                     writes: list[str] | None = None, parent_id: str | None = None,
+                     needs: list[str] | None = None, max_attempts: int = 2) -> dict:
+        if not (command or "").strip():
+            raise ValueError("a script work needs a command: "
+                             "`holon task script --command \"...\"` (the kernel runs it; no body is woken)")
+        work = self._add_work(title, intent, acceptance=acceptance, dept=dept, assignee=assignee,
+                              requested_by=requested_by or self.actor, priority=priority,
+                              source=source or vocab.CHAIR, task_class=task_class, risk=risk,
+                              workdir=workdir, lane="script", expand=False, parent_id=parent_id,
+                              needs=needs, max_attempts=max_attempts)
+        # The author is in the body, like every other plan path carries it: `_decider` reads it to
+        # refuse "nobody decides their own plan", and a body without it leaves that rule dead for
+        # exactly the work that runs unattended.
+        body = {"kind": "plan", "lane": "script", "command": command, "findings": intent,
+                "steps": [command], "writes": list(writes or []),
+                "author": (requested_by or decided_by or self.actor).removeprefix("emp:")
+                           if (requested_by or decided_by or self.actor) else None}
+        plan = self._add_stage(work, "plan", [])
+        self._output(plan["id"], None, "plan", body, intent)
+        self._set(plan["id"], "done", "the command is the plan", decided_by or self.actor, outcome="plan",
+                  grade=grade, grade_floor=grade, grade_proposed=grade,
+                  grade_reasons=_dumps(reasons or [f"a script work runs unattended: floor G{grade}"]))
+        if decided_by:
+            # An approval already covers this command: it runs, and the approval it inherits
+            # is recorded on it.
+            approval = self._add_stage(work, "approve", [plan["id"]], approver=decided_by,
+                                       assignee=decided_by[4:] if decided_by.startswith("emp:") else None,
+                                       grade=grade)
+            self._set(approval["id"], "done", "approved with the decomposition that declared it",
+                      decided_by, outcome="approve", decided_by=decided_by, decided_at=now())
+            self._add_stage(work, "execute", [approval["id"]])
+        else:
+            self._add_stage(work, "approve", [plan["id"]], approver=approver,
+                            assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
+        return self.get(work["id"])
 
     # ── recurring work ────────────────────────────────────────────────────
     def instantiate_recurring(self, plan_id: str, label: str | None = None) -> dict:
@@ -1358,6 +1618,54 @@ class Work:
                 swept.append({"run": run["id"], "task": node["id"], "stage": node["stage"],
                               "employee": run["employee_id"]})
         return swept
+
+    def sweep_orphans(self) -> list[dict]:
+        """Cancel a stage whose WORK is closed: nothing it produces can land.
+
+        A work fans out into stages, and closing the work does not close the stages that had
+        not run yet. They stay `ready`, so the claim query keeps offering them, a body keeps
+        being dispatched, and the result has nowhere to go -- the work it feeds is `done`,
+        `failed` or `cancelled`.
+
+        Measured live 2026-11-14: **883 of the 2,106 ready stages were orphaned this way**
+        (874 research, 5 retro, 4 plan) -- so 42% of the board was work that could never
+        land, and the ledger's top refusal reason ("backing off after repeated failures") was
+        the AOS spending its dispatches on it. The doctor has named them since `cd8092e`; this
+        closes them, which is the other half of that check.
+
+        The rule is the graph's, not a guess: a stage exists to feed its parent, and a parent
+        that is closed consumes nothing. `cancelled` is the honest end state -- the work was
+        not done, it was made unnecessary.
+
+        A RETRO is the exception, and the claim guard above already carries it: a retro on a
+        `done` or `failed` work is the review of that work, so it is work that CAN land. This
+        reaper cancelled it anyway -- it selected every closed parent alike -- so the fix for
+        "a stage that can never land" destroyed the one stage whose whole purpose is a closed
+        parent. `cancelled` is the one status that IS dead for a retro too: the Chair stopped
+        the work, and there is nothing to learn from a thing that was never allowed to finish.
+        """
+        out = []
+        with write_txn(self.conn):
+            rows = self.conn.execute(
+                "SELECT s.id, s.stage, s.title, s.status AS stage_status, w.status AS work_status "
+                "FROM tasks s "
+                "JOIN tasks w ON w.id = s.parent_id "
+                "WHERE s.stage IS NOT NULL AND s.status IN ('ready','claimed') "
+                "AND w.status IN ('done','failed','cancelled') "
+                "AND NOT (s.stage = 'retro' AND w.status <> 'cancelled')").fetchall()
+            for r in rows:
+                why = f"its work is {r['work_status']}: nothing this stage produces can land"
+                if r["stage_status"] == "claimed":
+                    # A CLAIMED stage may have a body mid-flight, and `_set` alone leaves its run
+                    # `running`: the body then meets `_begin_submit`'s "not claimed" refusal and
+                    # loses the session, and `sweep_leases` -- which resets nodes still `claimed` --
+                    # no longer sees it, so the run is later recorded as a timeout. `_abandon` is the
+                    # path that closes the run first, and it calls `_set` itself.
+                    self._abandon(self.get(r["id"]), why)
+                else:
+                    self._set(r["id"], "cancelled", why, "kernel")
+                out.append({"task": r["id"], "stage": r["stage"], "work": r["work_status"]})
+        return out
 
     def release(self, run_id: str, status: str, note: str) -> dict:
         """A run ended without a valid result (contract breach, crash): the stage returns to ready."""

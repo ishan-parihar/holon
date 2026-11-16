@@ -13,6 +13,8 @@ Exit codes: 0 ok · 1 error · 2 usage · 3 nothing to do · 4 not allowed.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -28,6 +30,43 @@ from holon.core import vocab
 from holon.core.paths import Home, HomeNotSet
 
 NOTHING, FORBIDDEN = 3, 4
+
+
+class UsageError(ValueError):
+    """The invocation was wrong: nothing ran, and the caller should fix the call and retry.
+
+    `EXIT_CODES` promises exit 2 for this class, and `_parse` keeps that promise for argparse's own
+    usage errors. A command raising a plain `ValueError` did not: `holon dispatch` with no `--as`
+    printed `--as <emp_id> is required` and exited 1, the code that means "the command ran and
+    failed" -- so an agent branching on the code read a typo in its own argv as a server-side fault.
+    Measured on the live instance before the fix: rc=1 for a missing required flag.
+
+    A `ValueError` subclass so every existing `except ValueError` still catches it; `main()` catches
+    it FIRST, which is what routes it to 2.
+    """
+
+# The exit codes, as the one table every surface renders. The codes were real and undocumented:
+# measured 2026-11-15, 13 commands branch on a non-zero an agent must act on and exactly ONE said
+# so in its help (`claim`, "exit 3 if none"); no code was documented anywhere, including 4 -- which
+# is what an isolated agent hits most (every write under `--mode ro`, every command outside
+# `agent_commands()`, an actor-class refusal, a bad intake key). The refusal messages were always
+# good; the code beside them was a guess.
+#
+# Declared here rather than in the reference's prose because `holon help --json` and
+# `docs/COMMANDS.md` are both generated: one declaration keeps both honest, the way `GLOBAL_ARGS`
+# does for the flags.
+EXIT_CODES = (
+    (0, "ok"),
+    (1, "the command ran and failed: a lookup missed, a check found something, a write was refused "
+        "by a rule. The message names which"),
+    (2, "the invocation was wrong -- a bad flag, a missing or malformed argument, an unknown command, "
+        "or no home configured. Nothing ran; the usage text names the accepted form"),
+    (NOTHING, "nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body "
+              "is free, `operation fire` when the schedule says skip). Not a failure"),
+    (FORBIDDEN, "refused by the fence: a write under `--mode ro`, a command outside this "
+                "principal's reach, an actor-class mismatch, a bad intake key. The message names "
+                "the rule"),
+)
 
 
 def _distribution_root() -> Path:
@@ -100,7 +139,7 @@ def command(path: str, actor: str, help_: str, *args, mutates: bool = True):
     return deco
 
 
-def manifest() -> list[dict]:
+def manifest(include_globals: bool = False) -> list[dict]:
     """The registry as a client reads it: every command, its actor class, its help, and its
     arguments with their types.
 
@@ -108,12 +147,21 @@ def manifest() -> list[dict]:
     remote surface builds a form from (the dashboard's console). The two are the same declaration
     read twice — not two lists, which is what lets a remote surface derive its surface from here
     instead of hand-maintaining a twin of it.
+
+    `include_globals` prepends the manifest's own first row: the four flags every command inherits
+    (see `GLOBALS_ROW`). Only `holon help --json` passes it, because only that surface is read by
+    someone composing an invocation. Every other consumer wants the 158 things an agent can RUN —
+    the reference, the lint that keeps the reference honest, the console's form — and a synthetic
+    row would be a command that cannot be invoked, which is exactly what those checks exist to
+    refuse.
     """
-    return [{"command": " ".join(c.path), "actor": c.actor, "mutates": c.mutates, "help": c.help,
-             "offerable": _offerable(c),
-             "options": [a[0] for a, _ in c.args if a and a[0].startswith("-")],
-             "positionals": [a[0] for a, _ in c.args if a and not a[0].startswith("-")],
-             "args": [s for s in (_arg_schema(a, kw) for a, kw in c.args) if s]} for c in REGISTRY]
+    return ([GLOBALS_ROW] if include_globals else []) + [
+        {"command": " ".join(c.path), "actor": c.actor, "mutates": c.mutates, "help": c.help,
+         "offerable": _offerable(c),
+         "options": [a[0] for a, _ in c.args if a and a[0].startswith("-")],
+         "positionals": [a[0] for a, _ in c.args if a and not a[0].startswith("-")],
+         "args": [s for s in (_arg_schema(a, kw) for a, kw in c.args) if s]}
+        for c in REGISTRY]
 
 
 # Commands a remote surface may not offer, each with its reason. Short and closed, like
@@ -182,12 +230,66 @@ def _arg_schema(a: tuple, kw: dict) -> dict | None:
             "required": (positional and kw.get("nargs") not in ("?", argparse.REMAINDER))
                         or bool(kw.get("required")),
             "choices": list(kw["choices"]) if kw.get("choices") else None,
-            "default": kw.get("default"),
+            # SUPPRESS is argparse's own "no default" marker, not a value: publishing it hands a
+            # caller the literal string `==SUPPRESS==` to send back. `main` fills the real default.
+            "default": None if kw.get("default", None) is argparse.SUPPRESS else kw.get("default"),
             "metavar": kw.get("metavar") or a[-1].lstrip("-"),
             "help": kw.get("help") if isinstance(kw.get("help"), str) else None,
             "freeform": kw.get("nargs") == argparse.REMAINDER,
             "path": bool(kw.get("path")), "shell": bool(kw.get("shell")),
             "text": bool(kw.get("text"))}
+
+
+# ── parser and dispatch ───────────────────────────────────────────────────
+# The four flags every command takes, declared once. `_global_parent()` builds them into a
+# subparser and `manifest()` publishes them, so the reference cannot describe a flag the parser
+# does not accept or accept one the reference omits.
+#
+# They were invisible in the manifest: a reader of `holon help --json` saw `options` naming only a
+# command's OWN flags, so `--json` — the one flag an agent needs to parse any answer, and the one
+# `holon-employee`'s skill tells a body to add — appeared in 0 of 158 entries. A caller composing
+# an invocation from the manifest could not discover it at all.
+GLOBAL_ARGS = (
+    (("--home",), {"default": argparse.SUPPRESS, "metavar": "HOME",
+                   "help": "instance root (default: $HOLON_HOME)"}),
+    (("--token",), {"default": argparse.SUPPRESS, "metavar": "TOKEN",
+                    "help": "a run token (default: $HOLON_RUN_TOKEN)"}),
+    (("--json",), {"action": "store_true", "default": argparse.SUPPRESS,
+                   "help": "machine-readable output"}),
+    (("--mode",), {"choices": ["ro", "rw"], "default": argparse.SUPPRESS,
+                   "help": "`ro`: open the instance's databases read-only (a command that must "
+                           "write is refused by name)"}),
+)
+
+
+# The manifest's own first row. Every real command inherits these four flags, so a manifest that
+# named them only per-command would be 158 copies of one declaration, and a manifest that omitted
+# them would send a caller to the parser to learn the flag it needs on every call. One row, first,
+# says it once: the flags are the same for every command below it.
+#
+# The `_` prefix is the marker that this is the manifest's own scaffolding and not a command:
+# `manifest()` excludes it unless asked, so every consumer that lists what an agent can RUN keeps
+# the 158 real commands and only `holon help --json` carries the flags they all take.
+GLOBALS_ROW = {
+    "command": "_globals",
+    "actor": "any",
+    "mutates": False,
+    "offerable": False,
+    "help": "the flags every command accepts, before or after the subcommand",
+    # the envelope rule, once: no command stated the SHAPE of its answer (0 of 158), so a caller
+    # could not tell whether to expect an object or an array without running the command. The
+    # per-command payload is the command's own business; the envelope is one rule for all of them.
+    "output": "every command answers one JSON value on stdout: an object, or an array of rows. "
+              "Without --json the same value is rendered as text for a human, so parse --json. "
+              "A usage error answers {\"error\": \"usage\", \"message\": \"} and exits 2. "
+              "A refusal answers {\"error\": \"<Kind>\", \"message\": \"} and exits 1 or 4.",
+    # the codes, beside the flags: a caller composing a call needs to know what a non-zero means
+    # before it branches on one, and it was documented nowhere.
+    "exit_codes": [{"code": c, "means": m} for c, m in EXIT_CODES],
+    "options": [a[0] for a, _ in GLOBAL_ARGS],
+    "positionals": [],
+    "args": [s for s in (_arg_schema(a, kw) for a, kw in GLOBAL_ARGS) if s],
+}
 
 
 # The actor classes a chat channel may offer the Chair as a button (2026-10-23). `chair` is the
@@ -224,11 +326,71 @@ def chair_action_meta(path: tuple[str, ...]) -> dict:
 
 
 # ── output helpers ────────────────────────────────────────────────────────
+def _refuse(args, data, kind: str, message: str) -> None:
+    """A refusal, in the one shape a client can branch on.
+
+    GLOBALS_ROW promises every command answers one JSON value on stdout, and the refusal
+    envelope is `{"error": "<Kind>", "message": ""}`. `dept run`'s scope fence printed the
+    raw entry-point dict instead, so a client that asked for JSON got no `error` key at all
+    -- a refusal that reads as data. A human caller sees the same sentence either way.
+    """
+    if args.json:
+        keep = {k: v for k, v in (data or {}).items()
+                if k in ("dept", "name", "entrypoint", "command", "path")}
+        print(json.dumps({"error": kind, "message": message, **keep},
+                         ensure_ascii=False, default=str))
+    else:
+        print(message)
+
+
 def _out(args, data, text: str | None = None) -> None:
     if args.json:
         print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
     else:
         print(text if text is not None else json.dumps(data, indent=2, default=str, ensure_ascii=False))
+
+
+def _due(text: str) -> str:
+    """A due date, as ISO-8601.
+
+    `--due not-a-date` was accepted and stored. The flag was a bare `arg("--due")` with no
+    validation and no help, so a value that READS as a deadline and is not one landed in the work
+    row and rendered by `task list` as if it were one. Nothing compares `due` yet -- there is no
+    `ORDER BY due` anywhere -- which is why the acceptance was silent rather than wrong, and why
+    it had to be refused here, at the one place the format is known.
+    """
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not an ISO-8601 date: {text!r} -- use YYYY-MM-DD or a full timestamp")
+    return text
+
+
+def _grade(text: str) -> int:
+    """A grade, as `0`-`4` or `g0`-`g4`.
+
+    The value set lives in `vocab.GRADE_NAMES` and was published nowhere: `plan grade <ref> major`
+    died with `ValueError: invalid literal for int() with base 10: 'MAJOR'` — a leaked Python
+    message naming no valid value — and `hr authority <emp> major` answered `invalid int value:
+    'major'`, which names the type and not the domain. An argparse `type` is the one place the
+    parser itself can name the set, so it does.
+    """
+    t = str(text).strip()
+    # a grade's own name is accepted too: `major` is what the help text calls grade 3, so a parser
+    # that rejected it while printing it as the answer read as a contradiction.
+    for g_, n in vocab.GRADE_NAMES.items():
+        if t.lower() == n:
+            return g_
+    try:
+        g = int(t.upper().removeprefix("G"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"unknown grade {text!r}: " + ", ".join(f"{n}={g_}" for g_, n in vocab.GRADE_NAMES.items()))
+    if g not in vocab.GRADE_NAMES:
+        raise argparse.ArgumentTypeError(
+            f"grade {g} is out of range: " + ", ".join(str(g_) for g_ in sorted(vocab.GRADE_NAMES)))
+    return g
 
 
 def _line(t: dict) -> str:
@@ -266,9 +428,9 @@ def _steps_arg(v: str | None) -> list | None:
     try:
         parsed = json.loads(raw or "")
     except json.JSONDecodeError as e:
-        raise ValueError(f"--steps must be a JSON list of steps: {e}") from e
+        raise UsageError(f"--steps must be a JSON list of steps: {e}") from e
     if not isinstance(parsed, list):
-        raise ValueError(f"--steps must be a JSON list of steps, not {type(parsed).__name__}")
+        raise UsageError(f"--steps must be a JSON list of steps, not {type(parsed).__name__}")
     return parsed
 
 
@@ -280,7 +442,7 @@ def _me(args, k, required: bool = True) -> str | None:
             raise PermissionError(f"authenticated as {p.employee_id}; --as {args.as_} is not allowed")
         return p.employee_id
     if required and not args.__dict__.get("as_"):
-        raise ValueError("--as <emp_id> is required")
+        raise UsageError("--as <emp_id> is required")
     as_ = args.__dict__.get("as_")
     if as_ == p.actor:
         # the Chair naming itself as an employee: without this it becomes `emp:chair`, a sender no
@@ -340,6 +502,43 @@ def cmd_chair_channels(args, k):
          "chair channels: " + (", ".join(sorted(k.chair_channels())) or "(none configured)"))
 
 
+@command("digest", "chair", "what needs the Chair now, as structured rows: one per item, with the "
+         "kind (decision/question/incident/notice), the id and the verb that resolves it. A "
+         "channel renders these; it does not have to parse prose",
+         arg("--all", action="store_true", help="everything owed, not only what the last digest covered"),
+         mutates=False)
+def cmd_digest(args, k):
+    # The structured twin, readable. Measured live 2026-11-13: `digest_rows()` had NO
+    # production caller -- it existed, it was tested, and nothing read it, so the Chair's
+    # Telegram carried 36 prose lines with no button on any of them. A command is the
+    # smallest thing that gives every renderer the same rows.
+    #
+    # CHAIR-ONLY, and that is the point: the digest is the Chair's inbox -- what the AOS
+    # needs from THEM -- so an employee must not be able to read it. The adapter that draws
+    # it runs as the Chair (it holds the Chair key, outside every sandbox), so it is not
+    # locked out of the surface it draws.
+    since = 0 if args.all else int(k._setting("notify_seq") or 0)
+    rows = k.digest_rows(since)
+    _out(args, rows, "\n".join(r["text"] for r in rows) or "nothing needs you")
+
+
+@command("chair-check", "chair", "is this channel identity the Chair? the seam an inbound channel "
+         "adapter resolves a sender through (H8)", arg("identity", metavar="<platform>:<id>"),
+         mutates=False)
+def cmd_chair_check(args, k):
+    # ONE store and one rule. A channel adapter that kept its own list of who the Chair is
+    # would be the R5 defect: two identity stores, and the adapter that applies the guard
+    # reads neither. Measured live 2026-11-13: the Notion adapter checks its own
+    # `chair_users` list while this seam sits unused. The rule lives here, in the kernel,
+    # read by everyone.
+    #
+    # CHAIR-ONLY, so it is not an MCP tool at all: an employee cannot ask "is this identity
+    # the Chair?" and learn the answer, and the adapter -- which IS the Chair -- still can.
+    p = k.auth.channel_principal(args.identity)
+    _out(args, {"identity": args.identity, "actor": p.kind, "chair": p.kind == "chair"},
+         f"{args.identity}: {p.kind}")
+
+
 @command("org", "any", "the org chart", mutates=False)
 def cmd_org(args, k):
     out, lines = [], []
@@ -365,6 +564,33 @@ def cmd_dept_create(args, k):
     st = k.org.staffing(d["slug"])
     _out(args, d, f"{d['id']}  {d['slug']} created with profile {d['profile']}; slots to fill: "
                   + ", ".join(f"{s['slot']} ({'+'.join(s['roles'])})" for s in st["slots"]))
+
+
+@command("dept remove", "chair", "retire a department and everything it owns. A CRITICAL deletion: it "
+         "closes the department, its head and its staff, and it refuses when the department still "
+         "holds live people, a head, open work or schedules -- pass --force only when the leftovers "
+         "are intended. Chair-only: an agent under an autonomous workflow cannot remove a department "
+         "on its own judgement, and the refusal names what would be lost",
+         arg("dept"), arg("--reason", required=True, help="why it is going; recorded on the event"),
+         arg("--force", action="store_true",
+             help="the Chair's explicit word that the leftovers are intended"))
+def cmd_dept_remove(args, k):
+    d = k.org.remove_dept(args.dept, args.reason, force=args.force)
+    names = ", ".join(f"{n}={v}" for n, v in d["leftovers"].items() if v) or "nothing"
+    # The grant outlives the department unless the operator deletes the block, so name the block
+    # and the roots rather than saying "a grant remains" -- the note is the only pointer they get.
+    # It goes in the TEXT half, not after `_out`: a caller that asked for `--json` and read stdout
+    # had this sentence appended after the object, so `json.loads` failed on a command that
+    # succeeded. The roots are already in `d["scope_roots"]`, so the JSON loses nothing.
+    note = ""
+    if d["scope_roots"]:
+        note = (f"\n  ACTION: delete [scope.dept.{d['dept']}] from holon.toml -- it still names "
+                f"{len(d['scope_roots'])} root(s), and a scope naming a removed department is a grant "
+                f"that outlives what it granted:\n"
+                + "\n".join(f"    {r}" for r in d["scope_roots"]))
+    _out(args, d, f"{d['dept']} removed; left in place: {names}"
+                  + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else "")
+                  + note)
 
 
 @command("dept list", "any", "departments", mutates=False)
@@ -441,6 +667,147 @@ def cmd_dept_profiles(args, k):
         f"    {s['name']:<12} {'+'.join(s['roles'])}" for s in g["slots"]) for g in out))
 
 
+@command("dept entrypoints", "any", "what a department RUNS, as declared in [dept.<slug>] -- the other "
+         "half of a department beside its reach (`holon scope`). A department whose scripts are "
+         "undeclared is invisible here, which is the point: `holon lint` fails on the gap",
+         arg("slug", nargs="?", help="one department, or every declared one"),
+         mutates=False)
+def cmd_dept_entrypoints(args, k):
+    eps = k.dept_entrypoints(args.slug)
+    if not eps:
+        _out(args, eps, f"no declared entry points"
+                        + (f" for {args.slug}" if args.slug else " ([dept.<slug>] in holon.toml)")
+            + " -- declare them with [[dept.<slug>.entrypoints]]")
+        return
+    last = None
+    rows = []
+    for e in eps:
+        if last != e["dept"]:
+            rows.append(f"{e['dept']}:")
+            last = e["dept"]
+        rows.append(f"  {'ok ' if e['exists'] else 'MISSING'} {e['name']:<22} {e['command']}"
+                    + (f"\n      {e['help']}" if e["help"] else ""))
+    _out(args, eps, "\n".join(rows))
+    if any(not e["exists"] for e in eps):
+        return 1
+    return None
+
+
+@command("dept run", "employee", "run a declared entry point of a department, with the department's "
+         "alignment context injected. The script still obeys its own scope: this is an address "
+         "for work the department already declares, not a grant to run anything",
+         # REMAINDER, not "*": `_arg_schema` computes required = positional and nargs not in
+        # ("?", REMAINDER), so "*" published `args` as a REQUIRED STRING and the console's
+        # buildArgv threw "dept run needs args" for the no-argument case -- which is most
+        # entry points (`dept run community-loo quote`). REMAINDER publishes
+        # kind=array/required=false/freeform=true and splits a typed value into argv.
+        arg("slug"), arg("name"),
+        arg("args", nargs=argparse.REMAINDER,
+            help="arguments passed through verbatim (after a `--` if one looks like an option)"),
+         arg("--reason", default="", help="why this is being run; recorded on the audit event"))
+def cmd_dept_run(args, k):
+    ep = k.dept_entrypoint(args.slug, args.name)
+    if not ep["exists"]:
+        _out(args, ep, f"{args.slug}:{args.name} is declared but its script is missing: {ep['path']}")
+        return 1
+    # SCOPE, BEFORE ANYTHING RUNS. This help text promised "the script still obeys its own
+    # scope" and nothing enforced it: a declaration naming an absolute path outside every
+    # root the department holds resolved, reported exists=True, and executed (measured
+    # 2026-11-16: a temp file under <tmp>/secret/ ran fine for a department whose roots were
+    # empty). A declaration is configuration, and configuration is exactly where a fence
+    # belongs -- `dept run` is an address for work the department already declares, not a
+    # grant to execute an arbitrary path.
+    #
+    # The fence is READ from scope() rather than restated here: scope() is the kernel's one
+    # answer for "what does this department reach", and a second copy of it would drift.
+    roots = [Path(r).expanduser().resolve() for r in (k.scope(args.slug).get("roots") or [])]
+    script = Path(ep["path"]).expanduser()
+    if not script.is_absolute():
+        script = (k.home.root / script)
+    script = script.resolve()
+    if roots and not any(script.is_relative_to(r) for r in roots):
+        _refuse(args, ep, "ScopeError", f"{args.slug}:{args.name} is outside {args.slug}'s scope: {script}\n"
+                        f"  reach: {', '.join(str(r) for r in roots) or '(none declared)'}\n"
+                        f"  a declaration is configuration, not a grant -- add the root to "
+                        f"[scope.dept.{args.slug}] first")
+        return FORBIDDEN
+    if not roots:
+        _out(args, ep, f"{args.slug} has no [scope.dept.{args.slug}] roots, so there is nothing "
+                       f"to authorise a run against: {script}")
+        return FORBIDDEN
+    # The alignment context. A department's mission is what tells an agent (or a script
+    # that prints its reasoning) which department it is acting for and why -- without it, a
+    # run produces output no reader can place, and the record cannot say what the work was
+    # for.
+    import sys
+    dept = k.org.dept(args.slug)
+    # ONLY these four names. The base environment is the kernel's ALLOWLIST, which
+    # `k.exec_argv` applies -- not `os.environ`. The first version inherited the whole
+    # environment, which is precisely the leak `_check_env` was built to close: measured
+    # 2026-11-12, a script-lane command saw HOLON_CHAIR_KEY_FILE and a provider key, read the
+    # Chair key, and a fragment landed in the work's own output.
+    env = {
+        "HOLON_DEPT": args.slug,
+        "HOLON_DEPT_NAME": dept.get("name") or "",
+        "HOLON_DEPT_MISSION": dept.get("mission") or "",
+        "HOLON_ENTRYPOINT": args.name,
+    }
+    # Execute the RESOLVED path, never the declared string.
+    #
+    # Measured 2026-11-16: `argv[0]` was the shlex split of the raw `command`, so
+    # `scripts/build.py` under a department rooted at <home>/dept-eng ran as
+    # `<python> scripts/build.py` with cwd=<home> -- resolving against the INSTANCE root,
+    # running a different file than `dept entrypoints` displays, with the fence above
+    # measuring a third path. Two addresses for one entry point is the whole defect this
+    # declaration exists to remove.
+    # Declared defaults first, caller's words after. argparse takes the LAST value for a
+    # repeated option, so `dept run career-pipeline engine --domain freelance` overrides the
+    # declaration's `--domain job` rather than fighting it -- and a bare
+    # `dept run career-pipeline engine` now runs instead of dying on a required argument.
+    argv = [*ep["argv"], *ep.get("args", []), *args.args]
+    if ep["argv"]:
+        argv[0] = ep["path"]
+    if argv[0].endswith(".py"):
+        argv = [sys.executable, *argv]
+    # Through `exec_argv`, not bare `subprocess.run`: isolation.run runs it as the AGENT
+    # user when isolation is on. `dept run` is actor `employee` and therefore one of the 76
+    # commands in `agent_commands()` -- so an isolated agent reaches it through the broker,
+    # and a bare spawn would run the script as the KERNEL user, defeating BYLAWS §11.
+    from holon.core.db import log_event, write_txn
+    note = (args.reason or "").strip() or f"{args.slug}:{args.name} run by hand"
+    code, out = k.exec_argv(argv, cwd=str(k.home.root), env=env, timeout_s=600.0)
+    # The event says "ran" only if something ran. It used to be written BEFORE the process
+    # with to_status "ran" unconditionally, so a missing interpreter, a kill and a crash all
+    # left a row claiming a run that never happened.
+    with write_txn(k.wconn):
+        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}", None,
+                  "ran" if code == 0 else "failed", k.actor,
+                  f"{note} ({ep['command']})" if code == 0
+                  else f"{note} ({ep['command']}); exit {code}")
+    # EXIT CODES ARE A CONTRACT: 0/1/2/3/4, and 3 means "nothing to do, not a failure". The
+    # fencer above used to return 3, which reads to an agent as an empty queue rather than a
+    # refusal, so it now returns FORBIDDEN. A child killed by a signal yields a negative
+    # returncode; `sys.exit` truncates it (SIGTERM -> 241), so normalise to a documented code.
+    code = code if 0 <= code <= 255 else (128 + -code if code < 0 else code & 0xFF)
+    if args.json:
+        # --json promises ONE parseable object on stdout. The first version let the child's
+        # stdout through and printed no envelope, so a client asking for JSON got prose.
+        payload = {
+            "dept": args.slug, "entrypoint": args.name, "command": ep["path"],
+            "exit": code, "ok": code == 0, "note": note,
+        }
+        tail = (out or "").strip()
+        if tail:
+            payload["output"] = tail[-500:]
+        print(json.dumps(payload, ensure_ascii=False))
+        return code
+    _out(args, {"dept": args.slug, "entrypoint": args.name, "exit": code,
+                "command": ep["path"], "ok": code == 0},
+         f"{args.slug}:{args.name} ran (exit {code})" if code == 0
+         else f"{args.slug}:{args.name} failed (exit {code})")
+    return code
+
+
 @command("hr hire", "chair", "hire an employee into a slot (or roles) of a department",
          arg("--name", required=True), arg("--title", required=True), arg("--dept", required=True),
          arg("--jd", required=True, text=True, help="job description: text, '-' for stdin, or @file"),
@@ -483,6 +850,20 @@ def cmd_hr_fire(args, k):
 def cmd_hr_set_driver(args, k):
     e = k.org.set_driver(args.employee, args.driver, args.reason)
     _out(args, e, f"{e['id']}  {e['name']} now runs on {e['driver']}")
+
+
+@command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "
+         "The authority table is the approval system's only policy store — a head with no row reads as no authority, "
+         "so every approval escalates past them to the CEO and the Chair.",
+         arg("employee"), arg("grade", type=_grade,
+                               help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
+                                   + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
+         arg("--reason", required=True))
+def cmd_hr_authority(args, k):
+    ref = args.employee if args.employee.startswith("emp:") else f"emp:{args.employee}"
+    k.org.set_authority(ref, "*", args.grade, args.reason)
+    e = k.org.employee(ref.removeprefix("emp:"))
+    _out(args, e, f"{e['id']}  {e['name']} may approve up to grade {args.grade} ({args.reason})")
 
 
 @command("hr pause", "chair", "pause an employee", arg("employee"), arg("--reason", required=True))
@@ -567,12 +948,18 @@ def cmd_emp_card(args, k):
 @command("task add", "intake", "add work (a root, or nested under --parent). The Chair acts directly; "
          "an intake key (G4) files into its own department only, at its floor",
          arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
-         arg("--acceptance", help="how done will be judged"), arg("--project", help="project ref, e.g. traj:<node>"),
+         # `text=True`: the body resolves this the way `--intent` is resolved (`_text_arg`), so
+         # a value of `@/etc/passwd` is a FILE READ. The console refuses a file-resolvable
+         # argument only if the manifest says so — an unmarked one let the browser read a file
+         # into the work graph (the D-02 class, re-opened through this argument).
+         arg("--acceptance", text=True, help="how done will be judged"),
+         arg("--project", help="project ref, e.g. traj:<node>"),
          arg("--parent"), arg("--after", action="append", default=[], help="work this waits for (repeat)"),
          arg("--dept"), arg("--assign", help="employee id"), arg("--priority", type=int, default=3,
                                                                   choices=list(vocab.PRIORITIES)),
          arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)), arg("--workdir", path=True),
-         arg("--due"), arg("--max-attempts", type=int, default=2),
+         arg("--due", type=_due, help="when this work is due, as ISO-8601 (YYYY-MM-DD or a full "
+                                       "timestamp)"), arg("--max-attempts", type=int, default=2),
          arg("--lane", default="auto", choices=["auto", "fast", "full"],
              help="auto: the decision model picks; fast runs only if the kernel grades the work G0"),
          arg("--intake-key", help="G4: file with an intake key instead of the Chair's authority "
@@ -602,6 +989,30 @@ def cmd_task_add(args, k):
          _line(t) + f"\n  lane: {t['lane']}" + (f" (asked for {lane})" if t["lane"] != lane else "")
          + (f"\n  department: {routed['dept'] or 'executive (unsure)'}" if routed else "")
          + (f"\n  first stage: {stage[0]['stage']} {stage[0]['id']}" if stage else ""))
+
+
+@command("task script", "employee", "a one-off script work: the kernel runs the command, with no body and no "
+         "tokens; the approver its grade names must approve it before it runs",
+         arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"),
+         arg("--command", shell=True, help="the command the kernel runs (no agent is woken); required"),
+         arg("--dept", required=True, help="the department that owns it (it needs a reach and an approver)"),
+         arg("--workdir", path=True, help="where the command runs; without one it runs in its run directory"),
+         arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)),
+         arg("--acceptance", text=True, help="how the result is judged"),
+         arg("--write", action="append", default=[], help="a path the command writes (repeatable); a write "
+              "outside the department's reach floors the approval at G3"))
+def cmd_task_script(args, k):
+    intent = _text_arg(args.intent)
+    r = k.add_script_work(args.title, intent, args.command, dept=args.dept,
+                          workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
+                          task_class=args.task_class, risk=args.risk,
+                          acceptance=_text_arg(args.acceptance), writes=list(args.write or []),
+                          author=k.actor)
+    w, a = r["work"], r["approval"]
+    _out(args, r,
+         _line(w) + f"\n  lane: script (the kernel runs the command; no body is woken)"
+         + f"\n  grade: G{r['grade']}" + (f"\n  awaiting approval: {a['id']} — {r['approver']}" if a else "")
+         + f"\n  reasons: {'; '.join(r['reasons'])}")
 
 
 @command("task list", "any", "work nodes (or stages with --stages)", arg("--status"), arg("--project"),
@@ -634,6 +1045,22 @@ def cmd_task_show(args, k):
                      + (f" → {s['approver']}" if s["approver"] else "")
                      + (f"\n      {(o.get('summary') or '')[:200]}" if o.get("summary") else "")
                      + (f"\n      note ({s['decided_by']}): {s['decision_note']}" if s["decision_note"] else ""))
+        # The command and the reasons it was priced at. BYLAWS §10 says "the approver reads the
+        # command and the reasons" — and the Chair is the DEFAULT approver for a G2/G3 command on
+        # an instance where nobody in the department holds G2. `task show` printed the summary and
+        # nothing else, so the Chair was approving a title and an intent, and never saw the code
+        # that runs unattended. The employee approver sees it in their brief; the Chair's surface
+        # now shows it too.
+        body = (o.get("body") or {})
+        if body.get("command"):
+            lines.append(f"      command: {body['command']}")
+        if s.get("grade_reasons"):
+            try:
+                why = json.loads(s["grade_reasons"])
+            except (TypeError, ValueError):
+                why = [s["grade_reasons"]]
+            for r in why if isinstance(why, list) else [why]:
+                lines.append(f"      why: {r}")
     ex = w.last_execute_output(t["id"])
     if ex and ex.get("documentation"):
         lines += ["", f"result (verified={ex['verified']}):", ex["documentation"]]
@@ -738,16 +1165,20 @@ def cmd_plan_reject(args, k):
     _out(args, out, f"rejected {out['approval']['id']}; work {out['work']['id']} -> {out['work']['status']}")
 
 
-@command("plan grade", "chair", "regrade a pending plan (reroutes it)", arg("ref"), arg("grade"),
+@command("plan grade", "chair", "regrade a pending plan (reroutes it)", arg("ref"),
+         arg("grade", type=_grade,
+             help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
+                  + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
          arg("--note", required=True))
 def cmd_plan_grade(args, k):
-    a = k.regrade(args.ref, int(args.grade.upper().lstrip("G")), args.note)
+    a = k.regrade(args.ref, args.grade, args.note)
     _out(args, a, f"{a['id']} regraded to {GRADE[a['grade']]} → {a['approver']}")
 
 
 @command("claim", "employee", "claim the next ready stage you may do (exit 3 if none)",
          AS, arg("--stage", choices=list(vocab.STAGES), help="only this stage (default: any of your roles' stages)"),
-         arg("--driver"), arg("--task", help="only this work or stage"))
+         arg("--driver", help="the harness driver to run the stage with; `holon drivers` lists them"),
+         arg("--task", help="only this work or stage"))
 def cmd_claim(args, k):
     me = _me(args, k, required=args.principal.kind != "chair")
     c = k.claim(args.stage, me, args.driver, args.task)
@@ -770,7 +1201,10 @@ def _own_run(args, k, run_id: str) -> dict:
     return run
 
 
-@command("submit", "employee", "hand in a run's result (result.json, or --file)", arg("run_id"), arg("--file"))
+# `--file` names a path the body reads (`_read`), so it carries the `path` marker: without it the
+# console offered the browser a file read the fence exists to refuse.
+@command("submit", "employee", "hand in a run's result (result.json, or --file)", arg("run_id"),
+         arg("--file", path=True))
 def cmd_submit(args, k):
     _own_run(args, k, args.run_id)
     env = json.loads(_read(args.file)) if args.file else None
@@ -805,11 +1239,170 @@ def cmd_run_show(args, k):
     _out(args, {"run": r, "stage": k.work.get(r["task_id"]), "output": k.work.output(r["task_id"])})
 
 
+@command("automation list", "any", "every automation on this machine, one row each, the native and the "
+         "adopted tiers sorted together — the one call that answers 'what runs here?'",
+         arg("--tier", choices=["native", "adopted"], help="only one tier"),
+         arg("--dept", help="only one department's automations"),
+         arg("--state", help="only rows in this state (on/off/active/inactive/failed/unknown)"),
+         mutates=False)
+def cmd_automation_list(args, k):
+    from holon.execution import automations
+    rows = automations.list_all(k, tier=args.tier, dept=args.dept, state=args.state)
+    _out(args, rows, "\n".join(
+        f"{r['ref']:<38} {r['tier']:<8} {r['backend']:<15} "
+        f"{(r['cadence'] or '-'):<14} {r['state']:<8} "
+        f"{(r['last_seen_at'] or r['last'] or '-')[:19]:<19} {r['title'] or ''}"
+        for r in rows) or "no automations")
+
+
+@command("automation show", "any", "one AUTOMATION in full, native or adopted: every row the estate "
+         "records -- Holon schedules AND adopted systemd/timer units -- with its clock, its last "
+         "outcomes, its event tail and where its log is read from. Use this when the thing that runs "
+         "may not be a Holon schedule at all; `holon schedule show` is the same read restricted to "
+         "Holon's own table, and takes the same ref",
+         arg("ref"), mutates=False)
+def cmd_automation_show(args, k):
+    from holon.execution import automations
+    r = automations.show(k, args.ref)
+    if r["tier"] == "native":
+        rows = [f"{r['ref']}  {r['kind']} '{r['cadence'] or ''}' {r['state']}",
+                f"  title      {r['title']}",
+                f"  next fire  {r['next'] or 'NEVER — this row cannot fire'}",
+                f"  last fire  {r['last'] or 'never'}",
+                f"  streak     {r['streak']}   missed {r['missed']}",
+                f"  log        {r['log']}"]
+        for d in r.get("dispatches") or []:
+            rows.append(f"  {(d['spawned_at'] or '')[:19]}  {d['outcome'] or 'open':<10} {d['why'] or ''}")
+    else:
+        rows = [f"{r['ref']}  adopted ({r['backend']}) {r['state']}",
+                f"  purpose    {r['purpose']}",
+                f"  owner      {r['owner'] or '-'}   dept {r['dept'] or '-'}",
+                f"  cadence    {r['cadence'] or '-'}",
+                f"  observed   {r['last_seen_at'] or 'never — `automation reconcile` has not run'}",
+                f"  log        {r['log']}"]
+    for e in r.get("events") or []:
+        if e.get("note"):
+            rows.append(f"  {(e['ts'] or '')[:19]}  {e['note']}")
+    _out(args, r, "\n".join(rows))
+
+
+@command("automation adopt", "chair", "record a foreign automation (a systemd timer or a crontab entry) so "
+         "the registry can see it, report on it, and disable it — it keeps its own clock",
+         arg("--backend", required=True, choices=["systemd-user", "systemd-system", "crontab"]),
+         arg("--unit", required=True, help="the unit name, or the cronline verbatim"),
+         arg("--purpose", required=True, text=True, help="one line: why this exists"),
+         arg("--dept", help="the department this belongs to"), arg("--owner", help="chair | emp:<id>"),
+         arg("--cadence", help="its clock, if not readable from the unit"),
+         arg("--health", help="a command whose exit is its health (optional)"))
+def cmd_automation_adopt(args, k):
+    from holon.execution import automations
+    r = automations.adopt(k, backend=args.backend, unit=args.unit, purpose=args.purpose,
+                          dept=args.dept, owner=args.owner, cadence=args.cadence, health=args.health)
+    _out(args, r, f"{r['ref']} adopted ({args.backend}): {r['purpose']}")
+
+
+@command("automation scan", "chair", "every foreign unit this machine has, registered or not: a dry run, "
+         "because a purpose is a human's sentence", mutates=False)
+def cmd_automation_scan(args, k):
+    from holon.execution import automations
+    rows = automations.scan()
+    registered = _registered_keys(k)
+    for r in rows:
+        r["registered"] = f"{r['backend']}:{r['unit']}" in registered
+    _out(args, rows, "\n".join(
+        f"{'[adopted]' if r['registered'] else '[new    ]'} "
+        f"{r['backend']:<13} {r['unit']:<44} {r['description'] or ''}"
+        for r in rows) or "no foreign units found")
+
+
+def _registered_keys(k) -> set:
+    """What the registry already holds, in the same shape `scan` reports, so the two can be diffed."""
+    from holon.execution import automations
+    out = set()
+    for r in automations.list_all(k, tier="adopted"):
+        if r["backend"] == "crontab":
+            continue  # a crontab row's unit is the cronline itself; `automation list` names it
+        out.add(f"{r['backend']}:{r['ref'].split(':', 1)[-1]}")
+    return out
+
+
+@command("automation retire", "chair", "remove an adopted row: the inverse `adopt` never had, so a "
+         "mistaken adoption was permanent and only a hand edit of the store could undo it",
+         arg("ref", help="the adopted ref, e.g. sys:foo.timer"))
+def cmd_automation_retire(args, k):
+    from holon.execution import automations
+    out = automations.retire(k, args.ref)
+    _out(args, out, f"{out['ref']} retired (its history stays in the audit trail)")
+
+
+@command("automation reconcile", "chair", "observe every adopted unit and write what was seen: the only "
+         "writer of last_seen, because an agent cannot run systemctl and the registry must not claim "
+         "what it has not looked at")
+def cmd_automation_reconcile(args, k):
+    from holon.execution import automations
+    out = automations.reconcile(k)
+    _out(args, out, f"observed {out['observed']} adopted automation(s); "
+                    f"{out['unobservable']} could not be reached; "
+                    f"cron daemon: {'running' if out['cron_daemon'] else 'NOT RUNNING'}")
+
+
+@command("run log", "any", "a run's own log, head and tail with the elision named: the read that "
+         "answers 'what actually happened?' without leaving the kernel",
+         arg("run_id"), arg("--tail", type=int, default=200, help="lines of tail (default 200)"),
+         arg("--head", type=int, default=40, help="lines of head, for the command and cwd (default 40)"),
+         mutates=False)
+def cmd_run_log(args, k):
+    """There was no command that read a run's log.
+
+    `run show` returns the row and its output and never opens `log_path`, and no verb in the
+    registry reads a run's output — so an agent debugging a failure had to read `log_path` out of
+    the row and then guess a filesystem read, which inside the isolation boundary it cannot do at
+    all: the broker runs `cli.main` and nothing else.
+
+    Head and tail rather than the whole file: the command and its cwd are at the top and the
+    harness's own summary is at the bottom, which is what a reader needs. The elision is NAMED, so
+    a reader never mistakes a truncated log for the whole one.
+    """
+    run = k.work.get_run(args.run_id)
+    path = run.get("log_path")
+    if not path:
+        _out(args, {"run": args.run_id, "log": None, "why": "this run has no log path"},
+             f"run {args.run_id} has no log path")
+        return 0
+    p = Path(path)
+    if not p.exists():
+        # Say which of the two it is. "No log" reads as "the run said nothing"; the truth here is
+        # "the record was collected", which is a different fact and a different remedy.
+        _out(args, {"run": args.run_id, "log": str(p), "why": "the log file is not there (collected, or never written)"},
+             f"run {args.run_id}: the log {p} is not there (collected by gc, or never written)")
+        return 1
+    lines = p.read_text(errors="replace").splitlines()
+    tail = lines[-args.tail:] if args.tail else []
+    # THE TWO SLICES MUST NOT OVERLAP. `lines[:head]` and `lines[-tail:]` each run off their own end,
+    # so a file shorter than head+tail was printed TWICE with no marker — measured on the live
+    # instance: 587 of 713 run logs (82%, median 88 lines) are under the default 240, and a 4-line
+    # log came back as 8. The head is clamped to what the tail leaves, so every line is shown once.
+    head = lines[:max(0, min(args.head, len(lines) - len(tail)))]
+    omitted = max(0, len(lines) - len(head) - len(tail))
+    text = "\n".join(head + ([f"... [{omitted} lines omitted] ..."] if omitted else []) + tail)
+    _out(args, {"run": args.run_id, "log": str(p), "lines": len(lines), "omitted": omitted,
+                "failure_class": run.get("failure_class"),
+                "failure_evidence": run.get("failure_evidence"), "text": text}, text)
+
+
 @command("run heartbeat", "employee", "extend a run's lease on long work", arg("run_id"))
 def cmd_run_heartbeat(args, k):
     _own_run(args, k, args.run_id)
     r = k.work.heartbeat(args.run_id)
     _out(args, {"run": r["id"], "lease_until": r["lease_until"]}, f"lease extended to {r['lease_until']}")
+
+
+@command("run classify", "chair", "classify the failed runs' logs and write the cause on their rows "
+         "(the Command Center's run ledger reads it)", mutates=True)
+def cmd_run_classify(args, k):
+    out = k.work.classify_failures()
+    counts = ", ".join(f"{c}={n}" for c, n in sorted(out["classes"].items()))
+    _out(args, out, f"{out['classified']} runs classified ({counts})")
 
 
 @command("run finish", "kernel", "a supervisor hands a finished body in: salvage result.json, submit it, "
@@ -829,6 +1422,7 @@ def cmd_verify(args, k):
 
 @command("dispatch", "kernel", "claim a stage for an employee and run its harness driver", AS,
          arg("--stage", choices=list(vocab.STAGES)), arg("--task"), arg("--schedule", help=argparse.SUPPRESS),
+         arg("--dispatch-id", help=argparse.SUPPRESS),
          arg("--prepare", action="store_true", help="claim and write the brief, policy.json and the run "
              "token, and print them as JSON without running the body (an external supervisor runs it; "
              "CONTRACT §12)"),
@@ -836,7 +1430,7 @@ def cmd_verify(args, k):
              "the isolated agent user through the runner. Required with --prepare under isolation"))
 def cmd_dispatch(args, k):
     if not args.as_:
-        raise ValueError("--as <emp_id> is required")
+        raise UsageError("--as <emp_id> is required")
     if args.prepare:
         if k.isolation and not args.runs_as_agent_user:
             raise PermissionError("--prepare under isolation needs --runs-as-agent-user: a supervisor that "
@@ -848,8 +1442,15 @@ def cmd_dispatch(args, k):
         _out(args, {"prepared": out}, f"{out['stage']} prepared: run {out['run']} (finish with `holon run finish`)")
         return
     try:
-        out = k.dispatch(args.as_, args.stage, args.task)
-    except Exception:
+        out = k.dispatch(args.as_, args.stage, args.task, dispatch_id=args.dispatch_id)
+    except Exception as e:
+        # A DISPATCH THAT DIED IS A ROW, not a traceback in a log nobody reads. Measured live
+        # 2026-11-12: a dispatch died 246 times in an hour with every guard green -- the clock
+        # ticked, every schedule read live, the doctor was silent, and the only evidence was a
+        # line in `execution/runtime/dispatch.log`, which had no consumer at all. The heartbeat
+        # writes the dispatch before it spawns this child, so the row already exists: this is
+        # where it learns how it ended.
+        k.record_dispatch(args.dispatch_id, "crashed", f"{type(e).__name__}: {e}")
         if args.schedule:
             k.schedules.record_outcome(args.schedule, False)
         raise
@@ -862,12 +1463,37 @@ def cmd_dispatch(args, k):
     _out(args, out, f"{out.get('stage')} run done; work {w.get('id')} -> {w.get('status')}")
 
 
+@command("dispatches", "any", "the dispatch ledger: what every dispatch did, and why it refused",
+         arg("--limit", type=int, default=20, help="how many rows (default 20)"),
+         arg("--dept", help="only this department"), mutates=False)
+def cmd_dispatch_list(args, k):
+    # The read side of the ledger the heartbeat writes. Before it, the outcome of a dispatch
+    # was a line in `execution/runtime/dispatch.log` with no consumer: the clock ticked, the
+    # schedules read live, the doctor was silent, and 246 silent crashes in an hour appeared
+    # nowhere. This is the surface a person (or a harness, through MCP) asks.
+    #
+    # It is `dispatches` and not `dispatch list`: the registry's families are either one
+    # word or two, never both (`holon dispatch` already claims the first), and argparse
+    # refuses a parser that answers to both names.
+    rs = k.dispatches(limit=args.limit, dept=args.dept)
+    # A dispatch's outcome is written when it CLAIMS, and a dispatch still in flight -- or one
+    # that died before it could write anything -- has NO outcome yet. Those are exactly the rows
+    # a person runs this command to see, so the format cannot assume one: `None:<10` raises
+    # TypeError, and the command dies in the state it exists for.
+    _out(args, rs, "\n".join(
+        f"{r['spawned_at'][:19]}  {r['dept'] or '?':<16} {r['employee'] or '?':<12} "
+        f"{r['stage'] or '?':<9} {(r['outcome'] or 'pending'):<10} {r['why'] or ''}" for r in rs)
+        or "no dispatch has been recorded yet")
+
+
 @command("tick", "kernel", "self-healing sweep, feedback-loop triggers, due schedules (call from any timer)",
          arg("--foreground", action="store_true"))
 def cmd_tick(args, k):
     out = k.tick(foreground=args.foreground)
     _out(args, out, f"swept {len(out['swept'])} expired leases; {len(out['triggered'])} triggers; "
-                    f"fired {len(out['fired'])} schedules")
+                    f"fired {len(out['fired'])} schedules"
+                    + (f"; {len(out['trigger_failures'])} LOOP(S) RAISED: "
+                       f"{', '.join(out['trigger_failures'])}" if out.get("trigger_failures") else ""))
 
 
 @command("schedule add", "chair", "when an employee wakes (wake) or a recurring plan fires (recurring): a wake schedule is what dispatches a body at all",
@@ -881,7 +1507,8 @@ def cmd_schedule_add(args, k):
 
 
 @command("operation add", "chair", "a recurring job, in the cheapest lane that does it reliably (script, fast, full); "
-         "the classifier enforces the lane and the operation goes to its approver", arg("title"),
+         "the classifier enforces the lane, and with no decision model configured the lane is full and the "
+         "approver reads why; the operation goes to its approver", arg("title"),
          arg("--intent", required=True, text=True, help="what each firing does: text, '-' for stdin, or @file"),
          arg("--dept", required=True),
          arg("--cron", help="5-field cron, e.g. '0 7 * * *'; or --on for an event trigger"),
@@ -889,6 +1516,11 @@ def cmd_schedule_add(args, k):
              "a matching event fires it (`holon operation fire`), once per cooldown; Holon never matches events"),
          arg("--lane", choices=list(vocab.LANES), help="default: the classifier's"),
          arg("--command", shell=True, help="the script lane: a command the kernel runs (no agent)"),
+        arg("--entrypoint", metavar="<dept>:<name>",
+            help="the script lane ADDRESSED through [dept.<slug>]: resolves the declared entry "
+                 "point and stays inside its scope fence. Prefer this to --command -- measured "
+                 "2026-11-16, 4 live operations named a declared entry point by absolute path, "
+                 "so one piece of work had two addresses and only the un-governed one ran"),
          arg("--steps", text=True, help="the operation's own steps as a JSON list: each item a kind from the "
              "vocabulary (script|shell|call|sleep run by the kernel, agent wakes a body, "
              "branch_one|branch_all a conditional edge) with its command and its edges; "
@@ -899,13 +1531,42 @@ def cmd_schedule_add(args, k):
          arg("--workdir", path=True), arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)),
          arg("--project"))
 def cmd_operation_add(args, k):
+    # --entrypoint resolves a DECLARED address to the command the kernel runs, so an
+    # operation and a hand-run share one address and one scope fence. Two operations
+    # naming the same script two ways is the duplicate-address defect this closes.
+    command = args.command
+    if getattr(args, "entrypoint", None):
+        if command:
+            raise SystemExit("holon: --entrypoint and --command are two addresses for one "
+                             "command; pass one")
+        try:
+            slug, _, name = args.entrypoint.partition(":")
+            if not slug or not name:
+                raise ValueError("expected <dept>:<name>")
+            ep = k.dept_entrypoint(slug, name)
+        except (LookupError, ValueError) as exc:
+            raise SystemExit(f"holon: {exc}")
+        if not ep["exists"]:
+            raise SystemExit(f"holon: {slug}:{name} is declared but its script is missing: "
+                             f"{ep['path']}")
+        command = ep["path"]
     a = k.add_operation(args.title, _text_arg(args.intent), dept=args.dept, cron=args.cron, event=args.on,
                       lane=args.lane,
-                      command=args.command, rubric=args.rubric, why=args.why, task_class=args.task_class,
+                      command=command, rubric=args.rubric, why=args.why, task_class=args.task_class,
                       workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
                       risk=args.risk, project_ref=args.project, deliver=args.deliver, steps=_steps_arg(args.steps))
     plan = k.work.plan_for_approval(a["id"])
-    _out(args, {"approval": a, "plan": plan}, _plan_text(k, a) + "\n\nOn approval the schedule starts.")
+    # Who signs: the chain's answer, named. "goes to its approver" without the name is what made a
+    # routed approval read as a request to the operator (the audit's finding 3, 2026-11-14).
+    appr = k.work.pending_approval(a["id"])
+    who = appr["approver"] if appr and appr.get("approver") else "chair"
+    who_name = k.org.employee(who.removeprefix("emp:"))["name"] if who.startswith("emp:") else who
+    # The caller gets the WORK id back, not only the approval: the schedule does not exist until the
+    # approval applies (`_apply_operation`), so a schedule id cannot be returned here — but the work
+    # id can, and `operation list` carries it, which is what makes "create then inspect" one call
+    # instead of a list-and-grep.
+    _out(args, {"approval": a, "plan": plan, "work": a["id"]},
+         _plan_text(k, a) + f"\n\nThe approver is {who} ({who_name}). On approval the schedule starts.")
 
 
 @command("operation fire", "kernel", "fire an event operation: the runtime that saw a matching event calls this "
@@ -994,6 +1655,10 @@ def legacy_cron(path: Path) -> dict:
                     + ("; it may use " + ", ".join(f"`{t}`" for t in toolsets) if toolsets else "")
                     + ". Load them before the work; they are the protocol, not a suggestion.")
     provenance = (f"\n\n---\nimported from `{path}`\n"
+                  "THIS PROTOCOL'S TEXT IS A COPY, taken when the operation was imported. "
+                  "THE FILE IS AUTHORITATIVE: the copy does not change when the file does, so a "
+                  "body that needs the current protocol reads the file. `holon operation import` "
+                  "again refreshes the copy, and the lint's `ref.drift` says when it has not.\n"
                   + "".join(f"{k}: {json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v}\n"
                             for k, v in sorted(carried.items())))
     intent = ((meta.get("description") or "") + protocol + "\n\n" + body.strip() + provenance)[:20000].strip()
@@ -1079,14 +1744,19 @@ def cmd_operation_import(args, k):
 @command("operation list", "any", "operations: lane, schedule, firings and outcomes", mutates=False)
 def cmd_operation_list(args, k):
     rs = k.operations()
-    _out(args, rs, "\n".join(f"{r['schedule']}  {'on ' if r['enabled'] else 'off'} {r['lane']:<6} {r['cron']:<14} "
+    # The row leads with the id a caller can pass to the next command. It used to lead with the same
+    # id under the key `schedule`, with no `id` at all — so an agent that had just created an
+    # operation had no handle to name it by, and had to list-and-grep to find its own work.
+    _out(args, rs, "\n".join(f"{r['id']}  {'on ' if r['enabled'] else 'off'} {r['lane']:<6} {r['cron']:<14} "
                              f"{r['title']}  ({r['fired']} fired, {r['done']} done, {r['failed']} failed)"
                              for r in rs) or "no operations")
 
 
-@command("smoke", "chair", "run the smoke checks: the infrastructure each department runs on ([smoke]); a "
-         "critical failure blocks that department's agents", arg("--dept"), arg("--cached", action="store_true",
-                                                                               help="the last results, if fresh"))
+@command("smoke", "chair", "RUN the smoke checks: the infrastructure each department runs on ([smoke]); a "
+         "critical failure blocks that department's agents. This re-runs them and writes the cache (~50s), "
+         "so reach for it when you need a fresh reading -- `holon doctor` reports the same verdicts from the "
+         "cache in under a second, and is the better answer to 'is this instance healthy'",
+         arg("--dept"), arg("--cached", action="store_true", help="the last results, if fresh"))
 def cmd_smoke(args, k):
     rs = k.smoke_results() if args.cached else k.run_smoke(args.dept)
     bad = [r for r in rs if not r["ok"]]
@@ -1139,7 +1809,14 @@ def cmd_playbook_show(args, k):
     from holon.capabilities import playbooks
     pb = playbooks.read(k.skills, args.dept, args.name)
     if not pb:
-        raise LookupError(f"no playbook {args.name} in {args.dept}")
+        # `NotFound`, not a bare `LookupError`: it is the class the SERVICE layer raises for the
+        # same event ("no task", "no run", "no schedule", "no department"), and `main()` answers
+        # it with `{"error": "NotFound"}`. Four sites in this file raised `LookupError`, so an
+        # agent branching on the class read "no playbook" and "no task" as two different failures
+        # when they are one. `NotFound` subclasses `LookupError`, so the exit code (1) and the
+        # catch-all bucket are unchanged -- only the name an agent reads.
+        from holon.execution.work import NotFound
+        raise NotFound(f"no playbook {args.name} in {args.dept}")
     ev = k.playbook_evidence(args.name, k.org.dept(args.dept)["id"], pb["version"])
     history = [e for e in k.work.events(f"@{args.dept}/{args.name}", limit=20)]
     text = (f"{args.name} v{pb['version']} ({pb['layer']})\n\n{pb['protocol']}\n\nRubric:\n"
@@ -1187,12 +1864,132 @@ def cmd_schedule_list(args, k):
                                + (f" stage={r['stage']}" if r["stage"] else "") for r in rows) or "no schedules")
 
 
+@command("schedule show", "any", "one HOLON SCHEDULE in full -- its row, its next fire, its last fire, and the last "
+         "outcomes it produced: the single-target read that 'why didn't my job run?' needs. Restricted "
+         "to Holon's own schedule table; `holon automation show` covers adopted systemd and timer "
+         "units too, for the same ref",
+         arg("schedule_id"), arg("--dispatches", type=int, default=5,
+                                 help="how many recent dispatches to include (default 5)"), mutates=False)
+def cmd_schedule_show(args, k):
+    """The one read an agent needs to answer "why didn't my job run?".
+
+    There was none. `schedule` was {add, list, enable, cron, disable}: no `show`, and `list` takes
+    no filter. So the answer cost a full 87-row dump plus a client-side grep, and the dispatch
+    ledger could only be filtered by `--limit/--dept`, never by the schedule the caller cared about.
+    """
+    s = k.schedules.get(args.schedule_id)  # raises NotFound with the id in the message
+    row = dict(s)
+    # The name the operator reads. A schedule points at a plan or an employee, and the raw id is
+    # not the thing a person recognises; the title is on the plan's parent work.
+    title, command, workdir, work_id = None, None, None, None
+    if row.get("template_id"):
+        try:
+            plan = k.work.get(row["template_id"])
+            work_id = plan["parent_id"]
+            title = k.work.get(work_id)["title"]
+            body = (k.work.output(row["template_id"]) or {"body": {}})["body"]
+            command = body.get("command")
+            workdir = k.work.get(work_id).get("workdir") or body.get("workdir")
+        except Exception:
+            title = None
+    # The command and the workdir are the first two things a "why didn't my job run?" reader needs,
+    # and the first version of this read did not carry them: `command` and `workdir` both came back
+    # None on a schedule whose whole problem was a command that does not resolve. A read that omits
+    # the thing the question is about answers a different question.
+    row["title"], row["command"], row["workdir"], row["work"] = title, command, workdir, work_id
+    row["plan"] = row.get("template_id")
+    row["dispatches"] = [dict(r) for r in k.wconn.execute(
+        "SELECT id, outcome, why, run_id, spawned_at, finished_at FROM dispatches "
+        "WHERE schedule_id=? ORDER BY spawned_at DESC LIMIT ?", (args.schedule_id, args.dispatches))]
+    # The failure streak is on the row already; the LAST OUTCOME is the one thing a reader wants
+    # first, so it is named rather than left to be inferred from the list.
+    row["last_outcome"] = row["dispatches"][0]["outcome"] if row["dispatches"] else None
+    _out(args, row, "\n".join(
+        [f"{row['id']}  {row['kind']} '{row['cron'] or row.get('event') or ''}' "
+         f"{'on' if row['enabled'] else 'off'}",
+         f"  title      {title or '(no plan)'}",
+         f"  command    {command or '(wakes a body — no command)'}",
+         f"  workdir    {workdir or '(the run directory)'}",
+         f"  next fire  {row['next_run_at'] or 'NEVER — this row cannot fire'}",
+         f"  last fire  {row['last_run_at'] or 'never'}",
+         f"  streak     {row['failure_streak']}   missed {row['missed']}"]
+        + [f"  {d['spawned_at'][:19]}  {d['outcome'] or 'open':<10} {d['why'] or ''}"
+           for d in row["dispatches"]]))
+
+
 @command("schedule enable", "chair", "enable a schedule (refuses an unstaffed lane unless --force; the refusal names the hire that works in that department's charter)",
          arg("schedule_id"), arg("--force", action="store_true",
                                    help="the Chair's explicit word: light it though its lane is unstaffed"))
 def cmd_schedule_enable(args, k):
     _out(args, k.schedules.set_enabled(args.schedule_id, True, force=args.force),
          f"{args.schedule_id} enabled")
+
+
+@command("schedule cron", "chair", "move a schedule's clock (5-field cron, UTC): recomputes the "
+         "next fire from now. A schedule whose clock was wrong had no way to be corrected — the "
+         "cron was fixed at insert, so the only fix was to disable and re-create the schedule, "
+         "losing its history", arg("schedule_id"), arg("cron"))
+def cmd_schedule_cron(args, k):
+    # Prose on stdout, and its REFUSAL on stdout too — the one verb an agent cannot parse, and the
+    # one whose whole job is to correct a clock. `holon: <error>` on stdout is read as data by any
+    # caller that splits the stream.
+    try:
+        row = k.schedules.set_cron(args.schedule_id, args.cron)
+    except ValueError as e:
+        raise ValueError(str(e)) from None
+    _out(args, row, f"{args.schedule_id} now runs {args.cron}")
+    return 0
+
+
+@command("schedule command", "chair", "repoint a schedule's command: the fix `schedule.dead` tells you to "
+         "make, which no verb could make — the command lives in the approved plan's output body, so a "
+         "script that moved left the clock firing at a path that no longer exists",
+         arg("schedule_id"), arg("--command", required=True, help="the command this schedule runs from now on"),
+         arg("--workdir", help="the directory the command runs in (default: the run directory)"))
+def cmd_schedule_command(args, k):
+    """Change what an approved operation runs, without re-approving it.
+
+    `schedule.dead` says "fix the command or disable the row", and until this existed the CLI could
+    only do the second: the command is written into the plan's OUTPUT body at approval, and nothing
+    rewrote an output. Measured on the live instance: three enabled schedules still ran scripts under
+    the retired `~/organism/organism` tree after those scripts had moved into `~/holon/departments/`
+    — the work migrated and the clock did not.
+    """
+    from holon.core.db import log_event, write_txn
+    from holon.execution.service import command_resolves
+    s = k.schedules.get(args.schedule_id)
+    if not s.get("template_id"):
+        raise ValueError(f"schedule {args.schedule_id} has no plan, so it has no command to repoint "
+                         "(it wakes a body)")
+    plan_id = s["template_id"]
+    out = k.work.output(plan_id)
+    if out is None:
+        raise ValueError(f"schedule {args.schedule_id}: its plan {plan_id} has no output to edit")
+    body = dict(out["body"])
+    old = body.get("command")
+    if body.get("operation_steps"):
+        # command and steps are mutually exclusive (the classifier prices them differently), so a
+        # repoint onto a steps operation clears the steps rather than leaving both live
+        body.pop("operation_steps", None)
+    body["command"] = args.command
+    # The workdir moves with the command: a script that moved takes its directory with it, and a
+    # repoint that fixed the path but left the old workdir traded `schedule.dead` for
+    # `schedule.workdir` — the same defect one field over. It lives on the WORK row, not in the
+    # output body (`schedule.workdir` reads `w.workdir`), so the body edit alone would not move it.
+    if args.workdir is not None:
+        work_id = k.work.get(plan_id)["parent_id"]
+        k.wconn.execute("UPDATE tasks SET workdir=? WHERE id=?", (args.workdir or None, work_id))
+    with write_txn(k.wconn):
+        k.wconn.execute("UPDATE outputs SET body=? WHERE id=?", (json.dumps(body), out["id"]))
+        log_event(k.wconn, "schedule", args.schedule_id, None, None, k.actor,
+                  f"command repointed: {old or '(none)'} -> {args.command}"
+                  + (f"; workdir -> {args.workdir}" if args.workdir is not None else ""))
+    if not command_resolves(args.command):
+        print(f"holon: warning: `{args.command}` does not resolve on this machine yet — the next "
+              f"firing will still be refused", file=sys.stderr)
+    _out(args, k.schedules.get(args.schedule_id),
+         f"{args.schedule_id} now runs `{args.command}`" + (f" (was `{old}`)" if old else ""))
+    return 0
 
 
 @command("schedule disable", "chair", "disable a schedule", arg("schedule_id"))
@@ -1391,7 +2188,10 @@ def cmd_memory_show(args, k):
          + "\n" + "\n".join(f"{rel}: {', '.join(refs)}" for rel, refs in links.items()))
 
 
-@command("recall", "any", "one joined answer from the organization's knowledge: memory, episodes, skills, playbooks",
+@command("recall", "any", "one joined answer from the organization's knowledge: memory, episodes, skills, "
+         "playbooks. Answers a markdown STRING -- a `markdown` key holding the whole answer as prose, "
+         "not rows -- the one command whose payload is prose, because the answer is prose; every "
+         "other --json command returns an object or an array of rows",
          arg("question"), arg("--limit", type=int, default=6), arg("--dept"), mutates=False)
 def cmd_recall(args, k):
     """R-1, the join surface: the pull-mode counterpart of the context bundle. Deterministic and
@@ -1462,7 +2262,9 @@ def cmd_law_show(args, k):
     path = {"intent": "docs/INTENT.md", "bylaws": "docs/BYLAWS.md", "contract": "docs/CONTRACT.md"}[args.doc]
     p = Path(__file__).resolve().parents[1] / path
     if not p.exists():
-        raise LookupError(f"the distribution ships no {path}")
+        # `NotFound`, for the reason spelled out at `playbook show`: one class for one event.
+        from holon.execution.work import NotFound
+        raise NotFound(f"the distribution ships no {path}")
     _out(args, {"path": path, "markdown": p.read_text()}, p.read_text())
 
 
@@ -1482,11 +2284,21 @@ def cmd_memory_context(args, k):
 # ── bylaws and governance ─────────────────────────────────────────────────
 @command("charter authority", "any", "who may approve which grade (--set-for: Chair only)",
          arg("--set-for", help="approver to set: chair or emp:<id>"), arg("--task-class", default="*"),
-         arg("--max-grade", default="G1"), arg("--reason", default="set by the Chair"))
+         arg("--max-grade", default="G1"), arg("--reason", default="set by the Chair"),
+         mutates=False)
 def cmd_charter_authority(args, k):
     if args.set_for:
+        # The one write on an otherwise-read command. `--mode ro` refused the WHOLE command before
+        # this (the mutates default), so a read-only agent could not read the authority table at
+        # all — the fix is to refuse the write HERE, not to let it through. An unguarded write on a
+        # read-only connection surfaces as a raw `sqlite3.OperationalError` from deep inside
+        # `set_authority`, which reads as a kernel fault rather than as the door doing its job.
+        # The permission check comes FIRST: an employee who is refused for being an employee must
+        # be told that, not that the connection is read-only. Both refuse; only one is the reason.
         if args.principal.kind != "chair":
             raise PermissionError("only the Chair sets authority")
+        if k.readonly:
+            raise PermissionError("--mode ro: the authority table is read-only here; drop --mode ro to set it")
         r = k.set_authority(args.set_for, args.task_class, int(args.max_grade.upper().lstrip("G")), args.reason)
         if not r["applied"]:
             print(f"widening needs approval: proposal {r['proposal']} -> {r['approver']}", file=sys.stderr)
@@ -1513,7 +2325,8 @@ def _skill_dept(args, k) -> str | None:
     return k.org.employee(me)["dept"] if me else None
 
 
-@command("skill list", "any", "skills available (an employee's own with --as)", AS, arg("--dept"), arg("--role"),
+@command("skill list", "any", "skills available (an employee's own with --as)", AS, arg("--dept"),
+         arg("--role", choices=list(vocab.ROLES), help="only skills for this role"),
          mutates=False)
 def cmd_skill_list(args, k):
     dept = _skill_dept(args, k)
@@ -1698,9 +2511,20 @@ def cmd_metrics(args, k):
                  f"{m['backlog']['oldest_age_h'] or '-'}h")
     if m.get("budget"):
         b = m["budget"]
+        # Two numbers, because they are two ceilings: attempts (the runaway bound) and results
+        # (the budget of work delivered). Printing only one of them made the dashboard read as
+        # "the department is busy" when it had produced nothing at all.
         lines.append(f"  budget                     running {b['running']}/{b['max_running_per_dept'] or '∞'}, "
-                     f"last 24h {b['runs_last_24h']}/{b['max_runs_per_dept_per_day'] or '∞'}")
+                     f"last 24h {b['results_last_24h']}/{b['max_results_per_dept_per_day'] or b['max_runs_per_dept_per_day'] or '∞'} "
+                     f"results, {b['runs_last_24h']}/{b['max_runs_per_dept_per_day'] or '∞'} started")
     lines.append("  cycle time (h) by stage    " + (", ".join(f"{s}={h}" for s, h in m["cycle_time_h_by_stage"].items())
+                                                    or "-"))
+    # The lane mix is the one number that says how much of this department's work is token-less,
+    # and nothing printed it: `holon metrics` skipped every entry without a `value` key, so the
+    # number BYLAWS §10 promises was computed on every tick and read by nobody.
+    lines.append("  work by lane               " + (", ".join(f"{lane or 'unset'}={n}"
+                                                             for lane, n in sorted(m["work_by_lane"].items(),
+                                                                                   key=lambda kv: -kv[1]))
                                                     or "-"))
     _out(args, m, "\n".join(lines))
 
@@ -1721,11 +2545,21 @@ def cmd_lint(args, k):
     return 1 if errors or (args.strict and lint.strict_fails(warns)) else 0
 
 
-@command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling)",
+@command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the "
+         "operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). "
+         "It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; "
+         "`holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a "
+         "fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they "
+         "were measured",
+         arg("--cold-start", action="store_true",
+             help="ask the other question: is this instance actually stood up (boundary, "
+                  "departments, people, a dispatch that landed), not merely consistent"),
          mutates=False)
 def cmd_doctor(args, k):
     from holon.integrity import doctor
-    findings = doctor.run(k)
+    # A cold install asks a different question, and the ordinary doctor cannot answer it: a
+    # fresh instance is CONSISTENT and EMPTY, so it reports clean. Measured 2026-11-14.
+    findings = doctor.cold_start(k) if args.cold_start else doctor.run(k)
     errors = [f for f in findings if f["severity"] == "error"]
     _out(args, {"errors": len(errors), "findings": findings},
          "\n".join(f"{f['severity'][:4].upper()} {f['check']:<22} {f['message']}" for f in findings)
@@ -1904,6 +2738,153 @@ def cmd_audit_truncate(args, k):
                     f"\nthe withdrawal is event-{k.audit.last_seq()} on entity 'audit', by the Chair")
 
 
+@command("cap graph", "any", "the capability graph: every unit, its services, and its consumes/pool edges "
+         "(the registry as a graph rather than a directory)",
+         arg("--unit", metavar="SLUG", help="only this unit's edges, with its closure and impact"),
+         arg("--format", choices=("table", "mermaid", "json"), default="table"), mutates=False)
+def cmd_cap_graph(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit:
+        if args.unit not in g["units"]:
+            raise ValueError(f"no unit {args.unit!r} (try `holon cap graph` for the whole set)")
+        u = g["units"][args.unit]
+        if args.format == "json":         # --format applies to one unit too, not only the whole set
+            print(json.dumps({"unit": args.unit, "scope": u["scope"], "version": u["version"],
+                              "services": g["services"].get(args.unit, []),
+                              "consumes": g["consumes"].get(args.unit, []),
+                              "used_by": g["used_by"].get(args.unit, []),
+                              "closure": units.closure(k, args.unit, g),
+                              "impact": units.impact(k, args.unit, g)}, indent=2, default=str))
+            return
+        out = {"unit": args.unit, "scope": u["scope"], "version": u["version"],
+               "services": g["services"].get(args.unit, []),
+               "consumes": g["consumes"].get(args.unit, []),
+               "used_by": g["used_by"].get(args.unit, []),
+               "closure": units.closure(k, args.unit, g), "impact": units.impact(k, args.unit, g)}
+        _out(args, out, _render_unit(args, out))
+        return
+    if args.format == "json":
+        # Print the document, do not route it through `_out` with an empty text: without `--json`
+        # as well, `_out` prints the text argument, which is "" -- so `--format json` alone emitted
+        # a blank line. The same fix the `--unit` branch already carries.
+        print(json.dumps(g, indent=2, default=str, ensure_ascii=False))
+        return
+    if args.format == "mermaid":
+        lines = ["graph LR"]
+        for slug, outs in sorted(g["consumes"].items()):
+            for o in outs:
+                lines.append(f"  {slug} --> {o}")
+        for slug, ds in sorted(g["pool"].items()):
+            for d in ds:
+                lines.append(f"  {slug} -.-> {d}")
+        _out(args, {}, "\n".join(lines))
+        return
+    rows = [(s, g["units"][s]["scope"], g["units"][s]["version"] or "-",
+             len(g["services"].get(s, [])), len(g["consumes"].get(s, [])),
+             len(g["used_by"].get(s, []))) for s in sorted(g["units"])]
+    # The proposals, under the declared set: a draft is a unit that does not exist yet, and
+    # printing it as a row would make it read as one. Named, with its service count, so the
+    # Chair's queue is visible from the same command that shows the registry.
+    draft_lines = [f"  {d['slug']:<16} {'draft':<5} {'':<8} {len(d['services']):>2} svc  (proposed)"
+                   for d in g.get("drafts", [])]
+    _out(args, {"units": len(rows), "drafts": [d["slug"] for d in g.get("drafts", [])]},
+         f"{len(rows)} units\n" + "\n".join(f"  {s:<16} {sc:<5} v{v:<8} {sv:>2} svc  "
+                                             f"{c:>2} consumes  {u:>2} used by"
+                                             for s, sc, v, sv, c, u in rows)
+         + ("\n\nPROPOSED (not in the registry; the Chair promotes them):" if draft_lines else "")
+         + ("\n" + "\n".join(draft_lines) if draft_lines else ""))
+
+
+def _render_unit(args, out: dict) -> str:
+    lines = [f"{out['unit']}  scope={out['scope']}  version={out['version'] or 'unversioned'}",
+             f"  consumes: {', '.join(out['consumes']) or 'nothing'}",
+             f"  used by:  {', '.join(out['used_by']) or 'nobody'}",
+             f"  closure:  {' -> '.join(out['closure'])}",
+             f"  impact:   {' -> '.join(out['impact'])}"]
+    return "\n".join(lines)
+
+
+@command("cap audit", "any", "the daily infrastructure audit: which bricks were exercised, which look "
+         "redundant, which are missing, and which nobody has used -- each with the decision it implies",
+         arg("--days", type=int, default=7, help="the window (default 7)"), mutates=False)
+def cmd_cap_audit(args, k):
+    # `--json` is the global flag now (it is repeatable after the subcommand), so this command no
+    # longer declares its own copy — a second one would shadow the global and mean something
+    # different depending on where the caller put it.
+    from holon.bylaws import units
+    a = units.audit(k, args.days)
+    if args.json:
+        _out(args, a)
+        return
+    c = a["counts"]
+    out = [f"the capability layer over {a['days']} day(s): {c['units']} units,"
+           f" {c['exercised']} exercised, {c['redundant']} function collisions,"
+           f" {c['missing']} undeclared, {c['stale']} stale"
+           + (f", {c['drafts']} proposed" if c['drafts'] else "")
+           + (f", {c['unrecorded']} run(s) with NO closure recorded"
+              f" (recording began {a['recording_since'][:16]})" if c['unrecorded'] else ""),
+           "",
+           "EXERCISED (what earned its keep):"]
+    out += [f"  {e['unit']:<16} {e['runs']:>3} run(s)  last {e['last'][:16]}"
+            for e in a["exercised"][:12]] or ["  nothing ran"]
+    out += ["", "REDUNDANT (same function -- read the pairs, then rule):"]
+    out += [f"  {r['function']:<12} {', '.join(r['services'])}" for r in a["redundant"][:10]] \
+        or ["  no collisions"]
+    out += ["", "MISSING (exists and no unit declares it -- adopt or acknowledge):"]
+    out += [f"  {m['name']:<28} {m['dept'] or 'org'}" for m in a["missing"][:12]] or ["  none"]
+    out += ["", "STATIC INTEGRITY (routes resolve, fences closed, everything declared): holon capability doctor"]
+    out += ["", "STALE (no run in the window -- the date is the unit's own last update):"]
+    out += [f"  {s['unit']:<16} updated {s['updated_at'][:16]}" for s in a["stale"][:12]] or ["  none"]
+    _out(args, a, "\n".join(out))
+
+
+@command("cap store", "any", "where a capability's data lives (its `store` sibling, beside the brick the "
+         "manifest names) -- the one rule that makes a brick relocatable: code in the distribution, "
+         "data in the instance",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_store(args, k):
+    from holon.bylaws import units
+    p = units.store(k, args.unit)
+    _out(args, {"unit": args.unit, "store": str(p)},
+         f"{args.unit}'s store: {p}\n"
+         "a brick resolves it from the manifest's root, never from its own hard-coded path")
+
+
+@command("cap fetch", "any", "a capability and everything it depends on: the unit, its services, and its "
+         "transitive closure, each with its version and whether it is pooled by a department",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_fetch(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit not in g["units"]:
+        raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
+    out = []
+    for slug in units.closure(k, args.unit, g):
+        u = g["units"][slug]
+        out.append({"unit": slug, "scope": u["scope"], "version": u["version"],
+                    "owner": u["owner"], "updated_at": u["updated_at"],
+                    "services": g["services"].get(slug, []),
+                    "pooled_by": g["pool"].get(slug, [])})
+    _out(args, {"units": out},
+         "\n".join(f"{o['unit']:<16} v{o['version'] or '-':<8} {o['owner'] or '-':<16} "
+                    f"{len(o['services'])} svc  pooled by {', '.join(o['pooled_by']) or 'nobody'}"
+                    for o in out))
+
+
+@command("cap impact", "any", "what a change to a capability touches: everything that transitively consumes it",
+         arg("unit", metavar="SLUG"), mutates=False)
+def cmd_cap_impact(args, k):
+    from holon.bylaws import units
+    g = units.graph(k)
+    if args.unit not in g["units"]:
+        raise ValueError(f"no unit {args.unit!r} (try `holon cap graph`)")
+    hits = units.impact(k, args.unit, g)
+    _out(args, {"unit": args.unit, "impact": hits},
+         f"{args.unit} is consumed by {len(hits)} unit(s):\n"
+         + ("\n".join(f"  {h}  (v{g['units'][h]['version'] or '-'})" for h in hits) or "  nobody"))
+
+
 @command("bylaws sync", "chair", "regenerate the units tables from $HOLON_HOME/bylaws/units/*.toml "
          "(the only writer; refuses on a manifest that does not parse)")
 def cmd_bylaws_sync(args, k):
@@ -1950,6 +2931,260 @@ def cmd_bylaws_promote(args, k):
     _out(args, {"unit": str(p)}, f"promoted {args.slug} -> {p}\n  `holon bylaws sync` to load it")
 
 
+@command("capability list", "any", "search the capability registry: every route this organization "
+         "owns, by kind, function, utility, owner, unit or free text. The dimension an agentic "
+         "loop sorts on (holon capability list --function publish --utility core)",
+         arg("--kind"), arg("--function"), arg("--utility"), arg("--unit"), arg("--owner"),
+         arg("--effect"), arg("--dept"), arg("--text"), arg("--sort", default="function"),
+         mutates=False)
+def cmd_capability_list(args, k):
+    """The registry, queryable. Before this command the only ways to ask "what can I use to X?"
+    were to read bylaws/registry.md as prose or to query the SQL views by hand — so an agent
+    had to know the registry existed, and a human had to read every note to sort anything."""
+    from holon.bylaws import units
+    rows = units.query(k, kind=args.kind, function=args.function, utility=args.utility,
+                       unit=args.unit, owner=args.owner, effect=args.effect, dept=args.dept,
+                       text=args.text, sort=args.sort)
+    if args.json:
+        _out(args, rows)
+        return
+    if not rows:
+        print("no capability matches that filter")
+        return
+    print(f"{'UNIT':<14} {'SERVICE':<26} {'KIND':<11} {'FUNCTION':<14} {'UTILITY':<11} COMMAND")
+    for r in rows:
+        print(f"{r['unit']:<14} {r['service']:<26} {(r['kind'] or '-'):<11} "
+              f"{(r['function'] or '-'):<14} {(r['utility'] or '-'):<11} {r['command']}")
+    print(f"\n{len(rows)} capability(ies). `holon capability show <unit>:<service>` for one in full.")
+    # AND WHAT THE FILTER DOES NOT REACH. An exact filter on `function` omits every capability
+    # that declares no function at all, so a reader who asks "which capabilities publish?"
+    # and gets two rows cannot tell "two capabilities publish" from "two capabilities say so".
+    # Measured 2026-11-12: 38 declared capabilities, the taxonomy carried by the six manifests
+    # this build authored and by nothing else — so every function query returned a partial
+    # answer that looked complete. The absence is now stated, once, on the listing.
+    total, unfilled = k.wconn.execute(
+        "SELECT COUNT(*), SUM(CASE WHEN coalesce(kind,'')='' OR coalesce(function,'')='' "
+        " OR coalesce(utility,'')='' THEN 1 ELSE 0 END) FROM unit_services").fetchone()
+    if unfilled:
+        print(f"{unfilled} of {total} declared capabilities declare no taxonomy "
+              f"(kind/function/utility), so no filter on those fields reaches them: "
+              f"the sortable set is {total - unfilled}, not {total}.")
+
+
+@command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "
+         "and the note that says which to prefer", arg("id"), mutates=False)
+def cmd_capability_show(args, k):
+    from holon.bylaws import units
+    r = units.one(k, args.id)
+    if r is None:
+        raise ValueError(f"no such capability: {args.id!r} (holon capability list to see them)")
+    if args.json:
+        _out(args, r)
+        return
+    for key in ("unit", "service", "kind", "function", "utility", "architecture", "command", "args",
+                "accepts", "returns", "effect", "output", "note", "health", "owner", "pooled_to",
+                "charter", "roots"):
+        v = r.get(key)
+        if v in (None, "", [], ()):
+            continue
+        if isinstance(v, list):
+            v = ", ".join(str(x) for x in v)
+        print(f"{key}: {v}")
+
+
+@command("cap integrity", "any", "the AD/RG coupling: every decision and regression record resolved to the "
+         "check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, "
+         "and the one number that matters -- how many records the system actually enforces",
+         arg("--unit", help="scope to one capability's records"), mutates=False)
+def cmd_cap_integrity(args, k):
+    from holon.integrity import integrity, rules
+    results = integrity.run(k, unit=getattr(args, "unit", None))
+    rows = [{"id": r.record.id, "kind": r.record.kind, "state": r.state,
+             "check": r.record.check, "violations": r.violations, "detail": r.detail}
+            for r in results]
+    s = integrity.summarise(rows)
+    # The unparsed files belong in THIS count too, not only in `capability doctor`'s. They were
+    # collected in `rules.UNPARSED` and printed by the doctor alone, so the two commands disagreed
+    # about the corpus's size on the same tree -- which is the defect this layer exists to remove,
+    # one level down. A file that tried to be a record and did not parse is part of the denominator.
+    unparsed = list(rules.UNPARSED)
+    # **A `--unit` RUN ANSWERS FOR THAT UNIT, INCLUDING ITS UNPARSED FILES.** `records()` walks the
+    # whole tree and `UNPARSED` is module state, so the list arrives instance-wide: measured 2026-11-15,
+    # `cap integrity --unit crm` printed another unit's broken file and exited 1 for a unit whose own
+    # corpus was clean. Filter the list to the unit's own tree, which is the question the caller asked.
+    _unit = getattr(args, "unit", None)
+    if _unit:
+        # **A NAMED UNIT THAT DOES NOT EXIST IS AN ERROR, NOT AN EMPTY CORPUS.** Measured 2026-11-15:
+        # `--unit nosuchunit` printed "0 records ... ENFORCED: 0 of 0" and exited 0, while
+        # `capability show` raises `no such capability: …` for the same slug. A false green on a named
+        # unit is worse than a refusal, and two answers to one bad slug is the defect.
+        _row = k.wconn.execute("SELECT roots FROM units WHERE slug=?", (_unit,)).fetchone()
+        if not _row:
+            # A LOOKUP FAILURE, NOT A NEW EXIT PATH. This raised `SystemExit(string)`, and the broker
+            # maps a non-int code to 2 -- "the invocation was wrong, nothing ran" -- for a slug that
+            # is merely absent, so an agent branching on the code was told to fix its argv when the
+            # unit was the problem. `NotFound` is what `main()` already answers as exit 1 with a
+            # JSON body, and it is the class the SERVICE layer raises for every other miss ("no
+            # task", "no run", "no department"), so the envelope holds, the code stops lying, and
+            # the class stops differing. Measured 2026-11-16 through the broker's own mapping:
+            # code 2 and 0 bytes on stdout under `--json`.
+            from holon.execution.work import NotFound
+            raise NotFound(f"no such unit {_unit!r} (try `holon cap graph`)")
+        unparsed = [p for p in unparsed if f"/capabilities/{_unit}/" in p.replace(os.sep, "/")]
+        # A unit whose records live OUTSIDE `<home>/capabilities/<slug>/` has no corpus here at all --
+        # `records()` walks `capabilities/` only. The live instance has one: `oss-growth`, rooted at
+        # `/home/ishanp/Documents/github/my-projects/oss-growth`. Say so rather than reporting a clean
+        # empty one, which is the "no data" vs "no store" lie the extstore fix removed.
+        if not rows and not unparsed and _row[0] and "/capabilities/" not in _row[0]:
+            raise NotFound(
+                f"unit {_unit!r} keeps its records outside capabilities/ ({_row[0][:60]}...); the "
+                "AD/RG corpus is scanned under <home>/capabilities only, so there is nothing to "
+                "enforce for it here")
+    bad = any(r["state"] in ("VIOLATED", "UNBOUND") for r in rows) or bool(unparsed)
+    _ruleless = rules.undeclared_rules()
+    if args.json:
+        _out(args, {"summary": s, "results": rows, "unparsed": unparsed,
+                    "rules_without_a_declared_record": _ruleless})
+        return 1 if bad else 0
+    for st in ("VIOLATED", "UNBOUND", "DRIFTED", "UNDECLARED", "PROSE", "HOLDS"):
+        group = [r for r in rows if r["state"] == st]
+        if not group:
+            continue
+        print(f"\n{st} ({len(group)}):")
+        for r in group:
+            print(f"  {r['id']:<14} {r['check'] or '-'}")
+            for v in r["violations"][:3]:
+                print(f"      - {v}")
+            if r["detail"]:
+                print(f"      {r['detail']}")
+    st = s["states"]
+    print(f"\n{s['total']} records \u00b7 {st.get('HOLDS',0)} holding \u00b7 {st.get('VIOLATED',0)} violated "
+          f"\u00b7 {st.get('UNBOUND',0)} unbound \u00b7 {st.get('DRIFTED',0)} drifted "
+          f"\u00b7 {st.get('PROSE',0)} prose \u00b7 {st.get('UNDECLARED',0)} undeclared"
+          + (f" \u00b7 {len(unparsed)} unparsed" if unparsed else ""))
+    for f in unparsed:
+        print(f"  unparsed: {f}")
+    if _ruleless:
+        # Reported, not gated. A rule that names no record has no claim to contradict, so
+        # `_run_one`'s DRIFTED check cannot apply to it -- but the corpus's bookkeeping should still
+        # say which rules are unaccounted for, the same way it says which records are unbound.
+        print(f"\nRULES WITH NO DECLARED RECORD ({len(_ruleless)}):")
+        for rid in _ruleless:
+            print(f"  {rid}")
+    print(f"ENFORCED: {s['enforced']} of {s['total']} (the corpus's real size)")
+    # RETURN the code, do not raise it. `main()` is a function the broker calls (`isolation.py:122`
+    # reads its return value), so a command that exits by raising answers a different contract from
+    # the other 156: the caller that uses `main()` as a function gets an exception where the exit
+    # contract promises an int. The broker happened to convert it correctly, and the one-fence guard
+    # could not see this command at all -- it reads `SystemExit` as "argparse refused the argv".
+    return 1 if bad else 0
+
+
+@command("capability doctor", "any", "the capability layer's integrity check: every declared route "
+         "that resolves, every pooled unit with a closed fence, and every first-party capability "
+         "that nothing declares (the same finding lint reports, as a command a fleet can run)",
+         mutates=False)
+def cmd_capability_doctor(args, k):
+    from holon.bylaws import units
+    out = units.doctor(k)
+    # **THE COUPLING IS COMPUTED BEFORE EITHER ARM PRINTS.** The `--json` arm used to `_out()` and
+    # `raise` on `out["problems"]` alone, which meant (a) a fleet running `--json` got exit 1 for the
+    # 26-item backlog the text arm deliberately does not gate on, and (b) the JSON never carried the
+    # AD/RG verdict at all -- VIOLATED, UNBOUND and a broken rule module were invisible to the only
+    # consumers that parse. Two dispatch arms with different gate semantics for one command is the
+    # same defect as a verdict that does not reach the exit code, one level down.
+    from holon.integrity import integrity as _ig
+    from holon.integrity import rules as _rules
+    coupling: dict = {"available": False}
+    _coupling_bad = 0
+    try:
+        _rs = _ig.run(k, load_units=True)
+        _s = _ig.summarise([{"state": r.state} for r in _rs])
+        # The gate's own contract, the same one `cap integrity` uses: VIOLATED and UNBOUND are a
+        # promise the system cannot keep. DRIFTED warns -- a check proving the wrong thing is a
+        # defect, but not a broken build -- and it is printed, not swallowed. The doctor used to
+        # raise on VIOLATED alone, so a record naming a rule no module registers (or a rule module
+        # that failed to import) read as a clean layer on the daily tick: measured 2026-11-15, exit 0
+        # with two UNBOUND records and a non-empty LOAD_ERRORS.
+        _coupling_bad = (_s["states"].get("VIOLATED", 0) + _s["states"].get("UNBOUND", 0)
+                         + len(_rules.UNPARSED))
+        coupling = {"available": True, **_s, "unbound": _s["states"].get("UNBOUND", 0),
+                    "drifted": _s["states"].get("DRIFTED", 0),
+                    "load_errors": dict(_ig.LOAD_ERRORS), "unparsed": list(_rules.UNPARSED)}
+    except Exception as e:
+        # A coupling that cannot run is a problem, not an absence: report it as one.
+        coupling = {"available": False,
+                    "error": f"{type(e).__name__}: {e}"}
+        out["problems"].append({"kind": "coupling.unavailable", "where": "holon cap integrity",
+                                "message": f"the AD/RG coupling could not run: {e}"})
+        _coupling_bad = 1
+    # **ONE SPLIT, READ BY BOTH ARMS.** This was computed twice -- once inside the JSON branch and
+    # again for the text branch -- from the same list by the same rule. Two copies of one predicate
+    # is one copy that can be corrected and one that cannot, and the JSON arm's copy was the one
+    # nothing printed: a reader comparing the exit code with the text output would be comparing two
+    # computations. The comments below explain the split once, for both.
+    #
+    # Split the problems into BROKEN (a declared route that cannot run, a coupling that cannot load)
+    # and BACKLOG (work to do: executables nobody declared, fences nobody closed). The gate fails on
+    # the first and counts the second, because a daily page spent on a to-do list is a page the
+    # operator stops reading. The backlog is printed either way -- it is still work, and it still has
+    # an owner; it just does not wake anyone at 06:00.
+    _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
+    if args.json:
+        out = {**out, "coupling": coupling}
+        _out(args, out)
+        return 1 if (_broken or _coupling_bad) else 0
+    # The two health views answer different questions and neither is complete alone: this one is
+    # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
+    # and it is a pass/fail a fleet can run on every tick. `cap audit` is the OPERATIONAL view --
+    # what ran, what is redundant, what nobody used, and whether the recording itself has a gap --
+    # and it is a ranked report a human reads. Naming the seam is the integration; merging two
+    # different shapes would cost the fleet its gate.
+    print("not answered here (the operational questions): holon cap audit --days 7")
+    #
+    # **EACH PROBLEM IS PRINTED ONCE.** The text arm used to loop over `out["problems"]` and then loop
+    # over `_broken` again, so every broken problem appeared twice -- measured on a scratch home with
+    # one dead route, `bylaws.command` printed two identical lines. A list that repeats its most important
+    # row trains the reader to skim it, which is the opposite of what a gate's output is for.
+    _backlog = [p for p in out["problems"] if p["kind"] in _DOCTOR_BACKLOG]
+    for p in _broken:
+        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
+    for p in _backlog:
+        print(f"  {p['kind']:<14} {p['where']:<34} {p['message']}")
+    if _backlog:
+        from collections import Counter as _C
+        print(f"  backlog ({len(_backlog)}, not gating): "
+              + ", ".join(f"{k} x{v}" for k, v in sorted(_C(p['kind'] for p in _backlog).items())))
+    # The AD/RG coupling is static integrity too -- does every recorded rule still have its check --
+    # so the doctor carries its count AND its verdict. The full per-record report is `cap integrity`;
+    # one line here keeps the per-tick gate honest about how much of the corpus is actually enforced.
+    if coupling["available"]:
+        _cs = coupling.get("states", {})
+        print(f"AD/RG coupling: {coupling['enforced']} of {coupling['total']} records enforced "
+              f"({_cs.get('VIOLATED', 0)} violated, {coupling['unbound']} unbound, "
+              f"{coupling['drifted']} drifted, {_cs.get('UNDECLARED', 0)} undeclared, "
+              f"{len(coupling['unparsed'])} unparsed) \u2014 holon cap integrity")
+        for cap, err in sorted(coupling["load_errors"].items()):
+            print(f"  coupling.load    {cap:<34} the rule module failed to import: {err}")
+    else:
+        # A coupling that cannot run is a problem, not an absence: say so in the verdict's own voice.
+        print(f"AD/RG coupling: UNAVAILABLE ({coupling['error']}) \u2014 holon cap integrity")
+    # VIOLATED is a recorded invariant the live store breaks; UNBOUND is a record naming a rule
+    # nothing registers, or a rule module that will not load; an unparsed record file is the corpus's
+    # own count being wrong. All three are "the layer cannot keep a promise it says it keeps". A
+    # DRIFTED record is a check proving the wrong thing, which is a defect to fix, not a build break.
+    return 1 if (_broken or _coupling_bad) else 0
+
+
+# What the doctor GATES on versus what it REPORTS. A gate that fails for a backlog is a gate nobody
+# reads: measured 2026-11-14, the doctor exited 1 with 27 problems of which only 1 was broken now
+# (a dead route) and 26 were work to do (18 undeclared, 8 open fences). It is the daily gate, and the
+# healing config opens an incident at 3 consecutive schedule failures -- so it would have paged the
+# operator every three days for a backlog, until the backlog cleared. A page means "something is
+# broken", and spending it on a to-do list is how an operator learns to ignore pages.
+_DOCTOR_BACKLOG = {"capability.undeclared", "bylaws.fence"}
+
+
 @command("restore", "chair", "restore a backup into this instance (verifies its checksums first)", arg("path", path=True),
          arg("--force", action="store_true", help="required: the instance's current state is replaced"),
          arg("--verify-only", action="store_true"))
@@ -1962,7 +3197,17 @@ def cmd_restore(args, k):
     if not args.force:
         raise ValueError("restore replaces this instance's state; pass --force (take a backup first)")
     out = backup.restore(k, args.path)
-    _out(args, out, f"restored from {out['restored_from']}; run `holon doctor`")
+    # The manifest records whether every tree was carried. A restore of a backup that COULD
+    # NOT carry one is a success for what it did and a warning about what it did not: the tree
+    # that failed keeps its live copy, and the instance is a mix of two timelines unless the
+    # operator is told which one it is not holding.
+    if out.get("partial"):
+        names = "; ".join(f"{f['tree']} ({f['error'][:60]})" for f in out["failures"])
+        _out(args, out, f"restored from {out['restored_from']} -- PARTIAL: the backup could not "
+                        f"carry {names}, so that tree kept its live copy and is NOT from this "
+                        f"backup. Run `holon doctor`")
+    else:
+        _out(args, out, f"restored from {out['restored_from']}; run `holon doctor`")
 
 
 @command("adapter test", "chair", "run the harness conformance suite against a driver, or the "
@@ -1983,7 +3228,7 @@ def cmd_adapter_test(args, k):
                                                         args.clauses.split(",") if args.clauses else None)
     else:
         if not args.driver:
-            raise ValueError("a driver name, or --supervisor <cmd>")
+            raise UsageError("a driver name, or --supervisor <cmd>")
         from holon.integrity import conformance
         report = conformance.run(k, args.driver, args.workdir,
                                 args.clauses.split(",") if args.clauses else None,
@@ -2064,9 +3309,25 @@ def cmd_isolation_apply(args, k):
                          "(read `holon isolation plan` first)")
     plan = isolation.setup_plan(k)
     failed = isolation.apply(plan)
-    _out(args, {"applied": len(plan["acl"]) - len(failed), "failed": failed},
-         f"applied {len(plan['acl']) - len(failed)} of {len(plan['acl'])}" + "".join(f"\nFAILED {f}" for f in failed))
-    return 1 if failed else 0
+    # THE EXIT CODE ANSWERS "IS THE BOUNDARY RIGHT?", NOT "DID EVERY SETFACL BYTE LAND?".
+    #
+    # A command that failed because the file is owned by the other user is EXPECTED: a tree the
+    # operator owns and the agent writes into holds both, and a recursive setfacl cannot succeed
+    # for either of them alone -- each user's pass sets what that user owns, and the two passes
+    # together are the boundary. Measured live 2026-11-14: 30 such failures, every apply, and
+    # the apply exited 1, so the operator was told the boundary was broken while it was complete.
+    # The VERIFICATION is the authority: it reads every granted path back and names the ones the
+    # ACL does not actually grant. Those are marked UNGUARDED, and only those fail the command.
+    ungranted = [f for f in failed if f.startswith("UNGUARDED: ")]
+    refused = [f for f in failed if not f.startswith("UNGUARDED: ")]
+    _out(args, {"applied": len(plan["acl"]) - len(refused), "refused_by_another_owner": len(refused),
+                "ungranted": ungranted, "root_owned_not_fenced": len(plan.get("root_owned_skipped") or [])},
+         f"applied {len(plan['acl']) - len(refused)} of {len(plan['acl'])}"
+         + (f"; {len(refused)} command(s) were refused on a path the OTHER user owns "
+            f"(each user's pass sets what that user owns; together they are the boundary)"
+            if refused else "")
+         + "".join(f"\nUNGUARDED {f[len('UNGUARDED: '):]}" for f in ungranted))
+    return 1 if ungranted else 0
 
 
 @command("mcp", "any", "serve the organization as MCP tools over stdio (for MCP-capable harnesses)", mutates=False)
@@ -2078,8 +3339,12 @@ def cmd_mcp(args, k):
 
 @command("help", "any", "this command registry (--json: the manifest agents read)", mutates=False)
 def cmd_help(args, k):
-    m = manifest()
-    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m))
+    # `include_globals`: this is the one surface whose reader is composing a call rather than
+    # choosing a command, so it is the one that needs the flags every call takes.
+    m = manifest(include_globals=True)
+    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m)
+                           + "\n\nexit codes:\n"
+                           + "\n".join(f"  {c:>2}  {means}" for c, means in EXIT_CODES))
 
 
 # ── the architecture index (holon/capabilities/ad.py; the Chair's 2026-10-25 red-team ruling) ──
@@ -2100,7 +3365,10 @@ def cmd_ad_find(args, k):
     from holon.capabilities import ad
     hits = ad.find(k, " ".join(args.query))
     if not hits:
-        print("no findings, decisions or records match; `holon ad index` builds the index")
+        # `_out`, not `print`: a caller that asked for `--json` and got this sentence on stdout had
+        # to treat a prose line as a failed parse, while every other empty result on this CLI
+        # answers `[]`. One shape for "nothing matched", whatever the surface.
+        _out(args, hits, "no findings, decisions or records match; `holon ad index` builds the index")
         return
     _out(args, hits, "\n".join(f"- [{h['source']}] {h['text']}" for h in hits))
 
@@ -2111,8 +3379,10 @@ def cmd_ad_show(args, k):
     from holon.capabilities import ad
     r = ad.show(k, args.id)
     if r is None:
-        print(f"nothing carries the id {args.id!r}")
-        return
+        # A MISS IS A FAILURE. This printed to stdout and returned None, which `main` turns into
+        # exit 0 — so an agent read a successful lookup of nothing, in `--json` mode too. The
+        # resolver's own sibling (`capability show`) raises, and this now matches it.
+        raise ValueError(f"nothing carries the id {args.id!r}")
     if r["kind"] == "findings":
         _out(args, r, "\n".join(f"- [{row['area']}] {row['defect'][:400]}" for row in r["rows"]))
     else:
@@ -2145,7 +3415,11 @@ def cmd_kb_list(args, k):
          arg("tokens", nargs=argparse.REMAINDER, help="the verb's own arguments"))
 def cmd_kb_run(args, k):
     from holon.capabilities import kb
-    print(kb.run(k, args.principal, args.slug, args.verb, args.tokens), end="")
+    # The verb's text is the deliverable, so it is the TEXT rendering of the row — but it goes
+    # through `_out`, so `--json` gives a caller a field it can parse instead of raw prose on
+    # stdout (which is what `print(..., end="")` did, in both modes).
+    text = kb.run(k, args.principal, args.slug, args.verb, args.tokens)
+    _out(args, {"text": text}, text)
 
 
 @command("kb blueprint draft", "employee", "draft a blueprint from a base; it seeds nothing until the Chair promotes it",
@@ -2172,8 +3446,77 @@ def cmd_kb_promote(args, k):
 
 
 # ── parser and dispatch ───────────────────────────────────────────────────
+def _global_parent() -> argparse.ArgumentParser:
+    """The global flags, repeatable after the subcommand.
+
+    They were root-only, so `holon schedule list --json` was a USAGE ERROR (exit 2) and only
+    `holon --json schedule list` worked — a form nothing documented and no agent guessed. The
+    flags an agent reaches for are exactly the ones it puts last.
+
+    `default=SUPPRESS` on every copy is the load-bearing part: a subparser's default is written
+    into the namespace when the flag is absent, so without SUPPRESS a subcommand would silently
+    reset a `--json` given BEFORE it. `main` fills the real defaults afterwards.
+    """
+    g = argparse.ArgumentParser(add_help=False)
+    for a, kw in GLOBAL_ARGS:
+        g.add_argument(*a, **kw)
+    return g
+
+
+def _meaningful_default(d) -> bool:
+    """Whether a default is worth printing. `None`, `False`, `""` and SUPPRESS are argparse's own
+    "nothing here" values: printing them says only that the flag exists."""
+    return not (d is None or d is False or d == "" or d is argparse.SUPPRESS)
+
+
+class _DefaultsFormatter(argparse.HelpFormatter):
+    """Print an argument's default when it has one, and only when it changes the answer.
+
+    `ArgumentDefaultsHelpFormatter` appends `(default: None)` to every optional and
+    `(default: False)` to every flag — 355 lines of noise to carry the dozen defaults a caller
+    actually needs. A default is worth printing only when omitting the flag yields something the
+    caller did not ask for. Measured: `holon skill show --help` printed the positional as bare
+    `file` while the manifest carried `"default": "SKILL.md"` — the text projection lost a default
+    the JSON had, so a caller who omitted `file` got a file it never named.
+    """
+
+    def _get_help_string(self, action):
+        text = super()._get_help_string(action)
+        if not text or not _meaningful_default(action.default) or "default" in text:
+            return text
+        return f"{text} (default: {action.default})"
+
+
+def _group_help(key: tuple) -> str:
+    """A group's one-line help: what it is, and what is inside it.
+
+    A group parser was built with `help=f"{key[-1]} commands"` and no description, so
+    `holon kb --help` rendered `blueprint   blueprint commands` — indistinguishable from a leaf that
+    does something called "blueprint commands". The three commands under it (`draft`, `check`,
+    `promote`) sit at depth 3, reachable only by a caller who guesses `blueprint` is a group at all.
+    Naming the children in the line that names the group closes that: the choice list is where the
+    reader already is.
+
+    **AND A NESTED GROUP IS A CHILD TOO.** The first version listed only the leaf commands directly
+    under the key, so `holon kb --help` printed `kb commands: seed, list, run` while its own choice
+    list read `{seed,list,run,blueprint}` — two lines of one help output disagreeing, and the line
+    written to be authoritative the one that omitted `blueprint`. Measured 2026-11-16: `kb` is the
+    only group with a subgroup, and it is exactly the shape the paragraph above exists to fix, one
+    level down. A nested group is named AND marked, because listing it among leaves would still let
+    a reader take it for a command that does something rather than a door.
+    """
+    kids = list(dict.fromkeys(
+        c.path[len(key)] for c in REGISTRY
+        if len(c.path) > len(key) and c.path[:len(key)] == key))
+    groups = {c.path[:i] for c in REGISTRY for i in range(1, len(c.path))}
+    nested = {g[len(key)] for g in groups if len(g) == len(key) + 1 and g[:len(key)] == key}
+    named = [f"{k} (group)" if k in nested else k for k in kids]
+    return f"{key[-1]} commands: {', '.join(named)}" if named else f"{key[-1]} commands"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization")
+    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
+                                formatter_class=_DefaultsFormatter)
     p.add_argument("--home", help="instance root (default: $HOLON_HOME)")
     p.add_argument("--token", help="a run token (default: $HOLON_RUN_TOKEN)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
@@ -2192,13 +3535,24 @@ def build_parser() -> argparse.ArgumentParser:
         for i in range(len(c.path) - 1):
             key = c.path[: i + 1]
             if key not in groups:
-                gp = groups[key[:-1]].add_parser(key[-1], help=f"{key[-1]} commands")
+                gp = groups[key[:-1]].add_parser(key[-1], help=_group_help(key),
+                                                 description=_group_help(key),
+                                                 formatter_class=_DefaultsFormatter,
+                                                 parents=[_global_parent()])
                 groups[key] = gp.add_subparsers(dest="_".join(key) + "_cmd", required=True)
             parent = groups[key]
-        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help)
+        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help,
+                               formatter_class=_DefaultsFormatter, parents=[_global_parent()])
         for a, kw in c.args:
             # the registry's own metadata (`path`, `shell`) is for the manifest, not for argparse
-            sp.add_argument(*a, **{k: v for k, v in kw.items() if k not in ARG_META})
+            kw = {k: v for k, v in kw.items() if k not in ARG_META}
+            # argparse formats a help string only for an action that has one, so an argument declared
+            # with a default and no help is silent in `--help` however good the formatter is. State
+            # the default here, where the argument is declared: it is the one thing a caller cannot
+            # infer from the flag's name.
+            if not kw.get("help") and _meaningful_default(kw.get("default")):
+                kw["help"] = f"default: {kw['default']}"
+            sp.add_argument(*a, **kw)
         sp.set_defaults(_command=c)
     return p
 
@@ -2260,13 +3614,46 @@ def _positional_flags(argv: list[str]) -> list[str]:
     return out
 
 
+def _parse(argv: list[str]):
+    """`parse_args`, with the JSON contract kept on the usage-error path.
+
+    Every usage error -- a bad enum, a missing positional, an unknown flag, an unknown subcommand
+    -- exits 2 through argparse, which writes prose to stderr and NOTHING to stdout. A caller that
+    asked for `--json` and parses stdout therefore got an empty string for the entire error class,
+    and had to know to fall back to reading prose. Measured: `--json status --bogus` -> exit 2,
+    stdout empty.
+
+    `--json` is read from the raw argv rather than the namespace because `error()` fires before
+    parsing completes -- which is the whole reason stdout was empty. The prose still goes to stderr
+    unchanged: a caller that did not ask for JSON sees exactly what it saw before, and a caller that
+    did gets the same sentence as a `"message"` field beside it.
+    """
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return build_parser().parse_args(argv)
+    except SystemExit as e:
+        text = err.getvalue()
+        if e.code == 2 and "--json" in argv:
+            print(json.dumps({"error": "usage", "message": text.strip()}, indent=2))
+        elif text:
+            sys.stderr.write(text)
+        raise
+
+
 def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
     global _FILES
     from holon.execution.security import AuthError
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
-    args = build_parser().parse_args(argv)
+    args = _parse(argv)
+    # The globals are repeatable after the subcommand (`_global_parent`), and they carry
+    # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns
+    # the real defaults, so an absent flag is filled here rather than at each reader.
+    for _k, _v in (("home", None), ("token", None), ("json", False), ("mode", "rw")):
+        if not hasattr(args, _k):
+            setattr(args, _k, _v)
     cmd: Command = args._command
     if broker is None and os.environ.get("HOLON_BROKER"):  # an agent under isolation: the broker decides
         if cmd.path == ("mcp",):
@@ -2284,6 +3671,14 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: `{' '.join(cmd.path)}` is not available to agents", file=sys.stderr)
             return FORBIDDEN
         _FILES = broker.get("files") or {}
+    # `help` is the registry, not the instance: it answers with no home configured, which is
+    # exactly when an agent needs it. Measured: `holon help` with no home and no $HOLON_HOME
+    # exited 2 ("HOLON_HOME is not set"), so the one command that describes the surface was
+    # unreadable before `holon init` -- and `--home <any dir>` was the undocumented workaround.
+    # Nothing else here is special-cased: every other command needs an instance to answer.
+    if cmd.path == ("help",):
+        cmd.fn(args, None)
+        return 0
     k = None
     try:
         from holon.execution.service import Kernel
@@ -2337,10 +3732,32 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     except HomeNotSet as e:
         print(f"holon: {e}", file=sys.stderr)
         return 2
+    except UsageError as e:
+        # FIRST, ahead of the `(LookupError, ValueError, ...)` bucket below: a usage error is a
+        # statement about the argv, and answering it as a failure sends the caller to the wrong
+        # half of the contract. Same JSON shape as argparse's own usage errors (`_parse`), so the
+        # one class has one answer however it was raised.
+        if getattr(args, "json", False):
+            print(json.dumps({"error": "usage", "message": str(e)}))
+        else:
+            print(f"holon: {e}", file=sys.stderr)
+            print("holon: error: the invocation was wrong; nothing ran", file=sys.stderr)
+        return 2
     except (PermissionError, AuthError) as e:
         print(f"holon: not allowed: {e}", file=sys.stderr)
         return FORBIDDEN
     except (LookupError, ValueError, RuntimeError, OSError) as e:
+        if args.json:
+            print(json.dumps({"error": type(e).__name__, "message": str(e)}))
+        else:
+            print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as e:
+        # A database error is an answer, not a crash. Measured live 2026-11-06: an isolated body
+        # asked the broker for `recall`, the broker's kernel held a read-only connection, and the
+        # sensor row raised `sqlite3.OperationalError` — which no clause above caught, so it
+        # escaped the CLI, escaped the broker's request handler, and ended the broker: the one
+        # door every isolated body has, closed by one body's read.
         if args.json:
             print(json.dumps({"error": type(e).__name__, "message": str(e)}))
         else:

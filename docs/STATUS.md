@@ -233,7 +233,121 @@ whose inputs changed (AGENTS.md).
   audit** (`2026-10-16-agentic-os-red-team-audit.md` §5: the browser surface is sourcehound,
   the block renders per posture, `api_pool`; R-01/R-05/R-06 already landed).
 
+## 5a. The capability layer (2026-11-12)
+
+The unit registry is the organization's list of what it can do, and it is assembled into every
+body's brief. On 2026-11-12 it went from **one unit and two services** to **six units and
+twenty-eight**, and from *unmeasurable absence* to a check that finds it.
+
+| | |
+|---|---|
+| **`platform-ops`** | the department that owns the capability layer (C4) — `profile light`, 3 of 3 slots filled: Rook (head+steward), Ada (planner+executor), Ves (researcher+verifier). Its reach is the manifests it maintains; it does not own the surfaces it declares |
+| **The completeness check** | `[capability] roots` names the operator's first-party capability trees; lint reports every executable in them that no unit offers (`capability.undeclared`). Off by default — a kernel cannot know which trees are first-party on a machine it has never seen. **0 findings on the live instance** |
+| **The registry's content** | `browser`, `interaction` (12 readers), `publishing` (switchpost + reddit-post, pooled to **oss-growth only**), `channels`, `oss-growth` (the credibility engine's five services), `platform-ops` |
+| **`docs/TOOLS.md`** | the distribution's own 87 scripts, indexed: which are declared capabilities, which are dev tooling, and which 30 something still references |
+| **C6** | `docs/CONTRACT.md` §7a — the kernel's context bundle is the only capability guidance a harness may add to a run |
+| **The query surface** | `holon capability list\|show\|doctor` — the registry is searchable and sortable by `kind`, `function`, `utility`, `owner`, `unit`, `effect`, the department that may use it, or free text. `holon capability list --function publish` answers the Chair's question in one command |
+| **The taxonomy** | every service may declare `kind` (what it IS), `function` (the domain it serves) and `utility` (core/shared/incidental). `architecture` is DERIVED from the unit's category, never stored — read API v5 |
+
+**The defect the build found.** Every department's writable root carried `r-x` where `rwx` was
+needed: a path that was both a writable root and a pooled unit's read root was granted twice,
+and `setfacl`'s mask recalculation let the later read overwrite the write. It was invisible
+because the isolation runner was off and no department had employees — a mechanism nobody
+exercised is a mechanism nobody knows works. Fixed: one path, one grant, the strongest mode
+wins.
+
+**Open for the Chair:** `TODO.md` H22 — `bylaws/units/browser.toml`'s charter says a browser is
+ONLY sourcehound or browseros-neo, while its own service note and health probe name cloakctl.
+The charter text was left exactly as written; the ruling is the Chair's.
+
+Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
+
 ## 6. What is next
+
+> **2026-11-12, the credibility engine's foundation is declared and proven; the
+> organisation around it had three faults** — the `oss-growth` department now exists on
+> the live instance with its charter, its seven-root reach, five passing smoke checks and
+> **seven operations staged unapproved, zero schedules and zero bodies**: the foundation,
+> not the operation. Its pool is a sibling repository
+> (`~/Documents/github/my-projects/oss-growth`; the operator's goal and protocols live
+> there because the instrument is universal and only the goal is operator context).
+> **The script lane was run end to end as the uncredentialed agent user through the
+> isolation runner** and produced the same live readings the operator's shell does — 1 of
+> 100 upstream PRs, 16 monthly downloads, 0 external contributors — and the distribution
+> gate correctly **refused** (exit 2, naming `operant` and `switchpost`). What that proof
+> uncovered is in the pool's
+> `docs/2026-11-12-red-team-report.md`: **the isolation runner was inactive *and*
+> disabled**, so the instance's entire health-gate layer was blind and every smoke check
+> for every department failed with `IsolationError`; starting it unmasked four
+> pre-existing `career-pipeline` smoke failures (none caused here, all hidden behind the
+> outage). **The venture import dropped one of seven protocols and said nothing** —
+> `legacy_cron` carries no `event` field, so an event-triggered operation cannot be
+> imported at all, and the CLI prints neither branch's `skipped` list although the
+> summary computes it. **The instance had no `[budget]` block at all**, so every cap on
+> five live departments defaulted to *no cap*; this department's is now capped and
+> dept-scoped, and the global one is the Chair's. The engine itself was hardened for the
+> scale it was built for: it now *detects* an authenticated `gh` instead of assuming one
+> (the agent user's `gh` resolves and answers nothing), caches public responses by
+> path+query because unauthenticated search allows ~10 requests a minute, reads an
+> optional credential from a **file** a department can grant as an `[isolation] reads`
+> path, and turns law 3 from a sentence into `--gate`, which exits 2 unless every named
+> repository passes the readiness floor. **Six decisions are the Chair's alone** and are
+> listed in the red-team report: enable the runner (it will not survive a reboot), hire a
+> body, approve the operations, grant a read-only token, set the global budget, and fix
+> the import's dropped-protocol silence in the kernel.
+
+> **2026-11-11, the Life-OS loop exists and runs** — after a fresh-context red-team
+> review of the Logbook's architecture (stage-diagnostics,
+> `research/audits/context-pack-2026-11-11-round1/`), the gaps it verified were closed
+> against the live workspace. Eight units, each with a guard and a commit; the plan of
+> record is the stage-diagnostics repo's
+> `docs/design/2026-11-11-the-gap-closing-execution.md` (a sibling repository; the
+> review's own round is beside it under `research/audits/`).
+> **The dimension map has a home at last**: it was stated in four places and derived
+> by guess, and the home was already there — the Streams database carries a Type and a
+> Dimension on all 41 rows, so the formula is now generated from the workspace's own
+> table and no Type literal remains in the generator. The check that had never run —
+> the formula against the live select — **failed on its first execution** and named four
+> dead Type names (`Subjective`, `Relational`, `ScreenTime`, `Sleep`) that had been
+> evaluating harmlessly on every one of the 7,984 rows. The vault now declares the join
+> between its `entry_type` and Notion's `Type`, which had never been declared anywhere,
+> and a check proves it against the workspace.
+> **The filing loop exists**: `tools/weekly_filing_pass.py` writes one Synthesis row per
+> dimension per week and points each Logbook row at it — 11 readings, 61 rows filed,
+> every reading's numbers recomputed from the rows it points at, a second pass a no-op.
+> The reading carries a `Direction` the pass never writes, because the judgment is the
+> operator's; a dimension-week with no direction is **un-attested**, never zero. The
+> lens now reads those readings instead of the raw log, and files nothing for a period
+> with none.
+> **Four defects the rollup had been hiding** are gone: its week boundary was a UTC
+> server filter that hid every row logged before 05:30 IST (W37 read 27 instead of 29),
+> its money was one net summing an income with a movement and a balance, its streams
+> were never named because `Stream` is a relation, and its section was appended rather
+> than replaced. Five weeks now carry a rollup.
+> **Still the operator's, and named as such:** the five axis ratifications (all
+> `un-attested`, and the verifier now fails identically for all five), the absent
+> `telos` row, `environment` (the one entry type with no way into the workspace, and
+> its dimension is disputed), the Spirit Area (248 rows sit under Mind), the views
+> (the API cannot enumerate them, so `Period` and `Duration` stay), `Access` and the
+> ~300 Atlas names, and the 24 rows filed by hand that still point at nothing.
+
+> **2026-11-11, the credibility engine's instrument is built and its wiring is not** — the
+> architecture, the six laws and the routine table landed in
+> [`docs/architecture/the-credibility-engine.md`](architecture/the-credibility-engine.md),
+> the instrument in `tools/credibility/` (stdlib only, 19 tests green, `genome lint` 0
+> errors), and the trajectory that deploys it in
+> [`docs/design/2026-11-11-the-credibility-engine-forward-deployment.md`](design/2026-11-11-the-credibility-engine-forward-deployment.md).
+> It was **run for real against the public APIs** rather than read off its guards, which is
+> how three of its own defects were found before they could be trusted: `gh api` was called
+> without a method, so it POSTed to the search endpoint and every criterion read UNMEASURED
+> (a 404 that looks exactly like an unreachable surface — now pinned by a test); npm returns
+> `downloads` as a number rather than the nested `lastMonth` the collector expected; and the
+> licence check 404'd on `LICENSE` for a repository GitHub correctly reports as Apache-2.0,
+> because a contents lookup guesses at filenames. **Live baseline: 1 of 100 upstream PRs
+> merged, 0 external contributors on the flagship, 16 monthly package downloads, flagship at
+> 10/15 on the readiness floor.** The gap is not instrumentation — it is that no routine
+> fires yet, and the runtime is read-only from this session, so Unit 1 of the trajectory is
+> the Chair's to declare. It is the unit that buys the ability to stop remembering.
 
 > **2026-11-03, validation of the post-upgrade plan's nine gaps** — G12 (skills export) is
 > live-measured correct: 11 skills export, agent-owned at mode 664, fresh mtime, and a raw
@@ -565,3 +679,18 @@ halves land and the four security gaps close on both sides.
    `2026-10-13-system-red-team.md`; older records explain why things are the way they are.
 6. The README of the adapter you touch (`adapters/<name>/README.md`), which records what the real
    harness does.
+
+<!-- genome:zone goal-pipeline-counts sha=68477d56d10c -->
+| state | count |
+|---|---|
+| chartered | 4 |
+| proposed | 1 |
+| **total** | 5 |
+<!-- genome:end goal-pipeline-counts -->
+
+<!-- genome:zone goal-pipeline-vector-counts sha=46144734f440 -->
+| state | count |
+|---|---|
+| named | 4 |
+| **total** | 4 |
+<!-- genome:end goal-pipeline-vector-counts -->

@@ -18,6 +18,10 @@ terminal tools. Holon fingerprints the working directory and fails any observe r
 it, but writes elsewhere are not detected, and Hermes can read any path its user can. Run Hermes
 employees on low-risk departments, or under a separate OS user without access to the Chair key.
 
+**Headless prints no token-usage line.** There is no `usage_line` for the driver; the kernel's
+lease, timeout and per-run budget are the bounds, not a parsed usage summary. Without one the run
+records no tokens, so `[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver.
+
 ## Install
 
 ```sh

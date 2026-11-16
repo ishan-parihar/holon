@@ -1,5 +1,5 @@
 function RunsTable({ rows, onOpen }) {
-  const cols = ['Run', 'Stage', 'Task', 'Employee', 'Driver', 'Status', 'Started', 'Duration', 'Tokens'];
+  const cols = ['Run', 'Stage', 'Task', 'Employee', 'Driver', 'Status', 'Cause', 'Started', 'Duration', 'Tokens'];
   return h('div', { className: 'hd-table-wrap' }, h('table', { className: 'hd-table' },
     h('thead', null, h('tr', null, cols.map((c) => h('th', { key: c, className: 'hd-th' }, c)))),
     h('tbody', null, rows.map((run) => h('tr', { key: run.id, className: 'hd-tr', onClick: () => onOpen(run.id) },
@@ -9,6 +9,7 @@ function RunsTable({ rows, onOpen }) {
       h('td', { className: 'hd-td' }, run.employee_name || '—'),
       h('td', { className: 'hd-td' }, h(Pill, { tone: 'brand' }, run.driver || '—')),
       h('td', { className: 'hd-td' }, h(Pill, { tone: run.status === 'succeeded' ? 'ok' : run.status === 'running' ? 'brand' : 'error', dot: true }, run.status)),
+      h('td', { className: 'hd-td hd-tiny' }, run.failure_class ? h(Pill, { tone: 'error' }, run.failure_class) : '—'),
       h('td', { className: 'hd-td hd-tiny' }, fmtAgo(run.started_at)),
       h('td', { className: 'hd-td' }, fmtDuration(run.duration_s)),
       h('td', { className: 'hd-td hd-tiny' }, fmtTokens(run.tokens_in) + ' / ' + fmtTokens(run.tokens_out)))))));
@@ -58,6 +59,7 @@ function RunDrawer({ id, onClose, onOpenWork, onAction }) {
         ['Status', h(Pill, { tone: data.status === 'succeeded' ? 'ok' : data.status === 'running' ? 'brand' : 'error', dot: true }, data.status)],
         ['Stage', data.stage || data.kind], ['Driver', data.driver || '—'],
         ['Employee', data.employee_name || data.employee_id || '—'],
+        ['Cause', data.failure_class || '—'],
         ['Started', fmtTime(data.started_at)], ['Ended', fmtTime(data.ended_at)],
         ['Duration', fmtDuration(data.duration_s)], ['Exit', data.exit_code === null || data.exit_code === undefined ? '—' : String(data.exit_code)],
         ['Tokens', `${fmtTokens(data.tokens_in)} in / ${fmtTokens(data.tokens_out)} out`],

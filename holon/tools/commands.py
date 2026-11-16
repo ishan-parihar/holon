@@ -21,13 +21,28 @@ from holon import cli
 FAMILY_ORDER = [
     ("getting started", "org", "hr", "emp", "intake", "whoami", "chair-channels", "drivers"),
     ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
-     "post-execute", "audit"),
+     "dispatches", "post-execute", "audit"),
     ("a system (department)", "dept", "venture", "bylaws", "scope", "smoke"),
+    # the capability registry: what this organization can do, searchable and sortable. It sits
+    # beside `bylaws` because a unit manifest IS the registry, and these are its readers. `cap` is
+    # the graph view of the same registry -- closure, impact, the daily audit -- so it is named
+    # here beside `capability`, and a command group with no family is the reader's surprise the
+    # reference pack exists to prevent.
+    ("capabilities", "capability", "cap"),
     ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
-    ("recurring work and objectives", "schedule", "operation", "objective"),
+    # the automations that are work (`schedule`, `operation`) and the one registry that sees the
+    # other estate too (`automation`: the systemd timers and crontab entries this instance records
+    # and does not run). They sit together because "what runs here?" is one question, and a reader
+    # who has to know which of two families to look in has not been answered.
+    ("recurring work and objectives", "schedule", "operation", "automation", "objective"),
+    # the Chair's own surface: what needs you (as structure, for a channel to render), and
+    # the one rule that says whether a sender is you. They sit together because they are the
+    # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
+    # found both of them built and unread.
+    ("the Chair's surface", "digest", "chair-check"),
     ("communication", "msg"),
-    ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guard", "guards", "incident"),
+    ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
     ("the harness contract", "contract", "classify", "route"),
     ("the instance", "init", "status", "tick", "events", "charter", "metrics", "config", "help"),
@@ -85,6 +100,20 @@ def render() -> str:
         "| `intake` | a department's intake key: it may file work into that department, nothing else |",
         "| `any` | anyone holding any credential, plus the kernel calling itself |",
         "| `kernel` | the heartbeat's own calls, never a person or an agent |",
+        "",
+        "**Exit codes.** Every command answers with one of these. They were real and documented "
+        "nowhere -- 13 commands branch on a non-zero an agent must act on, and exactly one said so "
+        "in its help.",
+        "",
+        "| Code | Means |",
+        "|---|---|",
+    ] + [f"| `{c}` | {m} |" for c, m in cli.EXIT_CODES] + [
+        "",
+        "**Output.** Every command answers one JSON value on stdout under `--json` -- an object, or "
+        "an array of rows -- and renders the same value as text without it, so parse `--json`. The "
+        "one exception is `recall`, whose payload is prose. A usage error answers "
+        "`{\"error\": \"usage\", \"message\": …}`; a refusal answers "
+        "`{\"error\": \"<Kind>\", \"message\": …}`.",
         "",
     ]
     for family, rows in by_family():

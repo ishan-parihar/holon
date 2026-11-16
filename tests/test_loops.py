@@ -1,7 +1,8 @@
 """R5: the feedback loops. Every loop has a sensor, a comparator, and an actuator that is work."""
 
-from holon.core.vocab import EXECUTIVE
+from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.integrity import doctor
+from holon.core.db import write_txn
 from tests.helpers import JD, KernelCase
 
 
@@ -110,6 +111,58 @@ class Loops(KernelCase):
         work = self.k.work.get(incident[0]["incident"])
         self.assertEqual((work["task_class"], work["dept_id"]), ("incident", self.k.org.dept("executive")["id"]))
 
+    def test_one_broken_loop_does_not_stop_the_others(self):
+        """A raise in one feedback loop must not stop the rest -- or the backup (2026-11-15).
+
+        `triggers()` was a bare chain of eleven calls and eight of them had no error handling. A
+        raise in any one skipped every actuator after it, four of which ran after `_doctor` -- the
+        backup among them -- and then skipped the schedule firing that follows in `tick()`. Measured
+        2026-11-14: one wrong line in one doctor check stopped the heartbeat entirely, and the tick's
+        own summary still read normal, because it counted what fired and never what failed.
+        """
+        calls = []
+        real = self.k._department_retros
+        real_backup = self.k._backup
+        self.k._department_retros = lambda: calls.append("retros") or []
+        self.k._backup = lambda: calls.append("backup") or [{"backup": "ran"}]
+        self.addCleanup(self._restore, real, real_backup)
+        # a loop that raises, sitting between them
+        self.k._doctor = lambda: (_ for _ in ()).throw(RuntimeError("the doctor is broken"))
+        out = self.k.triggers([])
+        self.assertIn("backup", calls,
+                      "a broken doctor skipped the backup: the chain is not contained")
+        self.assertIn("retros", calls, "and the loop before it never ran either")
+        raised = [r for r in out if r.get("trigger") == "doctor"]
+        self.assertTrue(raised, "the failure is reported in the return value")
+        self.assertIn("the doctor is broken", raised[0]["error"], raised[0]["error"])
+        self.assertEqual(self.k._trigger_failures, ["doctor"],
+                         "and the tick can say how many loops raised")
+
+    def _restore(self, retros, backup):
+        from holon.execution import service as _svc
+        self.k._department_retros = retros
+        self.k._backup = backup
+        self.k._doctor = _svc.Kernel._doctor.__get__(self.k)
+
+    def test_a_cause_with_a_department_prefix_is_not_a_second_incident(self):
+        """The dedupe key is the CAUSE, not the title (2026-11-14).
+
+        `_incident_open` compared titles byte for byte, so a change of prefix opened a second
+        incident for a cause that already had one. Measured live: every large cluster was exactly
+        doubled -- 415 incidents under `Incident: runs keep failing on X` and 415 under
+        `research: Incident: runs keep failing on X`, for the same job.
+        """
+        plain = self.k._incident("Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN", "x")
+        self.assertIsNotNone(plain, "the first one is opened")
+        for title in ("research: Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN",
+                      "Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN",
+                      "engineering: Incident: runs keep failing on tsk_01M77PNA4XRZYQJJ429GT57CFN"):
+            self.assertIsNone(self.k._incident(title, "x"),
+                              f"a prefix made a second incident of one cause: {title}")
+        self.assertIsNotNone(self.k._incident(
+            "Incident: runs keep dying on tsk_01M77PNA4XRZYQJJ429GT57CFN", "x"),
+            "a different job is a different cause")
+
     def test_a_stage_whose_runs_keep_failing_opens_an_incident(self):
         self.install_fake_driver("fake", mode="garbage")  # e.g. a harness binary that rejects the driver's flags
         t = self.add("Doomed", dept="ops", task_class="restart")
@@ -119,9 +172,22 @@ class Loops(KernelCase):
         self.assertEqual(len(incident), 1)
         self.assertIn("keep failing", incident[0]["title"])
         self.assertFalse([x for x in self.k.tick()["triggered"] if "incident" in x], "one incident, not one per tick")
-        self.assertIsNone(self.k.dispatch(self.maker, "plan", t["id"]), "it waits before the next try")
+        # A REFUSAL IS A REFUSAL, not a silence. `dispatch()` documents its refusal shape in as
+        # many words (service.py: "None reads as 'the dispatch did not happen', which is the same
+        # as 'the dispatch found nothing' -- and neither of them is what happened"), so it returns
+        # {"stage", "dispatched": False, "why"} and `holon dispatches` is the read side of it.
+        # These two lines asserted `assertIsNone`, written against the superseded contract; the
+        # production behaviour was right and the assertions were stale. Asserting on `dispatched`
+        # and on the `why` text is the stronger claim: it says the dispatch was refused AND names
+        # the cause, rather than only that nothing was returned.
+        refused = self.k.dispatch(self.maker, "plan", t["id"])
+        self.assertFalse(refused["dispatched"], "it waits before the next try")
+        self.assertIn("backing off", refused["why"],
+                      "the refusal names the back-off, which is the whole point of returning it")
         self.k.wconn.execute("UPDATE runs SET ended_at='2000-01-01T00:00:00.000000Z'")
-        self.assertIsNotNone(self.k.dispatch(self.maker, "plan", t["id"]), "and is tried again after its back-off")
+        again = self.k.dispatch(self.maker, "plan", t["id"])
+        self.assertTrue(again and again.get("dispatched") is not False,
+                        "and is tried again after its back-off")
 
     def test_probation_ends_with_a_decision_by_the_head(self):
         newbie = self.k.org.hire(name="Nu", title="Ops engineer", dept="ops", job_description=JD, roles=["executor"],
@@ -584,3 +650,238 @@ class DeadWorkdir(KernelCase):
         from holon.integrity import doctor
         self.add("Live digest", dept="eng", task_class="demo", workdir=str(self.workdir))
         self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "workdir.missing"], [])
+
+
+class TheIncidentLoopDoesNotChurn(KernelCase):
+    """The incident loop, measured on the live instance on 2026-11-06.
+
+    ~70 incident research stages, most of them carrying 10 or 11 failed runs, and a chain of
+    incidents in which every incident was the previous one's research. 274 bodies went to
+    incident research in six days (2026-10-26..31) on four underlying causes. The backoff
+    (`Kernel.backed_off`) is per TASK, so every new link in that chain reset it — which is why
+    the churn was structural rather than a missing threshold.
+    """
+
+    pipeline = ('[pipeline]\nresearch = "always"\nshape = "never"\nretro = "never"\n'
+                '[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\n')
+
+    def setUp(self):
+        super().setUp()
+        o = self.k.org
+        o.create_dept("ops", "Operations", "Run things")
+        self.lead = o.hire(name="Lu", title="Head of Ops", dept="ops", job_description=JD, slot="lead",
+                           driver="fake", reason="r", status="active")["id"]
+        self.researcher = o.hire(name="Rita", title="Researcher", dept="ops", job_description=JD,
+                                 roles=["researcher"], driver="fake", reason="r", status="active")["id"]
+
+    def _incident_work(self, title="Incident: runs keep failing on tsk_root", task_id=None):
+        return self.k.work.add_work(title, "why it fails", dept="ops", source="kernel",
+                                    requested_by="kernel", priority=1, task_class="incident",
+                                    acceptance="the cause is fixed and the failing path works again")
+
+    def _fail_stage(self, task_id, times=3):
+        """Make a stage's runs keep failing, the way a broken harness does."""
+        for _ in range(times):
+            claimed = self.k.claim("research", self.researcher, task_id=task_id)
+            self.assertIsNotNone(claimed, "the stage is claimable again after a failed attempt")
+            run_dir = self.home.run_dir(claimed.run["id"])
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "driver.log").write_text("Error: failed to spawn: Permission denied (os error 13)\n")
+            self.k.work.set_run_paths(claimed.run["id"], str(run_dir / "BRIEF.md"),
+                                      str(run_dir / "driver.log"))
+            self.k.work.release(claimed.run["id"], "failed", "the harness died")
+
+    def _stage_of(self, work_id, stage="research"):
+        rows = self.k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage=?",
+                                    (work_id, stage)).fetchall()
+        return rows[0]["id"] if rows else None
+
+    def test_an_incidents_own_failing_stage_opens_no_second_incident(self):
+        """The recursion: the incident's research stage fails, and it used to open another
+        incident naming that stage — whose own research stage failed, and opened another. Each
+        link was a NEW task, so the per-task backoff never engaged. The first incident is the
+        one to fix; a stage inside an incident is its research, and the second incident is the
+        same cause wearing another title."""
+        incident = self._incident_work("Incident: the queue is stuck")
+        stage = self._stage_of(incident["id"])
+        self.assertIsNotNone(stage, "an incident's own research stage exists")
+        self._fail_stage(stage, times=3)          # run_failures_for_incident
+
+        opened = [t["title"] for t in self.k.triggers()
+                  if str(t.get("title", "")).startswith("Incident: runs keep")]
+
+        self.assertEqual(opened, [], f"no second incident may be opened for a stage inside an incident: {opened}")
+        self.assertEqual(self.k.work.get(incident["id"])["status"], "open",
+                         "the incident that owns the failing stage is still on the board")
+
+    def test_a_job_in_its_failure_loop_keeps_its_incident(self):
+        """The live mechanism (2026-11-13): **406 incidents carrying ONE title, created about one
+        per heartbeat over 21 hours**, each closed within seconds of opening -- one pair in the
+        same second.
+
+        The job's latest run was still RUNNING (the next attempt) and the recovery rule read
+        "not failed" as "recovered", so the sweep closed the incident and the next tick opened
+        it again. A run in flight is not evidence either way: the failures that opened the
+        incident are all still on the board, and an incident that closes while the cause is live
+        is an incident that reopens on the next heartbeat -- one incident work and one body
+        session per two minutes, forever.
+        """
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)                    # run_failures_for_incident
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(len(opened), 1, f"one incident for one failing job: {opened}")
+        incident = opened[0]["incident"]
+        # The next attempt is IN FLIGHT (the live state the churn came from): a run that is still
+        # RUNNING. The old recovery rule read "not failed" as "recovered" and closed the incident
+        # while the cause was live.
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, employee_id, started_at, status) VALUES (?,?,?,?,?,?)",
+                (f"run_live_{stage[-8:]}", stage, "research", self.researcher,
+                 "2999-01-01T00:00:00.000000Z", "running"))
+        live = self.k.wconn.execute("SELECT status FROM runs WHERE id=?", (f"run_live_{stage[-8:]}",)).fetchone()
+        self.assertEqual(live["status"], "running",
+                         "the fixture must reach the live-run state, or this proves nothing")
+        self.k.triggers()                                   # one more heartbeat
+        self.assertEqual(self.k.work.get(incident)["status"], "open",
+                         "the incident for a job that is still failing was closed: the next tick "
+                         "opens another one, and the loop spends an incident per heartbeat")
+        same = self.k.wconn.execute("SELECT count(*) FROM tasks WHERE stage IS NULL AND title=?",
+                                    (opened[0]["title"],)).fetchone()[0]
+        self.assertEqual(same, 1, f"the same failing job now has {same} incidents: one cause, one incident")
+
+    def test_an_incident_names_the_job_so_a_retry_does_not_open_another(self):
+        """A retry is a NEW stage, so an incident whose title named the stage opened a new incident
+        on every attempt: the title changed and the dedupe never matched. The title names the JOB,
+        which does not change, and the stage is named in the body the operator reads."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(len(opened), 1, f"one incident for one failing job: {opened}")
+        title = opened[0]["title"]
+        self.assertIn(work["id"], title, f"the incident names the job, not the stage that failed: {title}")
+        # a retry: a new stage for the SAME job, which fails again -- the kernel's own retry shape
+        retry = self.k.work._add_stage(self.k.work.get(work["id"]), "research", [stage])
+        self._fail_stage(retry["id"], times=1)
+        again = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(again, [], f"the same job opened another incident on its retry: {again}")
+
+    def test_a_run_failure_incident_closes_when_the_stage_it_names_recovered(self):
+        """The other half of the loop. A doctor incident closes when its check reports clean
+        (`_resolve_incidents`); a run-failure incident had no such rule, so the live board
+        carried eight of them open, several naming stages that had already finished. An
+        incident a run recovered stays open, nobody reads it, and the next real one arrives
+        beside a pile of closed-but-open ones."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)                  # the stage keeps failing
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertTrue(opened, f"a stage that keeps failing opens an incident: {self.k.triggers()}")
+        incident = opened[0]["incident"]
+        self.assertEqual(self.k.work.get(incident)["status"], "open")
+
+        # the stage recovers: its last run is the one that worked (the same run the kernel
+        # records when a body submits). It is in its backoff window, which is why the recovery
+        # is recorded rather than re-run: `backed_off` holds a stage that just failed for ten
+        # minutes, and a rule that only closes an incident after that window is a rule that
+        # keeps it open for no reason.
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "UPDATE runs SET status='succeeded' WHERE id=(SELECT id FROM runs WHERE task_id=? "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1)", (stage,))
+
+        closed = [t for t in self.k.triggers() if t.get("incident") == incident]
+
+        self.assertTrue(closed, f"the incident whose stage recovered is closed: {closed}")
+        self.assertEqual(self.k.work.get(incident)["status"], "done")
+
+    def test_a_run_failure_incident_stays_open_while_the_stage_it_names_is_still_failing(self):
+        """The rule must not be a blanket close: a stage whose LAST run failed is still failing,
+        and its incident stays on the board."""
+        work = self.add("Do the thing", dept="ops", task_class="demo")
+        stage = self._stage_of(work["id"])
+        self._fail_stage(stage, times=3)
+        opened = [t for t in self.k.triggers() if str(t.get("title", "")).startswith("Incident: runs keep")]
+        incident = opened[0]["incident"]
+
+        self.k.triggers()
+
+        self.assertEqual(self.k.work.get(incident)["status"], "open",
+                         "a stage that is still failing keeps its incident on the board")
+
+
+class HandClosedIncidents(KernelCase):
+    """K-2, one layer over: the close sweep leaves a guard or a waiver; a PERSON left neither."""
+
+    # the doctor phase runs every 30 minutes: the waiver sweep lives inside it, because the
+    # re-check it records is the doctor check itself
+    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 30\n'
+
+    def _done_doctor_incident(self, check):
+        w = self.k.work.add_work(f"Incident: doctor reports {check}", "`holon doctor` reports: something",
+                                 dept="eng", source="kernel", requested_by="kernel", priority=1,
+                                 task_class="incident", acceptance="doctor is clean for this check")
+        self.k.work._set(w["id"], "done", note="I fixed it", actor="chair")
+        return w["id"]
+
+    def test_a_doctor_incident_closed_by_hand_is_waived_not_warned(self):
+        """Measured live on 2026-11-06: five incidents closed on 2026-10-26/27 still produced
+        the `incident.guard` warning on every doctor pass, and the warning named a command the
+        Chair must run by hand five times — for closes this mechanism had made correctly every
+        other time. The re-check for a doctor incident genuinely exists (the check that just
+        reported clean), so the same waiver is recorded."""
+        first = self._done_doctor_incident("isolation.off")
+
+        title = "Incident: doctor reports isolation.off"
+        before = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
+        self.assertTrue(any(title in f["message"] for f in before),
+                        f"the hand-closed incident is warned about: {before}")
+
+        waived = [t for t in self.k.triggers() if t.get("incident") == first]
+
+        self.assertTrue(waived, f"the sweep records the waiver the close never got: {waived}")
+        after = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
+        self.assertFalse(any(title in f["message"] for f in after),
+                         f"the warning is gone once the waiver exists: {after}")
+
+    def test_the_sweep_never_waives_an_incident_the_chair_wrote(self):
+        """Only the population this mechanism opened. An incident the Chair wrote by hand may
+        name something no check covers at all, and the refusal to waive it is what keeps
+        `holon incident waive` the Chair's act."""
+        hand = self.k.work.add_work("Incident: the lettings agent misread the tenancy",
+                                    "fix it", dept="eng", source=CHAIR, requested_by="chair",
+                                    priority=2, task_class="incident", acceptance="fixed")
+        self.k.work._set(hand["id"], "done", note="handled", actor="chair")
+
+        waived = [t.get("incident") for t in self.k.triggers()]
+
+        self.assertNotIn(hand["id"], waived, "a hand-written incident is the Chair's to waive")
+
+
+class AuditHoldout(Loops):
+    """The holdout's whole promise: a sampled employee approval is recorded, and the Chair's verdict writes back."""
+
+    def test_a_sampled_approval_is_recorded_and_judged(self):
+        from unittest.mock import patch
+        t = self.add("Decide the queue", dept="ops", task_class="restart")
+        self.k.wconn.execute("UPDATE departments SET head_id=? WHERE id='ops'", (self.lead,)); self.k.wconn.commit()
+        self.k.org.set_authority(f"emp:{self.lead}", "*", 2, "the test's head signs the plan's grade")
+        approval = self.plan(t, self.maker)
+        self.k.work.actor = f"emp:{self.lead}"   # the work's actor is the decider; the approver is the same seat
+        with patch.object(self.k.org, "should_sample", return_value=True):
+            out = self.k.decide(approval["id"], "approve", "sound plan")
+        self.k.actor = "chair"
+        self.assertTrue(out.get("audit_sampled"), "a sampled approval says so in its result")
+        row = self.k.wconn.execute("SELECT approver FROM audit_samples WHERE task_id=?", (approval["id"],)).fetchone()
+        self.assertIsNotNone(row, "the holdout recorded the sample")
+        # `judge_sample(ref, verdict, note)` is the method that writes a Chair verdict back onto a
+        # sampled approval (service.py:934). This line called `judge` -- the RUBRIC judge, which
+        # takes `(work: dict, env: dict, run: dict | None)` and returns a pass/scores dict -- so it
+        # was passed an id where a dict belongs and then a verdict string where the result env
+        # belongs, and raised AttributeError then TypeError. Two wrong arguments, not one bug.
+        self.k.judge_sample(approval["id"], "agree", "the plan was sound")
+        verdict = self.k.wconn.execute("SELECT verdict FROM audit_samples WHERE task_id=?",
+                                       (approval["id"],)).fetchone()["verdict"]
+        self.assertEqual(verdict, "agree", "the Chair's verdict writes back")

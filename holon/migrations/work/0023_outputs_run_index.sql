@@ -1,0 +1,17 @@
+-- budget_usage counts the runs that PRODUCED A RESULT, and it counts them with EXISTS, because
+-- a LEFT JOIN on outputs multiplied the run rows (measured live 2026-11-12: "22 of 12 results
+-- delivered" for a department that had delivered 2). But EXISTS was only half the fix: outputs
+-- had no index on run_id, so SQLite scanned the whole table once per run in the window.
+--
+--   no index   outputs= 50000   0.0996 s   budget_usage, ONE call
+--   no index   outputs= 50000    1.0085 s   every run in the window
+--   indexed    outputs= 50000    0.0002 s
+--
+-- and budget_usage is called for EVERY department by over_budget(), once more by
+-- _refusal_reason(), and once per dispatch -- the live tick fires 15 dispatches a minute, so
+-- 90 budget_usage calls per tick. At 50k outputs that is 90 seconds of a 120-second budget,
+-- which is not a slow query, it is an AOS that cannot tick.
+--
+-- The window's BETWEEN-first evaluation is what keeps it fast today, and that is luck, not
+-- design: the day the window covers more runs, the correlated scan comes back.
+CREATE INDEX IF NOT EXISTS idx_outputs_run ON outputs(run_id);

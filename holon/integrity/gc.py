@@ -13,17 +13,32 @@ from pathlib import Path
 
 KEEP_ALWAYS = ("result.json", "trajectory.json")   # the gold standard and the judge read these
 
+# **THE WINDOW IS IN DAYS, SO THE SMALLEST WINDOW IS ONE DAY — AND ONE DAY IS ENOUGH.**
+# The doctor's crash check reads the dispatch ledger's last two hours, so a window that
+# covered less than that would delete the evidence before the check had a chance to look at
+# it: the same class of defect as the thirteen days of incomplete backups, a guard reading a
+# file nobody kept. The window is read as an integer number of days, so one day is the
+# smallest value the configuration can express and no separate floor check is needed -- a
+# floor check that could never fire would be a message that lies about what the code does.
+DISPATCH_LIVENESS_HOURS = 2
+
 
 def _iso(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # `astimezone`, like `schedules._iso` and `db.now`. This was the one copy of three that omitted
+    # it: a local-aware datetime formatted without the conversion carries a `Z` that names the wrong
+    # instant, and the run-directory walk produces exactly that (`datetime.fromtimestamp` returns
+    # local time), so a retention cutoff lands hours from the one the caller computed.
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def plan(k) -> dict:
     """What gc would delete, and the state of the backups it requires before it will."""
     r = k.config.get("retention", {})
     runs_days, msgs_days = int(r.get("runs_days", 0)), int(r.get("messages_days", 0))
+    disp_days = int(r.get("dispatches_days", 0))
     now = datetime.now(timezone.utc)
-    out: dict = {"runs_days": runs_days, "messages_days": msgs_days, "run_dirs": [], "messages": 0}
+    out: dict = {"runs_days": runs_days, "messages_days": msgs_days, "dispatches_days": disp_days,
+                 "run_dirs": [], "messages": 0, "dispatches": 0}
     backup_to = Path(k.config["healing"]["backup_to"] or str(k.home.root / "backups")).expanduser()
     backups = sorted(backup_to.glob("holon-backup-*")) if backup_to.is_dir() else []
     newest = backups[-1] if backups else None
@@ -70,6 +85,37 @@ def plan(k) -> dict:
         out["messages"] = k.wconn.execute(
             "SELECT count(*) FROM messages WHERE ts < ?",
             (_iso(now - timedelta(days=msgs_days)),)).fetchone()[0]
+    # The dispatch ledger grows without bound: every wake writes a row, and the live instance
+    # measured 440 rows in two and a half hours -- about 1.5M a year on the one machine whose
+    # job is to hold the organisation's history. It is also the table that answers "what are
+    # the agents doing", so it is the LAST thing that should be collected and the FIRST thing
+    # that should be readable.
+    if disp_days > 0:
+        out["dispatches"] = k.wconn.execute(
+            "SELECT count(*) FROM dispatches WHERE spawned_at < ?",
+            (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
+    out["memory_logs"] = _memory_log_plan(k, r, now)
+    return out
+
+
+def _memory_log_plan(k, r: dict, now: datetime) -> dict:
+    """What `[retention] *_days` would collect from memory.db, read-only (M-4).
+
+    Planned here, deleted by `capabilities/memory.py` (its module is the only writer of memory.db,
+    law 3). The windows default to 0 = keep, so an instance that has never named one reports zeros
+    and collects nothing.
+    """
+    windows = (("episodes", "episodes_days"), ("recall_log", "recall_log_days"),
+               ("context_log", "context_log_days"))
+    out: dict = {}
+    for table, key in windows:
+        days = int(r.get(key, 0) or 0)
+        if days <= 0:
+            out[table] = {"days": 0, "rows": 0}
+            continue
+        cutoff = _iso(now - timedelta(days=days))
+        rows = k.mconn.execute(f"SELECT count(*) FROM {table} WHERE ts < ?", (cutoff,)).fetchone()[0]
+        out[table] = {"days": days, "rows": rows}
     return out
 
 
@@ -101,10 +147,26 @@ def apply(k, p: dict, force: bool = False) -> dict:
         cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["messages_days"]))
         cur = k.wconn.execute("DELETE FROM messages WHERE ts < ?", (cutoff,))
         msgs = cur.rowcount
+    disp = 0
+    if p.get("dispatches_days", 0) > 0 and p.get("dispatches"):
+        cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["dispatches_days"]))
+        cur = k.wconn.execute("DELETE FROM dispatches WHERE spawned_at < ?", (cutoff,))
+        disp = cur.rowcount
+    # M-4: the memory windows are collected by memory's own writer, not by this module (law 3).
+    logs = {}
+    # `r` was never defined here: `apply` takes the PLAN as `p`, and the retention dict only
+    # exists in `plan()` and `_memory_log_plan`, which both take it as a parameter. A rename that
+    # updated the signature and not this reference left a `NameError` on the first line that
+    # touched a memory window -- so `gc` aborted after doing its deletions, having reported
+    # nothing, and every test that collected the ledger saw only the crash.
+    retention = k.config.get("retention", {})
+    if any(int(retention.get(key, 0) or 0) > 0 for key in
+           ("episodes_days", "recall_log_days", "context_log_days")):
+        logs = k.memory.prune_logs(retention)
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
                               int(k.config.get("retention", {}).get("backup_keep", 3)))
     return {"run_dirs_removed": removed, "run_dirs_trimmed_to_kept_files": kept,
-            "messages_deleted": msgs,
+            "messages_deleted": msgs, "dispatches_deleted": disp, "memory_logs": logs,
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

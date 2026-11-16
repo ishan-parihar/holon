@@ -175,6 +175,33 @@ class GenomePin(unittest.TestCase):
                          "scripts/genome does not read the vendored CLI's bytes: the symlink is "
                          "broken or a second copy was dropped back into place")
 
+    def test_the_recorded_version_matches_the_vendored_cli(self):
+        """The provenance comment named a build three re-vendors stale (2026-11-16).
+
+        `kb.py` records which upstream build was vendored. It said "genome 2026.10.27-13 (the
+        outline family, vendored in 6c3542c)" while the tree had been re-vendored four times and
+        `VERSION` inside the file said 2026.11.05-15 -- so the one line naming the baseline for a
+        re-vendor named a build three versions old. Nothing checked it, and the checksum pin cannot:
+        the pin moves WITH the file, so it is always consistent with a stale comment.
+
+        A checksum answers "is this the file I pinned". It cannot answer "is the record of where
+        this file came from still true". That is a second fact, and it needs its own check.
+        """
+        import re
+        from holon.capabilities import kb
+        m = re.search(r'^VERSION = "([^"]+)"', kb.GENOME.read_text(), re.M)
+        self.assertIsNotNone(m, "the vendored CLI must declare a VERSION")
+        # Only the PROVENANCE LINE is checked, not the whole preamble. A note that explains the
+        # history quotes the version it replaced, so a substring search over the paragraph passes
+        # on a stale baseline -- which is exactly the state this guard exists to catch. The first
+        # `# genome <version>` line is the one that names the baseline a re-vendor starts from.
+        line = next((ln for ln in Path(kb.__file__).read_text().splitlines()
+                     if ln.startswith("# genome ")), None)
+        self.assertIsNotNone(line, "kb.py must record which genome build was vendored")
+        self.assertIn(m.group(1), line,
+                      f"the provenance line must name the vendored VERSION {m.group(1)}; it reads "
+                      f"{line!r}, so a re-vendor would start from the wrong baseline")
+
     def test_the_pinned_checksum_matches_the_vendored_cli(self):
         digest = hashlib.sha256(kb.GENOME.read_bytes()).hexdigest()
         self.assertEqual(digest, kb.GENOME_SHA256,

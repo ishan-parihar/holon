@@ -66,6 +66,11 @@ def policy(config: dict, dept_slug: str | None = None) -> dict:
     return p
 
 
-def sampled(key: str, rate: float) -> bool:
-    """Deterministic per key, so a re-run of the same decision gives the same answer."""
-    return int(hashlib.sha256(key.encode()).hexdigest(), 16) % 1000 < round(rate * 1000)
+def sampled(key: str, fraction: float) -> bool:
+    """Deterministic per key, so a re-run of the same decision gives the same answer.
+
+    `fraction` is a PERCENT-FRACTION (0.1 = ten per cent), not permille: the policy stores
+    permille (`audit_sample_permille: 100`), so the caller divides by 1000 before it calls.
+    Measured 2026-11-14: passing the policy value straight in (100) made the expression
+    always true — 82 of 82 sampled. The unit lives at the call site; this signature says so."""
+    return int(hashlib.sha256(key.encode()).hexdigest(), 16) % 1000 < round(fraction * 1000)
