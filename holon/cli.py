@@ -411,9 +411,9 @@ def _steps_arg(v: str | None) -> list | None:
     try:
         parsed = json.loads(raw or "")
     except json.JSONDecodeError as e:
-        raise ValueError(f"--steps must be a JSON list of steps: {e}") from e
+        raise UsageError(f"--steps must be a JSON list of steps: {e}") from e
     if not isinstance(parsed, list):
-        raise ValueError(f"--steps must be a JSON list of steps, not {type(parsed).__name__}")
+        raise UsageError(f"--steps must be a JSON list of steps, not {type(parsed).__name__}")
     return parsed
 
 
@@ -3029,7 +3029,7 @@ def cmd_adapter_test(args, k):
                                                         args.clauses.split(",") if args.clauses else None)
     else:
         if not args.driver:
-            raise ValueError("a driver name, or --supervisor <cmd>")
+            raise UsageError("a driver name, or --supervisor <cmd>")
         from holon.integrity import conformance
         report = conformance.run(k, args.driver, args.workdir,
                                 args.clauses.split(",") if args.clauses else None,
