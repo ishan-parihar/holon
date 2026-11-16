@@ -642,7 +642,17 @@ def run(k) -> list[dict]:
     # is docs/decisions/AD-*.md (front matter: status, binding, subject, waiver); a record that
     # cannot be checked must say so in `waiver`, or the corpus grows a silent tail.
     import re as _re
-    for f in sorted((k.home.root / "docs" / "decisions").glob("AD-*.md")) if (k.home.root / "docs" / "decisions").is_dir() else []:
+    # **THE CORPUS IS THE DISTRIBUTION'S, NOT THE INSTANCE'S.** This globbed
+    # `k.home.root/"docs"/"decisions"`, and no instance has a `docs/` at all: the live home
+    # carries none, and nothing in `holon/` or `install.py` creates one. So the glob was empty
+    # on every real machine and the check could not fire -- measured 2026-11-16, instance count
+    # 0 against a distribution holding 5 AD records, and `ad.unbound` findings `[]`. A Chair who
+    # added an active record with neither `binding` nor `waiver` got no finding, which is the
+    # exact silent tail the rule exists to prevent. The corpus root is the one `ad.py` already
+    # reads through `_dist()`, so both sides agree about where the records live.
+    from holon.integrity.lint import DIST as _DIST
+    decisions = _DIST / "docs" / "decisions"
+    for f in sorted(decisions.glob("AD-*.md")) if decisions.is_dir() else []:
         head = f.read_text(errors="replace")[:2000]
         if not head.startswith("---"):
             continue
@@ -653,9 +663,14 @@ def run(k) -> list[dict]:
         if _key("status") != "active":
             continue
         if not _key("binding") and not _key("waiver"):
-            add("error", "ad.unbound", f.name,
-                    f"is active with no `binding` and no `waiver`: nothing enforces it. Bind it to a "
-                    f"[checks.class] entry (or a test) or record why it cannot be checked")
+            # `add` takes (severity, check, message) -- there is no `where` parameter, so the
+            # record's name goes IN the message, as every other call site here does. This line
+            # passed `f.name` as a fourth argument, which raised TypeError the moment the glob
+            # matched anything: the rule was doubly dead. Wrong root, and a crash waiting behind
+            # it for the first machine that did have an instance-side corpus.
+            add("error", "ad.unbound",
+                f"{f.name} is active with no `binding` and no `waiver`: nothing enforces it. Bind it "
+                f"to a [checks.class] entry (or a test) or record why it cannot be checked")
 
     # H-14: collection is the Chair's manual act — say so when configured retention is overdue
     r = k.config.get("retention", {})
