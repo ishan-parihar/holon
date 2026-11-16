@@ -40,8 +40,8 @@ from pathlib import Path
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
-PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "api", "bylaws", "drift", "extstore",
-         "boundary", "reference", "genome", "register", "scrub", "tables")
+PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
+         "extstore", "boundary", "reference", "genome", "register", "scrub", "tables")
 PKG = Path(__file__).resolve().parents[1]
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
 
@@ -702,6 +702,46 @@ def pack_dry(k, f: Findings) -> None:
 
 
 # ── AGNOSTIC ──────────────────────────────────────────────────────────────
+def pack_adapters(k, f: Findings) -> None:
+    """Every adapter that could report usage must either report it or say why it cannot.
+
+    `[budget] tokens_per_run` and `cost_per_run` are compiled into every run's `policy.json`, and
+    `drivers.execute()` documents the other half of the contract: *"a harness that ran out of
+    budget is killed with the reason recorded on stderr"*. Both halves are real. What connects
+    them is the driver's `usage_line` regex -- the only thing that writes `tokens_in`/`tokens_out`
+    onto a run -- and until this rule, an adapter could omit it in silence.
+
+    Measured on the live instance 2026-11-16: 781 runs across the four drivers it uses, and **not
+    one carried a cost**, because none of those drivers declares `usage_line`. The one adapter that
+    does was not among them. So `[budget] tokens_per_run` read as an enforced cap in BYLAWS while
+    nothing measured the tokens it was meant to cap: an operator setting it believed spend was
+    bounded, and it was not.
+
+    A WARNING, not an error, because the gap is documentation and not correctness -- and because
+    the fix is a sentence in an adapter's README, not a kernel change. One adapter already carries
+    that sentence; this rule is what asks the rest for theirs, so the next adapter cannot inherit
+    the silence.
+
+    The adapters are named by path (`adapters/<name>/`), never in this text: law 2 forbids naming a
+    harness under `holon/`, and this pack is what enforces it.
+    """
+    root = DIST / "adapters"
+    if not root.is_dir():
+        return          # an installed package ships no adapters
+    for spec in sorted(root.glob("*/driver.toml")):
+        name = spec.parent.name
+        if re.search(r"^usage_line\s*=", spec.read_text(), re.M):
+            continue
+        readme = spec.parent / "README.md"
+        text = readme.read_text().lower() if readme.exists() else ""
+        if "usage_line" in text or "token-usage" in text or "token usage" in text:
+            continue
+        f.add("warning", "adapters.usage_line", f"adapters/{name}/README.md",
+              "no `usage_line` and the README does not say so: the run will record no tokens, so "
+              "`[budget] tokens_per_run` and `cost_per_run` cannot bind on this driver (the kernel "
+              "compiles the caps and `drivers.execute` expects a harness to stop at them)")
+
+
 def pack_agnostic(k, f: Findings) -> None:
     stdlib = set(sys.stdlib_module_names)
     for py in PKG.rglob("*.py"):

@@ -639,6 +639,53 @@ class Lint(KernelCase):
             self.assertTrue(all(x["severity"] != "error" for x in found),
                             f"the scrub pack reports errors on an overlay-shaped tree: {found}")
 
+    def test_an_adapter_that_cannot_report_usage_must_say_so(self):
+        """The token caps bind only where a driver can report usage, so silence is the defect.
+
+        `[budget] tokens_per_run` is compiled into every run's `policy.json`, and
+        `drivers.execute` documents that a harness which ran out of budget is killed with the
+        reason on stderr. What connects them is the driver's `usage_line` -- the only thing that
+        writes `tokens_in`/`tokens_out` onto a run. Measured live 2026-11-16: 781 runs across four
+        drivers, **not one carrying a cost**, because none declared `usage_line` -- so a cap BYLAWS
+        described as enforced was measuring nothing, and an operator who set it believed spend was
+        bounded. A warning, not an error: the fix is a sentence in an adapter's README.
+        """
+        from unittest import mock
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        try:
+            (root / "adapters").mkdir()      # the rule globs DIST/adapters/*/driver.toml
+            silent = root / "adapters" / "silent"
+            silent.mkdir()
+            (silent / "driver.toml").write_text('prompt_template = "x"\n')
+            (silent / "README.md").write_text("An adapter that says nothing about usage.\n")
+            declared = root / "adapters" / "declared"
+            declared.mkdir()
+            (declared / "driver.toml").write_text(
+                'usage_line = \'token_usage input=(?P<tokens_in>[0-9]+)\'\n')
+            explained = root / "adapters" / "explained"
+            explained.mkdir()
+            (explained / "driver.toml").write_text('prompt_template = "x"\n')
+            (explained / "README.md").write_text(
+                "Headless prints no token-usage line; there is no `usage_line`.\n")
+            with mock.patch.object(lint, "DIST", root):
+                found = lint.run(self.k, packs=("adapters",))
+        finally:
+            for p in root.rglob("*"):
+                p.unlink() if p.is_file() else None
+            for p in sorted(root.rglob("*"), reverse=True):
+                p.rmdir() if p.is_dir() else None
+            root.rmdir()
+        # Three adapters, exactly one finding: the silent one is reported and the other two are
+        # not. Counting is what proves all three branches at once -- a declared `usage_line` and a
+        # README that explains its absence are both excused, and neither can hide a real silence.
+        self.assertEqual(len(found), 1,
+                         "only the adapter that neither declares `usage_line` nor explains it")
+        self.assertEqual(found[0]["rule"], "adapters.usage_line")
+        self.assertEqual(found[0]["severity"], "warning",
+                         "the fix is a sentence in a README, not a kernel change")
+
+
 
 
 class DoctorDisarmedBody(KernelCase):
