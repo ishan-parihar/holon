@@ -3433,16 +3433,28 @@ class Kernel:
                 except ValueError:
                     argv = command.split()
                 head = argv[0] if argv else ""
-                # Resolve the script against the department's own roots first, then the
-                # instance root -- a declaration may name `departments/<slug>/...` (instance
-                # relative) or a bare path inside the department.
+                # Resolve a relative declaration to the path it names.
+                #
+                # Measured twice on 2026-11-16, because both obvious rules are wrong:
+                #  * taking the first scope root where the file EXISTS and falling back to
+                #    the instance root otherwise made a MISSING script resolve to a
+                #    different path than the error names, and the `dept run` fence then
+                #    measured one tree while execution used another;
+                #  * taking the first root unconditionally broke every live declaration,
+                #    because the instance spells them instance-relative
+                #    (`departments/<slug>/scripts/x.py`) and the root is already
+                #    `<home>/departments/<slug>`, so joining produced a DOUBLED root and
+                #    every entry point reported missing.
+                # So: try the instance root first (the spelling the instance uses), then
+                # each department root (the spelling a department-relative declaration
+                # uses), and take the first candidate that exists. A declaration naming
+                # nothing that exists resolves to the instance-root candidate, so the
+                # error reports the path an operator would expect to create.
                 path = Path(head).expanduser() if head else None
                 if path is not None and not path.is_absolute():
                     roots = [Path(r) for r in self.scope(slug).get("roots") or []]
-                    hit = next((r / path for r in roots if (r / path).exists()), None)
-                    if hit is None:
-                        hit = self.home.root / path
-                    path = hit
+                    candidates = [self.home.root / path, *[r / path for r in roots]]
+                    path = next((c for c in candidates if c.exists()), candidates[0])
                 out.append({
                     "dept": slug,
                     "name": name,
