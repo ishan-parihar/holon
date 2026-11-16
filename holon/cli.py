@@ -2427,6 +2427,16 @@ def cmd_contract_schemas(args, k):
     from holon.core import contract
     stages = [args.stage] if args.stage else list(vocab.STAGES)
     if args.write:
+        # **A READ-ONLY CONNECTION MUST NOT WRITE, INCLUDING TO A PATH IT NAMES.** This command is
+        # `mutates=False` because its default branch is a pure read, and `--mode ro` therefore let
+        # the WHOLE command through -- including `--write`, which does `mkdir` plus `write_text` on
+        # a caller-named directory. Measured 2026-11-16: an employee key with `--mode ro` wrote 7
+        # schema files, while the MCP fence blocks this same command for exactly this hazard -- so
+        # the CLI door was wider than the broker's for one risk. Refusing the write HERE rather
+        # than flipping `mutates=True` follows `charter authority`: a read-only agent must still be
+        # able to READ the schemas, and refusing the whole command would take that away.
+        if k.readonly:
+            raise PermissionError("--mode ro: --write publishes files; drop --mode ro to write them")
         d = Path(args.write)
         d.mkdir(parents=True, exist_ok=True)
         for s in stages:
