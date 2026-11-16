@@ -3448,6 +3448,24 @@ class Kernel:
             return (cached or {}).get("results", [])
         return self.run_smoke() if self.smoke_checks() else []
 
+    def smoke_verdict_ts(self) -> str | None:
+        """When the smoke results being served were measured, as the cache records it.
+
+        `smoke_results()` either re-runs the checks -- so its answer is as of now -- or serves the
+        cache, so its answer is as of `ts`. It returned only the rows, and the one fact that tells
+        those two apart was read to decide between them and then dropped. The read-only door is
+        where that matters: it serves a stale cache on purpose, and `doctor` is the instrument an
+        agent trusts to say how old its own answer is. A caller that cannot date a verdict cannot
+        tell a live one from a two-day-old one, and both read as "the live state".
+        """
+        raw = self._setting("smoke")
+        if not raw:
+            return None
+        try:
+            return json.loads(raw).get("ts")
+        except (ValueError, AttributeError, TypeError):
+            return None
+
     def smoke_blocked(self) -> list[str]:
         """Departments whose agents wait: a critical check of theirs, or one for everyone, failed last time.
         The incident department is never blocked, so it can fix what broke. Uses the cache only: the gate
