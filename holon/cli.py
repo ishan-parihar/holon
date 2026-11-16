@@ -2829,14 +2829,20 @@ def cmd_cap_integrity(args, k):
         # unit is worse than a refusal, and two answers to one bad slug is the defect.
         _row = k.wconn.execute("SELECT roots FROM units WHERE slug=?", (_unit,)).fetchone()
         if not _row:
-            raise SystemExit(f"no such unit {_unit!r} (try `holon cap graph`)")
+            # A LOOKUP FAILURE, NOT A NEW EXIT PATH. This raised `SystemExit(string)`, and the broker
+            # maps a non-int code to 2 -- "the invocation was wrong, nothing ran" -- for a slug that
+            # is merely absent, so an agent branching on the code was told to fix its argv when the
+            # unit was the problem. `LookupError` is the class `main()` already answers as exit 1
+            # with a JSON body, so the envelope holds and the code stops lying. Measured 2026-11-16
+            # through the broker's own mapping: code 2 and 0 bytes on stdout under `--json`.
+            raise LookupError(f"no such unit {_unit!r} (try `holon cap graph`)")
         unparsed = [p for p in unparsed if f"/capabilities/{_unit}/" in p.replace(os.sep, "/")]
         # A unit whose records live OUTSIDE `<home>/capabilities/<slug>/` has no corpus here at all --
         # `records()` walks `capabilities/` only. The live instance has one: `oss-growth`, rooted at
         # `/home/ishanp/Documents/github/my-projects/oss-growth`. Say so rather than reporting a clean
         # empty one, which is the "no data" vs "no store" lie the extstore fix removed.
         if not rows and not unparsed and _row[0] and "/capabilities/" not in _row[0]:
-            raise SystemExit(
+            raise LookupError(
                 f"unit {_unit!r} keeps its records outside capabilities/ ({_row[0][:60]}...); the "
                 "AD/RG corpus is scanned under <home>/capabilities only, so there is nothing to "
                 "enforce for it here")
@@ -2845,7 +2851,7 @@ def cmd_cap_integrity(args, k):
     if args.json:
         _out(args, {"summary": s, "results": rows, "unparsed": unparsed,
                     "rules_without_a_declared_record": _ruleless})
-        raise SystemExit(1 if bad else 0)
+        return 1 if bad else 0
     for st in ("VIOLATED", "UNBOUND", "DRIFTED", "UNDECLARED", "PROSE", "HOLDS"):
         group = [r for r in rows if r["state"] == st]
         if not group:
@@ -2872,7 +2878,12 @@ def cmd_cap_integrity(args, k):
         for rid in _ruleless:
             print(f"  {rid}")
     print(f"ENFORCED: {s['enforced']} of {s['total']} (the corpus's real size)")
-    raise SystemExit(1 if bad else 0)
+    # RETURN the code, do not raise it. `main()` is a function the broker calls (`isolation.py:122`
+    # reads its return value), so a command that exits by raising answers a different contract from
+    # the other 156: the caller that uses `main()` as a function gets an exception where the exit
+    # contract promises an int. The broker happened to convert it correctly, and the one-fence guard
+    # could not see this command at all -- it reads `SystemExit` as "argparse refused the argv".
+    return 1 if bad else 0
 
 
 @command("capability doctor", "any", "the capability layer's integrity check: every declared route "
@@ -2917,7 +2928,7 @@ def cmd_capability_doctor(args, k):
         out = {**out, "coupling": coupling}
         _out(args, out)
         _broken = [p for p in out["problems"] if p["kind"] not in _DOCTOR_BACKLOG]
-        raise SystemExit(1 if (_broken or _coupling_bad) else 0)
+        return 1 if (_broken or _coupling_bad) else 0
     # The two health views answer different questions and neither is complete alone: this one is
     # STATIC integrity (does every route resolve, is every fence closed, is everything declared),
     # and it is a pass/fail a fleet can run on every tick. `cap audit` is the OPERATIONAL view --
@@ -2963,7 +2974,7 @@ def cmd_capability_doctor(args, k):
     # nothing registers, or a rule module that will not load; an unparsed record file is the corpus's
     # own count being wrong. All three are "the layer cannot keep a promise it says it keeps". A
     # DRIFTED record is a check proving the wrong thing, which is a defect to fix, not a build break.
-    raise SystemExit(1 if (_broken or _coupling_bad) else 0)
+    return 1 if (_broken or _coupling_bad) else 0
 
 
 # What the doctor GATES on versus what it REPORTS. A gate that fails for a backlog is a gate nobody
