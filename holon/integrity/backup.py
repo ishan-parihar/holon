@@ -59,6 +59,14 @@ def instance_trees(k) -> list[str]:
     to carry. A tree the kernel has never heard of is instance state by default; the alternative
     is that every new automation's data is silently outside the backup until someone reads a
     warning and edits source.
+
+    **A tree that only CONTAINS workdirs is not state.** `in_home_workdirs` carries each workdir at
+    its own relative path (`operations/live`), never its top-level ancestor -- measured 2026-10-25,
+    because carrying `operations` whole would swallow nineteen operations' trees and defeat the
+    `--with-runs` switch. So a top-level tree whose every entry is a workdir the DB names must be
+    excluded here, or the two derivations double-cover it and the container itself becomes a
+    manifest entry that no rule ever wrote. This is the trap the derivation's own docstring warns
+    about one level down: walking the top level swallows the workdir containers.
     """
     root = k.home.root
     try:
@@ -66,7 +74,8 @@ def instance_trees(k) -> list[str]:
                       if p.is_dir() and not p.name.startswith("."))
     except OSError:
         held = []
-    return [t for t in held if t not in RUNTIME_TREES]
+    nested = {Path(t).parts[0] for t in in_home_workdirs(k)}
+    return [t for t in held if t not in RUNTIME_TREES and t not in nested]
 
 
 def unnamed_trees(k) -> list[str]:
