@@ -17,8 +17,8 @@ later reader can see whether the fix held rather than take the word of the row. 
 ruling of what is a record and what is a dated design note lives in `docs/decisions/`;
 this file is the index of the records themselves, and the two are not the same question.
 
-<!-- genome:zone records sha=3682980cbd4d -->
-**Decisions** (5)
+<!-- genome:zone records sha=f978399bd0ef -->
+**Decisions** (6)
 
 | ID | Title | Status | Description |
 |---|---|---|---|
@@ -27,6 +27,7 @@ this file is the index of the records themselves, and the two are not the same q
 | AD-003 | every capability answers its own contract | Active |  |
 | AD-004 | one writer owns the work store | Active |  |
 | AD-005 | the heartbeat runs the chairs own checks | Active |  |
+| AD-006 | four ratified axes and a three-process core thesis replace the five-axis model | Active | four ratified axes and a three-process core thesis replace the five-axis model |
 <!-- genome:end records -->
 
 <!-- genome:zone idmap sha=a7a72b4c9dd0 -->

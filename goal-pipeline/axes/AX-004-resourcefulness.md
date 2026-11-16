@@ -1,7 +1,7 @@
 ---
 id: "AX-004"
 kind: "axis"
-state: "proposed"
+state: "superseded"
 title: "Resourcefulness"
 lifeos_key: "axis-resourcefulness"
 name: "Resourcefulness"
@@ -15,3 +15,6 @@ serves: "TL-0001"
 ## History
 
 - 2026-11-10T02:15 created · state proposed · by agent
+- 2026-11-17T02:34 proposed → stated · evidence: docs/design/2026-11-17-the-ratified-axes-and-the-core-thesis.md · by human:Ishan
+- 2026-11-17T02:34 stated → current · evidence: docs/design/2026-11-17-the-ratified-axes-and-the-core-thesis.md · by human:Ishan
+- 2026-11-17T02:34 current → superseded · evidence: docs/design/2026-11-17-the-ratified-axes-and-the-core-thesis.md · by human:Ishan

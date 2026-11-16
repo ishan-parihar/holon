@@ -22,7 +22,7 @@ which decisions the Chair has already made (do not re-open them), and what comes
 in the same commit as any change it describes. Hosts, ids and keys stay out of it (AGENTS.md).
 The emitted decision/regression registry is [`docs/RECORDS.md`](RECORDS.md) (`scripts/genome`).
 
-Last updated: 2026-11-05 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
+Last updated: 2026-11-17 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
 remaining rows were not kernel work — they were the Chair's own approve/reject, clock, hire and
 signed re-link. All four are now executed and measured, and the outline is archived with every row
 closed. **G9:** all 26 imported revenue operations approved on objectives, none rejected — every
@@ -150,6 +150,7 @@ whose inputs changed (AGENTS.md).
 
 | Date | Decision |
 |---|---|
+| 2026-11-17 | **The life axes are four, not five** (AD-006): Physical · Immaterial/subjective (merging psychological and spiritual) · Material/systemic (merging resourcefulness and systemic) · Relational/social. The five-axis model is superseded; AX-001/002/004/005 are superseded and AX-003/006/007/008 are current. The telos now carries the three-process core thesis — healing (entropy falls), evolution (throughput rises), sophistication (the previous subject becomes the object). The capture dimensions are unchanged: axes are where a person stands, dimensions are where a row lands. |
 | 2026-10-12 | Org vocabulary is intentional (CEO, heads, employees, hire/fire, reviews); every term binds to a mechanism. No contractor agents. |
 | 2026-10-12 | One holarchic work graph (tasks, parent, needs); six roles; `light` profile for small departments; safe-default autonomy. |
 | 2026-10-12 | Job and freelance work run only as a temporary pilot department, for testing. Divisions are not canonicalized until the core OS is done. |
