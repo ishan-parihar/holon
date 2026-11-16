@@ -339,3 +339,106 @@ command = "scripts/build.py"
 
 if __name__ == "__main__":
     unittest.main()
+
+class DeptSurfaceLint(unittest.TestCase):
+    """The ENFORCEMENT half: `holon lint` must fail on a declaration that cannot run.
+
+    Measured 2026-11-16 by deleting the error emission in lint.py and re-running this
+    file: every test still passed. The commit claimed "dropping the exists check -> 1
+    failed" -- that was `dept_entrypoints`'s `exists` FIELD, which the tests pinned, not
+      the lint rule that turns it into a finding. `grep -rn schema.entrypoint tests/`
+      returned zero hits. So the half that fails a push was the untested half,
+    and CI never runs it either: it lints an empty home (`mktemp -d`), where
+    `k.home.config_file.exists()` is False and the whole config branch is dead.
+    """
+
+    def _findings(self, config: str, scripts: dict[str, str]):
+        """Boot a kernel with this [dept] config, then run lint's schema pack over it.
+
+        The pack reads k.config (merged by load_config at boot) and k.org, so the
+        department must exist and the scope must be mutated AFTER the Kernel is built --
+        exactly what the live instance looks like.
+        """
+        import holon.integrity.lint as lint
+        tmp = Path(tempfile.mkdtemp(prefix="holon-lint-"))
+        home = Home(tmp / "home")
+        home.root.mkdir(parents=True)
+        home.config_file.write_text(config)
+        k = Kernel(home)
+        try:
+            k.org.create_dept("eng", "Engineering", "build")
+            k.config.setdefault("scope", {}).setdefault("dept", {})["eng"] = {
+                "roots": [str(home.root / "dept-eng")]}
+            for rel, body in scripts.items():
+                target = home.root / "dept-eng" / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+            return lint.run(k, ["schema"])
+        finally:
+            k.close()
+
+    def test_a_declared_script_that_is_missing_is_an_error(self):
+        findings = self._findings(
+            '[dept.eng]\n\n[[dept.eng.entrypoints]]\nname = "gone"\n'
+            'command = "scripts/gone.py"\n',
+            {"scripts/build.py": "pass\n"})
+        rules = [(f.get("severity"), f.get("rule")) for f in findings]
+        self.assertTrue(
+            any(s == "error" and "entrypoint" in str(r) for s, r in rules),
+            f"a declared-but-missing script must be an ERROR, got {rules}")
+
+    def test_a_script_with_no_declaration_is_reported(self):
+        findings = self._findings(
+            '[dept.eng]\n\n[[dept.eng.entrypoints]]\nname = "build"\n'
+            'command = "scripts/build.py"\n',
+            {"scripts/build.py": "pass\n", "scripts/rogue.py": "pass\n"})
+        joined = " ".join(str(f) for f in findings)
+        self.assertIn("rogue", joined,
+                      "a script in scripts/ with no declaration must be named")
+
+    def test_a_stale_undeclared_entry_is_reported(self):
+        findings = self._findings(
+            '[dept.eng]\nundeclared = ["typo_name"]\n\n[[dept.eng.entrypoints]]\n'
+            'name = "build"\ncommand = "scripts/build.py"\n',
+            {"scripts/build.py": "pass\n"})
+        joined = " ".join(str(f) for f in findings)
+        self.assertIn("typo_name", joined,
+                      "an `undeclared` name that matches no script must be reported")
+
+    def test_a_directory_is_not_a_runnable_entry_point(self):
+        # `command = "scripts"` named a DIRECTORY, which satisfied exists() and read as a
+        # declared, runnable entry point.
+        tmp = Path(tempfile.mkdtemp(prefix="holon-dir-"))
+        home = Home(tmp / "home"); home.root.mkdir(parents=True)
+        home.config_file.write_text('[dept.eng]\n\n[[dept.eng.entrypoints]]\nname = "d"\n'
+                                    'command = "scripts"\n')
+        k = Kernel(home)
+        try:
+            k.config.setdefault("scope", {}).setdefault("dept", {})["eng"] = {
+                "roots": [str(home.root / "dept-eng")]}
+            (home.root / "dept-eng" / "scripts").mkdir(parents=True)
+            self.assertFalse(k.dept_entrypoint("eng", "d")["exists"],
+                             "a directory is not a script")
+        finally:
+            k.close()
+
+    def test_an_interpreter_prefix_does_not_hide_a_missing_script(self):
+        # `command = "/usr/bin/python3 scripts/nope.py"` reported exists=True because the
+        # check looked at argv[0] -- the interpreter -- and the missing script was invisible.
+        tmp = Path(tempfile.mkdtemp(prefix="holon-interp-"))
+        home = Home(tmp / "home"); home.root.mkdir(parents=True)
+        home.config_file.write_text(
+            '[dept.eng]\n\n[[dept.eng.entrypoints]]\nname = "p"\n'
+            'command = "/usr/bin/python3 scripts/nope.py"\n')
+        k = Kernel(home)
+        try:
+            k.config.setdefault("scope", {}).setdefault("dept", {})["eng"] = {
+                "roots": [str(home.root / "dept-eng")]}
+            ep = k.dept_entrypoint("eng", "p")
+            self.assertFalse(ep["exists"],
+                             "the interpreter exists but the script does not: "
+                             f"{ep['path']}")
+            self.assertTrue(ep["path"].endswith("scripts/nope.py"),
+                            f"the resolved path must name the SCRIPT, got {ep['path']}")
+        finally:
+            k.close()

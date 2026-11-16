@@ -1091,6 +1091,24 @@ class Kernel:
                                 employee=emp, predecessors=self.org.predecessors(emp["id"]) if emp else None,
                                 extra=extra)
         slug = self._dept_slug(node["dept_id"])
+        # WHAT THIS DEPARTMENT RUNS, in the brief.
+        #
+        # The defect [dept.<slug>] exists to fix is "an agent had to guess apply_job.py
+        # vs apply.py" -- and until this section existed nothing in the brief told it.
+        # The declaration was readable by `holon dept entrypoints` and by nothing an agent
+        # sees while working. Reach was already in the brief ("## Your reach"); surface was
+        # not. They are the two halves of a department.
+        entrypoints = [e for e in (self.dept_entrypoints(slug) if slug else []) if e["exists"]]
+        if entrypoints:
+            md += ("\n\n## What this department runs\n\n"
+                   "Declared entry points — invoke one with "
+                   f"`holon dept run {slug} <name>` rather than guessing a path:\n\n"
+                   + "\n".join(
+                       f"- `{e['name']}` — `holon dept run {slug} {e['name']}`"
+                       + (f" — {e['help']}" if e["help"] else "")
+                       + (f"\n  defaults: {' '.join(e['args'])}" if e.get("args") else "")
+                       for e in entrypoints)
+                   + "\n")
         if self.classes_for(slug) and node["stage"] in ("shape", "plan", "retro"):
             md += ("\n\n## Task classes\n\nNew or split work in " + (slug or "the organization") + " uses one of: "
                    + ", ".join(f"`{c}`" for c in self.classes_for(slug)) + ".\n")
@@ -3489,7 +3507,18 @@ class Kernel:
                 # uses), and take the first candidate that exists. A declaration naming
                 # nothing that exists resolves to the instance-root candidate, so the
                 # error reports the path an operator would expect to create.
-                path = Path(head).expanduser() if head else None
+                # WHICH TOKEN IS THE SCRIPT. An interpreter prefix is legitimate
+                # (`/usr/bin/python3 scripts/build.py`), and taking argv[0] made the
+                # INTERPRETER the entry point: the declaration passed the existence check
+                # while the script it names was missing, and the scope fence measured
+                # /usr/bin/python3 rather than the department's file. Measured
+                # 2026-11-16: `/usr/bin/python3 scripts/nope.py` with no such file
+                # reported exists=True and lint was silent.
+                tokens = [tok for tok in argv if tok]
+                script_tok = next(
+                    (tok for tok in tokens if tok.endswith((".py", ".sh"))),
+                    head)
+                path = Path(script_tok).expanduser() if script_tok else None
                 if path is not None and not path.is_absolute():
                     roots = [Path(r) for r in self.scope(slug).get("roots") or []]
                     candidates = [self.home.root / path, *[r / path for r in roots]]
@@ -3502,7 +3531,9 @@ class Kernel:
                     "argv": argv,
                     "args": default_args,
                     "path": str(path) if path else "",
-                    "exists": bool(path and path.exists()),
+                    # is_file(), not exists(): a directory named `scripts` satisfied
+                    # exists() and read as a declared, runnable entry point.
+                    "exists": bool(path and path.is_file()),
                 })
         return out
 

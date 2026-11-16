@@ -251,6 +251,14 @@ def pack_schema(k, f: Findings) -> None:
                             if ep is not None and not ep["exists"]:
                                 f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
                                       f"declared but missing: {ep['path']}")
+                        for e in sub.get("entrypoints") or []:
+                            if not isinstance(e, dict):
+                                continue
+                            for key in set(e) - {"name", "help", "command", "args"}:
+                                f.add("warning", "schema.entrypoint",
+                                      f"[dept.{slug}] {e.get('name') or '?'}",
+                                      f"unknown key {key} -- a typo here is silently ignored "
+                                      f"(did you mean one of name/help/command/args?)")
                         for name, n in seen.items():
                             if n > 1:
                                 f.add("error", "schema.entrypoint", f"[dept.{slug}] {name}",
@@ -263,16 +271,40 @@ def pack_schema(k, f: Findings) -> None:
                         # NAME: the two differ by design (`apply` runs apply_job.py), and the
                         # first version compared names, so every declared script reported itself
                         # as undeclared -- a gate red on the tree it was added to.
+                        # Keyed by (parent directory, stem), NOT by stem alone. A bare
+                        # stem let one script excuse a DIFFERENT script of the same name:
+                        # `command = "other/a.py"` read scripts/a.py as declared, so the
+                        # department's real surface was never audited. The parent is the
+                        # declared token's directory when it has one, else "scripts".
                         declared_scripts = set()
                         for e in sub.get("entrypoints") or []:
                             if not isinstance(e, dict):
                                 continue
+                            for tok in [x for x in (e.get("args") or []) if isinstance(x, str)]:
+                                pass  # args are arguments, never the script
                             parts = str(e.get("command") or "").split()
-                            if parts:
-                                declared_scripts.add(Path(parts[0]).stem)
-                        excuse = {str(x) for x in (sub.get("undeclared") or [])}
-                        for s in _dept_scripts(k, slug):
-                            if s not in declared_scripts and s not in excuse:
+                            if not parts:
+                                continue
+                            script = next((x for x in parts if x.endswith((".py", ".sh"))),
+                                          parts[0])
+                            parent = Path(script).parent.name or "scripts"
+                            declared_scripts.add((parent, Path(script).stem))
+                        excuse = {str(x) for x in (sub.get("undeclared") or [])
+                                  if isinstance(sub.get("undeclared"), list)}
+                        if not isinstance(sub.get("undeclared"), list) \
+                                and sub.get("undeclared") is not None:
+                            f.add("error", "schema.entrypoint", f"[dept.{slug}] undeclared",
+                                  "`undeclared` must be a list of script names; a bare string "
+                                  "is iterated character by character and silently excuses "
+                                  "one-letter scripts")
+                        scripts = _dept_scripts(k, slug)
+                        for stale in sorted(excuse - {s for _, s in declared_scripts}
+                                            - set(scripts)):
+                            f.add("warning", "dept.entrypoint", f"[dept.{slug}] {stale}",
+                                  "`undeclared` names nothing -- a stale or misspelled entry "
+                                  "excuses no script and hides the one it meant")
+                        for s in scripts:
+                            if ("scripts", s) not in declared_scripts and s not in excuse:
                                 f.add("warning", "dept.entrypoint", f"[dept.{slug}] {s}",
                                       "a script in this department with no declared entry point -- "
                                       "declare it in [[dept.<slug>.entrypoints]] or name it in "
