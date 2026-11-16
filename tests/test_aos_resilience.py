@@ -324,6 +324,28 @@ class ACapIsOfWorkNotOfAttempts(KernelCase):
         self.assertTrue(any(d["slug"] in f["message"] for f in caps for d in [self._dept()]),
                         "and budget.cap still names it")
 
+    def test_a_department_override_beats_the_global_setting(self):
+        """The key composes with the config hierarchy, and the precedence has a guard.
+
+        An operator's likely first move is to set the dial once, globally, and then exempt the
+        one department that must keep its ceiling. If a per-department value did not beat the
+        global one, that move would be impossible and the operator would have no way to say it.
+        Measured on a real instance while red-teaming the change: global `false` with an
+        `executive` override of `true` must leave executive blocking and the rest advisory.
+        """
+        # The class config already opens [budget], so the global key goes INSIDE that table --
+        # a second [budget] header is a TOML error, not an override.
+        text = self.home.config_file.read_text().replace(
+            "[budget]\n", "[budget]\nresults_cap_blocks = false\n", 1)
+        text += "\n[budget.dept.eng]\nresults_cap_blocks = true\n"
+        self.home.config_file.write_text(text)
+        self.k.config = load_config(self.home)
+        self.assertIs(self.k.budget("eng")["results_cap_blocks"], 1,
+                      "the per-department value must beat the global one")
+        other = next(d["slug"] for d in self.k.org.depts() if d["slug"] != "eng")
+        self.assertIs(self.k.budget(other)["results_cap_blocks"], 0,
+                      "and every other department keeps the global value")
+
     def test_the_runaway_ceiling_is_not_affected_either_way(self):
         """The split is not a weakening: attempts and concurrency still block with the key off.
 
