@@ -1023,11 +1023,34 @@ class Doctor(KernelCase):
         c = self.k.claim("execute", self.dev1)
         self.k.submit(c.run["id"], self.exec_env())
         self.k.verify(t["id"], "pass", "ok")
-        self.assertEqual([f["check"] for f in doctor.run(self.k)],
-                         ["isolation.off", "backup.same_device"],
-                         "healthy, except that agents still run as the kernel's user (a warning "
-                         "until isolated) and the backups go to the same device as the instance "
-                         "(a warning until `[healing] backup_to` points elsewhere)")
+        # What a HEALTHY bare instance reports, and why each row is legitimate:
+        #   isolation.off      -- agents still run as the kernel's user (until `holon isolation apply`)
+        #   backup.same_device -- the backups sit on the instance's own disk (until `[healing] backup_to`)
+        #   guards.empty       -- no `[checks.class]` and no Chair-authored guard: the fixture has none
+        #   metrics.unpriced   -- the fixture's one run records no cost (a priced model would set it)
+        #   code.dirty         -- the checkout this run executes from has uncommitted work
+        #
+        # All five are warnings about the DEPLOYMENT, not faults in the instance. What must NOT
+        # appear is a finding about a store the instance never had: `extstore.missing` fired twice
+        # here (trajectory.db, logbook.db) on an instance where NOTHING creates either, because the
+        # loop warned on the absence its own comment calls fine. That is what this asserts.
+        #
+        # `code.dirty` is the one row that depends on the CHECKOUT rather than on the fixture, so it
+        # is permitted but not required: a clean tree drops it, and a test that demanded it would
+        # go red on every clean run. Asserting the absence of every defect class is the half that
+        # does not move.
+        found = {f["check"] for f in doctor.run(self.k)}
+        deployment = {"isolation.off", "backup.same_device", "guards.empty", "metrics.unpriced",
+                      "code.dirty"}
+        self.assertNotIn("extstore.missing", found,
+                         "an absent optional store is the normal state, not a finding")
+        self.assertNotIn("extstore.version", found)
+        self.assertTrue(found <= deployment,
+                        f"a healthy instance reported something that is not a deployment "
+                        f"warning: {sorted(found - deployment)}")
+        self.assertTrue({"isolation.off", "backup.same_device", "guards.empty",
+                         "metrics.unpriced"} <= found,
+                        f"the fixture's own deployment warnings did not all appear: {sorted(found)}")
 
     def test_a_rewritten_audit_trail_is_detected(self):
         self.add(dept="eng")

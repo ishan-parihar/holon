@@ -534,10 +534,23 @@ def run(k) -> list[dict]:
     # too; this check asks the path layer instead, because that is the copy every reader goes through.
     for name, path in (("trajectory.db", k.home.trajectory_db),
                        ("logbook.db", k.home.logbook_db)):
+        # **ABSENCE IS NOT A FINDING; IT IS THE NORMAL STATE.** The comment above this loop says
+        # "an absent one is fine (the bundle's joins fail open and log it)", and the code then
+        # warned on exactly that -- so a HEALTHY instance collected two warnings and
+        # `test_a_healthy_instance_is_clean_once_the_chair_key_exists` failed on the two rows it
+        # exists to prove absent. Measured 2026-11-16: NOTHING in this distribution creates either
+        # store. They are optional external stores written by the organism-side bricks (trajectory,
+        # logbook), and `context.py` opens them behind `if not home.trajectory_db.exists()` and
+        # answers empty -- which is the contract, not a degradation. The live instance does not
+        # have them either, and it is healthy.
+        #
+        # The 2026-11-15 defect this loop was widened to catch was a store that DECLARED itself and
+        # stopped resolving after the brick/store split -- a present store pointing nowhere. That is
+        # a real finding, and it is still reported: by the resolver, through `cap integrity` and
+        # `bylaws`, which is where a declared-but-unresolvable store is measured. This loop asks a
+        # different question -- can the path layer read the store -- and its answer for an absent
+        # store is "there is nothing to read", which is not a finding.
         if not path.exists():
-            add("warning", "extstore.missing",
-                f"{name} is a declared store of the instance and does not exist at {path}; "
-                "every reader of it reads an absence as an empty answer")
             continue
         try:
             conn = connect(path, readonly=True)
