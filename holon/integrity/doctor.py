@@ -1179,10 +1179,20 @@ def run(k) -> list[dict]:
         if r["backend"] == "systemd-user" and r["ref"] == "sys:holon-tick.timer":
             continue
         if "holon " in body or "/holon/" in body:
+            # The message names the DESTINATION COMMAND, not only the destination. The finding is
+            # "this work is in the wrong tier", and the governed tier has exactly one door --
+            # `holon operation add --lane script` -- which the reader had to discover for
+            # themselves. Every other check in this family names the command that fixes it
+            # (`schedule.nowake` names `schedule enable`, `schedule.nowork` names the check), and
+            # the ledger's law is that a message naming a fix names the fix that WORKS. Verified
+            # against a real instance: this form is accepted, opens an approval, and on approval
+            # runs the command with no body -- zero sessions, which is the point of the tier.
             add("warning", "automation.mis-tiered",
                 f"adopted automation {r['ref']} runs a `holon` command: that is WORK, and work belongs "
                 "in the kernel's tier (an approved operation with a ledger, a lane and isolation), "
-                "not in a unit file nobody approves")
+                "not in a unit file nobody approves. Move it with `holon operation add --cron "
+                "'<its cadence>' --lane script --command '<its command>' --intent '<why>' --dept "
+                f"<its dept> '<{r['purpose']}>'`, then approve it and retire the unit")
 
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to

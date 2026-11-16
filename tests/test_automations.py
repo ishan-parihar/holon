@@ -236,12 +236,53 @@ class TheDoctorsEstateChecks(Recurring):
             # silent on the real one — measured: loo-events-notify.timer names no `holon`,
             # loo-events-notify.service names the command.
             timer.write_text("[Timer]\nOnUnitActiveSec=10min\n")
-            service.write_text("[Service]\nExecStart=/home/ishanp/bin/holon tick\n")
+            # `holon ` in the body is what the check matches, so a repo-relative path exercises
+            # the same branch without naming a host's home (scrub.home).
+            service.write_text("[Service]\nExecStart=/opt/holon/bin/holon tick\n")
             automations.adopt(self.k, backend="systemd-user", unit=timer.name, purpose="Parked work")
             found = [f for f in doctor.run(self.k) if f["check"] == "automation.mis-tiered"
                      and timer.name in f["message"]]
             self.assertEqual(len(found), 1, "the SERVICE unit is read, so the check fires")
             self.assertIn("kernel's tier", found[0]["message"])
+        finally:
+            timer.unlink(missing_ok=True)
+            service.unlink(missing_ok=True)
+
+    def test_the_mis_tiered_message_names_the_command_that_fixes_it(self):
+        """A finding that says "this work is in the wrong tier" must name the door to the right one.
+
+        The governed tier has exactly one entrance -- `holon operation add --lane script` -- and the
+        message described the destination in prose ("an approved operation with a ledger, a lane and
+        isolation") while naming no command, so the reader had to find the door themselves. Every
+        other check in this family names its fix: `schedule.nowake` names `schedule enable`,
+        `schedule.nowork` names the check. The ledger's law is that a message naming a fix names the
+        fix that WORKS; this one named none at all.
+
+        The flags asserted are the ones `operation add` actually requires (measured against a real
+        instance: `--cron`, `--lane script`, `--command`, `--intent`, `--dept`, and the title), so a
+        future rename of the command fails here instead of leaving a message that sends the reader
+        to a form the parser refuses.
+        """
+        from pathlib import Path
+        d = Path.home() / ".config" / "systemd" / "user"
+        if not d.is_dir():
+            self.skipTest("no user unit directory in this environment")
+        timer, service = d / "zz-doctest-tier.timer", d / "zz-doctest-tier.service"
+        try:
+            timer.write_text("[Timer]\nOnUnitActiveSec=10min\n")
+            # `holon ` in the body is what the check matches, so a repo-relative path exercises
+            # the same branch without naming a host's home (scrub.home).
+            service.write_text("[Service]\nExecStart=/opt/holon/bin/holon tick\n")
+            automations.adopt(self.k, backend="systemd-user", unit=timer.name,
+                              purpose="Parked work")
+            found = [f for f in doctor.run(self.k) if f["check"] == "automation.mis-tiered"
+                     and timer.name in f["message"]]
+            self.assertEqual(len(found), 1)
+            msg = found[0]["message"]
+            self.assertIn("holon operation add", msg, "the door to the governed tier, named")
+            for flag in ("--lane script", "--command", "--intent", "--dept", "--cron"):
+                self.assertIn(flag, msg, f"the command the message names needs {flag}")
+            self.assertIn("Parked work", msg, "and it carries THIS unit's purpose, not a template")
         finally:
             timer.unlink(missing_ok=True)
             service.unlink(missing_ok=True)
