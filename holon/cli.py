@@ -3297,10 +3297,22 @@ def _group_help(key: tuple) -> str:
     `promote`) sit at depth 3, reachable only by a caller who guesses `blueprint` is a group at all.
     Naming the children in the line that names the group closes that: the choice list is where the
     reader already is.
+
+    **AND A NESTED GROUP IS A CHILD TOO.** The first version listed only the leaf commands directly
+    under the key, so `holon kb --help` printed `kb commands: seed, list, run` while its own choice
+    list read `{seed,list,run,blueprint}` — two lines of one help output disagreeing, and the line
+    written to be authoritative the one that omitted `blueprint`. Measured 2026-11-16: `kb` is the
+    only group with a subgroup, and it is exactly the shape the paragraph above exists to fix, one
+    level down. A nested group is named AND marked, because listing it among leaves would still let
+    a reader take it for a command that does something rather than a door.
     """
-    kids = [c.path[len(key)] for c in REGISTRY
-            if len(c.path) == len(key) + 1 and c.path[:len(key)] == key]
-    return f"{key[-1]} commands: {', '.join(kids)}" if kids else f"{key[-1]} commands"
+    kids = list(dict.fromkeys(
+        c.path[len(key)] for c in REGISTRY
+        if len(c.path) > len(key) and c.path[:len(key)] == key))
+    groups = {c.path[:i] for c in REGISTRY for i in range(1, len(c.path))}
+    nested = {g[len(key)] for g in groups if len(g) == len(key) + 1 and g[:len(key)] == key}
+    named = [f"{k} (group)" if k in nested else k for k in kids]
+    return f"{key[-1]} commands: {', '.join(named)}" if named else f"{key[-1]} commands"
 
 
 def build_parser() -> argparse.ArgumentParser:
