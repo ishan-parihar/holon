@@ -2454,5 +2454,64 @@ class RegistryMutatesFlagTest(unittest.TestCase):
                         "read-only surface must not be able to call it")
 
 
+class TheDecisionCorpusIsTheOneTheRecordsLiveIn(KernelCase):
+    """`ad.unbound` read an instance path no instance has, so it could never fire.
+
+    Measured 2026-11-16: the check globbed `<home>/docs/decisions/AD-*.md`. The live home
+    carries no `docs/` at all, and nothing in `holon/` or `install.py` creates one -- the
+    corpus is the DISTRIBUTION's, which is where `ad.py` reads it through `_dist()`. So the
+    glob was empty on every real machine: instance count 0 against a distribution holding 5
+    records, and `ad.unbound` findings `[]`. An active record with neither `binding` nor
+    `waiver` is a decision nothing enforces, and the rule that exists to say so was silent.
+
+    The guard plants a corpus and asserts both directions, so it fails on the defect rather
+    than on a proxy for it: an unbound record is named, a bound one is not.
+    """
+
+    def _run_with_corpus(self, files: dict):
+        """Run doctor against a temporary distribution root holding `files` under docs/decisions."""
+        import tempfile as _tf
+        tmp = Path(_tf.mkdtemp())
+        try:
+            dec = tmp / "docs" / "decisions"
+            dec.mkdir(parents=True)
+            for name, body in files.items():
+                (dec / name).write_text(body)
+            # `doctor` imports DIST from lint inside the function, so patching lint's attribute
+            # is what the check actually reads. No repo file is written.
+            with mock.patch.object(lint, "DIST", tmp):
+                return [f for f in doctor.run(self.k) if f["check"] == "ad.unbound"]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_an_unbound_active_record_is_named(self):
+        found = self._run_with_corpus({
+            "AD-900-a-novel-record.md":
+                "---\nstatus: active\nid: AD-900\n---\n\n# A novel record\n\nNothing binds it.\n"})
+        self.assertEqual(1, len(found),
+                         "an active record with no binding and no waiver is reported")
+        self.assertIn("AD-900", found[0]["message"])
+
+    def test_a_bound_record_is_not_reported(self):
+        found = self._run_with_corpus({
+            "AD-901-a-bound-record.md":
+                "---\nstatus: active\nid: AD-901\nbinding: '[checks.class.gate-closed]'\n---\n\n"
+                "# A bound record\n\nA guard enforces it.\n"})
+        self.assertEqual([], found, "a record with a binding is not a finding")
+
+    def test_a_waived_record_is_not_reported(self):
+        found = self._run_with_corpus({
+            "AD-902-a-waived-record.md":
+                "---\nstatus: active\nid: AD-902\nwaiver: 'cannot be checked; a person reads it'\n"
+                "---\n\n# A waived record\n\nIt says why.\n"})
+        self.assertEqual([], found, "a record that records why it cannot be checked is not a finding")
+
+    def test_a_draft_record_is_not_reported(self):
+        found = self._run_with_corpus({
+            "AD-903-a-draft-record.md":
+                "---\nstatus: proposed\nid: AD-903\n---\n\n# A draft\n\nNot yet in force.\n"})
+        self.assertEqual([], found, "only `active` records can be unbound")
+
+
 if __name__ == "__main__":
     unittest.main()
