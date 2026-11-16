@@ -1600,6 +1600,38 @@ class Operations(KernelCase):
                         "unmanaged() must report; extending the prune's pattern would delete"
                         " the operator's own snapshots")
 
+    def test_a_symlink_is_reported_by_its_own_size_and_never_walked(self):
+        """A link is an entry the operator put there; what it points at is not ours to measure.
+
+        `is_dir()` follows a link, so a link pointing OUTSIDE the backup root had its target's
+        bytes counted as if they lived inside -- measured 2026-11-16, a link to a 100,000 B tree
+        reported 100,000 B, and `rglob` would have walked the target too. A link pointing nowhere
+        matched neither `is_dir()` nor `is_file()` and was dropped, so a dangling entry was
+        invisible to the report and to every rule above it. Both are now reported as links, by the
+        link's own size, with the target named for the reader.
+        """
+        from holon.integrity import backup
+        dest = self.tmp / "bk-links"
+        dest.mkdir(parents=True)
+        (dest / "realdir").mkdir()
+        (dest / "realdir" / "f").write_bytes(b"a" * 500)
+        (dest / "dangling").symlink_to(dest / "nope")            # points nowhere
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "big.bin").write_bytes(b"z" * 100000)
+        (dest / "escape").symlink_to(outside, target_is_directory=True)
+        by_name = {Path(r["path"]).name: r for r in backup.unmanaged(str(dest))}
+        self.assertIn("dangling", by_name,
+                      "a dangling symlink was dropped instead of reported")
+        self.assertEqual(by_name["dangling"]["kind"], "link")
+        self.assertIn("escape", by_name)
+        self.assertLess(by_name["escape"]["bytes"], 1000,
+                        "a link's size is the LINK's, not its target's: the report would claim "
+                        "the backup root holds bytes that live outside it")
+        self.assertEqual(by_name["realdir"]["bytes"], 500,
+                         "a real directory is still measured by its contents")
+        self.assertEqual(by_name["escape"]["kind"], "link")
+
     def test_a_backup_in_the_same_second_does_not_collide(self):
         """Two backups in the same second (a manual `holon backup` beside the heartbeat's, or a
         restored instance re-running the same tick) shared one path, and `mkdir` failed with
