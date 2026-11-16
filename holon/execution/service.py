@@ -289,6 +289,7 @@ DEFAULT_CONFIG = {
     # behaviour exactly.
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
                "max_results_per_dept_per_day": 0,
+               "results_cap_blocks": True,   # False: the results ceiling REPORTS, it does not stop work
                "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
@@ -3642,17 +3643,34 @@ class Kernel:
 
         `max_results_per_dept_per_day` falls back to `max_runs_per_dept_per_day` when it is not
         set, so an instance that declares only the old key behaves exactly as it did.
+
+        **`[budget] results_cap_blocks` (2026-11-16) separates the three by what they are FOR.**
+        Concurrency and attempts are runaway bounds: a department past either is spending without
+        delivering, and blocking it is the whole point. The results ceiling is a different animal --
+        a department sitting AT it has SUCCEEDED, and blocking it there stops work that is going
+        well. Measured on the live instance that motivated this: `executive` had delivered its 12
+        of 12 and had **109 ready stages waiting**, and `community-loo` was at 40 of 12 with 52
+        waiting -- two departments shut out of their own work by their own success. So the results
+        ceiling can be made advisory without touching the other two: `results_cap_blocks = false`
+        leaves the ceiling in place as a thing to REPORT and takes it out of this set. It defaults
+        to `true`, which is exactly the behaviour every instance had before the key existed, so an
+        instance that declares nothing changes nothing.
         """
         out = []
         for d in self.org.depts():
             cap = self.budget(d["slug"])
             attempts = cap.get("max_runs_per_dept_per_day") or 0
             results = cap.get("max_results_per_dept_per_day") or attempts
-            if not (cap.get("max_running_per_dept") or attempts or cap.get("max_results_per_dept_per_day")):
+            # An ABSENT key means today's behaviour: the results ceiling blocks. A present key is
+            # obeyed, so `false` is expressible -- the same rule the other 0-means-unset dials
+            # follow, and for the same reason: the operator's setting is theirs.
+            blocks = bool(cap.get("results_cap_blocks", True))
+            caps_results = results if blocks else 0
+            if not (cap.get("max_running_per_dept") or attempts or caps_results):
                 continue
             use = self.budget_usage(d["id"])
             if (cap.get("max_running_per_dept") and use["running"] >= cap["max_running_per_dept"]) or \
-                    (results and use["results_last_24h"] >= results) or \
+                    (caps_results and use["results_last_24h"] >= caps_results) or \
                     (attempts and use["runs_last_24h"] >= attempts):
                 out.append(d["id"])
         return out

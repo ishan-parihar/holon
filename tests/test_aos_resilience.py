@@ -27,7 +27,7 @@ from unittest import mock
 
 from holon.core.db import now, write_txn
 from holon.execution import isolation
-from holon.execution.service import Kernel
+from holon.execution.service import Kernel, load_config
 from holon.integrity import doctor
 from tests.helpers import JD, KernelCase
 
@@ -244,6 +244,63 @@ class ACapIsOfWorkNotOfAttempts(KernelCase):
         self.assertEqual(use["results_last_24h"], 2)
         self.assertIn(self._dept()["id"], self.k.over_budget(),
                       "a department that delivered its allowance is at its ceiling")
+
+    def _set_budget(self, *, results_cap_blocks: bool):
+        """Add `[budget.dept.eng] results_cap_blocks` to the instance and reload the kernel.
+
+        The per-department override is a config table, not a row in the work store, so a guard
+        reaches it the way an operator does -- through `holon.toml` -- rather than by writing the
+        kernel's own state behind its back. `eng` is this class's department.
+        """
+        with open(self.home.config_file, "a") as fh:
+            fh.write(f"\n[budget.dept.eng]\nresults_cap_blocks = {'true' if results_cap_blocks else 'false'}\n")
+        self.k.config = load_config(self.home)
+
+    def test_an_absent_key_blocks_exactly_as_it_always_did(self):
+        """The default is not a new behaviour. An instance that declares nothing changes nothing.
+
+        `results_cap_blocks` defaults to `true`, which is what `over_budget` did before the key
+        existed -- so adding the key to the distribution cannot silently move an instance that
+        never opted in. Measured on the live instance while writing this: two departments were
+        being shut out by their own success, and the fix had to be reachable by an operator
+        WITHOUT changing anything for an operator who never heard of it.
+        """
+        for _ in range(2):
+            self._run(with_result=True)
+        blocks = self.k.budget(self._dept()["slug"]).get("results_cap_blocks")
+        self.assertTrue(blocks, "the default must be today's behaviour")
+        self.assertIn(self._dept()["id"], self.k.over_budget())
+
+    def test_an_operator_can_make_the_results_ceiling_advisory(self):
+        """The whole point: a department that DELIVERED its allowance has succeeded, not misbehaved.
+
+        Live, 2026-11-16: `executive` at 12 of 12 with 109 ready stages waiting, `community-loo`
+        at 40 of 12 with 52. Two departments shut out of their own work by their own success, by
+        one number whose purpose is health, not throughput. `results_cap_blocks = false` says the
+        results ceiling is a thing to REPORT and not a thing to STOP with.
+        """
+        self._set_budget(results_cap_blocks=False)
+        for _ in range(3):
+            self._run(with_result=True)
+        use = self.k.budget_usage(self._dept()["id"])
+        self.assertEqual(use["results_last_24h"], 3, "three results delivered")
+        self.assertNotIn(self._dept()["id"], self.k.over_budget(),
+                         "a results ceiling can be reported rather than enforced")
+        self.assertTrue(use["results_last_24h"] >= 2, "and the number is still there to report")
+
+    def test_the_runaway_ceiling_is_not_affected_either_way(self):
+        """The split is not a weakening: attempts and concurrency still block with the key off.
+
+        A department past the ATTEMPT ceiling is spending without delivering -- four crashes
+        eating the day is the case `oss-growth` showed on 2026-11-12. Setting the results ceiling
+        advisory must not let that through, or the runback bound becomes decorative.
+        """
+        self._set_budget(results_cap_blocks=False)
+        for _ in range(5):
+            self._run(with_result=False)
+        self.assertEqual(self.k.budget_usage(self._dept()["id"])["results_last_24h"], 0)
+        self.assertIn(self._dept()["id"], self.k.over_budget(),
+                      "five attempts against a ceiling of five must still stop the department")
 
     def test_the_attempt_ceiling_still_bounds_a_failure_loop(self):
         """Counting only results would leave a runaway unbounded, so attempts have their own cap.
