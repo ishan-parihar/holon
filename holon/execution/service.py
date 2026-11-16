@@ -3374,10 +3374,36 @@ class Kernel:
 
     # ── machine checks: acceptance a command can decide, run by the kernel, not by an agent ──
     def checks_for(self, work: dict) -> list[str]:
+        """The commands this work must pass, as a plain list (the order they run in)."""
+        return [c for c, _ in self.check_specs(work)]
+
+    def check_specs(self, work: dict) -> list[tuple[str, float]]:
+        """(command, timeout) pairs, each carrying the budget DECLARED for it.
+
+        The declarations exist and were read by nothing. The live instance sets
+        `timeout = 120` on all four `[checks.class.<name>]` entries, while `run_checks` passed
+        `checks.timeout_s` -- 600 -- for every command regardless of where it came from. So a
+        class that declares a tight budget ran with the loose one, and the declared value was
+        decoration: measured 2026-11-16, `run_checks` read `self.config["checks"]["timeout_s"]`
+        and never consulted `class.<name>.timeout` or `dept.<slug>.timeout`.
+
+        The three sources keep their own budgets, and the global is the default for a command
+        whose section names none. A class budget is the tightest thing the operator declared
+        about that class, so it applies to that class's commands and not to the global ones.
+        """
         c = self.config.get("checks", {})
+        default = float(c.get("timeout_s") or 0)
         slug = self._dept_slug(work.get("dept_id"))
-        return [*c.get("commands", []), *((c.get("dept") or {}).get(slug, {}).get("commands", []) if slug else []),
-                *((c.get("class") or {}).get(work.get("task_class") or "", {}).get("commands", []))]
+        klass = (c.get("class") or {}).get(work.get("task_class") or "", {})
+        dept = (c.get("dept") or {}).get(slug, {}) if slug else {}
+
+        def budget(section: dict) -> float:
+            t = section.get("timeout")
+            return float(t) if t else default
+
+        return ([(cmd, default) for cmd in c.get("commands", [])]
+                + [(cmd, budget(dept)) for cmd in dept.get("commands", [])]
+                + [(cmd, budget(klass)) for cmd in klass.get("commands", [])])
 
     def _check_env(self) -> dict:
         """The kernel's environment for a command it runs itself: an ALLOWLIST, not a denylist.
@@ -3395,13 +3421,13 @@ class Kernel:
     def run_checks(self, work: dict) -> list[dict]:
         """Run the work's checks in its workdir. Every result is posted on the work (the verifier reads it
         in its context) and logged as an event; the caller turns a failure into rework."""
-        cmds = self.checks_for(work)
+        cmds = self.check_specs(work)
         workdir = work.get("workdir")
         if not cmds or not workdir or not Path(workdir).is_dir():
             return []
         results = []
-        for cmd in cmds:
-            code, tail = self._exec(cmd, workdir, {"HOLON_WORK_ID": work["id"]}, int(self.config["checks"]["timeout_s"]))
+        for cmd, timeout in cmds:
+            code, tail = self._exec(cmd, workdir, {"HOLON_WORK_ID": work["id"]}, int(timeout))
             tail = tail[-1500:]
             results.append({"command": cmd, "exit_code": code, "ok": code == 0, "tail": tail.strip()})
         summary = ", ".join(f"`{r['command']}` {'ok' if r['ok'] else 'FAILED (' + str(r['exit_code']) + ')'}"
