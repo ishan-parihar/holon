@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tests.fake_notion import BOT, CHAIR, FakeNotion
@@ -459,6 +460,27 @@ class TheMirrorsHealthIsVisible(KernelCase):
         findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
         self.assertTrue(findings, "a stopped mirror is reported")
         self.assertIn("not running", findings[0]["message"])
+
+    def test_a_dead_mirror_with_no_stamp_is_reported_from_its_own_log(self):
+        """A mirror that DIED is not a mirror that is merely failing.
+
+        The check had two branches: `stamp.exists()` and `elif not db.exists()`. With the config
+        present, the db present, and no stamp ever written -- exactly what a dead mirror leaves --
+        neither fired, and the only finding was the error-rate one. Measured 2026-11-16 on the live
+        instance: sync.db with 44,145 log rows, `.clock/` absent, newest row 4 days old, and the
+        Chair was told "fix the 404" while the truth was "this has not run since Sunday".
+
+        The staleness signal is the log the check already opens, so no second clock is introduced.
+        The guard writes an old row directly, because the db's own mtime is not the fact."""
+        from holon.integrity import doctor
+        self.sync.log("error", "Notion 404: object_not_found")
+        # age the log's own timestamp: the db's mtime is not the fact being asserted
+        old = (datetime.now(timezone.utc) - timedelta(minutes=6015)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.sync.db.execute("UPDATE log SET ts=?", (old,))
+        findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
+        self.assertTrue(findings, "a mirror with no stamp but an old log row is reported")
+        self.assertTrue(any("liveness stamp" in f["message"] for f in findings),
+                        f"the finding names the stamp, so the remedy is visible: {findings}")
 
     def test_a_mirror_failing_on_every_pass_is_reported(self):
         from holon.integrity import doctor

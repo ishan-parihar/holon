@@ -385,6 +385,35 @@ def _notion_mirror(k, add) -> None:
     elif not db.exists():
         add("warning", "notion.mirror",
             "Notion is configured but the mirror has never run (no adapters/notion/sync.db, no liveness stamp)")
+    # **NO STAMP IS NOT THE SAME AS NO MIRROR.** The two branches above left one state unexamined:
+    # the config exists, the sync db exists, and no liveness stamp was ever written. Nothing fired
+    # -- so a mirror that DIED (process gone, stamp never written) read exactly like one that is
+    # running and erroring, and the Chair was told "fix the 404" while the truth was "this service
+    # has not run since Sunday". Measured 2026-11-16 on the live instance: notion.json present,
+    # sync.db present with 44,145 log rows, `.clock/` absent, newest log row 4 days old -- and the
+    # only finding was the error-rate one below. The log the function opens three lines further
+    # down already carries the answer, so ask it rather than adding a second clock.
+    else:
+        try:
+            conn = connect(db, readonly=True)
+            newest = conn.execute("SELECT max(ts) FROM log").fetchone()
+            conn.close()
+        except sqlite3.Error:
+            newest = None          # the log block below reports the unreadable case with detail
+        ts = (newest[0] if newest else None)
+        if ts:
+            try:
+                stamp_at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                if stamp_at.tzinfo is None:
+                    stamp_at = stamp_at.replace(tzinfo=timezone.utc)
+                age_min = (datetime.now(timezone.utc) - stamp_at).total_seconds() / 60
+            except ValueError:
+                age_min = None   # an unparseable stamp is the log block's business, not this one
+            if age_min is not None and age_min > 15:
+                add("warning", "notion.mirror",
+                    f"the Notion mirror has not run since {ts} ({int(age_min)} minutes ago) and wrote no "
+                    "liveness stamp: the last pass is old, so the Chair's page is not being kept in step "
+                    "with the organization")
     if not db.exists():
         return
     try:
