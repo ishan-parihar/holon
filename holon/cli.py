@@ -1758,7 +1758,20 @@ def cmd_operation_list(args, k):
          "cache in under a second, and is the better answer to 'is this instance healthy'",
          arg("--dept"), arg("--cached", action="store_true", help="the last results, if fresh"))
 def cmd_smoke(args, k):
-    rs = k.smoke_results() if args.cached else k.run_smoke(args.dept)
+    # **`--cached` HONOURS `--dept` TOO.** The cached branch read `smoke_results()`, which takes
+    # only a freshness age and returns every department's rows -- so `--cached --dept X` accepted
+    # the flag, dropped it, and answered about the whole instance with no hint the filter was
+    # ignored. Measured 2026-11-16: rows for `alpha` and `beta`, `smoke --cached --dept alpha`
+    # → both, identical to the no-dept call, while the fresh path (`run_smoke(args.dept)`) does
+    # filter. Two branches of one flag disagreeing is the defect; the answer an operator gets is
+    # about their instance rather than their department, which is the wrong answer to the
+    # question they asked.
+    if args.cached:
+        rs = k.smoke_results()
+        if args.dept:
+            rs = [r for r in rs if r.get("dept") == args.dept]
+    else:
+        rs = k.run_smoke(args.dept)
     bad = [r for r in rs if not r["ok"]]
     _out(args, rs, "\n".join(f"{'ok  ' if r['ok'] else ('FAIL' if r['critical'] else 'warn')} {r['dept'] or 'org':<12} "
                              f"{r['name']} ({r['seconds']}s)" + ("" if r["ok"] else f"\n     {r['tail'][-300:]}")

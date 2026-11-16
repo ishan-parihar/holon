@@ -1756,6 +1756,48 @@ class TheSmokePayloadSurvivesAnyShape(KernelCase):
             self.assertTrue(dated, f"a {label} cache was served with no label at all")
 
 
+class CachedSmokeHonoursTheDepartmentFilter(KernelCase):
+    """`smoke --cached --dept X` accepted the flag, dropped it, and answered about everything.
+
+    The cached branch called `smoke_results()`, which takes only a freshness age and returns every
+    department's rows; the fresh branch calls `run_smoke(args.dept)`, which filters. So one flag
+    meant two different things depending on `--cached`, and the cached answer was about the whole
+    instance while the operator asked about one department -- a wrong answer that reads as a right
+    one, because it has the shape of one.
+    """
+
+    def test_the_cached_branch_filters_by_department(self):
+        """Drive the command the way the CLI does, so the guard covers the branch, not the helper."""
+        from holon.cli import cmd_smoke
+        import types
+        rows = [{"dept": "alpha", "name": "a", "ok": True, "critical": False, "seconds": 0.0, "tail": ""},
+                {"dept": "beta", "name": "b", "ok": True, "critical": False, "seconds": 0.0, "tail": ""}]
+        k = types.SimpleNamespace(smoke_results=lambda: rows)
+        args = types.SimpleNamespace(cached=True, dept="alpha", json=True)
+        import io as _io, contextlib as _cl
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            cmd_smoke(args, k)
+        out = buf.getvalue()
+        self.assertNotIn("beta", out, "a cached query for alpha returned beta's rows too")
+        self.assertIn("alpha", out, "and it does return the department that was asked for")
+
+    def test_an_unfiltered_cached_call_still_returns_everything(self):
+        """The default must not narrow -- only an explicit `--dept` does."""
+        from holon.cli import cmd_smoke
+        import types
+        rows = [{"dept": "alpha", "name": "a", "ok": True, "critical": False, "seconds": 0.0, "tail": ""},
+                {"dept": "beta", "name": "b", "ok": True, "critical": False, "seconds": 0.0, "tail": ""}]
+        k = types.SimpleNamespace(smoke_results=lambda: rows)
+        args = types.SimpleNamespace(cached=True, dept=None, json=True)
+        import io as _io, contextlib as _cl
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            cmd_smoke(args, k)
+        self.assertIn("alpha", buf.getvalue())
+        self.assertIn("beta", buf.getvalue())
+
+
 class ReadOnlyPublishingIsRefused(KernelCase):
     """`contract schemas --write DIR` wrote 7 files on a `--mode ro` connection.
 
