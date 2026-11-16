@@ -1627,7 +1627,14 @@ def cmd_playbook_show(args, k):
     from holon.capabilities import playbooks
     pb = playbooks.read(k.skills, args.dept, args.name)
     if not pb:
-        raise LookupError(f"no playbook {args.name} in {args.dept}")
+        # `NotFound`, not a bare `LookupError`: it is the class the SERVICE layer raises for the
+        # same event ("no task", "no run", "no schedule", "no department"), and `main()` answers
+        # it with `{"error": "NotFound"}`. Four sites in this file raised `LookupError`, so an
+        # agent branching on the class read "no playbook" and "no task" as two different failures
+        # when they are one. `NotFound` subclasses `LookupError`, so the exit code (1) and the
+        # catch-all bucket are unchanged -- only the name an agent reads.
+        from holon.execution.work import NotFound
+        raise NotFound(f"no playbook {args.name} in {args.dept}")
     ev = k.playbook_evidence(args.name, k.org.dept(args.dept)["id"], pb["version"])
     history = [e for e in k.work.events(f"@{args.dept}/{args.name}", limit=20)]
     text = (f"{args.name} v{pb['version']} ({pb['layer']})\n\n{pb['protocol']}\n\nRubric:\n"
@@ -2073,7 +2080,9 @@ def cmd_law_show(args, k):
     path = {"intent": "docs/INTENT.md", "bylaws": "docs/BYLAWS.md", "contract": "docs/CONTRACT.md"}[args.doc]
     p = Path(__file__).resolve().parents[1] / path
     if not p.exists():
-        raise LookupError(f"the distribution ships no {path}")
+        # `NotFound`, for the reason spelled out at `playbook show`: one class for one event.
+        from holon.execution.work import NotFound
+        raise NotFound(f"the distribution ships no {path}")
     _out(args, {"path": path, "markdown": p.read_text()}, p.read_text())
 
 
@@ -2832,17 +2841,20 @@ def cmd_cap_integrity(args, k):
             # A LOOKUP FAILURE, NOT A NEW EXIT PATH. This raised `SystemExit(string)`, and the broker
             # maps a non-int code to 2 -- "the invocation was wrong, nothing ran" -- for a slug that
             # is merely absent, so an agent branching on the code was told to fix its argv when the
-            # unit was the problem. `LookupError` is the class `main()` already answers as exit 1
-            # with a JSON body, so the envelope holds and the code stops lying. Measured 2026-11-16
-            # through the broker's own mapping: code 2 and 0 bytes on stdout under `--json`.
-            raise LookupError(f"no such unit {_unit!r} (try `holon cap graph`)")
+            # unit was the problem. `NotFound` is what `main()` already answers as exit 1 with a
+            # JSON body, and it is the class the SERVICE layer raises for every other miss ("no
+            # task", "no run", "no department"), so the envelope holds, the code stops lying, and
+            # the class stops differing. Measured 2026-11-16 through the broker's own mapping:
+            # code 2 and 0 bytes on stdout under `--json`.
+            from holon.execution.work import NotFound
+            raise NotFound(f"no such unit {_unit!r} (try `holon cap graph`)")
         unparsed = [p for p in unparsed if f"/capabilities/{_unit}/" in p.replace(os.sep, "/")]
         # A unit whose records live OUTSIDE `<home>/capabilities/<slug>/` has no corpus here at all --
         # `records()` walks `capabilities/` only. The live instance has one: `oss-growth`, rooted at
         # `/home/ishanp/Documents/github/my-projects/oss-growth`. Say so rather than reporting a clean
         # empty one, which is the "no data" vs "no store" lie the extstore fix removed.
         if not rows and not unparsed and _row[0] and "/capabilities/" not in _row[0]:
-            raise LookupError(
+            raise NotFound(
                 f"unit {_unit!r} keeps its records outside capabilities/ ({_row[0][:60]}...); the "
                 "AD/RG corpus is scanned under <home>/capabilities only, so there is nothing to "
                 "enforce for it here")
