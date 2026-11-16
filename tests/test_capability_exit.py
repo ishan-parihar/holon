@@ -147,5 +147,46 @@ class TheEnvelopeHoldsOnTheCapabilityErrorPath(KernelCase):
                          "service layer never emits: " + "; ".join(offenders))
 
 
+class TheCapabilityDoctorSplitsOnce(KernelCase):
+    """The broken/backlog split is computed once, so the exit code and the text agree.
+
+    It was computed twice -- once inside the JSON branch and again for the text branch -- from the
+    same list by the same rule. Two copies of one predicate is one copy that can be corrected and
+    one that cannot, and the JSON arm's copy was the one nothing printed, so a reader comparing an
+    exit code with the text output was comparing two computations.
+
+    The guard is on the source, because the defect is a duplicated expression and no output can
+    show it: the fix was verified by diffing both arms' stdout byte-for-byte before and after.
+    """
+
+    def test_the_split_is_computed_once(self):
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_capability_doctor)
+        hits = [ln.strip() for ln in src.splitlines()
+                if ln.strip().startswith("_broken = [p for p in")]
+        self.assertEqual(1, len(hits),
+                         "the broken/backlog split is computed more than once, so the exit code "
+                         "and the printed report can disagree")
+
+    def test_both_arms_still_agree(self):
+        """The other half: hoisting the split must not change what either arm answers."""
+        out = {}
+        for label, argv in (("json", ["--json", "capability", "doctor"]),
+                            ("text", ["capability", "doctor"])):
+            from holon import cli
+            import io
+            from contextlib import redirect_stderr, redirect_stdout
+            o, e = io.StringIO(), io.StringIO()
+            with redirect_stdout(o), redirect_stderr(e):
+                try:
+                    code = cli.main(["--home", str(self.home.root), *argv])
+                except SystemExit as ex:
+                    code = ex.code
+            out[label] = code
+        self.assertEqual(out["json"], out["text"],
+                         "the JSON arm and the text arm answered with different exit codes")
+
+
 if __name__ == "__main__":
     unittest.main()
