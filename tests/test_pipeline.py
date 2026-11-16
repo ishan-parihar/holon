@@ -812,8 +812,12 @@ class DeptSecrets(KernelCase):
         self._configure(f'[secrets.dept.eng]\nIMAP_KEY = "{self.tmp / "missing.key"}"\n')
         w = self.add(dept="eng")
         self.plan_and_approve(w, writes=[])
-        self.assertIsNone(self.k.dispatch(self.dev1, "execute"),
-                          "refused — the run never starts with an empty secret")
+        # `dispatch()` returns a refusal DICT, not `None` (service.py: "A REFUSAL IS A REFUSAL,
+        # not a silence"), so assert on the outcome and on the cause rather than on a bare None.
+        refused = self.k.dispatch(self.dev1, "execute")
+        self.assertFalse(refused["dispatched"],
+                         "refused — the run never starts with an empty secret")
+        self.assertTrue(refused.get("why"), "the refusal says why")
         self.assertIn(("execute", "ready"), self.pipeline_of(w), "the stage returns to ready")
         notes = " ".join(r[0] for r in self.k.wconn.execute(
             "SELECT note FROM events WHERE note LIKE '%secret refused:%'"))
