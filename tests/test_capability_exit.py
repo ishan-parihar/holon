@@ -103,6 +103,49 @@ class TheEnvelopeHoldsOnTheCapabilityErrorPath(KernelCase):
             code = e.code if isinstance(e.code, int) else 2
         self.assertEqual(code, 1, "the broker told the agent its argv was wrong")
 
+    def test_a_miss_here_is_the_same_class_as_a_miss_elsewhere(self):
+        """One event, one class -- the half of the contract that is not about the code.
+
+        `main()` answers a `LookupError` with `{"error": "<the Python class name>"}`, so the class
+        an agent reads IS the class the handler raised. The service layer raises `NotFound` for
+        every miss it owns ("no task", "no run", "no schedule", "no department"), and four sites
+        in `cli.py` raised a bare `LookupError` -- two of them added in round 6 -- so an agent
+        branching on the class read "no such unit" and "no task" as two different failures when
+        the contract says both are exit 1, "a lookup missed".
+
+        Asserted against a real service-layer miss in the same instance, not against a literal:
+        the point is that the two agree, and a literal would keep passing if the service layer
+        renamed its class.
+        """
+        unit = self._cli("--json", "cap", "integrity", "--unit", "nosuchunit")
+        task = self._cli("--json", "run", "log", "run_nope")
+        self.assertEqual(unit[0], 1)
+        self.assertEqual(task[0], 1)
+        self.assertEqual(json.loads(unit[1])["error"], json.loads(task[1])["error"],
+                         "two lookups that missed answered with two different error classes")
+
+    def test_no_handler_raises_a_bare_lookup_error(self):
+        """And the class does not drift back: `NotFound` is the one name for a miss."""
+        import inspect
+        from holon import cli
+        from holon.execution.work import NotFound
+        self.assertTrue(issubclass(NotFound, LookupError),
+                        "the guard below assumes NotFound is caught by the LookupError bucket")
+        offenders = []
+        for name, fn in vars(cli).items():
+            if not name.startswith("cmd_") or not callable(fn):
+                continue
+            try:
+                src = inspect.getsource(fn)
+            except (OSError, TypeError):
+                continue
+            for line in src.splitlines():
+                if "raise LookupError" in line:
+                    offenders.append(f"{name}: {line.strip()}")
+        self.assertEqual([], offenders,
+                         "a handler raises a bare LookupError, so an agent reads a class the "
+                         "service layer never emits: " + "; ".join(offenders))
+
 
 if __name__ == "__main__":
     unittest.main()
