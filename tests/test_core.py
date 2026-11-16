@@ -1115,6 +1115,12 @@ class MemoryIsNeverOnTheCriticalPath(KernelCase):
                         f"stage material is what should have yielded: {meta['degraded']}")
 
 
+def plan_full(k) -> dict:
+    """`gc.plan` with every section populated, for a test that needs to hand `apply` a real plan."""
+    from holon.integrity import gc as _gc
+    return _gc.plan(k)
+
+
 class TheMemoryBudgetAndItsDecay(KernelCase):
     """The second memory tranche (docs/design/2026-11-16-memory-architecture-audit.md, M-3..M-7).
 
@@ -1215,6 +1221,9 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         k = self.k
         for i in range(3):
             k.memory.add_episode("dept:eng", f"an old episode {i}")
+        # backdate them: a window collects what is OLDER than it, and an episode written this second
+        # is not old, so a test that does not move the clock asserts nothing about collection
+        k.mconn.execute("UPDATE episodes SET ts='2020-01-01T00:00:00.000000Z'")
         self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 3)
         self.assertEqual(k.memory.prune_logs({"episodes_days": 0})["episodes"], 0,
                          "0 is keep: an instance that named no window collects nothing")
@@ -1224,3 +1233,12 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         plan = gc_mod.plan(k)["memory_logs"]
         self.assertEqual(set(plan), {"episodes", "recall_log", "context_log"})
         self.assertEqual(plan["episodes"]["days"], 1)
+        # the APPLY half, not only the plan. This test originally stopped at `plan()`, and the
+        # apply path raised NameError on its first line for exactly as long as that gap existed: a
+        # guard that never runs the destructive half is not a guard on the destructive half.
+        (k.home.root / "backups").mkdir(parents=True, exist_ok=True)
+        k.config["retention"]["backup_max_age_days"] = 0
+        out = gc_mod.apply(k, plan_full(k), force=True)
+        self.assertIn("memory_logs", out, "apply reports what it collected from memory")
+        self.assertEqual(out["memory_logs"]["episodes"], 3, "the named window collected the episodes")
+        self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
