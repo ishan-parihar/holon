@@ -26,7 +26,14 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # The vendored CLI and the distribution's own scripts/genome are the SAME build: a KB's verbs and the
 # repo's own lint must agree, or a KB can pass `holon kb run ... lint` and fail `scripts/genome lint`.
 # The pin is the guard for that (a test asserts the two files are byte-identical).
-# genome 2026.10.27-13 (the outline family, vendored in 6c3542c) + two local fixes:
+# genome 2026.11.05-15 (vendored in 6a24d1c, re-pinned after 51e38d1) + three local fixes:
+#   PROVENANCE, kept current because it was not. This line read "genome 2026.10.27-13 (the outline
+#   family, vendored in 6c3542c)" through FOUR re-vendors -- edb9018 (2026.11.02-74), ceed65f
+#   (-75), 6a24d1c (2026.11.05-15) and 51e38d1 -- so the one line naming which upstream build this
+#   tree came from named a build three versions stale. `VERSION` inside the vendored file is the
+#   live answer; this comment is the human one, and the two had silently disagreed. A reader
+#   deciding whether to re-vendor would have gone upstream from the wrong baseline.
+#   guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
 #   1. W006 (restored): the 2026.10.27-13 build dropped the date-strip -- `2026` tokenized as a
 #      word again, so two plans about different subjects scored exactly 0.50 at the threshold.
 #      Dates are stripped before tokenizing. guard: `DuplicateQuestionRule` in tests/test_kb.py.
