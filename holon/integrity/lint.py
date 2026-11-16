@@ -402,7 +402,17 @@ def _refs(k, f: Findings) -> None:
         for e in exes:
             found = Path(e).expanduser().exists() if "/" in e else shutil.which(e)
             if not found:
-                if where.split()[-1] not in live:
+                # **ONLY AN OPERATION'S COMMAND RETIRES WITH ITS OPERATION.** That filter read
+                # `where.split()[-1] not in live`, and `live` is the set of ENABLED OPERATION
+                # TITLES -- so it answered False for every other source, and a bad executable in
+                # `[checks] commands` was skipped in silence. `[checks]` is a command the Chair
+                # wrote into the configuration; there is no schedule for it to retire with, so it
+                # is always live. The `ref.path` arm below already carried the correct
+                # `where.startswith("operation")` guard; this arm did not, which is why the two
+                # rules disagreed about the same paragraph. Measured 2026-11-16: a fixture with
+                # `[checks] commands = ["no-such-tool --flag"]` produced `ref.path` for that same
+                # config and no `ref.command` at all.
+                if where.startswith("operation") and where.split()[-1] not in live:
                     continue   # retired: its command went with it, and that is correct
                 f.add("error", "ref.command", where, f"`{e}` is not an executable on this machine ({cmd[:120]})")
         for p in paths:

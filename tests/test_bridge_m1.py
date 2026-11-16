@@ -27,7 +27,12 @@ cron_id: "1bcf46075baf"
 employee: emp-1bcf46075baf
 name: "job-loop-p2-score"
 description: "Phase p2-score of the job-engine autonomous flywheel."
-schedule: "15 */4 * * *"
+# Every 6 hours is 4 firings a day, which is exactly `[lanes] max_body_firings_per_day`. The
+# fixture was `15 */4 * * *` -- 6 a day -- so `add_operation` refused it with a ValueError before
+# the test reached the playbook it exists to check. The production guard is right: a full lane
+# dispatches a body on every firing, and 6 exceeds the operator's dial. The fixture is what was
+# wrong, so the fixture moves, not the bound.
+schedule: "15 */6 * * *"
 system: "career-pipeline"
 status: "active"
 sub_system: "loop"
@@ -120,7 +125,8 @@ class ImportKeepsWhatItReads(KernelCase):
         it, so a body that loads the playbook knows the protocol."""
         p = self.protocol()
         a = self.k.add_operation("job-loop-p2-score", cli.legacy_cron(p)["intent"], dept="eng",
-                               cron="15 */4 * * *", workdir=str(p.parent.parent), strict=False, imported=True)
+                               cron="15 */6 * * *", workdir=str(p.parent.parent), strict=False,
+                               imported=True)
         self.assertIsNotNone(a)
         # the operation's playbook is written when the operation is approved, so approve it
         plan = self.k.work.plan_for_approval(a["id"])

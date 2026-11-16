@@ -1247,10 +1247,20 @@ class Setup(KernelCase):
         plan = isolation.setup_plan(self.k)
         default = Path(plan["setup_script"])
         self.assertTrue(default.is_absolute(), "the default is a path, not a filename a caller must place")
-        self.assertFalse(default.is_relative_to("/tmp"),
-                         "the default must not live in a dir wiped per boot or cleared at 10 days")
-        self.assertTrue(str(self.home.root) in str(default),
-                        "the default lives inside the instance, where holon backup carries it")
+        # **DURABILITY IS ABOUT THE INSTANCE, NOT ABOUT `/tmp`.** This asserted
+        # `not default.is_relative_to("/tmp")`, which can never hold in a test run: `KernelCase`
+        # builds its home with `tempfile.mkdtemp()`, so the instance root IS under `/tmp` and every
+        # correct answer -- the durable one included -- is "relative to /tmp". The suite failed on
+        # the assertion rather than on the defect it exists to catch. What the 2026-10-25 incident
+        # actually requires is that the script lands inside the instance tree, where `holon backup`
+        # carries it and a later step finds it on any day of any uptime -- so assert THAT, against
+        # the root the kernel resolved, and the volatile-directory property becomes a fact about the
+        # tree rather than a coincidence of where the harness puts its temp files.
+        self.assertTrue(default.is_relative_to(self.home.root),
+                        f"the default lives inside the instance, where holon backup carries it "
+                        f"({default} is not under {self.home.root})")
+        self.assertEqual(default.parent, self.home.root / "isolation",
+                         "and it sits in the instance's own isolation/ directory")
 
     def test_the_printed_sequence_names_the_durable_path_it_writes(self):
         """The printed step 1 and the file the command writes must be the same file. With no
