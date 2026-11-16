@@ -67,6 +67,33 @@ class AUsageErrorRaisedByACommandIsExitTwo(KernelCase):
         self.assertEqual(code, 1, "a lookup that missed ran, and failed")
         self.assertNotEqual(json.loads(out).get("error"), "usage")
 
+    def test_a_malformed_flag_value_is_a_usage_error(self):
+        """The same class, one input over: a malformed ARGUMENT, not a missing one.
+
+        The first fix converted the two `--as <emp_id> is required` sites. It was keyed on the sites
+        someone happened to grep for, not on the class, so the defect survived next door:
+        `operation add --steps 'not-json'` printed
+        `{"error": "ValueError", "message": "--steps must be a JSON list of steps: ..."}` and exited
+        **1** -- measured on the live instance while red-teaming this fix. The published contract
+        names "a missing or malformed argument" as exit 2 in as many words, so a flag whose VALUE
+        does not parse is the same finding as a flag that is absent.
+        """
+        code, out, _ = self._cli("--json", "operation", "add", "--cron", "0 9 * * *",
+                                 "--intent", "x", "--dept", "executive", "probe",
+                                 "--steps", "not-json")
+        self.assertEqual(code, 2, "a value that does not parse is a malformed argument")
+        self.assertEqual(json.loads(out)["error"], "usage")
+
+    def test_a_missing_required_choice_is_a_usage_error(self):
+        """`conformance` needs a driver or a supervisor, and says so by raising.
+
+        "a driver name, or --supervisor <cmd>" is a statement about the argv -- neither of two
+        accepted forms was given -- so it is the same class as a missing required flag.
+        """
+        code, out, _ = self._cli("--json", "adapter", "test")
+        self.assertEqual(code, 2, "neither of two accepted forms was given")
+        self.assertEqual(json.loads(out)["error"], "usage")
+
 
 class ThePublishedCodesAreOneType(KernelCase):
     """Finding 3: `holon help --json` published 0,1,2 as ints and 3,4 as strings."""
