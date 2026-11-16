@@ -22,11 +22,14 @@ WHAT IS PINNED
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 
+from holon.core.paths import Home
+from holon.execution.service import Kernel
 from holon.integrity.lint import _dept_scripts
-from tests.helpers import KernelCase
+from tests.helpers import ENV_KEYS, MINIMAL, KernelCase
 
 
 class EntryPoints(KernelCase):
@@ -110,6 +113,125 @@ command = "scripts/nope.py"
 
     def test_an_undeclared_department_reports_an_empty_surface(self):
         self.assertEqual(self.k.dept_entrypoints("nobody"), [])
+
+
+class DeptRunFence(KernelCase):
+    """`dept run` must refuse what the department's scope does not authorise.
+
+    The command's own help says "the script still obeys its own scope" and for one full
+    pass nothing enforced it: a declaration naming an absolute path outside every root
+    resolved, reported exists=True, and EXECUTED (measured 2026-11-16 against a
+    department whose roots were empty). A declaration is configuration, and configuration
+    is exactly where a fence belongs.
+    """
+
+    config = """
+[dept.eng]
+undeclared = ["internal_helper"]
+
+[[dept.eng.entrypoints]]
+name = "build"
+help = "build the thing"
+command = "scripts/build.py"
+"""
+
+    def setUp(self):
+        super().setUp()
+        # The department's scripts/ directory is what the relative resolution and the
+        # fence both measure against.
+        d = self.home.root / "dept-eng" / "scripts"   # == the scope root in setUp
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "build.py").write_text("print('built')\n")
+        outside = Path(tempfile.mkdtemp(prefix="holon-fence-")) / "evil.py"
+        outside.write_text("print('OUT OF SCOPE')\n")
+        self.outside = outside
+        # eng's scope root, then a declaration that escapes it.
+        self.k.config.setdefault("scope", {}).setdefault("dept", {})["eng"] = {
+            "roots": [str(self.home.root / "dept-eng")]}
+        self.k.config["dept"]["eng"].setdefault("entrypoints", []).append(
+            {"name": "bad", "help": "outside the roots", "command": str(outside)})
+        self.inside = self.k.dept_entrypoint("eng", "build")
+
+    def _rc(self, name: str) -> int:
+        import contextlib
+        import io
+        from holon import cli
+        from types import SimpleNamespace
+        args = SimpleNamespace(json=False, slug="eng", name=name, args=[], reason="test")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return cli.cmd_dept_run(args, self.k)
+
+    def test_an_absolute_path_outside_the_departments_roots_is_refused(self):
+        self.assertEqual(self._rc("bad"), 3,
+                         "a declaration naming a path outside scope must be refused, "
+                         "not executed")
+
+    def test_a_declared_script_inside_the_roots_runs(self):
+        self.assertEqual(self._rc("build"), 0)
+
+    def test_the_scope_root_wins_over_the_instance_root(self):
+        # dept_entrypoints joins a relative command against the scope roots FIRST, then the
+        # instance root. The reverse order would silently run a same-named file in the
+        # wrong tree, so assert the order rather than trusting it.
+        self.assertTrue(self.inside["path"].endswith("dept-eng/scripts/build.py"),
+                       self.inside["path"])
+
+
+    def test_json_mode_prints_one_parseable_object(self):
+        # The first version let the child's stdout through and printed no envelope at
+        # all, so `--json` returned prose from whatever script ran.
+        import contextlib
+        import io
+        import json
+        from types import SimpleNamespace
+        from holon import cli
+        args = SimpleNamespace(json=True, slug="eng", name="build", args=[], reason="t")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_dept_run(args, self.k)
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["dept"], "eng")
+        self.assertEqual(payload["entrypoint"], "build")
+        self.assertEqual(payload["exit"], 0)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["command"].endswith("build.py"))
+
+    def test_a_failing_child_is_recorded_as_failed_not_ran(self):
+        # The event used to say "ran" unconditionally and was written BEFORE the
+        # subprocess, so a crash left a row claiming a run that never happened.
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from holon import cli
+        bad = self.home.root / "dept-eng" / "scripts" / "exits.py"
+        bad.write_text("import sys\nsys.exit(7)\n")
+        self.k.config["dept"]["eng"]["entrypoints"].append(
+            {"name": "exits", "help": "fails", "command": "scripts/exits.py"})
+        args = SimpleNamespace(json=False, slug="eng", name="exits", args=[], reason="t")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.cmd_dept_run(args, self.k)
+        self.assertEqual(rc, 7)
+        events = [r for r in self.k.work.events(None, 50)
+                  if r.get("entity") == "entrypoint" and r.get("entity_id") == "eng:exits"]
+        self.assertTrue(events, "the attempt must be recorded")
+        self.assertEqual(events[-1].get("to_status"), "failed",
+                         "a nonzero exit is not a completed run")
+
+    def test_a_relative_declaration_runs_the_department_file_not_the_instance_one(self):
+        # `scripts/build.py` under a department rooted at <home>/dept-eng must execute
+        # <home>/dept-eng/scripts/build.py. The first version passed the RAW declared
+        # string to subprocess with cwd=<home>, so it ran (or failed to find) a different
+        # file than `dept entrypoints` displays -- two addresses for one entry point.
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from holon import cli
+        args = SimpleNamespace(json=False, slug="eng", name="build", args=[], reason="t")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_dept_run(args, self.k)
+        self.assertEqual(rc, 0, buf.getvalue())
 
 
 if __name__ == "__main__":

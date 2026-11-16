@@ -686,6 +686,31 @@ def cmd_dept_run(args, k):
     if not ep["exists"]:
         _out(args, ep, f"{args.slug}:{args.name} is declared but its script is missing: {ep['path']}")
         return 1
+    # SCOPE, BEFORE ANYTHING RUNS. This help text promised "the script still obeys its own
+    # scope" and nothing enforced it: a declaration naming an absolute path outside every
+    # root the department holds resolved, reported exists=True, and executed (measured
+    # 2026-11-16: a temp file under <tmp>/secret/ ran fine for a department whose roots were
+    # empty). A declaration is configuration, and configuration is exactly where a fence
+    # belongs -- `dept run` is an address for work the department already declares, not a
+    # grant to execute an arbitrary path.
+    #
+    # The fence is READ from scope() rather than restated here: scope() is the kernel's one
+    # answer for "what does this department reach", and a second copy of it would drift.
+    roots = [Path(r).expanduser().resolve() for r in (k.scope(args.slug).get("roots") or [])]
+    script = Path(ep["path"]).expanduser()
+    if not script.is_absolute():
+        script = (k.home.root / script)
+    script = script.resolve()
+    if roots and not any(script.is_relative_to(r) for r in roots):
+        _out(args, ep, f"{args.slug}:{args.name} is outside {args.slug}'s scope: {script}\n"
+                        f"  reach: {', '.join(str(r) for r in roots) or '(none declared)'}\n"
+                        f"  a declaration is configuration, not a grant -- add the root to "
+                        f"[scope.dept.{args.slug}] first")
+        return 3
+    if not roots:
+        _out(args, ep, f"{args.slug} has no [scope.dept.{args.slug}] roots, so there is nothing "
+                       f"to authorise a run against: {script}")
+        return 3
     # The alignment context. A department's mission is what tells an agent (or a script that
     # prints its reasoning) which department it is acting for and why -- without it, a run
     # produces output no reader can place, and the record cannot say what the work was for.
@@ -700,17 +725,65 @@ def cmd_dept_run(args, k):
     env["HOLON_ENTRYPOINT"] = args.name
     env["HOLON_HOME"] = str(k.home.root)
     argv = [*ep["argv"], *args.args]
-    # The command's own head is its script; run it with the current interpreter when it
-    # names a .py file, so a declaration does not have to hard-code an absolute python.
-    head, rest = argv[0], argv[1:]
-    if head.endswith(".py"):
-        argv = [sys.executable, head, *rest]
+    # Execute the RESOLVED path, not the declared string.
+    #
+    # Measured 2026-11-16: `argv[0]` is the shlex split of the raw `command`, so a
+    # declaration like `scripts/build.py` under a department rooted at <home>/dept-eng ran
+    # as `<python> scripts/build.py` with cwd=<home> -- it resolved against the INSTANCE
+    # root, ran a different (or missing) file than `dept entrypoints` shows, and the scope
+    # fence above measured one path while execution used another. Two addresses for one
+    # entry point is the whole defect this declaration exists to remove.
+    #
+    # Any arguments after the script are preserved. Only the FIRST token is replaced, and
+    # only when it IS the script -- a declaration may legitimately name a wrapper
+    # interpreter (`python3 scripts/build.py`), in which case the script is argv[1].
+    argv = [*ep["argv"], *args.args]
+    declared_head = ep["argv"][0] if ep["argv"] else ""
+    for i, token in enumerate(argv[:2]):
+        if token == declared_head or token == Path(declared_head).name:
+            argv[i] = ep["path"]
+            break
+    if argv[0].endswith(".py"):
+        argv = [sys.executable, *argv]
+    # The event says "ran" only if something ran. The first version logged it BEFORE the
+    # subprocess and to_status "ran" unconditionally -- so a missing interpreter, a killed
+    # process and a crash all left a row claiming a run that never happened. from_status
+    # carries the command so a reader can tell WHICH address was used.
     from holon.core.db import log_event, write_txn
     note = (args.reason or "").strip() or f"{args.slug}:{args.name} run by hand"
+    try:
+        # In --json mode the child's stdout would corrupt the one-object contract, so it
+        # is captured and summarised rather than passed through. A human caller loses
+        # nothing; a machine caller gets something parseable.
+        proc = subprocess.run(argv, env=env, cwd=str(k.home.root),
+                              capture_output=args.json, text=True)
+        code = proc.returncode
+    except OSError as exc:
+        with write_txn(k.wconn):
+            log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}",
+                      ep["command"], "failed", k.actor, f"{note}; {type(exc).__name__}: {exc}")
+        _out(args, ep, f"{args.slug}:{args.name} could not start: {type(exc).__name__}: {exc}")
+        return 127
     with write_txn(k.wconn):
-        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}", None, "ran", k.actor, note)
-    proc = subprocess.run(argv, env=env, cwd=str(k.home.root))
-    return proc.returncode
+        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}",
+                  ep["command"], "ran" if code == 0 else "failed", k.actor,
+                  note if code == 0 else f"{note}; exit {code}")
+    if args.json:
+        # --json promises ONE parseable object. The first version let the child's stdout
+        # through and printed no envelope at all, so a client that asked for JSON got
+        # prose from whatever script ran -- parseable only by luck. The child's output is
+        # still visible to a human caller; a machine gets the result envelope, with the
+        # child's own output summarised under `output` (and `error` when it failed).
+        payload = {
+            "dept": args.slug, "entrypoint": args.name, "command": ep["path"],
+            "exit": code, "ok": code == 0, "note": note,
+        }
+        tail = ((proc.stderr or proc.stdout) or "").strip()
+        if tail:
+            payload["output"] = tail[-500:]
+        print(json.dumps(payload, ensure_ascii=False))
+        return code
+    return code
 
 
 @command("hr hire", "chair", "hire an employee into a slot (or roles) of a department",
