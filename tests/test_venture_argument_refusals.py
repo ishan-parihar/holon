@@ -179,6 +179,34 @@ class ModelDependentRefusalsArePredicted(KernelCase):
     def _reason(self, out: dict, title: str) -> str:
         return next((s["reason"] for s in out.get("skipped", []) if s["title"] == title), "")
 
+    def test_the_survey_and_the_apply_agree_across_the_whole_cadence_range(self):
+        """They used a different threshold, so the dry run reported a pool the apply dropped.
+
+        The survey called `_fires_often` with its default of 11; the apply refuses at
+        `[lanes] max_body_firings_per_day`, default 4. So every cron from 5 to 11 firings a day
+        cleared the survey and was refused by the apply -- exactly the failure the survey's own
+        comment says it exists to prevent ("otherwise the dry run again reports a clean pool that
+        the apply drops"). Measured before the fix: `0 */4 * * *` fires six times a day and read
+        as fine at 11.
+
+        This sweeps the range rather than testing one cron, because a single `*/5` case passes
+        under both thresholds and would not have caught it.
+        """
+        self.assertFalse(self.k.decider.on, "no decision model: `lane` is None, so cadence decides")
+        for cron in ("0 */4 * * *", "0 9,13,17,21 * * *", "0 */3 * * *", "*/5 * * * *"):
+            per_day = self.k._per_day(cron)
+            dept = f"t{per_day}"      # an import does not replace a department, so each needs its own
+            pool = self._pool("cadence", cron)
+            dry = cli.venture_import(pool, dept, dry_run=True, k=self.k)
+            app = cli.venture_import(pool, dept, dry_run=False, k=self.k)
+            self.assertEqual(
+                sorted(s["title"] for s in app["skipped"]),
+                sorted(s["title"] for s in dry["skipped"]),
+                f"survey and apply disagree at {cron} ({per_day}/day)")
+            if per_day > 4:
+                self.assertIn("cadence", [s["title"] for s in dry["skipped"]],
+                              f"{cron} fires {per_day} times a day, over the bound of 4")
+
     def test_a_no_model_kernel_still_predicts_the_cadence_refusal(self):
         """The no-decision-model refusal. This kernel has `decider.on` False, and the
         dry run still names it, matching the apply - because `classify` reports
