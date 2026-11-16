@@ -154,9 +154,15 @@ def apply(k, p: dict, force: bool = False) -> dict:
         disp = cur.rowcount
     # M-4: the memory windows are collected by memory's own writer, not by this module (law 3).
     logs = {}
-    if any(int(r.get(key, 0) or 0) > 0 for key in
+    # `r` was never defined here: `apply` takes the PLAN as `p`, and the retention dict only
+    # exists in `plan()` and `_memory_log_plan`, which both take it as a parameter. A rename that
+    # updated the signature and not this reference left a `NameError` on the first line that
+    # touched a memory window -- so `gc` aborted after doing its deletions, having reported
+    # nothing, and every test that collected the ledger saw only the crash.
+    retention = k.config.get("retention", {})
+    if any(int(retention.get(key, 0) or 0) > 0 for key in
            ("episodes_days", "recall_log_days", "context_log_days")):
-        logs = k.memory.prune_logs(r)
+        logs = k.memory.prune_logs(retention)
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
