@@ -1443,11 +1443,15 @@ class Operations(KernelCase):
         its trees from the works' own workdirs, so a NEW backup covers them. A work whose
         tree appeared after the last backup is what the doctor names."""
         from holon.integrity import backup
-        wd = self.home.root / "operation-output"
-        wd.mkdir(parents=True)
-        # take a backup BEFORE the work exists: the manifest carries the fixed trees only
+        # Take the backup FIRST, then create the tree. The order is the whole scenario -- a
+        # workdir that exists when the backup runs is carried by it, and the finding is about
+        # the one that appeared afterwards. (The premise used to hold without the ordering,
+        # because `instance_trees` only ever returned the fixed set; now that it walks the disk,
+        # a directory that exists before the backup is state and is carried, which is the fix.)
         backup.backup(self.k, str(self.tmp / "bk"))
         self.k.config["healing"]["backup_to"] = str(self.tmp / "bk")
+        wd = self.home.root / "operation-output"
+        wd.mkdir(parents=True)
         self.add("operation output", dept="eng", workdir=str(wd))
         findings = [f for f in doctor.run(self.k) if f["check"] == "backup.uncovered"]
         self.assertTrue(findings, "doctor must report a workdir inside the instance that the "
