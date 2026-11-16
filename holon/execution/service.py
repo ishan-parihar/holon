@@ -720,11 +720,43 @@ class Kernel:
         return {"agent_user": agent_user, "broker": c["broker"] or f"@holon-broker-{iid}",
                 "runner": runner or f"@holon-runner-{iid}"}
 
+    def exec_argv(self, argv: list[str], *, cwd: str, env: dict | None = None,
+                  timeout_s: float = 300.0) -> tuple[int, str]:
+        """Run an argv the kernel resolved itself, fenced the same way the script lane is.
+
+        WHY THIS EXISTS SEPARATELY FROM `_exec`
+        --------------------------------------
+        `_exec` takes a command STRING and hands it to `drivers.execute`, which is right for a
+        script-lane command an operator typed. A caller that already resolved a path to a real
+        file (a declared department entry point) must NOT re-render it into a shell string: the
+        path is data, and quoting it back into a command line is where an injection would live.
+
+        What it inherits from `_exec`, and why it matters:
+          * `_check_env()` -- the ALLOWLIST. Measured 2026-11-12: a script-lane command saw
+            HOLON_CHAIR_KEY_FILE, AWS_SECRET_ACCESS_KEY and a provider key, read the Chair key,
+            and a fragment landed IN THE WORK'S OUTPUT. `dept run` originally passed
+            `dict(os.environ)`, which reintroduced exactly that.
+          * `isolation.run` -- as the AGENT user when isolation is on. `dept run` originally
+            called `subprocess.run` directly, so an isolated agent reaching it through the
+            broker got a script running as the KERNEL user, defeating BYLAWS §11. It is actor
+            `employee` and therefore in `agent_commands()`: measured 2026-11-16, one of 76
+            commands an isolated agent may call.
+        """
+        import subprocess
+        environ = {**self._check_env(), **(env or {})}
+        iso = self.isolation
+        if iso:
+            code, out, err = isolation.run(iso["runner"], argv, cwd, environ, timeout_s)
+            return code, out + err
+        try:
+            proc = subprocess.run(argv, cwd=cwd, env=environ, timeout=timeout_s,
+                                  capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            return 124, "timed out"
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
     def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float, alive=None,
               alive_every_s: float | None = None) -> tuple[int, str]:
-        """A command the kernel runs for a work (a check, a script): as the agent user when isolated, since
-        it runs code an agent may have written. `alive()` returning False stops the command (its run is
-        over — see `drivers.execute`), and `alive_every_s` is how often it is asked. (exit code, output)."""
         iso = self.isolation
         poll = {"alive_every_s": alive_every_s} if alive_every_s is not None else {}
         if iso:
@@ -3428,6 +3460,13 @@ class Kernel:
                 command = str(raw.get("command") or "").strip()
                 if not name or not command:
                     continue
+                # A declaration may carry the argv its script REQUIRES. Measured
+                # 2026-11-16: 8 of the 17 live declarations died on invocation -- 7 at the
+                # script's own argparse (a required --domain/--url the declaration never
+                # supplied) and 1 on empty stdin. A declared address that cannot be run as
+                # declared is worse than no address, because the listing says it works.
+                raw_args = raw.get("args") or []
+                default_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
                 try:
                     argv = shlex.split(command)
                 except ValueError:
@@ -3461,6 +3500,7 @@ class Kernel:
                     "help": str(raw.get("help") or ""),
                     "command": command,
                     "argv": argv,
+                    "args": default_args,
                     "path": str(path) if path else "",
                     "exists": bool(path and path.exists()),
                 })

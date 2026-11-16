@@ -326,6 +326,23 @@ def chair_action_meta(path: tuple[str, ...]) -> dict:
 
 
 # ── output helpers ────────────────────────────────────────────────────────
+def _refuse(args, data, kind: str, message: str) -> None:
+    """A refusal, in the one shape a client can branch on.
+
+    GLOBALS_ROW promises every command answers one JSON value on stdout, and the refusal
+    envelope is `{"error": "<Kind>", "message": ""}`. `dept run`'s scope fence printed the
+    raw entry-point dict instead, so a client that asked for JSON got no `error` key at all
+    -- a refusal that reads as data. A human caller sees the same sentence either way.
+    """
+    if args.json:
+        keep = {k: v for k, v in (data or {}).items()
+                if k in ("dept", "name", "entrypoint", "command", "path")}
+        print(json.dumps({"error": kind, "message": message, **keep},
+                         ensure_ascii=False, default=str))
+    else:
+        print(message)
+
+
 def _out(args, data, text: str | None = None) -> None:
     if args.json:
         print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
@@ -679,7 +696,14 @@ def cmd_dept_entrypoints(args, k):
 @command("dept run", "employee", "run a declared entry point of a department, with the department's "
          "alignment context injected. The script still obeys its own scope: this is an address "
          "for work the department already declares, not a grant to run anything",
-         arg("slug"), arg("name"), arg("args", nargs="*", help="arguments passed through verbatim"),
+         # REMAINDER, not "*": `_arg_schema` computes required = positional and nargs not in
+        # ("?", REMAINDER), so "*" published `args` as a REQUIRED STRING and the console's
+        # buildArgv threw "dept run needs args" for the no-argument case -- which is most
+        # entry points (`dept run community-loo quote`). REMAINDER publishes
+        # kind=array/required=false/freeform=true and splits a typed value into argv.
+        arg("slug"), arg("name"),
+        arg("args", nargs=argparse.REMAINDER,
+            help="arguments passed through verbatim (after a `--` if one looks like an option)"),
          arg("--reason", default="", help="why this is being run; recorded on the audit event"))
 def cmd_dept_run(args, k):
     ep = k.dept_entrypoint(args.slug, args.name)
@@ -702,87 +726,85 @@ def cmd_dept_run(args, k):
         script = (k.home.root / script)
     script = script.resolve()
     if roots and not any(script.is_relative_to(r) for r in roots):
-        _out(args, ep, f"{args.slug}:{args.name} is outside {args.slug}'s scope: {script}\n"
+        _refuse(args, ep, "ScopeError", f"{args.slug}:{args.name} is outside {args.slug}'s scope: {script}\n"
                         f"  reach: {', '.join(str(r) for r in roots) or '(none declared)'}\n"
                         f"  a declaration is configuration, not a grant -- add the root to "
                         f"[scope.dept.{args.slug}] first")
-        return 3
+        return FORBIDDEN
     if not roots:
         _out(args, ep, f"{args.slug} has no [scope.dept.{args.slug}] roots, so there is nothing "
                        f"to authorise a run against: {script}")
-        return 3
-    # The alignment context. A department's mission is what tells an agent (or a script that
-    # prints its reasoning) which department it is acting for and why -- without it, a run
-    # produces output no reader can place, and the record cannot say what the work was for.
-    import os
-    import subprocess
+        return FORBIDDEN
+    # The alignment context. A department's mission is what tells an agent (or a script
+    # that prints its reasoning) which department it is acting for and why -- without it, a
+    # run produces output no reader can place, and the record cannot say what the work was
+    # for.
     import sys
     dept = k.org.dept(args.slug)
-    env = dict(os.environ)
-    env["HOLON_DEPT"] = args.slug
-    env["HOLON_DEPT_NAME"] = dept.get("name") or ""
-    env["HOLON_DEPT_MISSION"] = dept.get("mission") or ""
-    env["HOLON_ENTRYPOINT"] = args.name
-    env["HOLON_HOME"] = str(k.home.root)
-    argv = [*ep["argv"], *args.args]
-    # Execute the RESOLVED path, not the declared string.
+    # ONLY these four names. The base environment is the kernel's ALLOWLIST, which
+    # `k.exec_argv` applies -- not `os.environ`. The first version inherited the whole
+    # environment, which is precisely the leak `_check_env` was built to close: measured
+    # 2026-11-12, a script-lane command saw HOLON_CHAIR_KEY_FILE and a provider key, read the
+    # Chair key, and a fragment landed in the work's own output.
+    env = {
+        "HOLON_DEPT": args.slug,
+        "HOLON_DEPT_NAME": dept.get("name") or "",
+        "HOLON_DEPT_MISSION": dept.get("mission") or "",
+        "HOLON_ENTRYPOINT": args.name,
+    }
+    # Execute the RESOLVED path, never the declared string.
     #
-    # Measured 2026-11-16: `argv[0]` is the shlex split of the raw `command`, so a
-    # declaration like `scripts/build.py` under a department rooted at <home>/dept-eng ran
-    # as `<python> scripts/build.py` with cwd=<home> -- it resolved against the INSTANCE
-    # root, ran a different (or missing) file than `dept entrypoints` shows, and the scope
-    # fence above measured one path while execution used another. Two addresses for one
-    # entry point is the whole defect this declaration exists to remove.
-    #
-    # Any arguments after the script are preserved. Only the FIRST token is replaced, and
-    # only when it IS the script -- a declaration may legitimately name a wrapper
-    # interpreter (`python3 scripts/build.py`), in which case the script is argv[1].
-    argv = [*ep["argv"], *args.args]
-    declared_head = ep["argv"][0] if ep["argv"] else ""
-    for i, token in enumerate(argv[:2]):
-        if token == declared_head or token == Path(declared_head).name:
-            argv[i] = ep["path"]
-            break
+    # Measured 2026-11-16: `argv[0]` was the shlex split of the raw `command`, so
+    # `scripts/build.py` under a department rooted at <home>/dept-eng ran as
+    # `<python> scripts/build.py` with cwd=<home> -- resolving against the INSTANCE root,
+    # running a different file than `dept entrypoints` displays, with the fence above
+    # measuring a third path. Two addresses for one entry point is the whole defect this
+    # declaration exists to remove.
+    # Declared defaults first, caller's words after. argparse takes the LAST value for a
+    # repeated option, so `dept run career-pipeline engine --domain freelance` overrides the
+    # declaration's `--domain job` rather than fighting it -- and a bare
+    # `dept run career-pipeline engine` now runs instead of dying on a required argument.
+    argv = [*ep["argv"], *ep.get("args", []), *args.args]
+    if ep["argv"]:
+        argv[0] = ep["path"]
     if argv[0].endswith(".py"):
         argv = [sys.executable, *argv]
-    # The event says "ran" only if something ran. The first version logged it BEFORE the
-    # subprocess and to_status "ran" unconditionally -- so a missing interpreter, a killed
-    # process and a crash all left a row claiming a run that never happened. from_status
-    # carries the command so a reader can tell WHICH address was used.
+    # Through `exec_argv`, not bare `subprocess.run`: isolation.run runs it as the AGENT
+    # user when isolation is on. `dept run` is actor `employee` and therefore one of the 76
+    # commands in `agent_commands()` -- so an isolated agent reaches it through the broker,
+    # and a bare spawn would run the script as the KERNEL user, defeating BYLAWS §11.
     from holon.core.db import log_event, write_txn
     note = (args.reason or "").strip() or f"{args.slug}:{args.name} run by hand"
-    try:
-        # In --json mode the child's stdout would corrupt the one-object contract, so it
-        # is captured and summarised rather than passed through. A human caller loses
-        # nothing; a machine caller gets something parseable.
-        proc = subprocess.run(argv, env=env, cwd=str(k.home.root),
-                              capture_output=args.json, text=True)
-        code = proc.returncode
-    except OSError as exc:
-        with write_txn(k.wconn):
-            log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}",
-                      ep["command"], "failed", k.actor, f"{note}; {type(exc).__name__}: {exc}")
-        _out(args, ep, f"{args.slug}:{args.name} could not start: {type(exc).__name__}: {exc}")
-        return 127
+    code, out = k.exec_argv(argv, cwd=str(k.home.root), env=env, timeout_s=600.0)
+    # The event says "ran" only if something ran. It used to be written BEFORE the process
+    # with to_status "ran" unconditionally, so a missing interpreter, a kill and a crash all
+    # left a row claiming a run that never happened.
     with write_txn(k.wconn):
-        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}",
-                  ep["command"], "ran" if code == 0 else "failed", k.actor,
-                  note if code == 0 else f"{note}; exit {code}")
+        log_event(k.wconn, "entrypoint", f"{args.slug}:{args.name}", None,
+                  "ran" if code == 0 else "failed", k.actor,
+                  f"{note} ({ep['command']})" if code == 0
+                  else f"{note} ({ep['command']}); exit {code}")
+    # EXIT CODES ARE A CONTRACT: 0/1/2/3/4, and 3 means "nothing to do, not a failure". The
+    # fencer above used to return 3, which reads to an agent as an empty queue rather than a
+    # refusal, so it now returns FORBIDDEN. A child killed by a signal yields a negative
+    # returncode; `sys.exit` truncates it (SIGTERM -> 241), so normalise to a documented code.
+    code = code if 0 <= code <= 255 else (128 + -code if code < 0 else code & 0xFF)
     if args.json:
-        # --json promises ONE parseable object. The first version let the child's stdout
-        # through and printed no envelope at all, so a client that asked for JSON got
-        # prose from whatever script ran -- parseable only by luck. The child's output is
-        # still visible to a human caller; a machine gets the result envelope, with the
-        # child's own output summarised under `output` (and `error` when it failed).
+        # --json promises ONE parseable object on stdout. The first version let the child's
+        # stdout through and printed no envelope, so a client asking for JSON got prose.
         payload = {
             "dept": args.slug, "entrypoint": args.name, "command": ep["path"],
             "exit": code, "ok": code == 0, "note": note,
         }
-        tail = ((proc.stderr or proc.stdout) or "").strip()
+        tail = (out or "").strip()
         if tail:
             payload["output"] = tail[-500:]
         print(json.dumps(payload, ensure_ascii=False))
         return code
+    _out(args, {"dept": args.slug, "entrypoint": args.name, "exit": code,
+                "command": ep["path"], "ok": code == 0},
+         f"{args.slug}:{args.name} ran (exit {code})" if code == 0
+         else f"{args.slug}:{args.name} failed (exit {code})")
     return code
 
 
