@@ -296,6 +296,20 @@ def _smoke_findings(k, add):
                     f"the smoke findings below were measured at {ts}, not just now — this doctor ran "
                     "read-only, so it served the cache instead of re-running the checks. `holon smoke` "
                     "re-runs them (and writes the cache); `holon --mode ro doctor` never will.")
+            else:
+                # **A SERVED CACHE IS ALWAYS LABELLED, DATED OR NOT.** The branch above keyed on the
+                # timestamp EXISTING rather than on a cache being served, so a cache whose payload
+                # carries no `ts` produced no finding at all: the doctor handed back rows it had not
+                # measured and said nothing. Proven with a control 2026-11-16 -- a cache with rows
+                # and no `ts` yielded zero `smoke.*` findings, the same cache with a `ts` yielded
+                # `smoke.verdicts` -- which is the defect the row above was written to close,
+                # surviving one input over. An undatable cache is reported as exactly that: the age
+                # is unknown, which is a different fact from "stale" and a more honest one.
+                add("warning", "smoke.verdicts",
+                    "the smoke findings below were served from a cache that records no timestamp, so "
+                    "how old they are cannot be read — this doctor ran read-only and did not re-run "
+                    "the checks. `holon smoke` re-runs them and dates the answer; `holon --mode ro "
+                    "doctor` never will.")
     for r in results:
         if not r["ok"]:
             # How long it took, against the budget it was given. The smoke runner already

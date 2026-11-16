@@ -3435,9 +3435,22 @@ class Kernel:
         raw = self._setting("smoke")
         cached = json.loads(raw) if raw else None
         age = float(self.config["smoke"]["every_min"] if max_age_min is None else max_age_min)
-        if cached and cached["ts"] > (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime(
-                "%Y-%m-%dT%H:%M:%S.%fZ"):
-            return cached["results"]
+        # **A CACHE WITHOUT A TIMESTAMP IS STALE, AND IS NOT AN ERROR.** `cached["ts"]` was a direct
+        # index, so a cache whose payload carries no `ts` raised `KeyError` -- and because this line
+        # sits BEFORE the read-only branch, it took the read-only door down with it. Measured
+        # 2026-11-16 through the real CLI on a throwaway instance: `holon --json doctor` answered
+        # `{"error": "KeyError", "message": "'ts'"}`, rc=1, zero findings -- in both `--mode rw` and
+        # `--mode ro`. The doctor is the instrument that must survive every deployment state, and
+        # `_smoke_findings` catches only `sqlite3.OperationalError` and `RuntimeError`, so a
+        # `LookupError` walked straight through it. An undatable cache is treated as stale: the
+        # findings below are then labelled as served-from-cache by `_smoke_findings`, which is the
+        # honest answer, rather than killing the only instrument that could say so.
+        ts = cached.get("ts") if isinstance(cached, dict) else None
+        rows = cached.get("results") or [] if isinstance(cached, dict) else []
+        fresh = ts and ts > (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        if fresh:
+            return rows
         # Read-only mode: the cache is stale or absent and re-running would write it. Running the
         # checks is not the doctor's job when it cannot record them, and a probe that leaves state
         # behind is exactly what `--mode ro` promises not to be (2026-10-30: `holon --home …
@@ -3445,7 +3458,7 @@ class Kernel:
         # off the one instrument that says whether the boundary is on). Serve the stale cache --
         # the findings are then dated, not invented -- and report the staleness to the caller.
         if self.readonly:
-            return (cached or {}).get("results", [])
+            return rows
         return self.run_smoke() if self.smoke_checks() else []
 
     def smoke_verdict_ts(self) -> str | None:
@@ -3471,7 +3484,12 @@ class Kernel:
         The incident department is never blocked, so it can fix what broke. Uses the cache only: the gate
         never runs commands inside a claim."""
         raw = self._setting("smoke")
-        failed = [r for r in (json.loads(raw)["results"] if raw else []) if r["critical"] and not r["ok"]]
+        # Same tolerance as `smoke_results`: a cache without a readable `results` list blocks
+        # nobody, rather than raising `KeyError` inside the claim gate. This reader had the direct
+        # index too, and it runs on the path an agent's claim takes.
+        cached = json.loads(raw) if raw else None
+        rows = cached.get("results") or [] if isinstance(cached, dict) else []
+        failed = [r for r in rows if r.get("critical") and not r.get("ok")]
         if not failed:
             return []
         everyone = any(r["dept"] is None for r in failed)
