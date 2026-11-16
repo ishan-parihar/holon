@@ -288,6 +288,42 @@ class ACapIsOfWorkNotOfAttempts(KernelCase):
                          "a results ceiling can be reported rather than enforced")
         self.assertTrue(use["results_last_24h"] >= 2, "and the number is still there to report")
 
+    def test_the_advisory_case_is_still_reported_to_the_operator(self):
+        """Taking the results ceiling out of the blocking set must not take it out of view.
+
+        `over_budget` leaving a department out is the point, but the number is exactly what the
+        operator needs: it says the department is PRODUCING and the queue behind it is growing.
+        A silent unblock would be a fix that removes the symptom and the evidence together.
+        """
+        from holon.integrity import doctor as doctor_mod
+        self._set_budget(results_cap_blocks=False)
+        for _ in range(3):
+            self._run(with_result=True)
+        self.add(dept="eng")   # leave a ready stage: the report is about a queue that is GROWING
+        self.assertNotIn(self._dept()["id"], self.k.over_budget(), "advisory: not blocked")
+        found = [f for f in doctor_mod.run(self.k) if f["check"] == "budget.results_advisory"]
+        self.assertEqual(len(found), 1, "an advisory ceiling is still reported")
+        self.assertEqual(found[0]["severity"], "warning",
+                         "a report the operator reads, not an error that opens an incident")
+        self.assertIn("3 of 2", found[0]["message"], found[0]["message"])
+
+    def test_the_blocking_case_is_not_double_reported(self):
+        """With the key at its default the existing `budget.cap` warning owns this, and must alone.
+
+        Two findings for one fact is the noise the doctor's cap discipline exists to prevent, and
+        the operator would read the same sentence twice in different words.
+        """
+        from holon.integrity import doctor as doctor_mod
+        for _ in range(2):
+            self._run(with_result=True)
+        self.add(dept="eng")   # a queue behind the ceiling, or there is nothing to report
+        self.assertIn(self._dept()["id"], self.k.over_budget(), "blocking: at the ceiling")
+        advisory = [f for f in doctor_mod.run(self.k) if f["check"] == "budget.results_advisory"]
+        self.assertEqual(advisory, [], "the blocking case is owned by budget.cap")
+        caps = [f for f in doctor_mod.run(self.k) if f["check"] == "budget.cap"]
+        self.assertTrue(any(d["slug"] in f["message"] for f in caps for d in [self._dept()]),
+                        "and budget.cap still names it")
+
     def test_the_runaway_ceiling_is_not_affected_either_way(self):
         """The split is not a weakening: attempts and concurrency still block with the key off.
 
