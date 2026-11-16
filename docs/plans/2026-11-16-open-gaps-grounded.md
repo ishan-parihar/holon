@@ -117,11 +117,39 @@ One commit each, gated before the next. `done when` is an observable check.
   the linter emits disagree.
 - **done when**: those 3 rows pass.
 
-### T5 — the token dial sees the wakes
-- **unit**: a doctor check reporting, per employee, the body-firing rate of its
-  enabled wake schedules against `[lanes] max_body_firings_per_day`. **No refusal.**
-- **done when**: on the live instance it names the `*/15` wakes with their
-  per-day counts; a wake under the bound produces **no** finding.
+### T5 — RETRACTED (was: the token dial sees the wakes)
+
+**This tranche was written, committed, and reverted. The measurement that killed
+it is worth more than the tranche.**
+
+The row asked for a doctor check reporting each employee's wake firings against
+`[lanes] max_body_firings_per_day`. It was built, it worked (23 employees, 22 at
+`*/15 * * * *` = 96/day, one at 12/day, against a bound of 4), and then the
+question underneath it was asked: **is a wake firing a body firing?**
+
+Measured from the dispatch ledger, 500 most recent rows:
+
+| outcome | count |
+|---|---|
+| `refused` | **481** |
+| `dispatched` | **19** |
+
+The refusals name the real ceiling: **311 "no claimable work"**, 72+23
+"backing off after repeated failures", 28 "executive has delivered its allowance
+for the day (12 of 12)". A wake fires, the employee calls `claim()`, and `claim`
+returns `None` when there is no ready work — so the firing buys nothing. The
+bound that actually constrains spend is `[budget] max_runs_per_dept_per_day`,
+which is active, fires live, and is already visible in those refusal reasons.
+
+So the check compared the wrong numerator to the wrong denominator: it would
+have told the operator that 23 employees violate a bound that does not apply to
+wakes. That is the failure mode the ledger records most often — a check that
+cries wolf, which the reader then learns to skip.
+
+**The row is closed as a documentation line, not a tranche.** `docs/BYLAWS.md`
+now states what the cadence dial governs, and a peer's commit measured the
+complement: all 31 enabled operations run at or under 2 firings a day against a
+bound of 4, so the dial constrains nothing today.
 
 ### T6 — C: the stage-goals design (Chair)
 ### T7 — E, and the Chair's instance actions (Chair)
