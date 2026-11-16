@@ -828,14 +828,24 @@ class ApplyVerifies(KernelCase):
     """
 
     def _needs_a_runner(self):
-        """Skip when this host has no running runner, because `apply` cannot be measured there.
+        """Skip when the runner serving THIS fixture's instance is not reachable.
 
         `isolation.apply` finishes the repairs the AGENT owns by calling `runner_exec`, and an
-        unreachable socket comes back as a *failure string* -- correctly, because the repair did
-        not land. So on a host with no runner serving, `apply` returns one entry and a test that
-        asserts `failed == []` is measuring the socket, not the plan. The filesystem half of the
-        check (`_unguarded`) reads ACLs directly and still runs; that is the half these tests are
-        really about, and it is why only the two `apply` rows need this guard.
+        unreachable socket comes back as `exit_code` 127 with a `stderr` sentence -- correctly,
+        because the repair did not land. So where no runner serves the instance, `apply` returns
+        one entry and a test that asserts `failed == []` is measuring the socket, not the plan.
+
+        A FIXTURE IS NEVER SERVED, which is why this is not a rare host condition. The runner
+        address is derived from the instance (`@holon-runner-<instance_id>`), every test builds a
+        fresh home, and the unit that is running on the operator's host serves the LIVE
+        instance's id. The two ways to avoid the skip are both worse: point the fixture at the
+        live runner (a test that needs a live service is not hermetic, and it would rewrite real
+        ACLs on the operator's machine) or drop the runner from `apply()` (which removes the
+        boundary the test exists to prove).
+
+        The filesystem half of the check (`_unguarded`) reads ACLs directly and still runs, and
+        it is the half these tests are really about -- so only the two `apply` rows skip, and the
+        two `_unguarded` rows keep asserting.
 
         This is the same shape as the other host-dependent skips in this file (no ~/.gitconfig, no
         RUNPATH-carrying ELF): the subject is the plan, and a missing host facility is not a verdict
@@ -852,10 +862,21 @@ class ApplyVerifies(KernelCase):
         iso = (self.k.config.get("isolation") or {})
         addr = iso.get("runner") or f"@holon-runner-{self.k.auth.instance_id}"
         try:
-            res = isolation.runner_exec("true", addr, addr, timeout_s=10)
+            # `runner_exec(cmd, cwd, address)` -- the address is the THIRD argument. Passing it
+            # as the cwd made every probe fail for a second, unrelated reason (a bogus working
+            # directory), so the helper could not have distinguished "no runner" from "bad cwd".
+            res = isolation.runner_exec("true", str(self.tmp), addr, timeout_s=15)
         except Exception:
             return True          # configured but not answering
-        return bool(isinstance(res, dict) and res.get("error"))
+        # **THE UNREACHABLE SHAPE IS `exit_code` 127 + A `stderr` SENTENCE.** `runner_exec`
+        # returns `{"exit_code": 127, "stdout": "", "stderr": "runner unreachable: ..."}` for
+        # every connect failure -- there is no `error` key. Checking `res.get("error")` is
+        # therefore always False, which is why the rows above ran and failed rather than
+        # skipping: the first bug (the wrong config key) hid this one behind an always-empty
+        # address, and fixing only the address turned a false green into a false red.
+        return bool(isinstance(res, dict)
+                    and (res.get("exit_code") == 127
+                         or "unreachable" in str(res.get("stderr") or "")))
 
     def _plan_for(self, granted: Path):
         from holon.execution import isolation
@@ -881,8 +902,9 @@ class ApplyVerifies(KernelCase):
         granted.mkdir()
         plan = self._plan_for(granted)
         if self._needs_a_runner():
-            self.skipTest("no runner serving: `apply` reports its own repairs as failures, so the "
-                          "socket would be measured instead of the plan")
+            self.skipTest("this fixture's instance is not served by a runner (its address is "
+                          "derived from a fresh instance id), and `apply` sends the agent's "
+                          "repairs through the runner: the socket would be measured, not the plan")
         failed = isolation.apply(plan)
         self.assertEqual(failed, [], f"the plan applied cleanly: {failed}")
 
@@ -893,7 +915,9 @@ class ApplyVerifies(KernelCase):
         granted.mkdir()
         plan = self._plan_for(granted)
         if self._needs_a_runner():
-            self.skipTest("no runner serving: `apply` reports its own repairs as failures")
+            self.skipTest("this fixture's instance is not served by a runner (its address is "
+                          "derived from a fresh instance id), and `apply` sends the agent's "
+                          "repairs through the runner: the socket would be measured, not the plan")
         self.assertEqual(isolation.apply(plan), [], "the plan applied cleanly")
         subprocess.run(["setfacl", "-m", f"u:{os.getlogin()}:x,m::-", str(granted)], check=True)
 
