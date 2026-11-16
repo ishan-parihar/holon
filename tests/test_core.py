@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1413,3 +1414,39 @@ class MemoryFailuresReachTheAgent(unittest.TestCase):
         finally:
             case.tearDown()
 
+
+
+class MemoryCanSayWhatHasExpired(unittest.TestCase):
+    """R2 from docs/design/2026-11-17-memory-tranche-red-team.md.
+
+    M-7 shipped the writer half: every fact and open question gets a `review_by`. The reader half
+    did not ship, so the field was populated on decaying items and read by nothing — memory could
+    represent "expired" and no mechanism could ask which ones are.
+    """
+
+    def test_only_past_due_decaying_items_are_reported(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            m = k.memory
+            old = m.add_item("dept:eng", "fact", "An old fact about the build cache", "agent")
+            new = m.add_item("dept:eng", "fact", "A current fact about the build cache", "agent")
+            m.conn.execute("UPDATE items SET review_by='2020-01-01T00:00:00.000000Z' WHERE id=?", (old["id"],))
+            m.conn.execute("UPDATE items SET review_by='2999-01-01T00:00:00.000000Z' WHERE id=?", (new["id"],))
+            lesson = m.add_item("dept:eng", "lesson", "A ratified lesson does not decay", "agent")
+
+            due = [i["id"] for i in m.due_for_review()]
+            self.assertEqual(due, [old["id"]], "only the past-due decaying item is reported")
+            self.assertNotIn(lesson["id"], [i["id"] for i in m.due_for_review()])
+
+            # the CLI reads the same method, so the command and the capability cannot disagree
+            out = subprocess.run([sys.executable, "-m", "holon", "--home", str(case.home.root),
+                                  "memory", "review"], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr[-800:])
+            self.assertIn("An old fact", out.stdout)
+            self.assertNotIn("A current fact", out.stdout)
+        finally:
+            case.tearDown()
