@@ -1528,6 +1528,74 @@ class Deployment(KernelCase):
                          "a read-only doctor with no cache reported a verdict timestamp for "
                          "verdicts that do not exist")
 
+    def test_a_cache_without_a_timestamp_does_not_take_the_doctor_down(self):
+        """A served cache whose payload carries no `ts` is STALE, not fatal.
+
+        `smoke_results()` read `cached["ts"]` directly, so a cache with rows and no timestamp
+        raised `KeyError` -- and because that read sits BEFORE the read-only branch, it took the
+        read-only door down with it. Measured 2026-11-16 through the real CLI on a throwaway
+        instance: `holon --json doctor` answered `{"error": "KeyError", "message": "'ts'"}`, rc=1,
+        zero findings, in BOTH `--mode rw` and `--mode ro`. The doctor is the instrument that must
+        survive every deployment state; `_smoke_findings` catches `sqlite3.OperationalError` and
+        `RuntimeError`, so a `LookupError` walked straight through the guard that exists for
+        exactly this. An undatable cache must read as stale and be labelled as served.
+        """
+        home = self.tmp / "cli-ro-undated-cache" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"results": [{"ok": False, "critical": False, "dept": None,
+                                                   "name": "undated", "exit_code": 1,
+                                                   "reason": "", "tail": "x"}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        # the read-only door: the one that promises to leave nothing behind
+        found = doctor_mod.run(Kernel(Home(home), readonly=True))
+        self.assertTrue(any(f.get("check", "").startswith("smoke") for f in found),
+                        "a read-only doctor serving a ts-less cache reported no smoke finding at "
+                        "all -- the KeyError this replaced was silent by comparison")
+        # and the same instance through the read-write door, which is the path that used to
+        # raise `KeyError` before the read-only branch was ever reached. There are no checks
+        # configured on a bare instance, so the correct assertion is that it RETURNS -- a smoke
+        # finding here would mean the door re-ran checks it does not have.
+        try:
+            found_rw = doctor_mod.run(Kernel(Home(home)))
+        except KeyError as e:
+            self.fail(f"a read-write doctor on a ts-less cache raised KeyError({e}) -- the smoke "
+                      "cache must read as stale, not as a crash")
+        self.assertIsInstance(found_rw, list)
+
+    def test_a_cache_without_a_timestamp_still_says_it_was_served(self):
+        """The other half: not merely surviving, but saying so.
+
+        `_smoke_findings` labelled the cache only `if ts:`, so a cache with rows and no timestamp
+        produced NO finding -- the doctor handed back rows it had not measured and said nothing.
+        Proven with a control 2026-11-16: the same cache with a `ts` yields `smoke.verdicts`, and
+        without one it yielded nothing. The guard was keyed on the timestamp existing rather than
+        on a cache being served, which is the defect its own row was written to close.
+        """
+        home = self.tmp / "cli-ro-undated-label" / "home"
+        home.mkdir(parents=True)
+        K = Kernel(Home(home))
+        K.close()
+        k2 = Kernel(Home(home))
+        k2.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('smoke', ?)",
+                         (json.dumps({"results": [{"ok": True, "critical": False, "dept": None,
+                                                   "name": "undated", "exit_code": 0,
+                                                   "reason": "", "tail": ""}]}),))
+        k2.close()
+        from holon.integrity import doctor as doctor_mod
+        dated = [f for f in doctor_mod.run(Kernel(Home(home), readonly=True))
+                 if f.get("check") == "smoke.verdicts"]
+        self.assertTrue(dated, "a served cache with no timestamp said nothing about its own age")
+        self.assertNotIn("measured at", dated[0]["message"],
+                         "an undatable cache must not claim a measurement time it does not have")
+        self.assertIn("no timestamp", dated[0]["message"],
+                      "the finding must name the missing timestamp, or the reader cannot tell "
+                      "'old' from 'unknown'")
+
 
 if __name__ == "__main__":
     unittest.main()
