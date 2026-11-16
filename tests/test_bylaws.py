@@ -584,7 +584,10 @@ class Bylaws(KernelCase):
         service to a draft is an edit, not a rewrite.
         """
         import os
-        os.environ["HOLON_HOME"] = str(self.home)
+        # the ROOT, not the Home object: `str(x.home)` is the dataclass repr, and a subprocess
+        # handed that as HOLON_HOME resolves a path that does not exist. `tests/
+        # test_no_fixture_in_the_repo` guards the shape; it caught this line once.
+        os.environ["HOLON_HOME"] = str(self.home.root)
         units.draft(self.k, "deptkit", "the first capability", "first", "first --run",
                     note="the first one")
         units.draft(self.k, "deptkit", "the first capability", "second", "second --run",
