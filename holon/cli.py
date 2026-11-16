@@ -13,6 +13,8 @@ Exit codes: 0 ok · 1 error · 2 usage · 3 nothing to do · 4 not allowed.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -28,6 +30,29 @@ from holon.core import vocab
 from holon.core.paths import Home, HomeNotSet
 
 NOTHING, FORBIDDEN = 3, 4
+
+# The exit codes, as the one table every surface renders. The codes were real and undocumented:
+# measured 2026-11-15, 13 commands branch on a non-zero an agent must act on and exactly ONE said
+# so in its help (`claim`, "exit 3 if none"); no code was documented anywhere, including 4 -- which
+# is what an isolated agent hits most (every write under `--mode ro`, every command outside
+# `agent_commands()`, an actor-class refusal, a bad intake key). The refusal messages were always
+# good; the code beside them was a guess.
+#
+# Declared here rather than in the reference's prose because `holon help --json` and
+# `docs/COMMANDS.md` are both generated: one declaration keeps both honest, the way `GLOBAL_ARGS`
+# does for the flags.
+EXIT_CODES = (
+    (0, "ok"),
+    (1, "the command ran and failed: a lookup missed, a check found something, a write was refused "
+        "by a rule. The message names which"),
+    (2, "the invocation was wrong -- a bad flag, a missing or malformed argument, an unknown command, "
+        "or no home configured. Nothing ran; the usage text names the accepted form"),
+    (str(NOTHING), "nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body "
+                   "is free, `operation fire` when the schedule says skip). Not a failure"),
+    (str(FORBIDDEN), "refused by the fence: a write under `--mode ro`, a command outside this "
+                     "principal's reach, an actor-class mismatch, a bad intake key. The message "
+                     "names the rule"),
+)
 
 
 def _distribution_root() -> Path:
@@ -237,6 +262,9 @@ GLOBALS_ROW = {
     "mutates": False,
     "offerable": False,
     "help": "the flags every command accepts, before or after the subcommand",
+    # the codes, beside the flags: a caller composing a call needs to know what a non-zero means
+    # before it branches on one, and it was documented nowhere.
+    "exit_codes": [{"code": c, "means": m} for c, m in EXIT_CODES],
     "options": [a[0] for a, _ in GLOBAL_ARGS],
     "positionals": [],
     "args": [s for s in (_arg_schema(a, kw) for a, kw in GLOBAL_ARGS) if s],
@@ -282,6 +310,23 @@ def _out(args, data, text: str | None = None) -> None:
         print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
     else:
         print(text if text is not None else json.dumps(data, indent=2, default=str, ensure_ascii=False))
+
+
+def _due(text: str) -> str:
+    """A due date, as ISO-8601.
+
+    `--due not-a-date` was accepted and stored. The flag was a bare `arg("--due")` with no
+    validation and no help, so a value that READS as a deadline and is not one landed in the work
+    row and rendered by `task list` as if it were one. Nothing compares `due` yet -- there is no
+    `ORDER BY due` anywhere -- which is why the acceptance was silent rather than wrong, and why
+    it had to be refused here, at the one place the format is known.
+    """
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not an ISO-8601 date: {text!r} -- use YYYY-MM-DD or a full timestamp")
+    return text
 
 
 def _grade(text: str) -> int:
@@ -734,7 +779,8 @@ def cmd_emp_card(args, k):
          arg("--dept"), arg("--assign", help="employee id"), arg("--priority", type=int, default=3,
                                                                   choices=list(vocab.PRIORITIES)),
          arg("--task-class"), arg("--risk", default="normal", choices=list(vocab.RISKS)), arg("--workdir", path=True),
-         arg("--due"), arg("--max-attempts", type=int, default=2),
+         arg("--due", type=_due, help="when this work is due, as ISO-8601 (YYYY-MM-DD or a full "
+                                       "timestamp)"), arg("--max-attempts", type=int, default=2),
          arg("--lane", default="auto", choices=["auto", "fast", "full"],
              help="auto: the decision model picks; fast runs only if the kernel grades the work G0"),
          arg("--intake-key", help="G4: file with an intake key instead of the Chair's authority "
@@ -3049,7 +3095,9 @@ def cmd_help(args, k):
     # `include_globals`: this is the one surface whose reader is composing a call rather than
     # choosing a command, so it is the one that needs the flags every call takes.
     m = manifest(include_globals=True)
-    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m))
+    _out(args, m, "\n".join(f"{c['command']:<22} [{c['actor']:<8}] {c['help']}" for c in m)
+                           + "\n\nexit codes:\n"
+                           + "\n".join(f"  {c:>2}  {means}" for c, means in EXIT_CODES))
 
 
 # ── the architecture index (holon/capabilities/ad.py; the Chair's 2026-10-25 red-team ruling) ──
@@ -3307,13 +3355,40 @@ def _positional_flags(argv: list[str]) -> list[str]:
     return out
 
 
+def _parse(argv: list[str]):
+    """`parse_args`, with the JSON contract kept on the usage-error path.
+
+    Every usage error -- a bad enum, a missing positional, an unknown flag, an unknown subcommand
+    -- exits 2 through argparse, which writes prose to stderr and NOTHING to stdout. A caller that
+    asked for `--json` and parses stdout therefore got an empty string for the entire error class,
+    and had to know to fall back to reading prose. Measured: `--json status --bogus` -> exit 2,
+    stdout empty.
+
+    `--json` is read from the raw argv rather than the namespace because `error()` fires before
+    parsing completes -- which is the whole reason stdout was empty. The prose still goes to stderr
+    unchanged: a caller that did not ask for JSON sees exactly what it saw before, and a caller that
+    did gets the same sentence as a `"message"` field beside it.
+    """
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return build_parser().parse_args(argv)
+    except SystemExit as e:
+        text = err.getvalue()
+        if e.code == 2 and "--json" in argv:
+            print(json.dumps({"error": "usage", "message": text.strip()}, indent=2))
+        elif text:
+            sys.stderr.write(text)
+        raise
+
+
 def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
     global _FILES
     from holon.execution.security import AuthError
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
-    args = build_parser().parse_args(argv)
+    args = _parse(argv)
     # The globals are repeatable after the subcommand (`_global_parent`), and they carry
     # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns
     # the real defaults, so an absent flag is filled here rather than at each reader.

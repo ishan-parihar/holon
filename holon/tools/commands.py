@@ -101,6 +101,14 @@ def render() -> str:
         "| `any` | anyone holding any credential, plus the kernel calling itself |",
         "| `kernel` | the heartbeat's own calls, never a person or an agent |",
         "",
+        "**Exit codes.** Every command answers with one of these. They were real and documented "
+        "nowhere -- 13 commands branch on a non-zero an agent must act on, and exactly one said so "
+        "in its help.",
+        "",
+        "| Code | Means |",
+        "|---|---|",
+    ] + [f"| `{c}` | {m} |" for c, m in cli.EXIT_CODES] + [
+        "",
     ]
     for family, rows in by_family():
         blurb = FAMILY_BLURB.get(family)

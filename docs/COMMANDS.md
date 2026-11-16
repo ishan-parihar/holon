@@ -14,6 +14,16 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `any` | anyone holding any credential, plus the kernel calling itself |
 | `kernel` | the heartbeat's own calls, never a person or an agent |
 
+**Exit codes.** Every command answers with one of these. They were real and documented nowhere -- 13 commands branch on a non-zero an agent must act on, and exactly one said so in its help.
+
+| Code | Means |
+|---|---|
+| `0` | ok |
+| `1` | the command ran and failed: a lookup missed, a check found something, a write was refused by a rule. The message names which |
+| `2` | the invocation was wrong -- a bad flag, a missing or malformed argument, an unknown command, or no home configured. Nothing ran; the usage text names the accepted form |
+| `3` | nothing to do (`claim` when no stage is ready, `dispatch --prepare` when no body is free, `operation fire` when the schedule says skip). Not a failure |
+| `4` | refused by the fence: a write under `--mode ro`, a command outside this principal's reach, an actor-class mismatch, a bad intake key. The message names the rule |
+
 ## getting started
 
 *what the organization is, who works in it, and who you are to it.*
