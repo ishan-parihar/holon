@@ -87,6 +87,9 @@ class Memory:
         # term — items that have never been surfaced are guaranteed a look.
         self.steering_slots = 25
         self.novelty_slots = 2
+        # R1: and the characters those slots may spend. Slots alone measured ~11,100 chars live —
+        # 46% of a 24,000-char bundle — which is what starved the plan and the gold standard.
+        self.steering_chars = 6000
 
     def _review_by(self, kind: str, review_by: str | None) -> str | None:
         """A decaying kind gets a review date unless the caller named one (M-7).

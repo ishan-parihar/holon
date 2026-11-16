@@ -42,17 +42,33 @@ def _steering_portfolio(memory: Memory, scopes: list[str], text: str) -> list[di
     if slots <= 0:
         return []
     novelty = max(min(int(getattr(memory, "novelty_slots", 2) or 0), slots), 0)
+    # R1: a slot count is not a budget. Measured live on 2026-11-16, a steering item renders at
+    # ~445 chars — 370 of content plus its `mem:` provenance, confidence and kind — so 25 slots is
+    # ~11,100 chars, 46% of a 24,000-char bundle before role, task or memory is considered.
+    # Reserving that size (M-8) then dropped the plan, the knowledge bases and the gold standard,
+    # and memory was truncated *anyway*: 9 of the 15 bundles after that fix shipped with
+    # `truncated 'Relevant memory'`. The section is bounded in characters as well as slots, and
+    # ratified (pinned) items are exempt — a cap that can silence a ratified constraint is worse
+    # than the overflow it prevents.
+    chars = max(int(getattr(memory, "steering_chars", 6000) or 0), 0)
     chosen: list[dict] = []
     seen: set[str] = set()
+    spent = 0
 
-    def take(rows: list[dict]) -> None:
+    def take(rows: list[dict], exempt: bool = False) -> None:
+        nonlocal spent
         for r in rows:
-            if r["id"] not in seen:
-                seen.add(r["id"])
-                chosen.append(r)
+            if r["id"] in seen:
+                continue
+            cost = len(_fmt_items([r]))
+            if chars and not exempt and spent + cost > chars:
+                break        # ranked order: the first item that does not fit ends this group
+            seen.add(r["id"])
+            chosen.append(r)
+            spent += cost
 
     take([i for i in memory.live_items(scopes, pinned_only=True, limit=slots)
-          if i["kind"] in STEERING_KINDS])
+          if i["kind"] in STEERING_KINDS], exempt=True)
     take(memory.search(text, scopes=scopes, kinds=list(STEERING_KINDS), limit=slots)
          if text.strip() else [])
     if novelty:
