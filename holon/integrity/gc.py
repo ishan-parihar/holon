@@ -94,6 +94,28 @@ def plan(k) -> dict:
         out["dispatches"] = k.wconn.execute(
             "SELECT count(*) FROM dispatches WHERE spawned_at < ?",
             (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
+    out["memory_logs"] = _memory_log_plan(k, r, now)
+    return out
+
+
+def _memory_log_plan(k, r: dict, now: datetime) -> dict:
+    """What `[retention] *_days` would collect from memory.db, read-only (M-4).
+
+    Planned here, deleted by `capabilities/memory.py` (its module is the only writer of memory.db,
+    law 3). The windows default to 0 = keep, so an instance that has never named one reports zeros
+    and collects nothing.
+    """
+    windows = (("episodes", "episodes_days"), ("recall_log", "recall_log_days"),
+               ("context_log", "context_log_days"))
+    out: dict = {}
+    for table, key in windows:
+        days = int(r.get(key, 0) or 0)
+        if days <= 0:
+            out[table] = {"days": 0, "rows": 0}
+            continue
+        cutoff = _iso(now - timedelta(days=days))
+        rows = k.mconn.execute(f"SELECT count(*) FROM {table} WHERE ts < ?", (cutoff,)).fetchone()[0]
+        out[table] = {"days": days, "rows": rows}
     return out
 
 
@@ -130,10 +152,15 @@ def apply(k, p: dict, force: bool = False) -> dict:
         cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["dispatches_days"]))
         cur = k.wconn.execute("DELETE FROM dispatches WHERE spawned_at < ?", (cutoff,))
         disp = cur.rowcount
+    # M-4: the memory windows are collected by memory's own writer, not by this module (law 3).
+    logs = {}
+    if any(int(r.get(key, 0) or 0) > 0 for key in
+           ("episodes_days", "recall_log_days", "context_log_days")):
+        logs = k.memory.prune_logs(r)
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
                               int(k.config.get("retention", {}).get("backup_keep", 3)))
     return {"run_dirs_removed": removed, "run_dirs_trimmed_to_kept_files": kept,
-            "messages_deleted": msgs, "dispatches_deleted": disp,
+            "messages_deleted": msgs, "dispatches_deleted": disp, "memory_logs": logs,
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

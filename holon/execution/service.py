@@ -231,11 +231,16 @@ DEFAULT_CONFIG = {
     "grading": {},
     "autonomy": {},
     "pipeline": {},
-    "memory": {"promotion_threshold": 2},
+    # M-5/M-7 knobs. `0` is OFF for the window, the file's one convention for an unset ceiling:
+    # the machinery ships, the number is the Chair's (docs/BYLAWS.md §6). `steering_slots` is the
+    # reachability budget and `novelty_slots` the exploration term inside it.
+    "memory": {"promotion_threshold": 2, "review_days": 0, "steering_slots": 25, "novelty_slots": 2},
     "healing": {"incident_dept": "it", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
-    "retention": {"runs_days": 0, "messages_days": 0, "backup_max_age_days": 7, "backup_keep": 3},
+    # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
+    "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
+                  "context_log_days": 0, "backup_max_age_days": 7, "backup_keep": 3},
     "pilot": {"depts": []},   # pilot departments: outside-reach floors at G4 — the Chair's call, job by job
     # G4 (the Chair-key-free external intake): [intake.dept.<slug>] names the grade floor and
     # the task classes a department's intake key may file. The key itself lives with the
@@ -622,6 +627,13 @@ class Kernel:
         autonomy.policy(self.config)  # fail fast on a bad [autonomy] section
         self.work = Work(self.wconn, actor, KernelRules(self))
         self.memory = Memory(self.mconn)
+        # M-5/M-7: the memory budget and the review window are policy, so they are read here rather
+        # than defaulted inside the capability. `0` means OFF, the file's convention for a ceiling
+        # nobody has named; the slots carry real defaults because a budget of zero would be a
+        # different product rather than an unset one.
+        self.memory.review_window_days = int(self.config["memory"].get("review_days", 0) or 0)
+        self.memory.steering_slots = int(self.config["memory"].get("steering_slots", 25) or 0)
+        self.memory.novelty_slots = int(self.config["memory"].get("novelty_slots", 2) or 0)
         self.org = Org(self.wconn, actor, self.config, self.home)
         self.work.appliers["authority"] = lambda a: self.org.write_authority(
             a["approver"], a["task_class"], a["max_grade"], a["reason"])
