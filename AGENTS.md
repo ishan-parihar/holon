@@ -53,7 +53,7 @@ agent is at the end.
 1. **Stdlib only** under `holon/`.
 2. **No harness named under `holon/`.** Harness specifics live in `adapters/`.
 3. **One writer per database.** Other capabilities' databases are opened read-only.
-4. **Status changes go through `Work._set`**, which logs a hash-chained event.
+4. **Status changes go through `Work._set`**, which logs a hash-chained event. The one exception is `Work.replan`, which reopens a **terminal** work (`failed` → `open`): `_set` refuses every transition out of `done`/`failed`/`cancelled` and a Chair replan is exactly that transition, so it writes the row and its event directly. That is deliberate and load-bearing — the alternative is a failed work the Chair cannot reopen — but it means the hash-chained event for a reopen is written by hand rather than by the primitive, so anything asserting on the chain must not assume `_set` is the only writer.
 5. **Enumerations come from `vocab.py`; result shapes from `contract.py`.** Copies fail lint.
 6. **Schema changes are new migration files.** An edited applied migration fails lint.
 7. **Every org term binds to a mechanism** in the INTENT and BYLAWS tables.

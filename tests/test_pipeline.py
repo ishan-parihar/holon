@@ -109,6 +109,29 @@ class Rework(KernelCase):
         self.k.submit(c.run["id"], self.exec_env())
         return t
 
+    def test_a_chair_replan_reopens_a_terminal_work_that_set_would_refuse(self):
+        """Law 4's one exception, pinned so the law and the code cannot drift apart.
+
+        Law 4 says status changes go through `Work._set`. `_set` refuses every transition out of a
+        terminal status, and `failed` is terminal -- so a Chair replan, which must reopen exactly
+        that, cannot use the primitive. It writes the row and its event by hand.
+
+        Verified empirically before this guard was written: `_set(failed -> open)` raises
+        "already failed", `replan` returns `open`. The exception is deliberate and load-bearing
+        (the alternative is a failed work the Chair can never reopen), and it was documented
+        nowhere until law 4 was amended. This is what keeps the amendment honest: if `_set` ever
+        learns to reopen a terminal work, or `replan` stops doing so, this fails and the law is
+        wrong again.
+        """
+        from holon.execution.work import TransitionError
+        t = self.add(dept="eng", task_class="demo")
+        self.k.work._set(t["id"], "failed", "the run failed")
+        with self.assertRaises(TransitionError):
+            self.k.work._set(t["id"], "open", "try the primitive first")
+        reopened = self.k.work.replan(t["id"], "chair replan")
+        self.assertEqual(reopened["status"], "open",
+                         "a replan reopens a terminal work; `_set` cannot")
+
     def test_failed_verification_adds_an_attempt_then_fails(self):
         t = self._executed(writes=[])
         self.k.verify(t["id"], "fail", "file is empty")
