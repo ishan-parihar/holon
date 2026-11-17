@@ -173,21 +173,14 @@ def pack_schema(k, f: Findings) -> None:
     except drivers.DriverError as e:
         f.add("error", "schema.driver", "drivers", str(e))
     from holon.execution import autonomy
-    from holon.execution.service import CONFIG_KEYS, known_sections
+    from holon.execution.service import CONFIG_KEYS
     try:
         autonomy.policy(k.config)
     except ValueError as e:
         f.add("error", "schema.config", "holon.toml [autonomy]", str(e))
     if k.home.config_file.exists():
         raw = tomllib.loads(k.home.config_file.read_text())
-        # ONE ANSWER, DERIVED. This set was hand-written here as
-        # `CONFIG_KEYS | {grading, autonomy, pipeline, authority}` while `pack_bind` below wrote a
-        # second union and `config._owners` a third -- three readers of one policy, two of them
-        # listing the difference by hand. `known_sections()` keeps the legacy `authority` so the
-        # specific "move its keys to [autonomy]" branch below still fires instead of a generic
-        # unknown-section warning; `config set` uses `config_owners()` and refuses it, because
-        # KNOWN and SETTABLE are different questions.
-        known = known_sections()
+        known = {*CONFIG_KEYS, "grading", "autonomy", "pipeline", "authority"}
         for section, values in raw.items():
             if section not in known:
                 f.add("warning", "schema.config", "holon.toml", f"unknown section [{section}]")
@@ -747,19 +740,26 @@ def pack_bind(k, f: Findings) -> None:
     from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
     docs_text = "\n".join(p.read_text() for p in _docs())
     if docs_text:
-        # **ONE DERIVATION, SHARED.** `DEFAULT_CONFIG` holds the defaults and `CONFIG_KEYS` the
-        # validated key set, and they do not hold the same sections: `autonomy`, `grading` and
-        # `pipeline` are only in DEFAULT_CONFIG, `classes` only in CONFIG_KEYS. Worse, `[dept]` is
-        # declared in CONFIG_KEYS with two keys while DEFAULT_CONFIG carries an empty dict -- so
-        # iterating DEFAULT_CONFIG alone could never see `entrypoints` or `undeclared`, and the
-        # doc-vs-code law skipped the one section an operator actually writes. Measured 2026-11-16:
-        # 23 `[dept.*]` lines across 5 departments on the live instance, zero of them checkable.
-        #
-        # The union is now computed once in `service.config_owners()` and read by all three
-        # consumers (here, `pack_schema` above, and `config.set`). This pack previously built its
-        # own; a fourth hand-written copy is how the three drifted apart in the first place.
-        from holon.execution.service import config_owners
-        for section, keys in sorted(config_owners().items()):
+        # **THE UNION OF THE TWO REGISTRIES, NOT EITHER ONE.** `DEFAULT_CONFIG` holds the
+        # defaults and `CONFIG_KEYS` the validated key set, and they do not hold the same
+        # sections: `autonomy`, `grading` and `pipeline` are only in DEFAULT_CONFIG, `classes`
+        # only in CONFIG_KEYS. Worse, `[dept]` is declared in CONFIG_KEYS with two keys while
+        # DEFAULT_CONFIG carries an empty dict -- so iterating DEFAULT_CONFIG alone could never
+        # see `entrypoints` or `undeclared`, and the doc-vs-code law skipped the one section an
+        # operator actually writes. Measured 2026-11-16: 23 `[dept.*]` lines across 5 departments
+        # on the live instance, zero of them checkable by this rule.
+        sections: dict[str, set[str]] = {}
+        for registry in (DEFAULT_CONFIG, CONFIG_KEYS):
+            for section, keys in registry.items():
+                # The two registries do not even agree on the SHAPE of a value: DEFAULT_CONFIG
+                # maps a key to its default, CONFIG_KEYS holds a set of names. Taking only
+                # `dict` would silently skip every CONFIG_KEYS section -- which is the whole
+                # point of walking both.
+                if isinstance(keys, dict):
+                    sections.setdefault(section, set()).update(keys)
+                elif isinstance(keys, (set, frozenset, list, tuple)):
+                    sections.setdefault(section, set()).update(keys)
+        for section, keys in sorted(sections.items()):
             for key in sorted(keys):
                 if key not in docs_text:
                     f.add("error", "bind.config", f"[{section}] {key}", "config key is not documented")
