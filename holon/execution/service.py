@@ -240,7 +240,7 @@ DEFAULT_CONFIG = {
                   "steering_slots": mem.DEFAULT_STEERING_SLOTS,
                   "novelty_slots": mem.DEFAULT_NOVELTY_SLOTS,
                   "steering_chars": mem.DEFAULT_STEERING_CHARS},
-    "healing": {"incident_dept": "it", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
+    "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
@@ -4080,24 +4080,36 @@ class Kernel:
             #   incident -- the AOS needs a fix: the verb is `task show` (open and read)
             #   notice  -- nothing owed: the classifier being down, a digest line with no id
             row = {"text": line, "id": None, "kind": "notice", "action": None}
+            assert row["kind"] in vocab.DIGEST_KINDS
             m = re.search(r"\((?:holon )?([a-zA-Z][a-zA-Z ]+?) ([a-zA-Z][a-zA-Z0-9_]{5,})\)$",
                           line.strip())
             if m:
                 row["id"] = m.group(2)
                 row["action"] = " ".join(x for x in (m.group(1).strip(), m.group(2)) if x)
-                if line.startswith(("approve?", "sampled")):
+                # `sampled` is NOT a decision. A sampled-approvals line reads
+                # "3 delegated approvals sampled for your review (holon audit samples)" -- the
+                # regex above takes `samples` as the id, so classifying it as a decision gave
+                # the Chair an Approve button whose callback was `act:approve:samples`, which
+                # runs `plan approve samples` and fails. Only a real `approve?` is a decision;
+                # a sample is an incident-shaped notice you open, not a yes/no you owe.
+                if line.startswith("approve?"):
                     row["kind"] = "decision"
                 elif (line.startswith("question on")
                       or re.match(r"^(question|request) from ", line)):
                     row["kind"] = "question"
+                elif line.startswith("sampled"):
+                    row["kind"] = "notice"
                 else:
                     row["kind"] = "incident"
-            elif line.startswith("approve?") or line.startswith("sampled"):
+            elif line.startswith("approve?"):
                 row["kind"] = "decision"
+            elif line.startswith("sampled"):
+                row["kind"] = "notice"
             elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
                 row["kind"] = "question"
             elif line.startswith(("incident:", "lane breach")):
                 row["kind"] = "incident"
+            assert row["kind"] in vocab.DIGEST_KINDS
             rows.append(row)
         return rows
 

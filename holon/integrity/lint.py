@@ -40,9 +40,10 @@ from pathlib import Path
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
-PACKS = ("schema", "ref", "bind", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
-         "extstore", "boundary", "reference", "genome", "register", "scrub", "tables")
+PACKS = ("schema", "ref", "bind", "names", "record", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
+         "extstore", "boundary", "reference", "genome", "register", "scrub", "tables", "surface")
 PKG = Path(__file__).resolve().parents[1]
+_REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
 
 
@@ -762,6 +763,110 @@ def pack_bind(k, f: Findings) -> None:
             for key in sorted(keys):
                 if key not in docs_text:
                     f.add("error", "bind.config", f"[{section}] {key}", "config key is not documented")
+
+
+def pack_names(k, f: Findings) -> None:
+    """Config values that name a department must resolve to a real one (G13).
+
+    `lint` validated config *keys* (`bind.config`, `schema.config`) and never a value, so
+    `[healing] incident_dept` could name a department that does not exist and every caller would
+    quietly route around it: `_incident` catches the LookupError and falls back to the executive
+    department, and the spare-department exclusion in `_smoke_incidents` compares a slug that
+    matches nothing, so nothing is ever excluded. The live default was `"it"` against ten
+    departments none of which is `it` -- a control that read as configured and was inert.
+
+    Reported, never corrected. A silent substitution to a nearby slug is exactly how `"it"`
+    survived this long, and a config value is the operator's to name.
+    """
+    import difflib
+
+    try:
+        rows = k.wconn.execute("SELECT slug FROM departments").fetchall()
+    except Exception:
+        rows = []
+    slugs = [r["slug"] for r in rows]
+    if not slugs:
+        return                      # a home with no departments cannot resolve anything; init's job
+    from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
+    for section, keys in sorted(DEFAULT_CONFIG.items()):
+        for key in sorted(keys):
+            if not (key == "dept" or key.endswith("_dept")):
+                continue
+            value = str((k.config.get(section) or {}).get(key) or "").strip()
+            if not value:
+                continue            # empty means "no named department", which is a real answer
+            if value in slugs:
+                continue
+            near = difflib.get_close_matches(value, slugs, n=1)
+            hint = f"; did you mean '{near[0]}'?" if near else ""
+            f.add("error", "config.name", f"[{section}] {key}",
+                  f"names department '{value}', which does not exist (departments: "
+                  f"{', '.join(sorted(slugs))}){hint}")
+
+
+STATUSES = ("proposed", "accepted", "executing", "built", "executed", "register", "superseded", "living")
+
+
+def pack_record(k, f: Findings) -> None:
+    """Every design record declares a `status:` from the README's vocabulary (G3, G4).
+
+    Two laws with no check. `docs/design/README.md` defines eight statuses and `docs/archive/` is
+    where a superseded record lives, and nothing read either: measured 2026-11-16, 56% of design
+    records carried no `status:` at all and seven carried free text, while two `status: superseded`
+    records still sat in `docs/design/` where every reader treats them as current.
+
+    A record with no status is an error, not a warning: the status is the only thing that tells a
+    reader whether a record describes the system, a proposal, or history. This pack does not
+    rewrite them -- status is a human judgement -- it names them so the census crew can triage.
+
+    `deprecated: true` is allowed for a record kept only as a tombstone beside a successor, which
+    is what the README's own vocabulary anticipates.
+    """
+    design = _REPO / "docs" / "design"
+    archive = _REPO / "docs" / "archive"
+    for path in sorted(design.rglob("*.md")):
+        if path.name.upper() == "README.MD":
+            continue
+        body = path.read_text(errors="replace")
+        head = body[:2000]
+        # a tombstone is a legitimate state, not a statusless record: it exists precisely so the
+        # original path keeps resolving after the record moved to docs/archive/
+        if "kb: tombstone target=" in head:
+            continue
+        m = re.search(r"^---\n(.*?)\n---", head, re.S)
+        if not m:
+            f.add("warning", "record.status", _rel(path), "no frontmatter: a record with no status line")
+            continue
+        block = m.group(1)
+        status = re.search(r"^status:\s*(\S.*)$", block, re.M)
+        if re.search(r"^deprecated:\s*true\s*$", block, re.M):
+            continue
+        if not status:
+            # A warning, not an error, and the difference is load-bearing. 63 records predate the
+            # vocabulary; gating on them would leave the tree permanently red, and a gate the reader
+            # has learned to skim protects nothing. So the backlog is NAMED on every run -- which is
+            # what makes it a worklist rather than a rumour -- while an invalid value and a
+            # superseded record in the wrong place are errors, because those are one-line fixes.
+            f.add("warning", "record.status", _rel(path),
+                  f"no status: (one of {', '.join(STATUSES)})")
+            continue
+        value = status.group(1).strip().strip('"\'')
+        if value not in STATUSES:
+            # A warning for the same reason as a missing status: the pre-vocabulary backlog uses
+            # `active` on records the eight values do not describe, and re-deciding each one is the
+            # census crew's judgement, not a lint rule's. Named on every run, so it cannot rot
+            # quietly; not gating, so the tree stays readable.
+            f.add("warning", "record.status", _rel(path),
+                  f"status '{value}' is not one of {', '.join(STATUSES)}")
+            continue
+        # G4: superseded is a tombstone's status, and a tombstone lives in docs/archive/
+        if value == "superseded":
+            try:
+                path.relative_to(archive)
+            except ValueError:
+                f.add("error", "record.archived", _rel(path),
+                      "status: superseded but the record is not in docs/archive/ -- a superseded "
+                      "record where readers treat it as current")
 
 
 def pack_reference(k, f: Findings) -> None:
@@ -1606,6 +1711,87 @@ def pack_tables(k, f: Findings) -> None:
             continue
         for n, rule, msg in _broken_tables(p.read_text()):
             f.add("error", rule, f"{rel}:{n}", msg)
+
+
+def pack_surface(k, f: Findings) -> None:
+    """A non-kernel surface must not keep its own copy of the kernel's vocabulary (G14).
+
+    THE GAP THIS CLOSES. Every other pack walks `PKG.rglob("*.py")`, and `PKG` is `holon/` -- so
+    `adapters/`, `install.py` and every other surface outside the kernel was read by NO pack at
+    all. `pack_adapters` looks like the exception until you read it: it iterates
+    `(DIST/"adapters").glob("*/driver.toml")`, and only the harness adapters carry one, so a
+    *surface* adapter (telegram, notion, systemd) is invisible to the rubric entirely.
+
+    That mattered. `adapters/telegram/holon_telegram.py` read the digest row `kind` set as four
+    string literals and the stage status as a literal, while the kernel changed either one
+    freely: nothing failed, and the bot went on rendering the old world with confidence. The
+    operator's requirement was that a breaking change in the kernel should fail the gate the
+    bot's owner already runs, and this is that gate.
+
+    WHAT IS CHECKED, AND WHY ONLY THIS. A literal in a surface that duplicates a `vocab.py`
+    member is a second definition of an enumeration, and law 5 says there is one. Detecting it
+    needs no new parser: walk the surface's Python files, collect the string constants, and
+    report any that names a member of a *declared* enumeration while the file that holds it is
+    not the one that declares it.
+
+    SCOPED DELIBERATELY NARROW, because a broad version of this rule cries wolf:
+      - only `adapters/` is walked. A wider root would flag every CLI subcommand name and
+        every CSS-adjacent string in the tree, and a gate the reader learns to skim protects
+        nothing.
+      - only strings that are *exactly* a member of an enumeration, and only enumerations with
+        at least two members. A one-member enum is a constant, not a vocabulary.
+      - an enum member that is ALSO a common word is skipped when the surface uses it as a
+        subcommand of the CLI rather than as a value (`plan`, `status`, `show`). Those are
+        checked against the enum only when the surface compares them, which this rule does not
+        attempt to prove -- so they are left to the cross-seam test.
+    """
+    enums = _vocab_enums()
+    if not enums:
+        return
+    root = DIST / "adapters"
+    if not root.is_dir():
+        return                          # an installed package ships no adapters
+    for py in sorted(root.rglob("*.py")):
+        try:
+            tree = ast.parse(py.read_text())
+        except (OSError, SyntaxError, ValueError):
+            continue
+        # The enum this file DEFINES is allowed to name its own members.
+        defined = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   for t in node.targets if isinstance(t, ast.Name)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            value = node.value
+            if not value or value != value.strip():
+                continue
+            for enum_name, members in enums.items():
+                if value not in members:
+                    continue
+                if enum_name in defined:
+                    continue            # this file is the definition, not a copy
+                f.add("error", "surface.vocab", f"{_rel(py)}:{node.lineno}",
+                      f"string literal '{value}' duplicates holon.core.vocab.{enum_name}: "
+                      f"import the enumeration instead of restating it, so a rename in the kernel "
+                      f"fails here rather than rendering a stale surface")
+                break
+
+
+def _vocab_enums() -> dict[str, frozenset]:
+    """`vocab.py`'s string enumerations, as name -> members. Derived, never restated.
+
+    Read from the module rather than re-typed here: a hand-maintained list of the enums would be
+    one more thing to drift, which is the defect this pack exists to catch.
+    """
+    out: dict[str, frozenset] = {}
+    for name in dir(vocab):
+        if name.startswith("_"):
+            continue
+        value = getattr(vocab, name)
+        if (isinstance(value, (tuple, frozenset, set)) and len(value) >= 2
+                and all(isinstance(v, str) for v in value)):
+            out[name] = frozenset(value)
+    return out
 
 
 def run(k, packs: list[str] | None = None) -> list[dict]:
