@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 
@@ -1269,6 +1269,20 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         self.assertEqual(k.mconn.execute("SELECT count(*) FROM episodes").fetchone()[0], 0)
 
 
+def _trigger_names() -> list[str]:
+    """The heartbeat loop names, read from the source rather than restated here.
+
+    A test that hardcodes the list would pass when a loop is removed and a new one added, which is
+    the drift this is meant to catch.
+    """
+    import inspect
+
+    from holon.execution.service import Kernel
+
+    src = inspect.getsource(Kernel.triggers)
+    return re.findall(r'\(\s*"([a-z][a-z ]+)"\s*,', src)
+
+
 class TheKeepSetIsBoundedBeforeItCompetes(unittest.TestCase):
     """The guard the red team found missing (docs/design/2026-11-17-memory-tranche-red-team.md, R1/R8).
 
@@ -1620,5 +1634,153 @@ class HybridRankingIsAdoptedButOff(unittest.TestCase):
             self.assertEqual(k.memory.get_item(item["id"])["uses"], 0,
                              "a preview incremented the use counter")
             self.assertEqual(k.memory.usage_edges(), [], "a preview recorded a reader")
+        finally:
+            case.tearDown()
+
+
+class MemoryExpiresAndCanBeRestored(unittest.TestCase):
+    """F4 of docs/design/2026-11-18-the-two-drives-in-tandem.md.
+
+    The immune system pruned logs and never touched items, so the substrate where outdated VIEWS live
+    had no expiry at all: measured live, 2,374 live items with 1,795 (76%) never recalled, 43 retired,
+    and `review_by` populated on 0 because the window defaulted off. `gc` had a retention window for
+    every log table and none for `items`.
+
+    The Chair's ruling on G9 governs the shape: **quarantine rather than unlink.** An expired item is
+    superseded and recoverable, never deleted, because a fact that has aged out is a candidate for
+    retirement rather than a row to destroy. Every act is reversible, logged and bounded -- the three
+    tests the autonomous-operation constraint asks for.
+    """
+
+    def _aged(self, m, kind="fact", days=400, pinned=False, uses=0):
+        item = m.add_item("dept:eng", kind, f"An aged {kind} about the widget pipeline", "agent",
+                          pinned=pinned)
+        m.conn.execute("UPDATE items SET valid_from=?, uses=? WHERE id=?",
+                       ((datetime.now(timezone.utc) - timedelta(days=days))
+                        .strftime("%Y-%m-%dT%H:%M:%S.%fZ"), uses, item["id"]))
+        return item
+
+    def test_an_aged_unused_decaying_item_is_quarantined_not_deleted(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            old = self._aged(k.memory)
+            out = k.memory.expire_stale(days=365)
+            self.assertEqual([r["id"] for r in out], [old["id"]])
+            row = k.mconn.execute("SELECT superseded_by FROM items WHERE id=?", (old["id"],)).fetchone()
+            self.assertEqual(row[0], "expired", "the item was deleted rather than quarantined")
+            self.assertIsNotNone(k.mconn.execute("SELECT 1 FROM items WHERE id=?", (old["id"],)).fetchone(),
+                                 "the row must survive so the act is reversible")
+        finally:
+            case.tearDown()
+
+    def test_what_the_immune_system_must_not_expire(self):
+        """Bounded in four directions at once. A sweep that ages out a ratified constraint, or
+        something an agent used last week, is worse than the bloat it removes."""
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            pinned = self._aged(m, pinned=True)
+            recent = self._aged(m, days=1)
+            ratified = self._aged(m, kind="decision")      # not a decaying kind
+            used = self._aged(m, uses=5)
+            fresh = m.add_item("dept:eng", "fact", "A brand new fact", "agent")
+
+            out = {r["id"] for r in m.expire_stale(days=30)}
+            for name, item in (("pinned", pinned), ("recently used", recent),
+                               ("a ratified decision", ratified), ("previously recalled", used),
+                               ("fresh", fresh)):
+                self.assertNotIn(item["id"], out, f"the sweep expired {name}")
+        finally:
+            case.tearDown()
+
+    def test_the_sweep_is_reversible(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            old = self._aged(m)
+            m.expire_stale(days=365)
+            m.restore(old["id"])
+            row = m.conn.execute("SELECT superseded_by FROM items WHERE id=?", (old["id"],)).fetchone()
+            self.assertIsNone(row[0], "restore did not lift the quarantine")
+            self.assertIn(old["id"], [i["id"] for i in m.live_items(["dept:eng"], limit=100)])
+        finally:
+            case.tearDown()
+
+    def test_restore_does_not_un_retire_a_human_decision(self):
+        """`restore` must be scoped to the expiry sentinel. An unscoped UPDATE would let an
+        unattended sweep undo a Chair's retirement -- the same act with a different owner."""
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            item = m.add_item("dept:eng", "fact", "A fact the Chair retired on purpose", "agent")
+            m.retire(item["id"])
+            m.restore(item["id"])
+            self.assertEqual(m.get_item(item["id"])["superseded_by"], "retired",
+                             "restore undid a human retirement")
+        finally:
+            case.tearDown()
+
+    def test_a_zero_window_is_off_not_expire_everything(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            old = self._aged(m)
+            self.assertEqual(m.expire_stale(days=0), [], "0 must mean no expiry, never all of it")
+            self.assertIsNone(m.conn.execute("SELECT superseded_by FROM items WHERE id=?",
+                                             (old["id"],)).fetchone()[0])
+        finally:
+            case.tearDown()
+
+    def test_a_dry_run_reports_without_writing(self):
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            m = case.k.memory
+            old = self._aged(m)
+            out = m.expire_stale(days=365, dry_run=True)
+            self.assertEqual([r["id"] for r in out], [old["id"]], "a dry run must still say what it would do")
+            self.assertIsNone(m.conn.execute("SELECT superseded_by FROM items WHERE id=?",
+                                             (old["id"],)).fetchone()[0])
+        finally:
+            case.tearDown()
+
+    def test_the_heartbeat_actually_runs_the_sweep(self):
+        """A capability with no caller is the defect class this whole audit keeps finding. The sweep
+        must be reachable from `triggers()`, not only from a test."""
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            self.assertIn("expiry", [n for n, _ in
+                                     [(name, None) for name in _trigger_names()]],
+                          "the sweep is not a heartbeat loop")
+            k.config["memory"]["expire_days"] = 365
+            m = k.memory
+            old = m.add_item("dept:eng", "fact", "An aged fact the loop should collect", "agent")
+            m.conn.execute("UPDATE items SET valid_from='2020-01-01T00:00:00.000000Z' WHERE id=?",
+                           (old["id"],))
+            fired = [t for t in k.triggers([]) if t.get("trigger") == "expiry"]
+            self.assertTrue(fired, "the heartbeat did not run the sweep")
+            self.assertEqual(fired[0]["quarantined"], 1)
         finally:
             case.tearDown()

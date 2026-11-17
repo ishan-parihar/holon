@@ -239,7 +239,10 @@ DEFAULT_CONFIG = {
                   "review_days": mem.DEFAULT_REVIEW_DAYS,
                   "steering_slots": mem.DEFAULT_STEERING_SLOTS,
                   "novelty_slots": mem.DEFAULT_NOVELTY_SLOTS,
-                  "steering_chars": mem.DEFAULT_STEERING_CHARS},
+                  "steering_chars": mem.DEFAULT_STEERING_CHARS,
+                  # F4: a window for the items themselves, not only for the logs. 0 = keep, the same
+                  # convention every other retention window uses.
+                  "expire_days": 0},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
@@ -4267,11 +4270,32 @@ class Kernel:
                          ("department retros", self._department_retros),
                          ("doctor", self._doctor),
                          ("backup", self._backup),
+                         ("expiry", self._memory_expiry),
                          ("playbook refinements", self._playbook_refinements),
                          ("objective reviews", self._objective_reviews)):
             run(name, fn)
         self._trigger_failures = failed
         return out
+
+    def _memory_expiry(self) -> list[dict]:
+        """Quarantine aged decaying memory items (F4 of the tandem audit).
+
+        The immune system's reach over the substrate where outdated views live. It is a REPORT: the
+        sweep returns what it quarantined and the tick shows it, and nothing opens because memory
+        shrank -- shrinking is the point. A raise is contained by `triggers()` like every other loop,
+        which is the only failure mode worth an incident.
+
+        Quarantine, not deletion (the G9 ruling): `Memory.expire_stale` sets `superseded_by='expired'`
+        and `Memory.restore` lifts it, so an unattended sweep is reversible by construction.
+        """
+        days = int(self.config["memory"].get("expire_days", 0) or 0)
+        if not days:
+            return []
+        got = self.memory.expire_stale(days=days)
+        if not got:
+            return []
+        return [{"trigger": "expiry", "quarantined": len(got),
+                 "oldest": min(i["valid_from"] for i in got)[:10]}]
 
     # ── the playbook loop: protocols and rubrics improve from their own evidence ──
     def playbook_evidence(self, name: str, dept_id: str, version: int, since: str = "") -> dict:

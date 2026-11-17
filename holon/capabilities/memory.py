@@ -240,6 +240,60 @@ class Memory:
         with write_txn(self.conn):
             self.conn.execute("INSERT OR IGNORE INTO links VALUES (?,?,?)", (from_id, to_id, rel))
 
+    # F4 of docs/design/2026-11-18-the-two-drives-in-tandem.md. The immune system pruned every log
+    # table and never touched `items`, so the substrate where outdated VIEWS live had no expiry at
+    # all: measured live 2026-11-18, 2,374 live items with 1,795 (76%) never recalled and 43 retired,
+    # because `gc` had a window for episodes/recall_log/context_log/usage_log and none for the items
+    # themselves. An immune system that cleans the lymph and never the tissue.
+    #
+    # QUARANTINE, NEVER UNLINK -- the G9 ruling. An expired item is superseded and recoverable, so
+    # every autonomous sweep is reversible by construction rather than by promise.
+    #
+    # Bounded in five directions, because the sweep runs unattended: only decaying kinds (facts and
+    # open questions go stale; lessons and decisions are ratified and do not), never pinned, never
+    # previously recalled, only past the age window, and `0` means off rather than "everything".
+    EXPIRED = "expired"
+
+    def expire_stale(self, days: int = 0, limit: int = 200, dry_run: bool = False) -> list[dict]:
+        """Quarantine decaying items that have aged out. Returns what it expired (or would, if dry_run).
+
+        `days` is the age window and `0` disables the sweep entirely -- the same convention every
+        other cap in this kernel uses, so an instance that has never named a window keeps everything.
+        An item also qualifies when its own `review_by` has passed, because that is the per-item
+        judgement made when the item was written, and the sweep should honour it rather than re-decide.
+        """
+        if days <= 0:
+            return []
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        kinds = ",".join("?" * len(DECAYING_KINDS))
+        rows = self.conn.execute(
+            "SELECT * FROM items WHERE superseded_by IS NULL AND pinned=0 AND uses=0"
+            f" AND kind IN ({kinds})"
+            " AND (valid_from < ? OR (review_by IS NOT NULL AND review_by < ?))"
+            " ORDER BY valid_from ASC LIMIT ?",
+            [*DECAYING_KINDS, cutoff, cutoff, limit]).fetchall()
+        if dry_run:
+            return [dict(r) for r in rows]
+        ids = [r["id"] for r in rows]
+        if ids:
+            with write_txn(self.conn):
+                self.conn.execute(
+                    "UPDATE items SET superseded_by=? WHERE id IN (%s)" % ",".join("?" * len(ids)),
+                    [self.EXPIRED, *ids])
+        return [dict(r) for r in rows]
+
+    def restore(self, item_id: str) -> dict:
+        """Lift an expiry quarantine (G9: every autonomous act must be reversible).
+
+        Only clears an expiry. A retired or superseded item is not restored by accident: those are
+        deliberate human or consolidation decisions, and undoing one is a different act with a
+        different owner.
+        """
+        with write_txn(self.conn):
+            self.conn.execute("UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by=?",
+                              (item_id, self.EXPIRED))
+        return self.get_item(item_id)
+
     def live_items(self, scopes: Iterable[str], kinds: Iterable[str] | None = None, pinned_only: bool = False,
                    limit: int = 50) -> list[dict]:
         scopes = list(scopes)
