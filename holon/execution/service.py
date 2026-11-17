@@ -416,6 +416,69 @@ CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 CONFIG_KEYS["dept"] |= {"entrypoints", "undeclared"}
 CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
+
+
+def config_owners() -> dict[str, set[str]]:
+    """**Every config key the kernel reads, in one place** — the one answer three readers share.
+
+    Measured 2026-11-17, three live readers each computed this by hand:
+
+      * `config._owners()` — `CONFIG_KEYS` + grading + autonomy + pipeline + classes
+      * `lint.pack_bind` — `DEFAULT_CONFIG ∪ CONFIG_KEYS`
+      * `lint.pack_schema` — `CONFIG_KEYS` + `{grading, autonomy, pipeline, authority}`
+
+    Two of the three were hand-written unions and they had already diverged: the legacy
+    `[authority]` section is known to `pack_schema` (which warns it is legacy) and to
+    `autonomy.policy` (which still reads it as the pre-autonomy fallback) but unknown to
+    `config set`, which answers "not a section this kernel reads" — so a pre-autonomy operator's
+    caps could be read and warned about, and not set. `authority` is the *visible* symptom; the
+    structural fact is that nothing enforces agreement, so the next new section lands in one
+    reader and not the others.
+
+    Derives from the registries and the three owners' own defaults rather than listing a fourth
+    union. A section named here with an empty set (`classes`) is still a section: its keys are
+    DEPARTMENT SLUGS — data, not settings — so it is declared and its contents are never
+    checked for typos.
+    """
+    from holon.execution import bylaws, grading
+    from holon.execution import autonomy as autonomy_mod
+
+    owners: dict[str, set[str]] = {}
+    for registry in (DEFAULT_CONFIG, CONFIG_KEYS):
+        for section, keys in registry.items():
+            # The two registries do not even agree on the SHAPE of a value: DEFAULT_CONFIG maps
+            # a key to its default, CONFIG_KEYS holds a set of names. Accepting only `dict`
+            # would silently skip every CONFIG_KEYS section, which is where the ones an operator
+            # actually writes live.
+            names = (set(keys) if isinstance(keys, (set, frozenset, list, tuple))
+                     else set(keys) if isinstance(keys, dict) else None)
+            if names is not None:
+                owners.setdefault(section, set()).update(names)
+    owners["grading"] = set(grading.DEFAULTS)
+    owners["autonomy"] = set(autonomy_mod.PRESETS["supervised"]) | {"mode"}
+    owners["pipeline"] = set(bylaws.PIPELINE_DEFAULTS)
+    # `[authority]` is the pre-autonomy spelling of `[autonomy]`. NOT folded into the set: its
+    # keys are read for one generation and never written, so treating it as current would send
+    # an operator to edit a section the kernel has stopped owning.
+    owners["classes"] = set()
+    return owners
+
+
+def known_sections() -> set[str]:
+    """Every section a `holon.toml` may declare — including the legacy ones.
+
+    A SUPERSET of `config_owners()`, and deliberately not equal to it. `[authority]` is the
+    pre-autonomy spelling of `[autonomy]`: `autonomy.policy` still reads it as a fallback, so a
+    checkout carrying one is not malformed and a reader asking "is this a section at all?" must
+    say yes -- otherwise the specific, useful warning ("`[authority]` is legacy: move its keys to
+    `[autonomy]`") is replaced by a generic "unknown section", which tells the operator nothing
+    about where to go.
+
+    The distinction is the whole point: *known* and *settable* are different questions, and the
+    three readers had been answering both with one hand-written set each. `config set` uses
+    `config_owners()` and refuses `[authority]`; the schema reader uses this and explains it.
+    """
+    return {*config_owners(), "authority"}
 CONFIG_KEYS["classes"] = set()   # [classes] org = [...], <dept slug> = [...]: checked by lint against departments
 
 

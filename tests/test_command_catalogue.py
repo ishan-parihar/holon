@@ -304,6 +304,26 @@ class ConfigSurfaceTest(unittest.TestCase):
         with self.assertRaises(config_mod.ConfigError):
             config_mod.set_key(self.home, "scope.dept.eng", "roots", "[]")
 
+    def test_the_legacy_authority_section_is_known_but_not_settable(self) -> None:
+        """KNOWN and SETTABLE are different questions, and this is the one place they differ.
+
+        `[authority]` is the pre-autonomy spelling of `[autonomy]`. `autonomy.policy` still reads
+        it as a fallback, and `holon lint` names it precisely ("legacy: move its keys to
+        `[autonomy]`") -- so a checkout carrying one is not malformed and a reader asking "is this
+        a section at all?" must say yes. But its keys are read for one generation and never
+        written, so `config set` must refuse: treating it as current would send an operator to edit
+        a section the kernel has stopped owning.
+
+        Three readers computed this by hand before it was one derivation (`service.config_owners`
+        vs `service.known_sections`), which is how the two questions got answered with one set.
+        """
+        from holon.execution.service import config_owners, known_sections
+
+        self.assertIn("authority", known_sections(), "the schema reader must recognise it")
+        self.assertNotIn("authority", config_owners(), "and nothing may set it")
+        with self.assertRaises(config_mod.ConfigError):
+            config_mod.set_key(self.home, "authority", "mode", "supervised")
+
     def test_the_command_answers_json_and_changes_the_file(self) -> None:
         out = _run(self.home.root, "config", "show")
         self.assertEqual(out.returncode, 0, out.stderr)
