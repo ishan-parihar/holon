@@ -1255,7 +1255,7 @@ class TheMemoryBudgetAndItsDecay(KernelCase):
         k.config["retention"]["context_log_days"] = 1
         k.config["retention"]["recall_log_days"] = 1
         plan = gc_mod.plan(k)["memory_logs"]
-        self.assertEqual(set(plan), {"episodes", "recall_log", "context_log"})
+        self.assertEqual(set(plan), {"episodes", "recall_log", "context_log", "usage_log"})
         self.assertEqual(plan["episodes"]["days"], 1)
         # the APPLY half, not only the plan. This test originally stopped at `plan()`, and the
         # apply path raised NameError on its first line for exactly as long as that gap existed: a
@@ -1593,12 +1593,32 @@ class HybridRankingIsAdoptedButOff(unittest.TestCase):
         try:
             m = case.k.memory
             item = m.add_item("dept:eng", "lesson", "Attribution makes relevance measurable", "agent")
-            m.mark_used([item["id"]], run_id=None)
-            self.assertEqual(m.readers_of(item["id"]), [],
-                             "a preview that used nothing must not fabricate a reader")
             m.mark_used([item["id"]], run_id="run_attr1")
-            readers = [r["run_id"] for r in m.readers_of(item["id"])]
-            self.assertEqual(readers, ["run_attr1"], "the reader edge is not recorded")
-            self.assertGreaterEqual(item["uses"] + 2, 2)
+            edges = m.usage_edges()
+            self.assertEqual([(e["item_id"], e["run_id"]) for e in edges],
+                             [(item["id"], "run_attr1")], "the reader edge is not recorded")
+        finally:
+            case.tearDown()
+
+    def test_a_preview_does_not_mark_memory_as_read(self):
+        """A2 of the red team. `holon memory context` compiles a bundle to show a human what a stage
+        WOULD get, with no run behind it. It passed `run_id=None`, so `mark_used` still incremented
+        `uses` while writing no `usage_log` row: previewing memory permanently moved the counter that
+        `never_used` (M-5's novelty slot) and the `uses DESC` incumbent ordering both read. Nobody
+        had read the item; the organization's memory said it had been surfaced."""
+        from tests.helpers import KernelCase
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            k = case.k
+            item = k.memory.add_item("dept:eng", "lesson", "A preview is not a read", "agent")
+            self.assertEqual(item["uses"], 0)
+            t = case.add("Previewed not run", dept="eng", risk="low", intent="a human looks at this")
+            stage = k.work.stages(t["id"])[0]
+            compile_context(case.home, k.work, k.memory, stage["id"])      # no run_id: a preview
+            self.assertEqual(k.memory.get_item(item["id"])["uses"], 0,
+                             "a preview incremented the use counter")
+            self.assertEqual(k.memory.usage_edges(), [], "a preview recorded a reader")
         finally:
             case.tearDown()

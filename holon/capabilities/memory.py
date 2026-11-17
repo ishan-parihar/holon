@@ -48,6 +48,10 @@ LOG_WINDOWS: tuple[tuple[str, str, str], ...] = (
     ("episodes", "ts", "episodes_days"),
     ("recall_log", "ts", "recall_log_days"),
     ("context_log", "ts", "context_log_days"),
+    # 0007's own table. It was written with a comment promising "the same retention window" and no
+    # window existed for it -- a control with a writer and no reader, which is the defect this
+    # thread keeps finding. The window is here so the sentence in the migration is true.
+    ("usage_log", "ts", "usage_log_days"),
 )
 
 # ── hybrid ranking (adopted from memory-wire 0.10, src/recall.rs) ─────────
@@ -360,14 +364,23 @@ class Memory:
                     "INSERT OR IGNORE INTO usage_log (item_id, run_id, ts) VALUES (?,?,?)",
                     [(i, run_id, ts) for i in ids])
 
-    def readers_of(self, item_id: str, limit: int = 50) -> list[dict]:
-        """Which runs surfaced this item, newest first (0007). Empty on a database whose migrations
-        predate 0007, which is why every caller must treat it as enrichment rather than a source."""
+    def usage_edges(self, limit: int = 100_000) -> list[dict]:
+        """The item→reader edge 0007 records: `{item_id, run_id, ts}` for every read that named one.
+
+        0007's table is worthless if the only way to read it is to know the schema, so the read
+        lives here. `eval/recall_eval.py` is the caller: a relevance set is exactly this edge --
+        which run read which item -- and without the capability method the eval had its own SQL and
+        the table's shape was declared in two places. Rows with a NULL `run_id` are not written at
+        all (a preview is not a read), so every row here is a real one.
+
+        Empty on a database whose migrations predate 0007, which is why every caller must treat it
+        as enrichment rather than as a source.
+        """
         if not self.usage_log:
             return []
         return [dict(r) for r in self.conn.execute(
-            "SELECT run_id, ts FROM usage_log WHERE item_id=? ORDER BY ts DESC LIMIT ?",
-            (item_id, limit))]
+            "SELECT item_id, run_id, ts FROM usage_log WHERE run_id IS NOT NULL"
+            " ORDER BY ts ASC LIMIT ?", (limit,))]
 
     # ── episodes + project state ──────────────────────────────────────────
     def add_episode(self, scope: str, digest: str, task_id: str | None = None, run_id: str | None = None,

@@ -620,7 +620,15 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             head.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
         return "".join(head + blocks)
 
-    b.degraded.extend(_guarded("usage not recorded", lambda: memory.mark_used(b.used_items, run_id)))
+    # A preview is not a read. `holon memory context` compiles a bundle to show a human what a
+    # stage WOULD get, with no run behind it, and it used to mark the items used anyway: `uses`
+    # went up, `usage_log` recorded no reader, and `never_used` (M-5's novelty slot) and the
+    # `uses DESC` incumbent ordering both read the inflated counter. So previewing memory
+    # changed what later agents see, with nobody having read it. The whole usage write now
+    # hangs on a real run id -- the same condition log_context and log_recall already had.
+    if run_id:
+        b.degraded.extend(_guarded("usage not recorded",
+                                   lambda: memory.mark_used(b.used_items, run_id)))
     md = _assemble()
     # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
     # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number

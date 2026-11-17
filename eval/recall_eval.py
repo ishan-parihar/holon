@@ -70,7 +70,7 @@ def task_scopes(wconn: sqlite3.Connection, dept_id: str | None, project_ref: str
     return list(dict.fromkeys(scopes))
 
 
-def golden_set(mconn: sqlite3.Connection, wconn: sqlite3.Connection,
+def golden_set(memory, mconn: sqlite3.Connection, wconn: sqlite3.Connection,
                min_items: int = 2) -> tuple[list[tuple[str, str, list[str], list[str]]], str]:
     """`(queries, basis)` — the relevance set, and which of the two available bases built it.
 
@@ -91,9 +91,8 @@ def golden_set(mconn: sqlite3.Connection, wconn: sqlite3.Connection,
         "SELECT 1 FROM sqlite_master WHERE name='usage_log'").fetchone() is not None
     if has_usage and mconn.execute("SELECT count(*) FROM usage_log").fetchone()[0]:
         used: dict[str, list[str]] = {}
-        for run_id, item_id in mconn.execute(
-                "SELECT run_id, item_id FROM usage_log WHERE run_id IS NOT NULL"):
-            used.setdefault(run_id, []).append(item_id)
+        for row in memory.usage_edges():
+            used.setdefault(row["run_id"], []).append(row["item_id"])
         basis = "usage_log (the run that read the item)"
     else:
         used = {}
@@ -176,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     mconn = connect(Path(args.memory), readonly=True)
     wconn = connect(Path(args.work), readonly=True)
     memory = Memory(mconn)
-    queries, basis = golden_set(mconn, wconn)
+    queries, basis = golden_set(memory, mconn, wconn)
     if args.limit:
         queries = queries[: args.limit]
     if not queries:
