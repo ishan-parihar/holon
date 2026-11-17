@@ -2694,3 +2694,69 @@ class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
                                                if f["where"].endswith(probe.name)])
         finally:
             probe.unlink(missing_ok=True)
+
+
+class TheBlueprintAndItsAppliedCopyCannotDrift(KernelCase):
+    """A blueprint edited after `genome init` never reached the running schema.
+
+    `genome init --blueprint X` copies `genome/blueprints/X.toml` verbatim to
+    `genome/kinds/NNN-X.toml`, and the COPY is what the genome deep-merges at runtime
+    (genome.py:384). `init` never overwrites and there is no re-apply command, so nothing kept
+    them in step. Measured 2026-11-16: the blueprint declared `axis`, `next_rung` and a
+    `[views.stage-goals]` view; the applied copy had none of the three -- so `genome view
+    stage-goals` answered "no view", and the E512 check, written as `if "next_rung" in
+    k["fields"]` against the loaded copy, could not fire on this repo at all.
+
+    The tests were green throughout, because they apply the blueprint into a fresh temp genome:
+    the live path was the stale one. `genome blueprint check` validates a blueprint's internal
+    consistency and never looks at the copy, so this is the only comparison of the two.
+    """
+
+    def _dist(self, *, drift: bool):
+        """A temporary distribution root holding one blueprint and its applied copy.
+
+        The pack returns early when `scripts/genome` is absent, so the fixture carries a stub:
+        without it both tests would pass vacuously, which is the failure mode this class exists
+        to catch -- a guard that cannot fire reads as a guard that passed.
+        """
+        import tempfile as _tf
+        tmp = Path(_tf.mkdtemp())
+        bp = tmp / "genome" / "blueprints"
+        kd = tmp / "genome" / "kinds"
+        bp.mkdir(parents=True)
+        kd.mkdir(parents=True)
+        (bp / "demo.toml").write_text('[blueprint]\nname = "demo"\n')
+        (kd / "010-demo.toml").write_text(
+            '[blueprint]\nname = "demo"\n' + ("# drifted\n" if drift else ""))
+        script = tmp / "scripts" / "genome"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("import sys\nsys.exit(0)\n")
+        return tmp
+
+    def _drift_findings(self, tmp):
+        with mock.patch.object(lint, "DIST", tmp):
+            found = lint.Findings()
+            lint.pack_genome(self.k, found)
+        return [f for f in found if f["rule"] == "genome.blueprint-drift"]
+
+    def test_a_drifted_copy_is_reported(self):
+        tmp = self._dist(drift=True)
+        try:
+            found = self._drift_findings(tmp)
+            self.assertEqual(1, len(found), "a copy that is not the blueprint is reported")
+            self.assertIn("010-demo.toml", found[0]["where"])
+            self.assertIn("blueprints/demo.toml", found[0]["message"],
+                          "the finding names the blueprint to copy from")
+        finally:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+
+    def test_an_identical_copy_is_quiet(self):
+        """Otherwise the rule would be a tax on every correct checkout."""
+        tmp = self._dist(drift=False)
+        try:
+            self.assertEqual([], self._drift_findings(tmp),
+                             "a copy identical to its blueprint is not a finding")
+        finally:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
