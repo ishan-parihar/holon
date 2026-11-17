@@ -245,7 +245,8 @@ DEFAULT_CONFIG = {
                 "build_regression_samples": 10, "build_regression_drop": 0.25},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
-                  "context_log_days": 0, "backup_max_age_days": 7, "backup_keep": 3},
+                  "context_log_days": 0, "usage_log_days": 0,
+                  "backup_max_age_days": 7, "backup_keep": 3},
     "pilot": {"depts": []},   # pilot departments: outside-reach floors at G4 — the Chair's call, job by job
     # G4 (the Chair-key-free external intake): [intake.dept.<slug>] names the grade floor and
     # the task classes a department's intake key may file. The key itself lives with the
