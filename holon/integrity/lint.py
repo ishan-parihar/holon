@@ -1316,6 +1316,34 @@ def pack_genome(k, f: Findings) -> None:
             f.add("warning", f"genome.{code}", where, msg)
     if r.returncode not in (0, 2):
         f.add("error", "genome.run", "scripts/genome", f"genome lint exited {r.returncode}: {text[:200]}")
+    # **A BLUEPRINT AND ITS APPLIED COPY MUST NOT DRIFT.** `genome init --blueprint X` copies
+    # `genome/blueprints/X.toml` verbatim into `genome/kinds/NNN-X.toml`, and the COPY is what the
+    # genome deep-merges at runtime (genome.py:384) — the blueprint is documentation of intent. Two
+    # things follow, and both bit: `init` never overwrites, and there is no re-apply command, so a
+    # blueprint edited after init silently fails to reach the running schema. Measured 2026-11-16,
+    # the blueprint declared `axis`, `next_rung` and a `[views.stage-goals]` view while the applied
+    # copy had none of the three — and the E512 check above is written as `if "next_rung" in
+    # k["fields"]`, read from the loaded copy, so it could not fire on this repo at all. The tests
+    # passed throughout, because they apply the blueprint into a fresh temp genome; the live path
+    # was the stale one. `genome blueprint check` validates a blueprint's internal consistency and
+    # never looks at the copy, so this is the only thing that compares them.
+    blueprints = DIST / "genome" / "blueprints"
+    kinds = DIST / "genome" / "kinds"
+    if blueprints.is_dir() and kinds.is_dir():
+        copies: dict[str, Path] = {}
+        for p in sorted(kinds.glob("*.toml")):
+            m = re.search(r'^name\s*=\s*"([^"]+)"', p.read_text(errors="replace"), re.M)
+            if m:
+                copies.setdefault(m.group(1), p)
+        for bp in sorted(blueprints.glob("*.toml")):
+            applied = copies.get(bp.stem)
+            if applied is None:
+                continue   # not applied here (or applied elsewhere): not this rule's business
+            if bp.read_bytes() != applied.read_bytes():
+                f.add("error", "genome.blueprint-drift", _rel(applied),
+                      f"is not the blueprint `genome/blueprints/{bp.name}`: the applied copy is what "
+                      "the genome loads, so a change to the blueprint does not reach the runtime "
+                      "until the copy is refreshed")
 
 
 # ── REGISTER ──────────────────────────────────────────────────────────────────────────────
@@ -1740,10 +1768,11 @@ def pack_surface(k, f: Findings) -> None:
         nothing.
       - only strings that are *exactly* a member of an enumeration, and only enumerations with
         at least two members. A one-member enum is a constant, not a vocabulary.
-      - an enum member that is ALSO a common word is skipped when the surface uses it as a
-        subcommand of the CLI rather than as a value (`plan`, `status`, `show`). Those are
-        checked against the enum only when the surface compares them, which this rule does not
-        attempt to prove -- so they are left to the cross-seam test.
+      - a literal in `_SURFACE_COLLIDES` is skipped. These are words a surface legitimately owns --
+        a Telegram API payload key, an HTTP timeout, a CLI subcommand -- that happen to be enum
+        members somewhere in the kernel. The first cut of this rule had no such list and reported
+        58 rows, 50 of them this class. The cost of a collision is a MISSED drift on a common
+        word (`plan`, `status`), which is the right trade: the alternative is a gate nobody reads.
     """
     enums = _vocab_enums()
     if not enums:
@@ -1763,7 +1792,7 @@ def pack_surface(k, f: Findings) -> None:
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
                 continue
             value = node.value
-            if not value or value != value.strip():
+            if not value or value != value.strip() or value in _SURFACE_COLLIDES:
                 continue
             for enum_name, members in enums.items():
                 if value not in members:
@@ -1775,6 +1804,25 @@ def pack_surface(k, f: Findings) -> None:
                       f"import the enumeration instead of restating it, so a rename in the kernel "
                       f"fails here rather than rendering a stale surface")
                 break
+
+
+# Words a surface owns for its own purposes, so a literal that is one of these is not evidence
+# of a copied enumeration. Every entry was an OBSERVED false positive in this rule's first run:
+# `"message"` and `"timeout"` are Telegram/HTTP vocabulary, `plan`/`approve`/`reply` are CLI
+# subcommands and callback verbs, `done` is a toast. That run reported 58 rows and 50 were this
+# class -- a rule whose first report is 85% noise is a rule the reader learns to skim, and the
+# next real drift arrives inside that noise.
+_SURFACE_COLLIDES = frozenset({
+    # transport, protocol and payloads
+    "message", "timeout", "text", "call", "method", "params", "result", "error", "ok",
+    "chat", "channel", "user", "callback", "query", "inline", "reply_markup",
+    # CLI subcommands and callback verbs
+    "plan", "approve", "reject", "show", "list", "status", "cancel", "reply", "send",
+    "start", "stop", "open", "close", "edit", "delete", "update", "create", "print",
+    # shells and interpreters
+    "get", "post", "put", "patch", "head", "script", "shell", "bash", "sh", "cmd",
+    "exec", "spawn", "run", "await", "async", "function", "class", "return",
+})
 
 
 def _vocab_enums() -> dict[str, frozenset]:
