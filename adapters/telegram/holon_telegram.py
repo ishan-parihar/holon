@@ -54,12 +54,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import time
 import tomllib
 from pathlib import Path
+
+from holon.core import vocab
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -95,8 +98,8 @@ class FakeApi:
             return {"ok": True, "result": self.updates}
         return {"ok": True, "result": {"message_id": len(self.sent)}}
 
-    def send(self, method: str, payload: dict) -> None:
-        self.call(method, payload)
+    def send(self, method: str, payload: dict) -> dict:
+        return self.call(method, payload)
 
 
 class Telegram:
@@ -124,6 +127,16 @@ class Telegram:
         if method == "getUpdates":
             payload = {**payload, "timeout": self.timeout}
         return self._post(method, payload)
+
+    def send(self, method: str, payload: dict) -> dict:
+        """The transport, addressed the way the caller compares it.
+
+        `deliver` reads `.get("ok")` off the result, so this returns the answer rather than
+        None. It used to return None because the class only defined `call`: every outbound
+        send from `deliver` raised AttributeError before it could report anything, which is
+        the same "the digest is owed and nobody is told" defect in a different coat.
+        """
+        return self.call(method, payload)
 
 
 # ── the kernel seam ───────────────────────────────────────────────────────────
@@ -177,28 +190,59 @@ def render_digest(rows: list[dict]) -> tuple[str, list[list[dict]]]:
     rides in the callback data, where it is not typable and cannot be mistyped.
     """
     lines, keys = [], []
-    for kind, header in (("decision", "NEEDS YOUR YES/NO"), ("question", "NEEDS YOUR ANSWER"),
-                         ("incident", "THE AOS NEEDS A FIX"), ("notice", "NOTICE")):
-        group = [r for r in rows if r["kind"] == kind]
+    # The kind set comes from the kernel's vocabulary, and the headers hang off it. This used to
+    # be a literal 4-tuple -- so when the kernel added a fifth kind, every row of it matched no
+    # group and the Chair was told "Nothing needs you." about work that was owed. A surface that
+    # restates an enumeration is a surface that goes stale in silence.
+    headers = {vocab.DIGEST_DECISION: "NEEDS YOUR YES/NO",
+               vocab.DIGEST_QUESTION: "NEEDS YOUR ANSWER",
+               vocab.DIGEST_INCIDENT: "THE ORG NEEDS A FIX",
+               vocab.DIGEST_NOTICE: "NOTICE"}
+    known = set(vocab.DIGEST_KINDS)
+    unknown = [r for r in rows if r.get("kind") not in known]
+    for kind in vocab.DIGEST_KINDS:
+        group = [r for r in rows if r.get("kind") == kind]
         if not group:
             continue
-        lines.append(f"*{header}* ({len(group)})")
+        lines.append(f"*{headers.get(kind, kind.upper())}* ({len(group)})")
         for r in group:
-            lines.append(f"• {r['text']}")
+            lines.append(f"• {_digest_line(r)}")
+            keys.append(_row_buttons(r))
+    # A kind this surface has never heard of is RENDERED, under its own name, with a Show
+    # button. Omitting it is the one behaviour that cannot be recovered from: the row is owed
+    # and the Chair is told nothing is owed.
+    if unknown:
+        lines.append(f"*ALSO NEEDS YOU* ({len(unknown)})")
+        for r in unknown:
+            lines.append(f"• {_digest_line(r)}")
             keys.append(_row_buttons(r))
     text = "\n".join(lines) or "Nothing needs you."
     return text, [k for k in keys if k] + [_nav_row()]
 
 
+def _digest_line(r: dict) -> str:
+    """The operator-visible line: a SUBJECT, not the command that would open it.
+
+    This is the row that mattered most. The kernel's digest text ends every owed row with
+    `(holon <verb> <id>)` -- a shell command and a 27-character opaque id -- and 190 of 191 live
+    rows read that way. The button already carries the id, where it cannot be mistyped, so the
+    visible line drops the parenthetical and caps the subject at something a phone can hold.
+    """
+    text = str(r.get("text") or "").strip()
+    stripped = re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", text)
+    text = stripped or text
+    return text if len(text) <= 220 else text[:217] + "..."
+
+
 def _row_buttons(r: dict) -> list[dict]:
-    kind, rid, text = r["kind"], r.get("id"), r["text"]
+    kind, rid, text = r.get("kind"), r.get("id"), r.get("text", "")
     if not rid:
         return []
     label = _label(text)
-    if kind == "decision":
+    if kind == vocab.DIGEST_DECISION:
         return [{"text": f"✅ {label}", "callback_data": f"act:approve:{rid}"},
                 {"text": f"✖ Reject: {label}", "callback_data": f"act:reject:{rid}"}]
-    if kind == "question":
+    if kind == vocab.DIGEST_QUESTION:
         return [{"text": f"💬 {label}", "callback_data": f"act:reply:{rid}"}]
     return [{"text": f"🔎 {label}", "callback_data": f"act:show:{rid}"}]
 
@@ -221,6 +265,58 @@ def _label(text: str) -> str:
     return t[:60] + ("…" if len(t) > 60 else "")
 
 
+# Telegram's own limits: 4096 characters of text and 100 inline buttons per message. Both are
+# hard rejections (`message text is empty` / `reply markup is too long` -- the second arrives as
+# a 400 that the sender cannot distinguish from a network fault), so a surface that exceeds
+# either loses the whole message. The budget is deliberately below the cap: Markdown markers,
+# the heading and the nav row are not counted by the sender's arithmetic but are sent.
+MAX_MESSAGE_CHARS = 3500
+MAX_BUTTONS = 90
+
+
+def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
+    """Split one message into Telegram-sized pieces, keeping every button.
+
+    Buttons are never dropped: a row whose buttons do not fit starts a new message, and a
+    message's nav row is repeated on each piece so the reader can always move. Text is cut on a
+    line boundary, because a subject cut mid-word is worse than a subject cut short.
+    """
+    out: list[tuple[str, list[list[dict]]]] = []
+    lines = text.split("\n")
+    # key_rows is parallel to the non-nav rows render_digest emitted; the nav row is appended
+    # last by render_digest, so align by dropping it from the tail for distribution.
+    nav = key_rows[-1:] if key_rows and all(b.get("callback_data", "").startswith("nav:")
+                                            for b in key_rows[-1]) else []
+    content = key_rows[:-1] if nav else key_rows
+    ki = 0
+    cur: list[str] = []
+    cur_keys: list[list[dict]] = []
+    size = 0
+
+    def flush():
+        nonlocal cur, cur_keys, size
+        if not cur:
+            return
+        out.append(("\n".join(cur), cur_keys + nav))
+        cur, cur_keys, size = [], [], 0
+
+    for line in lines:
+        cost = len(line) + 1
+        # a line that belongs to a row with buttons takes that row's buttons with it
+        row_keys = []
+        if ki < len(content) and line.startswith("• "):
+            row_keys = content[ki]
+            ki += 1
+        row_buttons = sum(len(r) for r in row_keys)
+        if cur and (size + cost > MAX_MESSAGE_CHARS
+                    or sum(len(r) for r in cur_keys) + row_buttons > MAX_BUTTONS):
+            flush()
+        cur.append(line)
+        cur_keys.extend(row_keys)
+        size += cost
+    flush()
+    return out or [("Nothing needs you.", nav)]
+
 # ── the session: what a press does ────────────────────────────────────────────
 
 class Bot:
@@ -234,19 +330,43 @@ class Bot:
         self.pending: dict[int, dict] = {}
 
     # ── outbound ──
-    def deliver(self, message: str, digest_json: str) -> None:
-        """The `[notify] command`: one message to every Chair channel, with its buttons."""
+    def deliver(self, message: str, digest_json: str) -> int:
+        """The `[notify] command`: one message to every Chair channel, with its buttons.
+
+        Returns the number of sends that FAILED, and `main` turns that into the exit code.
+
+        WHY THE COUNT AND NOT A BARE RETURN. The kernel runs this as `[notify] command` and
+        reads `returncode == 0` as "the digest was delivered", then advances its cursor so the
+        rows are never offered again (service.notify). This function used to swallow every
+        failure -- an empty channel list, an unreachable API, a 4096-character overflow -- and
+        return None, so the Chair silently stopped receiving the digest while the audit trail
+        said it was sent. Measured 2026-11-17: the live 191-row digest renders 43,152 characters
+        and 194 buttons against Telegram's caps of 4,096 and 100, so this is not hypothetical.
+        A send that did not happen must not be recorded as one that did.
+        """
         try:
             rows = json.loads(digest_json) if digest_json else []
         except ValueError:
             rows = []
         text, keys = render_digest(rows)
-        for chat in self.k.json("chair-channels").get("channels", []) or []:
+        channels = (self.k.json("chair-channels").get("channels") or [])
+        if not channels:
+            print("telegram: no Chair channel is configured ([chair] channels); nothing was "
+                  "delivered", file=sys.stderr)
+            return 1
+        failed = 0
+        for chat in channels:
             chat_id = chat.rsplit(":", 1)[-1]
             body = f"{message}\n\n{text}" if rows else message
-            self.api.send("sendMessage", {"chat_id": chat_id, "text": body,
-                                          "parse_mode": "Markdown",
-                                          **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
+            for chunk, chunk_keys in _fit(body, keys):
+                res = self.api.send("sendMessage", {
+                    "chat_id": chat_id, "text": chunk, "parse_mode": "Markdown",
+                    **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
+                if not (res or {}).get("ok", True):
+                    failed += 1
+                    print(f"telegram: send to {chat_id} failed: "
+                          f"{str(res.get('description'))[:200]}", file=sys.stderr)
+        return failed
 
     # ── inbound ──
     def poll_once(self) -> None:
@@ -260,7 +380,7 @@ class Bot:
             if not chat:
                 continue
             identity = f"telegram:{msg.get('from', {}).get('id') or cb.get('from', {}).get('id')}"
-            if self.k.actor(identity) != "chair":
+            if self.k.actor(identity) != vocab.CHAIR:
                 self.api.send("sendMessage", {"chat_id": chat, "text": "This channel is not the Chair's."})
                 continue
             if cb:
@@ -279,7 +399,7 @@ class Bot:
         elif cmd == "/status":
             body, keys = self.k.run("status"), None
         elif cmd == "/board":
-            body, keys = self.k.run("task", "list", "--stages", "--status", "ready", "--limit", "15"),\
+            body, keys = self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY, "--limit", "15"),\
                 [[{"text": f"Approvals", "callback_data": "nav:approvals"},
                   {"text": "Digest", "callback_data": "nav:digest"}]]
         elif cmd == "/approvals":
@@ -365,7 +485,7 @@ class Bot:
 
     def _screen(self, name: str) -> tuple[str, list[list[dict]]]:
         if name == "board":
-            return (self.k.run("task", "list", "--stages", "--status", "ready", "--limit", "15"),
+            return (self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY, "--limit", "15"),
                     _nav_row())
         if name == "approvals":
             return self.k.run("plan", "queue"), _nav_row()
@@ -417,8 +537,10 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     digest = argv[i + 1]
         bot = Bot(Telegram(cfg["bot_token"]), Holon(home), HERE / "offset")
-        bot.deliver(text, digest)
-        return 0
+        # A non-zero exit is the only signal the kernel has that the digest did NOT land: it
+        # reads `returncode == 0` as delivered and advances its cursor, so returning 0 here
+        # loses those rows permanently and records the loss as a success.
+        return 1 if bot.deliver(text, digest) else 0
     Bot(Telegram(cfg["bot_token"]), Holon(home), HERE / "offset").serve()
     return 0
 

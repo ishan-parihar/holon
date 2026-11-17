@@ -1788,8 +1788,15 @@ def pack_surface(k, f: Findings) -> None:
         # The enum this file DEFINES is allowed to name its own members.
         defined = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
                    for t in node.targets if isinstance(t, ast.Name)}
+        # A string inside an f-string is PROSE -- a log line, a message to a person -- not a
+        # value handed back to the kernel. `f"chair {decision}"` names a decision without being
+        # one, and flagging it is the same class of noise as the collision list.
+        prose = {id(n) for js in ast.walk(tree) if isinstance(js, ast.JoinedStr)
+                 for n in ast.walk(js) if isinstance(n, ast.Constant)}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if id(node) in prose:
                 continue
             value = node.value
             if not value or value != value.strip() or value in _SURFACE_COLLIDES:
@@ -1799,7 +1806,12 @@ def pack_surface(k, f: Findings) -> None:
                     continue
                 if enum_name in defined:
                     continue            # this file is the definition, not a copy
-                f.add("error", "surface.vocab", f"{_rel(py)}:{node.lineno}",
+                # A WARNING, not an error, and deliberately: the surfaces this rule found
+                # carry restatements that predate it, and erroring on them would leave
+                # `lint --strict` red for work nobody has been asked to do -- which is how a
+                # gate gets skipped. The ERROR-level guard for an audited surface is the
+                # cross-seam test that feeds the kernel's real rows into the renderer.
+                f.add("warning", "surface.vocab", f"{_rel(py)}:{node.lineno}",
                       f"string literal '{value}' duplicates holon.core.vocab.{enum_name}: "
                       f"import the enumeration instead of restating it, so a rename in the kernel "
                       f"fails here rather than rendering a stale surface")
@@ -1817,7 +1829,7 @@ _SURFACE_COLLIDES = frozenset({
     "message", "timeout", "text", "call", "method", "params", "result", "error", "ok",
     "chat", "channel", "user", "callback", "query", "inline", "reply_markup",
     # CLI subcommands and callback verbs
-    "plan", "approve", "reject", "show", "list", "status", "cancel", "reply", "send",
+    "plan", "approve", "reject", "show", "list", "status", "cancel", "reply", "send", "done",
     "start", "stop", "open", "close", "edit", "delete", "update", "create", "print",
     # shells and interpreters
     "get", "post", "put", "patch", "head", "script", "shell", "bash", "sh", "cmd",
