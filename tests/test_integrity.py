@@ -2605,3 +2605,92 @@ class TheConfigReferenceCoversBothRegistries(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
+    """G13 and G3/G4 of docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md.
+
+    Lint validated config KEYS and never a VALUE, so `[healing] incident_dept` could name a
+    department that does not exist and every caller routed around it in silence: `_incident` caught
+    the LookupError and fell back to the executive department, and the spare-department exclusion in
+    `_smoke_incidents` compared a slug that matched nothing, so nothing was ever excluded. The
+    default was `"it"` against ten departments none of which is `it`.
+
+    And nothing read `docs/design/README.md`'s eight statuses or the archive law: 56% of design
+    records had no `status:`, seven had free text, and two `status: superseded` records sat in
+    docs/design where every reader treats a record as current.
+    """
+
+    def test_a_config_value_that_names_no_department_is_an_error(self):
+        self.assertEqual(lint.run(self.k, ["names"]), [])
+        original = self.k.config["healing"]["incident_dept"]
+        try:
+            self.k.config["healing"]["incident_dept"] = "it"
+            found = lint.run(self.k, ["names"])
+            self.assertEqual([f["rule"] for f in found], ["config.name"], found)
+            self.assertIn("incident_dept", found[0]["where"])
+            self.assertIn("executive", found[0]["message"],
+                          "the error names the departments that DO exist")
+        finally:
+            self.k.config["healing"]["incident_dept"] = original
+
+    def test_an_empty_value_is_no_spare_rather_than_a_missing_name(self):
+        """Empty is a real answer -- "every department is eligible" -- not an unset field to guess at.
+        Guessing is how `"it"` survived: a silent substitution to a nearby slug fixes nothing."""
+        original = self.k.config["healing"]["incident_dept"]
+        try:
+            self.k.config["healing"]["incident_dept"] = ""
+            self.assertEqual(lint.run(self.k, ["names"]), [])
+        finally:
+            self.k.config["healing"]["incident_dept"] = original
+
+    def test_the_default_names_no_department_that_does_not_exist(self):
+        from holon.execution.service import DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["healing"]["incident_dept"], "",
+                         "the code default named 'it'; no department is called 'it'")
+
+    def test_a_superseded_record_outside_the_archive_is_an_error(self):
+        import shutil
+
+        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
+        archive = Path(holon_cli.__file__).parent.parent / "docs" / "archive"
+        probe = design / "2026-11-17-lint-probe.md"
+        try:
+            probe.write_text("---\ntitle: probe\ndate: 2026-11-17\nstatus: superseded\n---\n\n# probe\n")
+            found = lint.run(self.k, ["record"])
+            self.assertIn("record.archived", [f["rule"] for f in found],
+                          "a superseded record must not sit where readers treat it as current")
+            shutil.move(str(probe), str(archive / probe.name))
+            self.assertNotIn("record.archived", [f["rule"] for f in lint.run(self.k, ["record"])],
+                             "the same record is correct once it is in the archive")
+        finally:
+            (design / probe.name).unlink(missing_ok=True)
+            (archive / probe.name).unlink(missing_ok=True)
+
+    def test_a_record_with_no_status_is_named_and_does_not_gate(self):
+        """The 63-record backlog is a worklist, not a gate: gating on it would leave the tree
+        permanently red, and a gate the reader has learned to skim protects nothing."""
+        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
+        probe = design / "2026-11-17-lint-probe-status.md"
+        try:
+            probe.write_text("---\ntitle: probe\ndate: 2026-11-17\n---\n\n# probe\n")
+            found = lint.run(self.k, ["record"])
+            hit = [f for f in found if f["where"].endswith(probe.name)]
+            self.assertTrue(hit, "a statusless record is named on every run")
+            self.assertEqual(hit[0]["severity"], "warning", hit)
+        finally:
+            probe.unlink(missing_ok=True)
+
+    def test_a_tombstone_is_a_legitimate_state(self):
+        """A tombstone exists so the original path keeps resolving after the record moved. Reading
+        it as a statusless record would report every archived record twice."""
+        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
+        probe = design / "2026-11-17-lint-probe-tomb.md"
+        try:
+            probe.write_text('# probe (superseded)\n\n<!-- kb: tombstone target="docs/archive/x.md" -->\n\n'
+                             'Moved to `docs/archive/x.md`.\n')
+            self.assertNotIn("record.status", [f["rule"] for f in lint.run(self.k, ["record"])
+                                               if f["where"].endswith(probe.name)])
+        finally:
+            probe.unlink(missing_ok=True)
