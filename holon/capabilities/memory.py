@@ -345,17 +345,25 @@ class Memory:
         return [dict(r) for r in self.conn.execute(q, [*args, limit])]
 
     def search(self, text: str, scopes: list[str] | None = None, kinds: list[str] | None = None,
-               limit: int = 10, raw: bool = False, fuse: bool = False,
+               limit: int = 10, raw: bool = False, fuse: bool = True,
                pool: int | None = None) -> list:
         """Hybrid search: FTS5 bm25 over a widened pool, fused with a token-overlap rank (RRF).
 
-        **`fuse` defaults to False, and that is a measurement rather than a preference.** The two
-        streams and the RRF constants are adopted from memory-wire 0.10, whose own eval swept them;
-        Holon's `eval/recall_eval.py` then swept them here, on the only relevance signal the
-        corpus holds, and fusion came out slightly *behind* bm25 alone (MRR 0.1287 -> 0.1113, up 3
-        / down 8 of 33 queries). memory-wire shipped its vector stream at weight 0.0 for the same
-        reason. The code path stays because the next eval may say otherwise; the default stays off
-        until one does.
+        **`fuse` defaults to True, and that is a measurement -- twice over.** The two streams and
+        the RRF constants are adopted from memory-wire 0.10, whose own eval swept them. Holon's
+        `eval/recall_eval.py` first swept them here on a PROXY relevance set and fusion came out
+        behind (MRR 0.1287 -> 0.1113), so it shipped off. That proxy attributed an item to the run
+        that WROTE it; migration 0007 records the run that READ it, and once the eval keyed on that
+        -- runs joined to tasks, the same shape as the proxy path -- fusion wins clearly:
+
+            queries: 18   basis: usage_log (the run that read the item)
+            bm25    R@1 0.0128  R@5 0.1221  NDCG@10 0.4377  MRR 0.5093
+            fused   R@1 0.0286  R@5 0.1402  NDCG@10 0.4796  MRR 0.6917
+            delta MRR +0.1824   up 10 / down 2 / tied 6
+
+        A borrowed constant was a hypothesis; a measurement built on the wrong key was worse than
+        none, because it looked decisive. Both are recorded in
+        docs/design/2026-11-17-memory-wire-comparison.md.
 
         `fuse=True` only ever *reorders* the bm25 pool — it cannot add a row bm25 never matched, so
         the candidate set is fetched `POOL_MULTIPLIER` wider than `limit` to give the second stream
