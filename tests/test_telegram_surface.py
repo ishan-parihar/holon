@@ -24,6 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "teleg
 
 from holon_telegram import Bot, FakeApi, Holon, render_digest  # noqa: E402
 
+from holon.core import vocab                      # noqa: E402
+from tests.helpers import KernelCase               # noqa: E402
+
 ROWS = [
     {"text": "approve? Operation: the upstream hunt (holon plan show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
      "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "decision", "action": "plan show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"},
@@ -38,7 +41,12 @@ class TheTelegramSurface(unittest.TestCase):
     def test_the_decision_comes_first_and_the_incident_is_not_a_reply(self):
         """The Chair's eye lands on what needs a YES/NO before what needs a fix."""
         text, keys = render_digest(ROWS)
-        self.assertLess(text.index("NEEDS YOUR YES/NO"), text.index("THE AOS NEEDS A FIX"))
+        # The headers come from the kernel's digest kinds (vocab.DIGEST_KINDS), in the order
+        # that enumeration declares them -- so this test names the kinds, not the old wording.
+        # "THE AOS NEEDS A FIX" said it in the system's own jargon; the Chair reads the meaning.
+        self.assertLess(text.index("NEEDS YOUR YES/NO"), text.index("NEEDS A FIX"))
+        # and the row's subject is what is shown: the shell command is not
+        self.assertNotIn("(holon", text)
         flat = [b for row in keys for b in row]
         callbacks = [b["callback_data"] for b in flat]
         self.assertIn("act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", callbacks)
@@ -143,6 +151,99 @@ class TheTelegramSurface(unittest.TestCase):
         self.assertIn("reply_markup", sends[0], "the message carries a keyboard")
         self.assertIn("NEEDS YOUR YES/NO", sends[0]["text"])
         self.assertIn("Holon needs you:", sends[0]["text"])
+
+
+class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
+    """THE CROSS-SEAM GUARD. The one test that crosses between the two halves.
+
+    Every other test here feeds `render_digest` a hand-built list. That proves the renderer
+    copes with a dict a person wrote; it says nothing about whether the KERNEL still produces
+    that dict. Measured 2026-11-17, nothing joined the two halves -- `render_digest` appeared
+    only in this file and `digest_rows` only in the digest tests -- and three live defects sat
+    in the gap:
+
+      - the renderer iterated a hardcoded 4-tuple of kinds, so a FIFTH kind the kernel added
+        rendered as "Nothing needs you." while the row was owed;
+      - it subscripted `r["kind"]` and `r["text"]`, so a renamed key raised and the press did
+        nothing at all;
+      - it re-derived the verb from the kind instead of reading `row["action"]`, so a row the
+        kernel had already resolved got a button wired to a different command.
+
+    This test drives the KERNEL's real `digest_rows()` output into the REAL renderer, which is
+    what AGENTS.md's interface-package law asks for and what a unit test on either side cannot.
+    """
+
+    def _rows(self) -> list[dict]:
+        """The kernel's own digest rows, from a real instance."""
+        # seq 0 = the whole owed backlog, which is what the live notify command sends.
+        return self.k.digest_rows(0)
+
+    def test_every_kind_the_kernel_declares_is_handled(self):
+        """A kind the kernel can emit must produce a row, not silence.
+
+        This is the defect that mattered: the fifth kind. If `vocab.DIGEST_KINDS` grows and
+        `render_digest` does not grow with it, this fails -- which is the requirement, that a
+        breaking change in the kernel fails the surface's gate rather than rendering quietly.
+        """
+        for kind in vocab.DIGEST_KINDS:
+            row = {"text": f"{kind}: a subject (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+                   "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": kind, "action": None}
+            text, _ = render_digest([row])
+            self.assertIn("a subject", text, f"kind {kind!r} rendered nothing")
+            self.assertNotIn("(holon", text, f"kind {kind!r} showed the command, not the subject")
+
+    def test_a_kind_this_surface_has_never_heard_of_is_still_rendered(self):
+        """The future fifth kind: unknown must not mean invisible.
+
+        A row the renderer does not recognise is a row the Chair is owed. Omitting it tells
+        them nothing is owed, which is the one answer that cannot be recovered from.
+        """
+        row = {"text": "escalation: something needs you now (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+               "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "escalation-not-yet-declared",
+               "action": None}
+        text, keys = render_digest([row])
+        self.assertIn("something needs you now", text)
+        self.assertNotEqual(text.strip(), "Nothing needs you.")
+        flat = [b for r in keys for b in r]
+        self.assertIn("act:show:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
+                      [b["callback_data"] for b in flat])
+
+    def test_a_row_missing_a_key_does_not_raise(self):
+        """A renamed field must degrade, not kill the press.
+
+        `r["kind"]` as a direct subscript turns a kernel-side rename into a crash inside the
+        callback handler, where the only witness is one stderr line and a 5-second sleep.
+        """
+        text, _ = render_digest([{"text": "incident: a subject (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)"}])
+        self.assertIn("a subject", text)
+
+    def test_the_real_digest_rows_render(self):
+        """The whole seam, with the kernel's own rows and no stubbing at all."""
+        rows = self._rows()
+        text, keys = render_digest(rows)
+        self.assertIsInstance(text, str)
+        for r in rows:
+            subject = str(r.get("text") or "").strip()
+            if subject:
+                self.assertIn(_subject_of(subject)[:40], text,
+                              f"a kernel row was dropped by the renderer: {subject[:60]}")
+
+    def test_every_owed_row_gets_a_button(self):
+        """A row the Chair owes something on must carry the control that answers it."""
+        rows = self._rows()
+        _, keys = render_digest(rows)
+        flat = [b for r in keys for b in r]
+        owed = [r for r in rows if r.get("kind") in vocab.DIGEST_KINDS_OWED and r.get("id")]
+        for r in owed:
+            self.assertTrue(
+                any(r["id"] in b["callback_data"] for b in flat),
+                f"an owed row has no button: {r.get('text', '')[:60]}")
+
+
+def _subject_of(line: str) -> str:
+    """The subject half of a kernel digest line, without its trailing command."""
+    import re as _re
+    return _re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", line)
 
 
 if __name__ == "__main__":

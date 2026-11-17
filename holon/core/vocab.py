@@ -23,6 +23,10 @@ LEASE_S = {"research": 1800, "shape": 900, "plan": 1800, "approve": 900, "execut
 # a work node has no stage; it holds stages (its pipeline) and/or child work nodes
 WORK_STATUSES = ("blocked", "open", "waiting", "needs_input", "done", "failed", "cancelled")
 STAGE_STATUSES = ("ready", "claimed", "done", "failed", "cancelled")
+# Named so a surface can wait on one of them without restating the literal. `adapters/telegram`
+# asked for `--status ready` as a string, which is a second definition of this enum: rename the
+# value here and the surface silently renders an empty board. Same reason CHAIR is named.
+STAGE_READY = "ready"
 TERMINAL = ("done", "failed", "cancelled")
 SOURCES = ("chair", "agent", "audit", "schedule", "kernel", "intake")
 RISKS = ("low", "normal", "high", "irreversible")
@@ -162,6 +166,29 @@ CONFIDENCE = ("low", "medium", "high")
 # ── messages and schedules ───────────────────────────────────────────────
 MESSAGE_KINDS = ("dm", "channel", "request", "question", "answer", "proposal")
 SCHEDULE_KINDS = ("wake", "recurring")
+
+# ── the Chair's digest ───────────────────────────────────────────────────
+# What a digest row can BE: what the Chair owes, and what the organization is telling them.
+# These four were an *unowned* enumeration -- literals in `service.digest_rows` and again in
+# `adapters/telegram/holon_telegram.py`, declared nowhere, so law 5 could not see them and a
+# fifth kind added at the writer made every reader render "nothing is owed" instead. Declaring
+# them here is what lets `lint` fail when a reader and a writer disagree about the set.
+#
+#   decision -- a yes/no the Chair owes: `approve?` or `sampled for your review`
+#   question -- an answer the Chair owes: a question on work, or one from a body
+#   incident -- the organization needs a fix: the verb is "open it and read"
+#   notice   -- nothing owed: the classifier being down, a digest line with no id
+DIGEST_KINDS = ("decision", "question", "incident", "notice")
+# Named for the same reason STAGE_READY and CHAIR are: a surface that must COMPARE against one
+# of them should not restate the string. `adapters/telegram` branched on `kind == "decision"`,
+# which is a second definition of this enum that no rename would ever reach.
+DIGEST_DECISION = "decision"
+DIGEST_QUESTION = "question"
+DIGEST_INCIDENT = "incident"
+DIGEST_NOTICE = "notice"
+# The kinds that ask something of the Chair, so a row of one of these is *owed* and the digest
+# is not finished until it has been answered. `notice` is deliberately not among them.
+DIGEST_KINDS_OWED = ("decision", "question")
 
 # ── skills ───────────────────────────────────────────────────────────────
 SKILL_KINDS = ("protocol", "role", "operation", "playbook")
