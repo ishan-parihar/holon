@@ -41,22 +41,16 @@ class ConfigError(ValueError):
 def _owners() -> dict[str, set[str]]:
     """Every key the kernel reads, by section. Derived from the modules that own them.
 
-    `service.CONFIG_KEYS` is the kernel's own answer — it is `DEFAULT_CONFIG` plus the
-    nested-table markers (`dept`, `employee`, `class`) that lint checks per section — and the
-    three sections it leaves open (their keys are their owners' own defaults).
+    Thin alias for `service.config_owners()` — the one derivation three readers share. It used to
+    be a second hand-written union here (CONFIG_KEYS + grading + autonomy + pipeline + classes),
+    which meant `[authority]` was settable in one reader's head and not in another's: lint knew the
+    legacy section and `config set` did not, so a pre-autonomy operator could be TOLD their caps
+    were legacy and then refused when they tried to change them. The derivation lives with the
+    registries now; this keeps the local name so the callers below read unchanged.
     """
-    from holon.execution import bylaws, grading, service
-    from holon.execution import autonomy as autonomy_mod
+    from holon.execution import service
 
-    known = {section: set(keys) for section, keys in service.CONFIG_KEYS.items()}
-    known["grading"] = set(grading.DEFAULTS)
-    known["autonomy"] = set(autonomy_mod.PRESETS["supervised"]) | {"mode"}
-    known["pipeline"] = set(bylaws.PIPELINE_DEFAULTS)
-    # `[classes]` maps a department slug to a list of task classes; the keys are the slugs
-    # themselves, which the kernel checks against the departments it has. Its keys are DATA, not
-    # settings, so the unknown-key check leaves the section alone.
-    known["classes"] = set()
-    return known
+    return service.config_owners()
 
 
 # Sections whose keys are data (department slugs), not settings: nothing in them is a typo.
