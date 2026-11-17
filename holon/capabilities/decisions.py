@@ -105,8 +105,40 @@ def choice(question: str, options: dict[str, str]) -> dict:
 
 
 def picked(answer: dict) -> tuple[str | None, float]:
-    """(choice, confidence) of a choice answer."""
-    return answer.get("choice"), float(answer.get("confidence") or 0.0)
+    """(choice, confidence) of a choice answer.
+
+    The confidence is the probability the answer's own distribution gives the option it chose.
+
+    WHY NOT THE `confidence` FIELD. An endpoint may answer a choice with three numbers: the
+    winning label, a `confidence` scalar, and a `probabilities` map over every option. They need
+    not agree, and the kernel reads this value for three decisions that change what the
+    organization does -- the lane a job runs in (`service.classify`), the department that owns it
+    (`service._dept`), and the cause of a failure (`service._cause`). Each compares it against
+    `min_confidence` and, when it is short, DISCARDS the answer and takes the safe default.
+
+    Measured 2026-11-17 on the local lane (`d3-nano` via Ollama) with the kernel's own lane
+    question: `confidence` read 0.52-0.61 while the distribution put 0.83-0.85 on the same label
+    the model chose. Reading the scalar discarded 8 of 8 lane decisions and priced every job at
+    the most expensive lane, while the model's actual answer would have cleared the floor on the
+    confident ones. The distribution is the answer; the scalar is a summary of it.
+
+    A cloud endpoint that fills both from one value reads exactly as it did before this change.
+    When the distribution is missing, unnamed, or does not carry the chosen option, the scalar is
+    the only number left that describes the answer, so it is used -- and a choice with no label at
+    all is not confident, whatever the scalar says, because there is nothing to be confident IN.
+    """
+    label = answer.get("choice")
+    if not label:
+        return None, 0.0
+    probabilities = answer.get("probabilities")
+    if isinstance(probabilities, dict):
+        won = probabilities.get(label)
+        if isinstance(won, (int, float)) and not isinstance(won, bool):
+            return label, float(won)
+    try:
+        return label, float(answer.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return label, 0.0
 
 
 def p_yes(answer: dict) -> float:
