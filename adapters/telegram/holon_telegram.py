@@ -307,12 +307,17 @@ def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dic
         if ki < len(content) and line.startswith("• "):
             row_keys = content[ki]
             ki += 1
-        row_buttons = sum(len(r) for r in row_keys)
+        # `inline_keyboard` is an ARRAY OF ROWS: [[button, ...], [button, ...]]. A row is
+        # appended whole, never spliced in -- extending here produced [btn, btn, [nav]] for
+        # every input, which is a bare button where Telegram requires an array, and it
+        # rejected every real digest. Proven by running _fit on three rendered rows.
+        row_buttons = len(row_keys)
         if cur and (size + cost > MAX_MESSAGE_CHARS
                     or sum(len(r) for r in cur_keys) + row_buttons > MAX_BUTTONS):
             flush()
         cur.append(line)
-        cur_keys.extend(row_keys)
+        if row_keys:
+            cur_keys.append(row_keys)
         size += cost
     flush()
     return out or [("Nothing needs you.", nav)]

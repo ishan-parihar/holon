@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
-from holon_telegram import Bot, FakeApi, Holon, render_digest  # noqa: E402
+from holon_telegram import Bot, FakeApi, Holon, render_digest, _fit  # noqa: E402
 
 from holon.core import vocab                      # noqa: E402
 from tests.helpers import KernelCase               # noqa: E402
@@ -244,6 +244,46 @@ def _subject_of(line: str) -> str:
     """The subject half of a kernel digest line, without its trailing command."""
     import re as _re
     return _re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", line)
+
+
+class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
+    """Telegram's `inline_keyboard` is `[[button, ...], [button, ...]]` -- a list of ROWS.
+
+    WHY THIS IS A GUARD AND NOT A DETAIL. The chunker built each message's keyboard by
+    `extend`-ing the row's buttons into a flat list, so `_fit` returned
+    `[btn, btn, btn, [nav...]]` for *every* input. A bare button dict where the API requires
+    an array is a 400, and `deliver` would have reported the failure while the kernel
+    recorded a sent digest. Proven by running `_fit` on three rendered rows: 4 entries, 3 of
+    them `dict`, 1 `list` -- the shape Telegram rejects. No existing test looked at the
+    keyboard's SHAPE, only that `reply_markup` was present.
+    """
+
+    def _pieces(self, n: int = 3):
+        rows = [{"text": f"incident: number {i} (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+                 "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "incident", "action": None}
+                for i in range(n)]
+        text, keys = render_digest(rows)
+        return _fit(text, keys)
+
+    def test_every_keyboard_entry_is_a_row_of_buttons(self):
+        for msg_no, (_body, keyboard) in enumerate(self._pieces(), 1):
+            for entry in keyboard:
+                self.assertIsInstance(entry, list,
+                                      f"message {msg_no}: a bare button where a row is required")
+                for button in entry:
+                    self.assertIsInstance(button, dict)
+                    self.assertIn("callback_data", button)
+
+    def test_every_rendered_row_keeps_its_buttons(self):
+        """The other half: a row must not be silently dropped by the chunker."""
+        for _body, keyboard in self._pieces(6):
+            self.assertTrue(any(b.get("callback_data", "").startswith("act:show:")
+                                for row in keyboard for b in row))
+
+    def test_a_message_stays_inside_telegrams_limits(self):
+        for body, keyboard in self._pieces(40):
+            self.assertLessEqual(len(body), 4096)
+            self.assertLessEqual(sum(len(r) for r in keyboard), 100)
 
 
 if __name__ == "__main__":

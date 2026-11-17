@@ -109,8 +109,16 @@ def golden_set(memory, mconn: sqlite3.Connection, wconn: sqlite3.Connection,
     for key, expected in used.items():
         if len(set(expected)) < min_items:
             continue
-        row = wconn.execute("SELECT title, intent, dept_id, project_ref FROM tasks WHERE id=?",
-                            (key,)).fetchone()
+        # The two bases do not key the same way, and conflating them is why the first run of this
+        # script reported R@1 = 0.0 for both rankers. On `usage_log` the key is a RUN id, so the
+        # query must reach its task through `runs`. On the proxy basis it is already a task id.
+        if basis.startswith("usage_log"):
+            row = wconn.execute(
+                "SELECT w.title, w.intent, w.dept_id, w.project_ref FROM runs r JOIN tasks w ON w.id=r.task_id"
+                " WHERE r.id=?", (key,)).fetchone()
+        else:
+            row = wconn.execute("SELECT title, intent, dept_id, project_ref FROM tasks WHERE id=?",
+                                (key,)).fetchone()
         if not row:
             continue
         out.append((f"{row[0] or ''} {row[1] or ''}".strip(), key,

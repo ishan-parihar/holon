@@ -1514,7 +1514,7 @@ class TheRetentionPolicyHasOneHome(unittest.TestCase):
             case.tearDown()
 
 
-class HybridRankingIsAdoptedButOff(unittest.TestCase):
+class HybridRankingIsMeasuredBeforeItIsTurnedOn(unittest.TestCase):
     """memory-wire 0.10's two-stream RRF, adopted into Holon and measured here.
 
     docs/design/2026-11-17-memory-wire-comparison.md. The kernels and their constants are borrowed
@@ -1564,6 +1564,16 @@ class HybridRankingIsAdoptedButOff(unittest.TestCase):
             case.tearDown()
 
     def test_search_defaults_to_the_measured_winner(self):
+        """The default is ON because the corrected eval says so (MRR 0.5093 -> 0.6917, up 10/down 2
+        of 18). This pins the direction so a later flip is a deliberate edit with a number behind it,
+        not an accident of a signature change."""
+        import inspect
+
+        from holon.capabilities.memory import Memory
+
+        sig = inspect.signature(Memory.search)
+        self.assertTrue(sig.parameters["fuse"].default,
+                        "fusion must be on by default; the usage_log basis measured it ahead")
         from tests.helpers import KernelCase
 
         case = KernelCase()
@@ -1571,11 +1581,10 @@ class HybridRankingIsAdoptedButOff(unittest.TestCase):
         try:
             m = case.k.memory
             m.add_item("dept:eng", "lesson", "Alpha about widgets and the build cache", "agent")
-            one = m.search("widgets build cache", limit=3)
-            two = m.search("widgets build cache", limit=3, fuse=True)
-            self.assertEqual([i["id"] for i in one], [i["id"] for i in m.search("widgets build cache",
-                                                                              limit=3, fuse=False)])
-            self.assertIsInstance(two, list)
+            fused = [i["id"] for i in m.search("widgets build cache", limit=3, fuse=True)]
+            plain = [i["id"] for i in m.search("widgets build cache", limit=3, fuse=False)]
+            self.assertEqual(set(fused), set(plain),
+                             "fusion reordered the pool into a different candidate set")
         finally:
             case.tearDown()
 

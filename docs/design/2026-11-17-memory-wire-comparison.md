@@ -80,7 +80,36 @@ both recall sections of the bundle. The caller passes its own formatter so the b
 the bytes it actually emits — a second approximation of the rendered size is the R5 mistake with a
 different name. No measurement needed: the alternative (drop the tail) is strictly lossy.
 
-### 4.2 Adopted but OFF: two-stream RRF (`[memory]` has no key; `search(fuse=...)`)
+### 4.2 Adopted, measured twice, and now ON: two-stream RRF
+
+**Corrected 2026-11-18.** The first measurement said no, and it was wrong -- not ambiguous, wrong.
+It built its relevance set from `items.provenance`, which names the run that **wrote** an item; the
+reader is a different run entirely, and nothing had recorded that edge. Migration 0007 records it.
+With the eval keyed on `usage_log` -- runs joined to their tasks, the same join the proxy path
+needed and did not have -- the answer inverts:
+
+| ranker | R@1 | R@5 | R@10 | NDCG@10 | MRR |
+|---|---|---|---|---|---|
+| bm25 alone | 0.0128 | 0.1221 | 0.2805 | 0.4377 | 0.5093 |
+| bm25 + overlap (RRF) | 0.0286 | 0.1402 | 0.2777 | 0.4796 | **0.6917** |
+
+**delta MRR +0.1824; up 10 / down 2 / tied 6 of 18 queries.** The default is now on.
+
+The tell was there in the first run and I did not read it: R@1 was **0.0 for both rankers**, which
+is not a comparison, it is a broken fixture. Two lessons worth keeping:
+
+1. A measurement built on a proxy is not a weak measurement, it is an unlabelled one. The script
+   labelled its basis in its own output and I still read the number rather than the label.
+2. The earlier verdict ("fusion is slightly behind") was quoted in three places as settled. A
+   decisive-looking number from a mis-keyed join is worse than no number, because it stops the
+   question being asked again.
+
+The absolute values are low because `usage_log` records every item that **reached** a brief --
+steering items retrieved by `live_items` and novelty items from `never_used` among them -- and no
+search-only ranker can return an item it never retrieved. That caps both rankers equally, so the
+comparison stands and the level does not.
+
+### 4.2-history Superseded: the first reading (kept because it was quoted as settled)
 
 The kernels are in (`rrf_fuse`, `overlap_score`, `query_tokens`, constants `RRF_K=60`,
 `OVERLAP_WEIGHT=0.25`, `CHARS_PER_TOKEN=4`), the widened candidate pool is in, and the default is
