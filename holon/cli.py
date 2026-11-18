@@ -2352,6 +2352,36 @@ def cmd_memory_episodes(args, k):
         + (f" (task:{e['task_id']})" if e.get("task_id") else "") for e in eps) or "no matches")
 
 
+@command("census", "any", "the tree and the instance read as CLASSES, with what each holds",
+         arg("--scope", choices=["repo", "instance"], default="repo",
+             help="repo = the Record Manifest's classes against disk; instance = the instance root"),
+         arg("--check", action="store_true",
+             help="exit non-zero when a declared class has nothing on disk, or a stray db sits at the instance root"),
+         arg("--prune", action="store_true",
+             help="with --scope instance: drop the older holon.toml backups, newest-N (the live config is never touched)"))
+def cmd_census(args, k):
+    # G1 and G8. 141 docs, 96 tools/ files and 112 design records, none inventoried; and an 8 KB
+    # stray work.db at the instance root beside fifteen config backups, invisible to every gate.
+    # The Manifest is the declaration, this is the fact, and the distance between them is the finding.
+    from holon.integrity import census
+
+    rows = census.instance(k) if args.scope == "instance" else census.repo(k)
+    _out(args, rows, "\n".join(
+        (f"{r['class']}: {r['found']}" + (f" ({r['bytes']} bytes)" if r.get("bytes") else "")
+         + ("" if r.get("declared", True) else "  [undeclared]")
+         + (f"  <- {r['detail'][:3]}" if r.get("detail") else "")) for r in rows)
+        or "nothing is there")
+    if args.prune:
+        removed = census.prune(k)
+        _out(args, {"pruned": removed}, "\n".join(
+            f"removed {r['path']} ({r['bytes']} bytes)" for r in removed)
+            or "nothing to prune")
+    if args.check:
+        problems = census.check(k, args.scope)
+        if problems:
+            raise SystemExit("census: " + "; ".join(problems))
+
+
 @command("manifest list", "any", "the record manifest: one row per artifact class, and what each is owed",
          arg("--owed", action="store_true", help="only classes whose expiry condition is still owed"))
 def cmd_manifest_list(args, k):
