@@ -353,11 +353,15 @@ def _promotions(k, days: int) -> dict:
 
 def _exploration_rate(k, since: str) -> dict:
     parts = {
+        # ONE row, and it is this one. There used to be a second part over the same function called
+        # `experiments_opened`, left behind when the count moved from playbook-refinement works to the
+        # ledger (0034). Both parts held the same number and the measure ADDED them, so a ledger with
+        # one variation read as two. Two names for one function is the whole defect; the fix is to
+        # have one name.
         "variations_opened": _part(lambda: _variations_opened(k, since)),
         # 2026-11-18 §4.4 is built: `differentia` (0034) records each variation with the dimension
         # it opens, the surface it will add and the experiment work that ran it. Before it, "how
         # many experiments were opened" had no table to count and this part said so.
-        "experiments_opened": _part(lambda: _measured(_variations_opened(k, since))),
         "novel_items_surfaced": _part(lambda: _novel_items_surfaced(k, since)),
         "promotions_survived_1m": _part(lambda: _promotions(k, 30)),
         "promotions_survived_3m": _part(lambda: _promotions(k, 90)),
@@ -366,8 +370,7 @@ def _exploration_rate(k, since: str) -> dict:
              "surfaced for the first time. The two promotion parts are RATES -- how much of what "
              "was retained is still standing -- and are printed beside the count, never added to it")
     return _measure(vocab.BALANCE_DRIVE_OF[vocab.BALANCE_MEASURES[2]],
-                    _sum(parts, ("variations_opened", "novel_items_surfaced",
-                                 "experiments_opened")),
+                    _sum(parts, ("variations_opened", "novel_items_surfaced")),
                     parts, basis)
 
 

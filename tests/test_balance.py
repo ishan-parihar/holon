@@ -239,8 +239,12 @@ class ExplorationRateIsReal(KernelCase):
     def test_an_experiment_is_countable_now_that_the_ledger_exists(self):
         """The reason this part used to carry said no variation ledger exists. 0034 is that ledger,
         so the part is measured -- and an empty ledger reads 0 because nothing was opened, not
-        because nothing can be counted."""
-        part = self.parts()["experiments_opened"]
+        because nothing can be counted.
+
+        The part is `variations_opened` now. It was `experiments_opened` until 2026-11-18, when a
+        SECOND row was found over the same function and the measure was found to be adding both --
+        so one variation read as two. The row this test names is the one that survived."""
+        part = self.parts()["variations_opened"]
         self.assertEqual(part["state"], "measured")
         self.assertEqual(0, part["value"])
 
@@ -423,3 +427,57 @@ class NothingActsOnTheReading(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheExplorationRateCountsEachVariationOnce(unittest.TestCase):
+    """Audit finding 1: the reading's exploration rate counted every variation twice.
+
+    `variations_opened` and `experiments_opened` were two part names over ONE function,
+    `_variations_opened`, and the measure added both. Built a ledger with exactly one variation and
+    read the measure: **value 2**. Every other number in the reading was a count of one thing under
+    two names, which is the worst kind of wrong -- it looks like a healthy rate and is double it.
+
+    The two names existed because the part used to count a different thing (playbook-refinement
+    works) and was re-pointed at the ledger when 0034 landed. The old name stayed as a second row.
+    """
+
+    def setUp(self):
+        from tests.helpers import KernelCase
+
+        self.case = KernelCase()
+        self.case.setUp()
+        self.k = self.case.k
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def _one_variation(self):
+        """A variation the ledger records, via the real writers."""
+        from holon.execution import variation
+
+        work = self.k.work.add_work("an experiment", "try one thing", dept=None,
+                                    source="kernel", requested_by="kernel",
+                                    task_class="experiment", expand=False)
+        self.k.work._add_stage(work, "execute", [])
+        variation.record(self.k, {"key": "a stated shortfall", "source": "metric_breach",
+                                  "statement": "the deploy step is manual"})
+        t = variation.open_trial(self.k, "a stated shortfall", dimension="automation",
+                                 surface="one command", work_id=work["id"])
+        return t["id"]
+
+    def test_one_variation_in_the_ledger_reads_as_one(self):
+        from holon.integrity import balance
+
+        self._one_variation()
+        reading = balance.reading(self.k)
+        parts = reading["measures"]["exploration_rate"]["parts"]
+        self.assertEqual(1, parts["variations_opened"]["value"])
+        self.assertEqual(reading["measures"]["exploration_rate"]["value"], 1,
+                         "one variation in the ledger must read as one, not two")
+
+    def test_the_exploration_rate_has_no_second_row_over_the_same_source(self):
+        from holon.integrity import balance
+
+        reading = balance.reading(self.k)
+        parts = reading["measures"]["exploration_rate"]["parts"]
+        self.assertNotIn("experiments_opened", parts,
+                         "two part names over one function is the double count")
