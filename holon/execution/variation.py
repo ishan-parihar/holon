@@ -78,6 +78,17 @@ class Irreversible(ValueError):
     """
 
 
+class GraftCollision(ValueError):
+    """A promotion would write to a path another live graft already holds.
+
+    The playbook's name is derived from the shortfall TITLE, and titles slug -- `Shared Graft`,
+    `shared-graft` and `shared graft!` are all `operation-shared-graft`. Two variations whose
+    shortfalls slug alike therefore wrote to ONE directory, and reverting the first deleted the
+    second's playbook while the second's undo row still pointed at it. Refusing is the fix: one
+    routine, one live graft, and the earlier one is reverted by name before another takes the path.
+    """
+
+
 class NotPromoted(ValueError):
     """A promotion past a skill with fewer than N independent successes.
 
@@ -715,23 +726,41 @@ def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
     lib = playbooks.Library(k.home)
     if lib.instance is None:
         return False, "no skills library on this home"
+    dept = t.get("dept") or "eng"
     name = playbooks.for_routine(t["shortfall"])
-    root = lib.instance / ("@" + (t.get("dept") or "eng")) / name
+    root = lib.instance / ("@" + dept) / name
     prior = {f.name: f.read_text() for f in root.glob("*.md")} if root.is_dir() else None
+
+    # ONE LIVE GRAFT PER PATH. The name comes from the shortfall title and titles slug, so two
+    # different shortfalls can name the same routine. Before this check they shared a directory:
+    # the second promotion overwrote the first's files with `version: 1`, and reverting the first
+    # deleted the directory out from under the second, whose undo row still pointed at it.
+    holder = k.wconn.execute(
+        "SELECT variation FROM variation_graft_files WHERE name=? AND dept=? "
+        "AND variation NOT IN (SELECT id FROM differentia WHERE state=?) LIMIT 1",
+        (name, dept, vocab.DIFFERENTIA_REVERTED)).fetchone()
+    if holder is not None:
+        raise GraftCollision(
+            f"@{dept}/{name} is already held by a live graft (variation {holder['variation']}). "
+            f"The routine's name comes from its shortfall, and titles slug together -- revert that "
+            f"graft first, then promote this one")
+
+    # THE UNDO IS RECORDED BEFORE THE FILES CHANGE. It used to be the other way round, in a
+    # separate transaction: a crash between the two left a playbook on disk with no recorded
+    # reversal, which is a graft nobody can undo -- and "every graft is reversible" is the property
+    # the whole ladder rests on. The row first is safe in both directions: if the file write then
+    # fails, the row is inert, because `_revert_playbook` restores bytes that were never replaced.
+    with write_txn(k.wconn):
+        k.wconn.execute(
+            "INSERT OR REPLACE INTO variation_graft_files VALUES (?,?,?,?)",
+            (t["id"], json.dumps(prior) if prior is not None else None, name, dept))
+
     files = playbooks.render(
         name, t["shortfall"][:120], t["dimension"], [t["surface"]],
         [f"the measured verify pass rate holds or improves on {t.get('before') or 'its baseline'}"],
         version=1)
-    playbooks.write(lib, (t.get("dept") or "eng"), name, files)
-    # The undo is DATA, not prose: `_revert_playbook` puts these bytes back, or removes what was
-    # made. The table is created by migration 0035, never here -- law 6, and a runtime CREATE would
-    # make an instance's schema depend on which code path ran first.
-    with write_txn(k.wconn):
-        k.wconn.execute(
-            "INSERT OR REPLACE INTO variation_graft_files VALUES (?,?,?,?)",
-            (t["id"], json.dumps(prior) if prior is not None else None, name,
-             (t.get("dept") or "eng")))
-    return True, f"wrote {len(files)} file(s) at @{(t.get('dept') or 'eng')}/{name}"
+    playbooks.write(lib, dept, name, files)
+    return True, f"wrote {len(files)} file(s) at @{dept}/{name}"
 
 
 def _revert_playbook(k, t: dict) -> str:
