@@ -1957,12 +1957,21 @@ def pack_surface(k, f: Findings, root: Path | None = None) -> None:
                 # and nothing can import. The remedy has to exist for THIS member.
                 if value not in _named_members(enum_name, enums):
                     continue
-                # A WARNING, not an error, and deliberately: the surfaces this rule found
-                # carry restatements that predate it, and erroring on them would leave
-                # `lint --strict` red for work nobody has been asked to do -- which is how a
-                # gate gets skipped. The ERROR-level guard for an audited surface is the
-                # cross-seam test that feeds the kernel's real rows into the renderer.
-                f.add("warning", "surface.vocab", f"{_rel(py)}:{node.lineno}",
+                # An ERROR, and the promotion is earned rather than impatient. The rule shipped
+                # as a warning deliberately: the surfaces it found carried restatements that
+                # predated it, and erroring on them would have left `lint --strict` red for work
+                # nobody had been asked to do -- which is how a gate gets skipped. Those
+                # restatements are now cleaned (measured 2026-11-18: zero `surface.vocab`
+                # findings across the tree), so the warning has nothing left to warn about and
+                # promoting it costs nothing.
+                #
+                # What it buys is the thing the rule exists for: a rename in
+                # `holon/core/vocab.py` now FAILS every surface that restated the old word,
+                # instead of rendering a stale screen nobody notices until the Chair reads a word
+                # the kernel no longer uses. For a surface that must render kernel ROWS at all,
+                # the stronger guard is a cross-seam test feeding the kernel's real rows into the
+                # renderer (`tests/test_tg_render.py`); this rule is the floor beneath it.
+                f.add("error", "surface.vocab", f"{_rel(py)}:{node.lineno}",
                       f"string literal '{value}' duplicates holon.core.vocab.{enum_name}: "
                       f"import the enumeration instead of restating it, so a rename in the kernel "
                       f"fails here rather than rendering a stale surface")
