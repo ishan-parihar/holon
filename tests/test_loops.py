@@ -1,5 +1,7 @@
 """R5: the feedback loops. Every loop has a sensor, a comparator, and an actuator that is work."""
 
+import unittest
+
 from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.integrity import doctor
 from holon.core.db import write_txn
@@ -1046,3 +1048,35 @@ class AuditHoldout(Loops):
         verdict = self.k.wconn.execute("SELECT verdict FROM audit_samples WHERE task_id=?",
                                        (approval["id"],)).fetchone()["verdict"]
         self.assertEqual(verdict, "agree", "the Chair's verdict writes back")
+
+
+class TheLoopCountInTheDocsMatchesTheLoops(unittest.TestCase):
+    """Audit finding 7: `triggers()` said "a bare chain of eleven calls". There are fifteen.
+
+    That sentence is the FIRST thing an agent reads before touching the heartbeat, and it is the
+    explanation for why every loop is individually contained. A count that is four loops out of date
+    in the paragraph that justifies the containment is worse than no count: the reader trusts it.
+
+    The test derives the number from the registrations rather than restating it, so the next loop
+    added without touching the docstring fails here.
+    """
+
+    def test_the_docstring_count_matches_the_registrations(self):
+        import inspect
+        import re
+
+        from holon.execution.service import Kernel
+
+        src = inspect.getsource(Kernel.triggers)
+        registered = re.findall(r'\("([^"]+)",', src)
+        self.assertGreaterEqual(len(registered), 10, f"the parse found only {registered}")
+        m = re.search(r"bare chain of (\w+) calls", src)
+        self.assertIsNotNone(m, "the sentence the count lives in has been reworded; re-derive it")
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                 "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+                 "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+                 "nineteen": 19, "twenty": 20}
+        said = words.get(m.group(1).lower())
+        self.assertIsNotNone(said, f"the docstring says {m.group(1)!r}, which is not a number")
+        self.assertEqual(len(registered), said,
+                         f"{len(registered)} loops are registered and the docstring says {said}")
