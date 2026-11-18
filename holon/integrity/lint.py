@@ -1882,7 +1882,7 @@ def pack_tables(k, f: Findings) -> None:
             f.add("error", rule, f"{rel}:{n}", msg)
 
 
-def pack_surface(k, f: Findings) -> None:
+def pack_surface(k, f: Findings, root: Path | None = None) -> None:
     """A non-kernel surface must not keep its own copy of the kernel's vocabulary (G14).
 
     THE GAP THIS CLOSES. Every other pack walks `PKG.rglob("*.py")`, and `PKG` is `holon/` -- so
@@ -1918,7 +1918,11 @@ def pack_surface(k, f: Findings) -> None:
     enums = _vocab_enums()
     if not enums:
         return
-    root = DIST / "adapters"
+    # Injectable so the pack can be TESTED. It walks the real adapters tree, which meant the only
+    # assertions available about it were "the tree is clean" -- and a rule whose only test is the
+    # absence of findings cannot tell a correct pack from a pack that never runs. Mutation found
+    # exactly that: disabling the per-member filter left every new test green.
+    root = DIST / "adapters" if root is None else root
     if not root.is_dir():
         return                          # an installed package ships no adapters
     for py in sorted(root.rglob("*.py")):
@@ -1947,6 +1951,12 @@ def pack_surface(k, f: Findings) -> None:
                     continue
                 if enum_name in defined:
                     continue            # this file is the definition, not a copy
+                # PER MEMBER, not per enum. A first cut made the whole enum actionable when ANY
+                # member had a constant, then reported every member -- so `EMPLOYEE_STATUSES`, whose
+                # only constant is `SHORTFALL_RETIRED`, still reported `active`, which nothing names
+                # and nothing can import. The remedy has to exist for THIS member.
+                if value not in _named_members(enum_name, enums):
+                    continue
                 # A WARNING, not an error, and deliberately: the surfaces this rule found
                 # carry restatements that predate it, and erroring on them would leave
                 # `lint --strict` red for work nobody has been asked to do -- which is how a
@@ -2011,6 +2021,41 @@ def _vocab_enums() -> dict[str, frozenset]:
                 and all(isinstance(v, str) for v in value)):
             out[name] = frozenset(value)
     return out
+
+
+def _named_members(enum: str, enums: dict[str, frozenset] | None = None) -> set[str]:
+    """The members of one enum that a module-level constant also names.
+
+    `DIGEST_KINDS` has `DIGEST_DECISION`; `STAGES` has nothing -- it is a tuple of bare strings. The
+    difference decides whether the `surface.vocab` remedy is one a caller can perform.
+    """
+    enums = _vocab_enums() if enums is None else enums
+    members = enums.get(enum, frozenset())
+    # VALUES, not the constants' own names: the caller wants to know whether `decision` can be
+    # written as an import, and the answer is the value `DIGEST_DECISION` holds.
+    return {getattr(vocab, n) for n in dir(vocab)
+            if not n.startswith("_") and isinstance(getattr(vocab, n), str)
+            and getattr(vocab, n) in members}
+
+
+def _actionable_enums(enums: dict[str, frozenset] | None = None) -> dict[str, frozenset]:
+    """Only the enums whose members a caller can actually IMPORT.
+
+    `pack_surface` tells a surface to "import the enumeration instead of restating it". For `STAGES`,
+    `RISKS`, `ROLES`, `SCHEDULE_KINDS` and `COMMAND_INTERPRETERS` there is no such import: the enum is
+    a tuple of bare strings with no constant per member, so the instruction cannot be followed.
+
+    Measured 2026-11-18: sixteen findings, TWO actionable (`chair` -> `vocab.CHAIR`, `decision` ->
+    `vocab.DIGEST_DECISION`). Sixteen red rows and two moves is a debt nobody pays, and a gate that
+    stays red on unactionable rows is the gate the reader learns to skim -- which is the failure mode
+    the whole rubric is built to avoid.
+
+    Derived rather than listed: the same `_vocab_enums()` reading, filtered by whether a constant
+    exists, so a new enum with named members joins automatically and one without stays silent.
+    """
+    enums = _vocab_enums() if enums is None else enums
+    return {name: members for name, members in enums.items()
+            if _named_members(name, enums) & members}
 
 
 def run(k, packs: list[str] | None = None) -> list[dict]:

@@ -636,12 +636,12 @@ class Sync:
         k = self.kernel()
         try:
             node = k.work.get(hid)
-            if decision and node["stage"] == "approve" and node["status"] == "ready":
+            if decision and node["stage"] == "approve" and node["status"] == vocab.STAGE_READY:
                 if decision == "approve":
                     k.approve(hid, ("[via Notion] " + note).strip())
                 else:
                     k.reject(hid, ("[via Notion] " + (note or "rejected in Notion")).strip())
-                self.log("decision", f"{decision} {hid}")
+                self.log(vocab.DIGEST_DECISION, f"{decision} {hid}")
                 return f"chair {decision}"
             if answer and node["stage"] is None and node["status"] == "needs_input":
                 k.answer(hid, "[via Notion] " + answer)
@@ -666,7 +666,7 @@ class Sync:
         priority, due = plain(props.get("Priority")), ((props.get("Due") or {}).get("date") or {}).get("start")
         k = self.kernel()
         try:
-            w = k.work.add_work(title, plain(props.get("Intent")) or title, dept=dept, source="chair",
+            w = k.work.add_work(title, plain(props.get("Intent")) or title, dept=dept, source=vocab.CHAIR,
                                 acceptance=plain(props.get("Acceptance")) or None,
                                 priority=int(priority[1:]) if priority in PRIORITIES else 3,
                                 risk=plain(props.get("Risk")) or "normal",

@@ -2860,3 +2860,99 @@ class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
                              "expected one was fixed and this baseline should shrink")
         finally:
             case.tearDown()
+
+
+class TheVocabPackOnlyAsksForWhatTheKernelCanGive(unittest.TestCase):
+    """The pack's remedy must be one a caller can actually perform (2026-11-18).
+
+    `surface.vocab` told sixteen adapters sites to "import the enumeration instead of restating it".
+    Measured: for STAGES, RISKS, ROLES, SCHEDULE_KINDS and COMMAND_INTERPRETERS there is NO named
+    constant for any member -- the enum is a tuple of bare strings -- so the import the pack asks for
+    cannot be written. Sixteen findings, two of them actionable. A debt nobody can pay is a debt
+    nobody pays, and a gate that stays red on it is a gate the reader learns to skim.
+
+    The pack now fires only where a module-level constant names the member, so every finding it
+    emits is one a caller can close by following it.
+    """
+
+    def test_every_finding_the_pack_can_emit_names_an_importable_member(self):
+        from holon.integrity import lint
+
+        enums = lint._vocab_enums()
+        actionable = lint._actionable_enums(enums)
+        self.assertTrue(actionable, "no enum is actionable, so the pack can never fire")
+        for name in actionable:
+            self.assertTrue(lint._named_members(name, enums) & enums[name],
+                            f"{name} is treated as actionable but no member has a constant")
+
+    def test_a_bare_string_member_is_not_reported(self):
+        """PER MEMBER, not per enum. A first cut made an enum actionable when ANY member had a
+        constant and then reported all of them, so `EMPLOYEE_STATUSES` -- whose only constant is
+        `SHORTFALL_RETIRED` -- still reported `active`, which nothing names and nothing can import."""
+        from holon.integrity import lint
+
+        enums = lint._vocab_enums()
+        self.assertIn("STAGES", enums, "STAGES is an enum")
+        self.assertNotIn("repair", lint._named_members("STAGES", enums),
+                         "no constant names the repair stage, so no import can replace the literal")
+        self.assertNotIn("active", lint._named_members("EMPLOYEE_STATUSES", enums),
+                         "EMPLOYEE_STATUSES names only SHORTFALL_RETIRED")
+        self.assertIn("ready", lint._named_members("STAGE_STATUSES", enums),
+                      "STAGE_READY does name it, so this one IS actionable and must stay")
+
+    def test_an_enum_with_a_named_member_still_fires(self):
+        """The narrowing must not make the pack vacuous."""
+        from holon.core import vocab
+        from holon.integrity import lint
+
+        self.assertIn("decision", vocab.DIGEST_KINDS)
+        self.assertEqual(getattr(vocab, "DIGEST_DECISION"), "decision")
+        enums = lint._vocab_enums()
+        self.assertIn("DIGEST_KINDS", lint._actionable_enums(enums))
+
+
+class TheVocabPackSaysOnlyWhatACallerCanDo(unittest.TestCase):
+    """`pack_surface` driven on a fixture tree, so the rule is tested rather than assumed.
+
+    The pack walks the real `adapters/` tree, which left one available assertion: "the tree is
+    clean". A rule whose only test is the absence of findings cannot distinguish a correct pack from
+    a pack that never runs -- and mutation proved that was the case here, because disabling the
+    per-member filter left every unit test of the helpers green.
+    """
+
+    def setUp(self):
+        import tempfile
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-surf-", dir="/tmp/holon-audit-scratch"))
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _pack(self, body: str):
+        from holon.integrity import lint
+
+        (self.tmp / "adapter.py").write_text(body)
+        f = lint.Findings()
+        lint.pack_surface(None, f, root=self.tmp)
+        return [x for x in f if x["rule"] == "surface.vocab"]
+
+    def test_a_literal_with_no_importable_member_is_not_reported(self):
+        found = self._pack('value = "repair"\n')
+        self.assertEqual([], found,
+                         "no constant names the repair stage, so no import can replace this literal")
+
+    def test_a_literal_that_has_a_constant_is_reported_and_names_it(self):
+        found = self._pack('value = "chair"\n')
+        self.assertEqual(1, len(found), found)
+        self.assertIn("ACTOR_CLASSES", found[0]["message"])
+        self.assertIn("import", found[0]["message"], found[0]["message"])
+
+    def test_prose_inside_an_fstring_is_still_skipped(self):
+        self.assertEqual([], self._pack('msg = f"chair {decision}"\n'),
+                         "an f-string is prose, not a value handed to the kernel")
+
+    def test_a_collision_word_is_still_skipped(self):
+        self.assertEqual([], self._pack('cmd = "verify"\n'),
+                         "`verify` is a CLI verb that happens to share a stage's name")
