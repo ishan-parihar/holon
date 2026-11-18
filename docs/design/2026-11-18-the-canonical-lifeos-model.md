@@ -203,6 +203,15 @@ would put an assumption inside the reading.
 
 ## 5 · The stage scale
 
+> **Ratified crosswalk:** `LifeOS/stage-science/CROSSWALK.md`, sourced from
+> `KosmOS/_Ontology/stages.md` (ratification-gated, CONSTITUTION rule 4, and the target of every
+> cell's `stage_ref`). Use it for altitude / MHC / Kegan.
+>
+> **Defect found 2026-11-18:** the exemplar cells in `KosmOS/_Ontology/stages/by-line/cognitive/`
+> carry the **wrong altitude** in five of thirteen cells — rungs 3, 4, 8, 12, 13 are off by one.
+> They may be read for prose shape; **never** for frontmatter coordinates. `method/stage-ladder-17.md`
+> agrees with `stages.md` and is safe.
+
 **Seventeen rungs, one ladder for every line.** The corpus's contribution is the ladder as a
 **coordinate**; its line boundaries are **not** inherited.
 
