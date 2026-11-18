@@ -23,3 +23,10 @@ dist/
 # and 145 MB of the operator's own dumps sat in the tree, invisible to every gate.
 _kernel/
 _wt/
+# Telegram adapter: the poll offset is operator state, never tracked. The token is NOT
+# gitignored -- adapters/telegram/telegram.json stays a tracked, TOKENLESS placeholder so a
+# fresh checkout has the documented shape, and the real token lives in the instance
+# ($HOLON_HOME/telegram.json). A file both tracked and ignored is a contradiction the rubric
+# fails (genome.E309), so the placeholder is not ignored; the adapter simply never reads a
+# token from it first (instance -> environment -> checkout).
+adapters/telegram/offset
