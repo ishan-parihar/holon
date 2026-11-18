@@ -113,7 +113,16 @@ content distinguishable from `review`, the genre is decorative and should be cut
 
 ---
 
-## 4 · The genre set — 5 values, each a parse plan
+## 4 · The genre set — SUPERSEDED (now 4 + a property)
+
+> **Amended 2026-11-18 by `2026-11-18-the-drive-layer.md`.** The operator noted `practice`
+> "might collude with `lesson`" — correctly: a meditation entry can carry a transferable
+> principle and is then both. **`lesson` is now a property (`Lesson Domain`, relation → line)
+> settable on any entry, not a fifth genre.** The four genres below stand; the fifth does not.
+> The parse it selected (read against the named domain line + meaning) is unchanged — it is now
+> triggered by the property rather than by the genre.
+
+### 4.1 The genre set — 5 values as originally proposed (lesson now a property)
 
 | genre | discriminator | the parse it selects |
 |---|---|---|
@@ -121,7 +130,7 @@ content distinguishable from `review`, the genre is decorative and should be cut
 | **`practice`** | evidence: `state` \| `intention` | state → A2 level; intention → conation + A5 |
 | **`dream`** | — | read against `meaning` and `attention` **only**; never for evaluation |
 | **`relapse`** | — | read against `conation`; counted as **frequency + antecedent**, not narrated |
-| **`lesson`** | domain: which line it came from | read against the **named domain line** + `meaning`; evidences **sophistication** |
+| ~~**`lesson`**~~ | *now a property* | ~~read against the named domain line + meaning~~ → **`Lesson Domain` on any entry** |
 
 **This is the answer to the operator's question:** *do reflection and day-review fulfil the
 objective of line-segregation for stage-diagnostics?* — **Yes, but only if the discriminator is
