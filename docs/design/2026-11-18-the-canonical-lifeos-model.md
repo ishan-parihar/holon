@@ -406,6 +406,13 @@ honest to say so: it is derived, not calibrated, and no log has ever been read f
 
 Seven agents authored and reviewed against this model. What they found:
 
+**F15 — the disjointness between adjacent lines is held by CONVENTION, not evidence.** Two
+independent pairs show it: `earning`/`stewardship` (A4) and `audience`/`craft` (A3). At rung 1,
+`audience` and `craft` are indistinguishable — both are "the holon produces effects". The
+canonical model asserts the boundary; it does not demonstrate one. Where a boundary cannot be
+shown, the two lines are candidates for merging, and F2 (two lines triggering the same action)
+is the test.
+
 **F9 is real and is a PATTERN, not a one-off.** Two A3 lines (`bond`, `community`) fail at
 **the same four rungs, in the same order, with the same mechanism**:
 
@@ -446,6 +453,22 @@ either grant within-axis multi-select for orthogonal pairs or name `mixed` as fi
 
 **Measured on the real journal:** 34/81 legible (42%) · 7 mixed (9%) · **40 unread (49%)**. All
 four cells reachable. The 49% unread is the number that decides whether the layer works.
+
+## 8.2 · Ruling: two facts, two fields
+
+A stage cell conflated two independent facts, and the conflation produced a code defect
+(`UNINSTRUMENTED` blocks a line permanently, so adding an instrument later needs a code change
+rather than new data). They are separated:
+
+| field | answers | property of |
+|---|---|---|
+| `depth_status` | is this cell **articulated**? | the **authoring** |
+| `instrumented` | can this line be **measured** today? | the **evidence** |
+
+A line may be fully articulated and unmeasurable (`audience`: `depth_status: complete`,
+`instrumented: false`). A line may be measurable and poorly understood. Collapsing them makes
+"we do not understand this rung" indistinguishable from "we have no rows", and those call for
+opposite actions.
 
 ## 9 · Open items
 
