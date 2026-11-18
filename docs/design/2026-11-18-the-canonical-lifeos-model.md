@@ -1,7 +1,7 @@
 ---
 status: canonical
 date: 2026-11-18
-description: "The canonical Life-OS model: five axes (four quadrants plus a vertical), two orthogonal drive pairs, fourteen lines, four journal genres plus a lesson property, the seventeen-rung stage scale, and the operational stack that reads them. Everything else in this repository derives from this file; where another document disagrees, this one wins."
+description: "The canonical Life-OS model: five axes (four quadrants plus a vertical), two orthogonal drive pairs, fifteen lines, four journal genres plus a lesson property, the seventeen-rung stage scale, and the operational stack that reads them. Everything else in this repository derives from this file; where another document disagrees, this one wins."
 tags: [life-os, canonical, axes, drives, lines, stage-diagnostics]
 supersedes: []
 ---
@@ -20,7 +20,7 @@ wins** and the other is stale.
 |---|---|
 | R1 | The axes are **four quadrants plus a vertical**, not five peers. |
 | R2 | **Multi-select axes.** A row may carry several axes; each is synthesised separately. |
-| R3 | The **fourteen lines** are the capacities that develop. |
+| R3 | The **fifteen lines** are the capacities that develop. |
 | R4 | **Four journal genres** for the subjective log, plus an optional lesson property. |
 | R5 | **Two drive pairs** — eros/agape (direction) and agency/communion (scope) — cross the quadrants. |
 | R6 | The **seventeen-rung** stage ladder is the scale for every line. |
@@ -32,8 +32,8 @@ wins** and the other is stale.
 |---|---|
 | `2026-11-17-the-ratified-axes-and-the-core-thesis.md` | the three-process thesis; the four-axis ratification |
 | `2026-11-17-the-axes-derived.md` | first-principles derivation, laws L1–L7, habits H1–H5 |
-| `2026-11-18-the-lines-derived.md` | the sixteen lines, derived without the corpus |
-| `2026-11-18-the-lines-red-teamed.md` | the hostile pass; 16 → 14 |
+| `2026-11-18-the-lines-derived.md` | the seventeen lines, derived without the corpus |
+| `2026-11-18-the-lines-red-teamed.md` | the hostile pass; 17 → 15 |
 | `2026-11-18-genre-and-the-operational-model.md` | genre as parse plan; the operational model |
 | `2026-11-18-the-drive-layer.md` | the quadrants bijection; the drive pairs; lesson → property |
 
@@ -100,7 +100,7 @@ without the drive cannot tell them apart.
 
 ---
 
-## 3 · The fourteen lines
+## 3 · The fifteen lines
 
 A line is a **capacity that develops**. Each must pass three legs: *a capacity a person can
 demonstrably improve · visible evidence · a different action at a low stage than at a high one.*
@@ -216,7 +216,7 @@ would put an assumption inside the reading.
 | 11–12 | integral / embodied — meta-systems, presence embodied |
 | 13–17 | vision / systemic / universal — civilisational and beyond |
 
-**The corpus contributes the ladder and no rung of stage science for these lines.** Measured: 13 of 14 canonical lines have no cells at all, and `meaning` — the one name match — belongs to the corpus's `spiritual` axis and is 2/17 articulated. Anything that reads a stage for A1–A4 today is reading an empty set.
+**The corpus contributes the ladder and no rung of stage science for these lines.** Measured: **14 of the 15** canonical lines have no cells at all, and `meaning` — the one name match — belongs to the corpus's `spiritual` axis and is 2/17 articulated. Anything that reads a stage for A1–A4 today is reading an empty set.
 
 **Personal evidence currently lives in rungs 1–12.** Rungs 13–17 stay on the scale but **no line
 claims them unless the evidence reaches there** — a ladder with rungs nobody can reach is a
@@ -233,7 +233,7 @@ Five layers, each answering a different question:
 | **quadrant** | where? | interior/exterior × individual/collective = **4** |
 | **axis** | which reading? | one per quadrant (**A1–A4**) |
 | **drive** | why move? | eros-agency · eros-communion · agape-agency · agape-communion = **4** |
-| **line** | what capacity? | **14** |
+| **line** | what capacity? | **15** |
 | **stage** | how far? | **17 rungs** |
 
 > **The diagnostic unit is the cell, not the axis:** (quadrant × drive × line) at a stage.
@@ -304,16 +304,19 @@ required choice is a tax on the habit.
 
 ### 7.3 The logbook schema
 
-| property | type | who sets it | note |
-|---|---|---|---|
-| `Axis` | **multi-select** | parsed | which quadrants the row touches (ratified R2) |
-| `Genre` | single-select (4) | **operator** | the parse plan |
-| `Genre Scope` | select: episode \| day | parsed | `review` only |
-| `Practice Form` | select: state \| intention | parsed | `practice` only |
-| `Lesson Domain` | relation → line | operator, optional | any genre |
-| `Drive` | select: 4 drive-cells | parsed | which drive the entry evidences |
+**One changed, five added.** Counting them as six additions overstates the migration by one.
 
-Five of the six are conditional or parsed. A `dream` row carries genre and nothing else.
+| property | change | type | who sets it | note |
+|---|---|---|---|---|
+| `Axis` | **changed** (was single-select) | **multi-select** | parsed | which quadrants the row touches (ratified R2) |
+| `Genre` | added | single-select (4) | **operator** | the parse plan |
+| `Genre Scope` | added | select: episode \| day | parsed | `review` only |
+| `Practice Form` | added | select: state \| intention | parsed | `practice` only |
+| `Lesson Domain` | added | relation → line | operator, optional | any genre |
+| `Drive` | added | select: 4 drive-cells | parsed | which drive the entry evidences |
+
+Four of the five additions are conditional or parsed. A `dream` row carries genre and nothing
+else. **The operator makes one required choice** (Genre); `Lesson Domain` is optional.
 
 ---
 
@@ -341,7 +344,7 @@ honest to say so: it is derived, not calibrated, and no log has ever been read f
 |---|---|
 | The drive layer | **uninstrumented** — derived, not calibrated |
 | `audience`, `community`, `rest`, `Lesson Domain` | declared, thin or no evidence |
-| Stage science per line per rung | **unwritten, and the corpus cannot bootstrap it.** Measured 2026-11-18 against `_kernel/stage_library_manifest.json` (816 cells, 48 lines): of the fourteen canonical lines, **thirteen have zero cells at zero rungs** and the fourteenth (`meaning`) exists only as a false friend — it sits under the corpus's `spiritual` axis, not A2, and holds **2 non-empty cells of 17**. The corpus contributes the **ladder** and nothing else. So `stage-diagnostics` will correctly report `uninstrumented` for 13 of 14 lines until the cells are authored; that is the honest state, not a defect. |
+| Stage science per line per rung | **unwritten, and the corpus cannot bootstrap it.** Measured 2026-11-18 against `_kernel/stage_library_manifest.json` (816 cells, 48 lines): of the fifteen canonical lines, **fourteen have zero cells at zero rungs** and the fifteenth (`meaning`) exists only as a false friend — it sits under the corpus's `spiritual` axis, not A2, and holds **2 non-empty cells of 17**. The corpus contributes the **ladder** and nothing else. So `stage-diagnostics` will correctly report `uninstrumented` for 14 of 15 lines until the cells are authored; that is the honest state, not a defect. |
 | Pre-2025-06 journal formats | **unchecked** — the genre set is proven on 75 entries only |
 | 2,738 unclassified Logbook rows | may contain the practice/lesson material that changes §4 |
 | Notion writes | **none applied** — the API was unreachable throughout |

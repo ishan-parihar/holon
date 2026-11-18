@@ -59,12 +59,16 @@ DEFAULT_GENRE = "review"
 
 # The discriminator INSIDE `review`: does this entry describe one episode or a whole day?
 # Reported, not trusted — see A5.
+# Deliberately narrow. An earlier version matched "today" and "this morning", which fire on
+# single episodes -- "Was feeling exhausted from incomplete sleep this morning" is one morning,
+# not a day -- and over-assigned `day` while the default absorbed 75%. Only phrases that
+# actually summarise a whole span belong here.
 SCOPE_DAY = (
-    r"\b(yesterday|today|tonight)\b",
-    r"\bthis\s+(evening|morning|week)\b",
-    r"^\s*(the|this)\s+(day|week)\s+(was|went|has\s+been|is)\b",
+    r"^\s*(the|this)\s+day\s+(was|went|has\s+been|is)\b",
     r"\bwhole\s+day\b",
     r"\bthroughout\s+the\s+day\b",
+    r"\bentire\s+day\b",
+    r"\ball\s+day\s+(long|was|went)\b",
 )
 
 STUBS = {"test", "final test", "regression test"}
@@ -162,6 +166,11 @@ def main() -> int:
     print(f"{'PASS' if a6 else 'FAIL'}  A6 counts match the canonical baseline "
           f"(review 40, dream 16, relapse 14, practice 5)"
           + (f" — drift: {drift}" if drift else ""))
+    if drift:
+        # The corpus grew; that is normal and not a defect. What IS stale is the document.
+        print("       the corpus changed, not the guard — update the canonical model's §4.4 "
+              "counts to match,\n       then update EXPECTED here. If the counts moved because "
+              "a GENRE changed, that is a model amendment.")
 
     # A7 — each MARKED genre must be load-bearing. A marker that finds nothing is a broken
     # regex, not an empty genre, and the difference matters: the first is a defect, the second

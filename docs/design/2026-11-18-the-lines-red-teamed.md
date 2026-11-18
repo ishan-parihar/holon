@@ -1,7 +1,7 @@
 ---
 status: proposed
 date: 2026-11-18
-description: "Red team of the 16 derived lines: redundancies merged, blind spots named, fragmentations integrated, under ponytail. Collapses 16 lines to 14 and the 6 genres to 3, with the measurement that forced each change."
+description: "Red team of the 17 derived lines: redundancies merged, blind spots named, fragmentations integrated, under ponytail. Collapses 17 lines to 15 and the 6 genres to 3, with the measurement that forced each change."
 tags: [life-os, lines, red-team, ponytail]
 ---
 
@@ -168,7 +168,7 @@ volumes the others have (`audience` 0, `community` 143, `rest` ~10 journal menti
 
 ---
 
-## 5 · The resulting set — 14 lines
+## 5 · The resulting set — 15 lines
 
 | axis | lines | change from the 16 |
 |---|---|---|
@@ -180,7 +180,7 @@ volumes the others have (`audience` 0, `community` 143, `rest` ~10 journal menti
 
 **Genre (A2 tag, below the lines):** `journal` · `dream` · `relapse` — 6 → 3.
 
-**14 lines, 3 genres, 5 axes.** Fourteen is not the target; it is what survived the test.
+**15 lines, 3 genres, 5 axes.** Fifteen is not the target; it is what survived the test.
 
 ---
 
