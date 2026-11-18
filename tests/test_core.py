@@ -1793,3 +1793,72 @@ class MemoryExpiresAndCanBeRestored(unittest.TestCase):
             self.assertEqual(fired[0]["quarantined"], 1)
         finally:
             case.tearDown()
+
+
+class TheWriteScanSaysHowPartialItIs(unittest.TestCase):
+    """G7 (docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md §8).
+
+    The cap was a constant, so every script run in a large tree reported PARTIAL — and PARTIAL did
+    not distinguish "6,000 files and I saw 5,000" from "5,000 files and I saw all of them". Those
+    call for opposite responses, and a reader holding one of them had to guess which it was.
+    """
+
+    def setUp(self):
+        import tempfile
+
+        from tests.helpers import KernelCase
+
+        self.case = KernelCase()
+        self.case.setUp()
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-scan-"))
+
+    def tearDown(self):
+        import shutil
+
+        self.case.tearDown()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _tree(self, n: int) -> Path:
+        for i in range(n):
+            (self.tmp / f"f{i:05d}.txt").write_text("x")
+        return self.tmp
+
+    def test_a_tree_over_the_cap_reports_the_count_it_stopped_at(self):
+        from holon.execution import service as svc
+
+        self._tree(60)
+        rows, capped = svc._snapshot([self.tmp], cap=50, max_depth=4)
+        self.assertTrue(capped, "the cap was reached and not reported")
+        self.assertEqual(len(rows), 50, "the snapshot overran its own bound")
+
+    def test_a_tree_under_the_cap_reports_a_complete_scan(self):
+        from holon.execution import service as svc
+
+        self._tree(40)
+        rows, capped = svc._snapshot([self.tmp], cap=50, max_depth=4)
+        self.assertFalse(capped, "a complete scan read as partial")
+        # the root's own timestamp is recorded too: it is the only trace a file created and then
+        # REMOVED inside it leaves, and a file diff cannot see a file that is gone
+        self.assertEqual(len(rows), 41, "40 files and the root")
+
+    def test_the_partiality_is_visible_in_what_was_measured(self):
+        """The record's guard, in substance: a capped scan measures LESS, and says by how much.
+
+        Asserting the prose template would be asserting the f-string; this asserts the behaviour the
+        prose describes, which is that a write past the cap is not reported as seen.
+        """
+        from holon.execution import service as svc
+
+        self._tree(60)
+        before, _ = svc._snapshot([self.tmp], cap=500, max_depth=4)
+        (self.tmp / "written.txt").write_text("y")
+        full, full_capped = svc._snapshot([self.tmp], cap=500, max_depth=4)
+        capped, capped_hit = svc._snapshot([self.tmp], cap=50, max_depth=4)
+        self.assertFalse(full_capped)
+        self.assertTrue(capped_hit)
+        full_writes = svc._writes_between(before, full, [self.tmp])
+        capped_writes = svc._writes_between(before, capped, [self.tmp])
+        self.assertTrue([w for w in full_writes if w.endswith("written.txt")],
+                        f"the uncapped scan missed the write: {full_writes}")
+        self.assertFalse([w for w in capped_writes if w.endswith("written.txt")],
+                         "a capped scan must not report a write it did not look at")

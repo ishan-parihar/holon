@@ -123,15 +123,29 @@ SCRIPT_IGNORED_PATHS = ("/", "/bin", "/usr", "/usr/bin", "/usr/local", "/usr/loc
                         "/dev", "/dev/null", "/proc", "/sys", "/tmp", "/var", "/var/tmp")
 
 
-def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
-    """What exists under `roots` now: path -> (mtime in ns, size).
+def _snapshot(roots: list[Path], cap: int | None = None,
+              max_depth: int | None = None) -> tuple[dict[str, tuple[int, int]], bool]:
+    """What exists under `roots` now: path -> (mtime in ns, size), and whether the cap was reached.
 
     Bounded on BOTH axes — entries and depth — because the token-less lane's whole promise is that
     it is cheap, and a measurement that costs more than the command is not worth having. A
     directory that cannot be read is skipped rather than guessed at, and the caller is told the
     scan was capped so it can say the measurement is partial instead of claiming it is complete.
+
+    G7: partiality is a NUMBER, not a flag. 5,000 is a fixed bound on an unbounded tree, so every
+    script run in a large tree reported PARTIAL -- and PARTIAL did not distinguish "6,000 files and
+    I saw 5,000" from "5,000 files and I saw all of them", two facts that call for opposite
+    responses. The cap stays a constant: an unbounded snapshot would make the heartbeat's own
+    latency a function of the operator's disk, which the record refuses. What changes is that the
+    caller is told whether the cap was reached, and prints the count beside the cap.
     """
+    # Resolved inside, not in the signature: a default argument is evaluated once at definition
+    # time, so `cap=SCRIPT_WRITE_SCAN_MAX` froze the constant and a test that lowered it to force a
+    # partial scan had no effect at all. That is how the existing partial-scan guard caught this.
+    cap = SCRIPT_WRITE_SCAN_MAX if cap is None else cap
+    max_depth = SCRIPT_WRITE_SCAN_DEPTH if max_depth is None else max_depth
     out: dict[str, tuple[int, int]] = {}
+    capped = False
     for root in roots:
         try:
             if root.is_file():
@@ -161,11 +175,11 @@ def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
                     continue
                 seen.add(real)
                 depth = len(Path(dirpath).relative_to(root).parts)
-                if depth >= SCRIPT_WRITE_SCAN_DEPTH:
+                if depth >= max_depth:
                     dirnames[:] = []
                 for name in dirnames + filenames:
-                    if len(out) >= SCRIPT_WRITE_SCAN_MAX:
-                        return out
+                    if len(out) >= cap:
+                        return out, True
                     try:
                         # `stat`, not `lstat`: a write THROUGH a link changes the TARGET, and the
                         # target's timestamp is what says so.
@@ -175,7 +189,7 @@ def _snapshot(roots: list[Path]) -> dict[str, tuple[int, int]]:
                     out[str((Path(dirpath) / name))] = (st.st_mtime_ns, st.st_size)
         except OSError:
             continue
-    return out
+    return out, capped
 
 
 def _writes_between(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]],
@@ -2804,12 +2818,12 @@ class Kernel:
             except OSError:
                 continue
         reachable = list(dict.fromkeys(reachable))
-        before = _snapshot(reachable)
-        partial = len(before) >= SCRIPT_WRITE_SCAN_MAX
+        before, _ = _snapshot(reachable)
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
                                   int(self.config["lanes"]["script_timeout_s"]), alive=alive,
                                   alive_every_s=SCRIPT_ALIVE_EVERY_S)
-        measured = _writes_between(before, _snapshot(reachable), reachable)
+        after, partial = _snapshot(reachable)
+        measured = _writes_between(before, after, reachable)
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
         # The result a person reads later is the command's OWN output, and it used to be the last
@@ -2823,8 +2837,11 @@ class Kernel:
         # when it did not.
         summary = f"`{cmd}` exited {code}"
         if partial:
-            summary += (f"; the write scan reached its cap ({SCRIPT_WRITE_SCAN_MAX} entries), so the "
-                        f"list of writes is PARTIAL")
+            # BOTH numbers, because they are two halves of one fact: how big the tree is, and how
+            # much of it was looked at. A reader holding only the cap cannot tell whether to raise
+            # it or to look somewhere else for what was missed.
+            summary += (f"; the write scan reached its cap ({len(after)} of "
+                        f"{SCRIPT_WRITE_SCAN_MAX} entries), so the list of writes is PARTIAL")
         # The scan's BOUNDARY is stated, because a bounded measurement that reads as a whole one
         # is the defect class this series is about: what was covered, so the reader knows what
         # was not looked at.
