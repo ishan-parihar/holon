@@ -167,12 +167,24 @@ class Holon:
         except (ValueError, Exception):
             return {}
 
-    def actor(self, identity: str) -> str:
-        """Who this channel identity is, per the kernel's ONE rule (R5)."""
+    def actor(self, identity: str) -> str | None:
+        """Who this channel identity is, per the kernel's ONE rule (R5).
+
+        None means THE KERNEL DID NOT ANSWER -- a different fact from "you are not the
+        Chair", and the two must not render the same. The old code returned "anonymous" for
+        both, so an outage told the operator their channel was not the Chair's: a failure
+        that accuses the reader instead of reporting itself. `chair-check` also publishes a
+        `chair` boolean (cli.py:526); it is not used here because the actor string is what
+        every caller compares, and the boolean is the kernel's answer to the same question.
+        """
         try:
-            return json.loads(self.run("chair-check", identity)).get("actor", "anonymous")
-        except (ValueError, Exception):
-            return "anonymous"
+            raw = self.run("chair-check", identity)
+        except Exception:
+            return None
+        try:
+            return json.loads(raw).get("actor") or None
+        except ValueError:
+            return None
 
 
 # ── rendering: a row becomes a button ─────────────────────────────────────────
@@ -385,15 +397,37 @@ class Bot:
             if not chat:
                 continue
             identity = f"telegram:{msg.get('from', {}).get('id') or cb.get('from', {}).get('id')}"
-            if self.k.actor(identity) != vocab.CHAIR:
+            who = self.k.actor(identity)
+            if who is None:
+                # The kernel did not answer. Say THAT, and do not touch pending state --
+                # an outage must not silently cancel a confirmation the Chair armed.
+                self.api.send("sendMessage", {
+                    "chat_id": chat,
+                    "text": "I can't reach the organization right now.\n"
+                            "This is about the connection, not about you.\n"
+                            "Try again in a moment."})
+                continue
+            if who != vocab.CHAIR:
                 self.api.send("sendMessage", {"chat_id": chat, "text": "This channel is not the Chair's."})
                 continue
-            if cb:
+            text = (msg.get("text") or "").strip()
+            # /cancel is the ONE slash command that must reach the pending handler first.
+            # Routing it through _command made it answer "I don't know that one" AND leave
+            # the confirmation armed, so the next unrelated message was eaten as a cancel.
+            if text.lower() == "/cancel" and chat in self.pending:
+                self._second_tap(chat, text)
+            elif cb:
                 self._callback(chat, cb)
-            elif msg.get("text", "").startswith("/"):
-                self._command(chat, msg["text"])
+            elif text.startswith("/"):
+                self._command(chat, text)
             elif chat in self.pending:
-                self._second_tap(chat, msg.get("text", ""))
+                self._second_tap(chat, text)
+            else:
+                # A message with nothing pending used to get NO reply at all. Say what is
+                # available rather than leaving the operator typing into silence.
+                self.api.send("sendMessage", {
+                    "chat_id": chat,
+                    "text": "Send /help to see what I can do."})
 
     def _command(self, chat: int, text: str) -> None:
         parts = text.split()
@@ -494,7 +528,13 @@ class Bot:
                     _nav_row())
         if name == "approvals":
             return self.k.run("plan", "queue"), _nav_row()
-        if name in ("status", "digest"):
+        if name == "digest":
+            # This button rendered `status` -- a digest button that shows a status screen is
+            # the kind of lie a reader stops trusting. It renders the digest it is named for.
+            # `holon digest --json` is the same rows `digest_rows()` builds -- the CLI is
+            # this surface's only seam to the kernel, and it must not invent a second path.
+            return render_digest(self.k.json("digest", "--all", "--json") or [])
+        if name == "status":
             return self.k.run("status"), _nav_row()
         return self.k.run("status"), _nav_row()
 
@@ -551,19 +591,42 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _config(home: str) -> dict:
-    """The bot token, from ONE place: this adapter's own `telegram.json`.
+    """The bot token, resolved from the INSTANCE outward -- never from this checkout.
+
+    WHY THE ORDER MATTERS. `adapters/telegram/telegram.json` is a TRACKED file in a public
+    repository. A token written there is one `git add -A` away from being published, and the
+    file's own comment says "0600" while git records 0644 for everyone who clones. Law: keys
+    live in the instance, not in the code. So the real token is read from the instance's own
+    config, and the checkout's file stays a tokenless placeholder.
+
+      1. `TELEGRAM_BOT_TOKEN` in the environment -- for a one-off run and for the unit
+      2. `$HOLON_HOME/telegram.json` (the instance) -- the deployment's real home
+      3. this adapter's `telegram.json` (the checkout) -- a placeholder, so a dev checkout
+         still runs and fails loudly rather than silently sending nowhere
 
     The Chair's CHAT ids are not here — they live in the kernel's `[chair] channels`, and
     the adapter asks the kernel whether an inbound sender is the Chair (`holon
     chair-check`). Two stores of "who is the Chair" is the defect the 2026-10-24 audit
     called R5; this adapter does not add a third.
     """
-    cfg = {}
+    cfg: dict = {}
+    # 3. the checkout's placeholder, lowest precedence, so 1 and 2 override it
     if CFG.exists():
         try:
             cfg = json.loads(CFG.read_text() or "{}")
         except ValueError:
             cfg = {}
+    # 2. the instance's own config
+    instance_cfg = Path(home).expanduser() / "telegram.json"
+    if instance_cfg.exists():
+        try:
+            cfg.update(json.loads(instance_cfg.read_text() or "{}"))
+        except ValueError:
+            pass
+    # 1. the environment wins
+    env_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    if env_token:
+        cfg["bot_token"] = env_token
     cfg.setdefault("bot_token", os.environ.get("TELEGRAM_BOT_TOKEN", ""))
     return cfg
 
