@@ -377,3 +377,186 @@ class TestKernelTextCannotBreakTheMessage(unittest.TestCase):
     def test_an_ordinary_subject_is_unchanged(self):
         text = "the nightly backup failed"
         self.assertEqual(_escape_markdown(text), text)
+
+
+class TestEveryButtonReachesItsHandler(unittest.TestCase):
+    """The button contract: every button the renderer emits must DO what it says.
+
+    THE DEFECTS THIS CLASS EXISTS FOR. The renderer and the handler are two modules that agree
+    only by convention, and they had drifted so far that the surface was mostly decoration:
+
+      * `_screen` handled four names (board, approvals, digest, status) and fell through to
+        `holon status` for everything else. The renderer emits nine -- home, inbox, incidents,
+        approvals, people, health, back, details, refresh -- so EIGHT of nine nav buttons showed
+        a status screen, including [Incidents], the only way into the 216 incidents that made up
+        most of the digest.
+      * The Answer button emitted `act:answer`; the handler asked `action == "reply"`. Tapping
+        Answer armed a confirmation, then ran `task show` on the item instead of asking the
+        question. tests/test_telegram_surface.py even documented the rename in a comment while
+        the handler still read the old name.
+      * `act:show` is a READ and was routed through the two-tap confirm gate, so "Read" asked
+        "Press again to confirm -- this changes work".
+      * `open:incidents:<class>` -- the group button, the ONLY way to drill into incidents --
+        fell through to `holon task show "doctor reports"`, a nonsense command.
+
+    None of these could be caught by a unit test of the renderer or a unit test of the handler:
+    they live in the SEAM. This drives real button payloads through the real `_callback` and
+    asserts each reaches a distinct, sensible outcome.
+    """
+
+    ROWS = [
+        {"text": "approve? operation the facilitator cycle (holon plan approve tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+         "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "decision", "action": None},
+        {"text": "question on Routine: which mailbox? (holon task show tsk_01M77FS1JD9T7T5010S45Q3VSC)",
+         "id": "tsk_01M77FS1JD9T7T5010S45Q3VSC", "kind": "question", "action": None},
+        {"text": "incident: doctor reports code.dirty (holon task show tsk_01M76DH254J0XMG7J5QFQN077F)",
+         "id": "tsk_01M76DH254J0XMG7J5QFQN077F", "kind": "incident", "action": None},
+    ]
+
+    class Kernel:
+        """A kernel that records the commands the adapter asks for, so a wrong verb is visible."""
+
+        def __init__(self, rows):
+            self.rows, self.calls = rows, []
+            self.org = [{"slug": "ops", "name": "Operations",
+                         "employees": [{"name": "Rook", "title": "Head of Ops",
+                                        "status": "active"}]}]
+
+        def run(self, *argv):
+            self.calls.append(argv)
+            return "RAN: " + " ".join(argv)
+
+        def json(self, *argv):
+            if argv and argv[0] == "org":
+                return self.org
+            if argv and argv[0] == "doctor":
+                return {"errors": 0, "findings": [{"severity": "warning", "check": "c",
+                                                   "message": "m"}]}
+            if argv and argv[0] == "digest":
+                return self.rows
+            return self.rows
+
+        def actor(self, identity):
+            return vocab.CHAIR
+
+    def _bot(self):
+        api, kernel = FakeApi(), self.Kernel(self.ROWS)
+        return Bot(api, kernel, Path("/tmp/holon-telegram-contract-offset")), api, kernel
+
+    def _tap(self, bot, data):
+        bot._callback(1, {"id": "cb", "data": data,
+                          "message": {"message_id": 7, "chat": {"id": 1}},
+                          "from": {"id": 5297486612}})
+
+    def _texts(self, api):
+        out = []
+        for method, payload in api.sent:
+            if method in ("sendMessage", "editMessageText"):
+                out.append(str(payload.get("text") or ""))
+        return out
+
+    # ── the contract itself ────────────────────────────────────────────────
+
+    def test_every_nav_button_the_renderer_emits_serves_a_DISTINCT_screen(self):
+        """A nav row where eight of nine buttons show the same screen is decoration.
+
+        `back` is excluded because it has no opinion of its own: it renders wherever you came
+        from, and with an empty stack that is legitimately home. It gets its own test below.
+        """
+        names = ["home", "inbox", "incidents", "approvals", "people", "health"]
+        seen = {}
+        for name in names:
+            bot, api, _k = self._bot()
+            self._tap(bot, f"nav:{name}")
+            body = "\n".join(self._texts(api))
+            # the unknown-screen refusal is the only acceptable "I have nothing" answer
+            self.assertNotIn("I don't know a screen", body, f"nav:{name} has no screen")
+            seen[name] = body.split("\n")[0]
+        # no two names may resolve to the same first line: that is the bug this guards
+        dupes = {v: [k for k, vv in seen.items() if vv == v] for v in seen.values()}
+        collisions = {v: ks for v, ks in dupes.items() if len(ks) > 1}
+        self.assertEqual(collisions, {},
+                         f"these nav buttons all render the same screen: {collisions}")
+
+    def test_back_returns_to_the_screen_you_came_from(self):
+        """The old `back` was a second Home button: both rendered home, forever."""
+        bot, api, _k = self._bot()
+        self._tap(bot, "nav:incidents")
+        api.sent.clear()
+        self._tap(bot, "nav:home")
+        api.sent.clear()
+        self._tap(bot, "nav:back")
+        body = "\n".join(self._texts(api)).split("\n")[0]
+        self.assertTrue(body.startswith("Incidents · "),
+                         f"back must reopen the incidents screen, not home (got {body!r})")
+
+    def test_refresh_re_renders_the_current_screen(self):
+        """`refresh` exists so a reader can poll without losing their place."""
+        bot, api, _k = self._bot()
+        self._tap(bot, "nav:incidents")
+        api.sent.clear()
+        self._tap(bot, "nav:refresh")
+        body = "\n".join(self._texts(api)).split("\n")[0]
+        self.assertTrue(body.startswith("Incidents · "),
+                         f"refresh must re-render incidents, not reset to home (got {body!r})")
+
+    def test_the_answer_button_asks_for_input_and_not_a_second_tap(self):
+        bot, api, _k = self._bot()
+        self._tap(bot, "act:answer:msg_01M5QX")
+        body = "\n".join(self._texts(api))
+        self.assertIn("answer", body.lower())
+        self.assertNotIn("Press again to confirm", body,
+                         "Answer is not a mutation; it must not arm the confirm gate")
+        self.assertIn("input", {v.get("mode") for v in bot.pending.values()},
+                      "the pending state must be INPUT so typed text is treated as the answer")
+
+    def test_the_show_button_is_a_read_and_never_asks_to_confirm(self):
+        bot, api, _k = self._bot()
+        self._tap(bot, "act:show:tsk_01M76DH254J0XMG7J5QFQN077F")
+        body = "\n".join(self._texts(api))
+        self.assertNotIn("Press again to confirm", body,
+                         "opening an item changes nothing; the two-tap gate is for mutations")
+        self.assertIn("task", " ".join(" ".join(c) for c in _k.calls).lower())
+
+    def test_the_incidents_group_button_opens_that_class_of_incidents(self):
+        """The group button is the only drill-down into incidents, and it ran a nonsense command."""
+        bot, api, _k = self._bot()
+        self._tap(bot, "open:incidents:doctor reports")
+        joined = " ".join(" ".join(c) for c in _k.calls)
+        self.assertNotIn("doctor reports", joined,
+                         "a failure class is not a task id; it must not reach `task show`")
+        body = "\n".join(self._texts(api))
+        self.assertIn("doctor reports", body)
+
+    def test_an_unknown_callback_namespace_is_reported_not_silently_served(self):
+        bot, api, _k = self._bot()
+        self._tap(bot, "nav:not-a-screen")
+        body = "\n".join(self._texts(api))
+        self.assertIn("I don't know a screen", body)
+
+    def test_every_renderer_button_is_either_routed_or_explicitly_known(self):
+        """A NEW button in render.py must fail here until the handler learns it.
+
+        This is the hard gate: it enumerates the callbacks the renderer can emit and requires
+        each to be one this handler recognises. Add a button to the renderer and this test goes
+        red with the button's name in the message -- which is the whole point.
+        """
+        import re
+        renderer_src = (Path(__file__).resolve().parents[1] / "adapters" / "telegram"
+                        / "render.py").read_text()
+        emitted = set(re.findall(r'["\']((?:act|nav|open):[a-z]+)', renderer_src))
+        handler_src = (Path(__file__).resolve().parents[1] / "adapters" / "telegram"
+                       / "holon_telegram.py").read_text()
+        unhandled = []
+        for name in sorted(emitted):
+            ns, action = name.split(":", 1)
+            if ns == "nav":
+                # every nav action must appear as a routed name in `_screen`
+                if f'name == "{action}"' not in handler_src and \
+                   f'"{action}"' not in handler_src.split("def _screen")[1]:
+                    unhandled.append(name)
+            else:
+                if f'"{action}"' not in handler_src.split("def _callback")[1]:
+                    unhandled.append(name)
+        self.assertEqual(unhandled, [],
+                         f"render.py emits buttons the handler does not route: {unhandled}")
