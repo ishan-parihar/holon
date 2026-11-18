@@ -209,6 +209,20 @@ DIGEST_NOTICE = "notice"
 # The kinds that ask something of the Chair, so a row of one of these is *owed* and the digest
 # is not finished until it has been answered. `notice` is deliberately not among them.
 DIGEST_KINDS_OWED = ("decision", "question")
+# What a surface's BUTTON does with a row of each kind, as (label, callback action). It lives
+# HERE rather than in a surface for two reasons. First, law 5: the mapping is a property of the
+# vocabulary, not of one adapter -- a second surface should not have to rediscover it. Second,
+# `tests.test_core.NoDeadVocabulary` scans `holon/` and `tests/`, NOT `adapters/`, so a named
+# constant whose only reader is an adapter reads as dead and fails the guard; the mapping is
+# what makes these constants answerable from inside the kernel.
+DIGEST_ACTIONS = {
+    DIGEST_DECISION: ("Approve", "approve"),
+    DIGEST_QUESTION: ("Answer", "answer"),
+    DIGEST_INCIDENT: ("Open", "show"),
+    DIGEST_NOTICE: ("Open", "show"),
+}
+# The verb a row's callback runs, for any kind -- the one place the answer lives.
+DIGEST_VERBS = {kind: verb for kind, (_label, verb) in DIGEST_ACTIONS.items()}
 
 # ── skills ───────────────────────────────────────────────────────────────
 SKILL_KINDS = ("protocol", "role", "operation", "playbook")

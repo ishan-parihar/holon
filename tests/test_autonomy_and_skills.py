@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from holon import cli
+from holon.core import vocab
 from holon.execution import autonomy, bylaws
 from holon.execution.org import OrgError
 from tests.helpers import JD, KernelCase
@@ -145,7 +146,14 @@ class Bylaws(KernelCase):
         lead = self.k.org.hire(name="L", title="Head of Ops", dept="ops", job_description=JD, driver="fake",
                                reason="r", slot="lead")
         self.assertTrue(lead["is_head"])
-        self.assertEqual((lead["roles"], lead["stages"]), (["head", "steward"], ["shape", "approve", "retro"]))
+        # The light profile's lead is a head AND a steward, so its stages are the steward's
+        # REVIEW stages. `repair` appears here once the vocabulary gains it -- the role is
+        # unchanged, only the review queue differs (remediation, not failure analysis).
+        self.assertEqual(lead["roles"], ["head", "steward"])
+        self.assertEqual(lead["stages"], ["shape", "approve", "retro", "repair"])
+        # ...and every stage named here exists in the vocabulary, so a typo cannot smuggle an
+        # unknown stage into a department's staffing.
+        self.assertTrue(all(s in vocab.STAGES for s in lead["stages"]))
         maker = self.k.org.hire(name="M", title="Ops engineer", dept="ops", job_description=JD, driver="fake",
                                 reason="r", slot="maker")
         self.assertEqual(maker["stages"], ["plan", "execute"])

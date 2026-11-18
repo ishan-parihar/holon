@@ -235,31 +235,6 @@ def render_digest(rows: list[dict]) -> tuple[str, list[list[dict]]]:
     return _render.screen("inbox", rows)
 
 
-def _digest_line(r: dict) -> str:
-    """The operator-visible line: a SUBJECT, not the command that would open it.
-
-    This is the row that mattered most. The kernel's digest text ends every owed row with
-    `(holon <verb> <id>)` -- a shell command and a 27-character opaque id -- and 190 of 191 live
-    rows read that way. The button already carries the id, where it cannot be mistyped, so the
-    visible line drops the parenthetical and caps the subject at something a phone can hold.
-    """
-    text = str(r.get("text") or "").strip()
-    stripped = re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", text)
-    text = stripped or text
-    return text if len(text) <= 220 else text[:217] + "..."
-
-
-def _row_buttons(r: dict) -> list[dict]:
-    kind, rid, text = r.get("kind"), r.get("id"), r.get("text", "")
-    if not rid:
-        return []
-    label = _label(text)
-    if kind == vocab.DIGEST_DECISION:
-        return [{"text": f"✅ {label}", "callback_data": f"act:approve:{rid}"},
-                {"text": f"✖ Reject: {label}", "callback_data": f"act:reject:{rid}"}]
-    if kind == vocab.DIGEST_QUESTION:
-        return [{"text": f"💬 {label}", "callback_data": f"act:reply:{rid}"}]
-    return [{"text": f"🔎 {label}", "callback_data": f"act:show:{rid}"}]
 
 
 def _escape_markdown(text: str) -> str:
@@ -288,26 +263,6 @@ def _nav_row() -> list[dict]:
             {"text": "Board", "callback_data": "nav:board"},
             {"text": "Approvals", "callback_data": "nav:approvals"}]
 
-
-def _label(text: str) -> str:
-    """The row's subject, without the id it ends with.
-
-    The prose ends with `(verb id)`. Cutting at the last ` (` gives the subject; the id is
-    not repeated because it is not typable and the callback already carries it.
-    """
-    t = text.strip()
-    if " (" in t:
-        t = t.rsplit(" (", 1)[0]
-    return t[:60] + ("…" if len(t) > 60 else "")
-
-
-# Telegram's own limits: 4096 characters of text and 100 inline buttons per message. Both are
-# hard rejections (`message text is empty` / `reply markup is too long` -- the second arrives as
-# a 400 that the sender cannot distinguish from a network fault), so a surface that exceeds
-# either loses the whole message. The budget is deliberately below the cap: Markdown markers,
-# the heading and the nav row are not counted by the sender's arithmetic but are sent.
-MAX_MESSAGE_CHARS = 3500
-MAX_BUTTONS = 90
 
 
 def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
