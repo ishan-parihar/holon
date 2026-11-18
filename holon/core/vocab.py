@@ -250,3 +250,39 @@ BALANCE_DRIVE_OF = {"repair_load": "integrity", "integrity_debt": "integrity",
 # reason. A fabricated zero is the one outcome that makes the reading worse than nothing, because
 # it is indistinguishable from health.
 MEASURE_STATES = ("measured", "unmeasured")
+
+# ── the Record Manifest: one object, two writers, disjoint fields ─────────
+#
+# One row per artifact CLASS -- a kind the organization keeps, not a file. The eight fields are the
+# whole object, and the design's coupling is a partition of them (docs/design/2026-11-18-the-two-
+# drives-in-tandem.md §4.2):
+#
+#   Branch E (evolution)   carrier, owner, consumer, surface, and `fitness`
+#   Branch I (integrity)   `expiry` and `supersedes`
+#
+# `class` is the key both name. Neither branch may write the other's columns, and that refusal is
+# the mechanism rather than a style rule: it is what makes the drives two instead of one, and it is
+# asserted field by field in `tests/test_manifest.py`. The tuples below are one partition expressed
+# several ways, and a test holds them to it -- a field in two sets, or in none, is a hole in the
+# coupling that no writer would notice.
+MANIFEST_FIELDS = ("class", "carrier", "owner", "consumer", "expiry", "supersedes", "fitness", "surface")
+# Written once, by Branch E, at birth. Not writable afterwards by either branch: a class whose
+# carrier or consumer changes is a new class with a `supersedes` link, because the census row and
+# the expiry condition belong to the class that was surveilled.
+MANIFEST_BIRTH_FIELDS = ("class", "carrier", "owner", "consumer", "surface")
+MANIFEST_DRIVES = ("integrity", "evolution")
+MANIFEST_INTEGRITY = "integrity"
+MANIFEST_EVOLUTION = "evolution"
+MANIFEST_DRIVE_FIELDS = {"integrity": ("expiry", "supersedes"), "evolution": ("fitness",)}
+# The reverse index, so a refusal can name the branch that owns the field a caller reached for.
+MANIFEST_DRIVE_OF_FIELD = {f: d for d, fs in MANIFEST_DRIVE_FIELDS.items() for f in fs}
+# The word Branch E writes when it has no evidence yet. It is a VALUE, not an absence, and the
+# difference is the whole point: "declared but unpopulated" must be sayable, and a fabricated
+# fitness claim is worse than an honest `none`. NULL means nothing was declared -- and a class with
+# neither this nor an expiry is what `lint`'s manifest pack fails.
+MANIFEST_FITNESS_NONE = "none"
+# Branch I's census states. `expiry_owed` is the state a class is BORN in: Branch I owes it an
+# expiry condition. `satisfied` is written by `set_expiry` and means one is set.
+MANIFEST_CENSUS = ("expiry_owed", "satisfied")
+MANIFEST_EXPIRY_OWED = "expiry_owed"
+MANIFEST_SATISFIED = "satisfied"

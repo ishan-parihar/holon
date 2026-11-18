@@ -13,6 +13,9 @@ Each finding is {severity: error | warning, rule, where, message}; errors fail C
             trigger, runnable commands, limits for roles that act
   DRY       nothing is said twice: near-duplicate paragraphs across skills/briefs/docs, and copies of
             vocabulary lists in code
+  MANIFEST  the Record Manifest (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.2): a class
+            with no `expiry` and no `fitness` is growth nobody can age or trust, and fails here the
+            way a config key with no BYLAWS row fails in BIND
   AGNOSTIC  stdlib-only imports; no harness named anywhere in the kernel distribution
   DRIFT     the distilled law copies (skills, docs) name every role, stage, scope and memory kind
             that exists; a copy that drops one is an error, not silence
@@ -41,7 +44,7 @@ from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "bind", "names", "record", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
-         "extstore", "boundary", "reference", "genome", "register", "scrub", "tables", "surface")
+         "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables", "surface")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -802,6 +805,44 @@ def pack_names(k, f: Findings) -> None:
             f.add("error", "config.name", f"[{section}] {key}",
                   f"names department '{value}', which does not exist (departments: "
                   f"{', '.join(sorted(slugs))}){hint}")
+
+
+def pack_manifest(k, f: Findings) -> None:
+    """Every class in the Record Manifest says how it dies and why it is kept.
+
+    The Record Manifest is the coupling object between the two drives (docs/design/
+    2026-11-18-the-two-drives-in-tandem.md §4.2): Branch I sets `expiry` and `supersedes`, Branch E
+    sets `fitness` and adds a class, and neither may write the other's fields. The birth opens
+    Branch I's census row and expiry condition in the same transaction, so a class cannot exist
+    unwatched -- but the two FIELDS can both be empty, and that is the accretion the manifest
+    exists to make visible: growth nobody can age and nobody can justify keeping.
+
+    A class with neither is an ERROR, not a warning, and deliberately the same shape as
+    `bind.config` below: a config key with no `docs/BYLAWS.md` row is an error because the doc is
+    the only thing that makes the key a governed surface rather than a spare knob. Here the
+    manifest row is the only thing that makes a class governed, and an empty one is the class
+    equivalent of that spare knob.
+
+    `fitness` has one legal explicit empty -- `vocab.MANIFEST_FITNESS_NONE`, the word `none`,
+    meaning "no evidence yet". A class that says `none` passes, because "declared but unpopulated"
+    has to be SAYABLE: a rule that forced every class to invent a retention claim would produce
+    fabricated fitness, which is worse than an honest `none`. What fails is saying nothing at all.
+
+    A class that declares one of the two and not the other passes here. That is the rule as the
+    design states it ("a class declared with no `expiry` and no `fitness` fails lint"), and it is
+    not a loophole: the missing half is Branch I's or Branch E's to write through its own writer,
+    and the census row already says which (`manifest_surveillance.census_state`).
+    """
+    from holon.execution import manifest
+    for row in manifest.rows(k):
+        expiry = (row.get("expiry") or "").strip()
+        fitness = (row.get("fitness") or "").strip()
+        if expiry or fitness:
+            continue
+        f.add("error", "manifest.undeclared", row["class"],
+              "class declares no `expiry` and no `fitness`: Branch I owes it a condition and "
+              "Branch E owes it a retention claim (or the explicit `none`). A class with neither "
+              "is accretion -- growth nobody can age and nobody can justify keeping")
 
 
 STATUSES = ("proposed", "accepted", "executing", "built", "executed", "register", "superseded", "living")
