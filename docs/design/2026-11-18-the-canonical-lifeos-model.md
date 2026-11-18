@@ -406,12 +406,39 @@ honest to say so: it is derived, not calibrated, and no log has ever been read f
 
 Seven agents authored and reviewed against this model. What they found:
 
+**F15b — REFINED 2026-11-18 by measurement. Disjointness fails from rung 7, not everywhere.**
+The `audience`/`craft` pair was measured with the 8-gram instrument:
+
+| rungs | Jaccard | which pair is worst in the matrix |
+|---|---|---|
+| 1–6 | 0.04–0.08 | *not* audience/craft — the convention works here |
+| 7 | 0.17 | **audience/craft** |
+| 9–12 | 0.14–0.20 | **audience/craft** at six of twelve rungs |
+| 13 | 0.21 (bond/community) | polluted — `craft` stops at 12 |
+
+**The mechanism, stated precisely:** the convention separating the two is a **data-source split**
+(`craft` reads sessions, `audience` reads published work + responses). A data-source split stops
+being a capacity distinction **as soon as one activity produces both kinds of row** — which is
+true from rung 7, where both lines become "the maker holds a standard it can doubt".
+
+So: *a disjointness rule built on separate evidence sources is sound only while the sources stay
+separate, and the point where a single activity feeds both is measurable.* That generalises
+beyond this pair — it is a design constraint on any two lines separated by instrument rather than
+by kind.
+
 **F15 — the disjointness between adjacent lines is held by CONVENTION, not evidence.** Two
 independent pairs show it: `earning`/`stewardship` (A4) and `audience`/`craft` (A3). At rung 1,
 `audience` and `craft` are indistinguishable — both are "the holon produces effects". The
 canonical model asserts the boundary; it does not demonstrate one. Where a boundary cannot be
 shown, the two lines are candidates for merging, and F2 (two lines triggering the same action)
 is the test.
+
+**F20 — the whole top of the matrix converges, across axes.** Measured: `bond`/`community`
+reaches 0.40 at rung 17, 0.30 at 16, 0.24 at 15; `attention`/`emotion` 0.45 at 17 and 0.37 at 16;
+`audience`/`craft` 0.14–0.20 at rungs 9–12. Every pair at every other rung sits at or below
+0.28. **At high rungs, cells across different lines describe the same thing: the holon's relation
+to its own vocabulary.** This is F9 stated generally — the lines converge as the rung rises, and
+by rung 16 the matrix is closer to one line observed repeatedly than to fifteen.
 
 **F16 — §3.1's disjointness holds for EVIDENCE but fails as a claim about CONTENT.**
 Measured: `vitality`/`form` 8-gram Jaccard 0.16–0.37 from rung 9 up. They share structure and
