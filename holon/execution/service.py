@@ -1393,10 +1393,13 @@ class Kernel:
         elif stage == "verify":
             out = self.verify(node["id"], env["verdict"], env["note"], run_id=run_id)
         else:
-            out = self.work.submit_retro(run_id, env, exit_code)
+            # `retro` and `repair` are two queues with one terminal step; dispatch on what the node
+            # actually is rather than on the caller's expectation.
+            submit = self.work.submit_repair if stage == "repair" else self.work.submit_retro
+            out = submit(run_id, env, exit_code)
             if out["operations"]:
                 out["operations"] = self._operations_from_items(out["operations"], None, f"emp:{run['employee_id']}")
-            if work.get("task_class") == "retro" and work.get("dept_id"):
+            if work.get("task_class") in ("retro", "repair") and work.get("dept_id"):
                 self._ack_proposals(work["dept_id"])
         # H-04: usage is recorded for every stage — what the harness measured in usage.json wins
         # over the envelope's claim (§11), and a run that reports no build falls back to its
@@ -5078,7 +5081,11 @@ class Kernel:
         c = self.config["cadence"]
         out = []
         for d in self.org.depts():
-            stewards = [e for e in self.org.employees(d["id"]) if "retro" in e["stages"]]
+            # Either stage drains this queue: `repair` is what the loop now opens, `retro` is what
+            # it opened before 0032, and a department whose steward performs only one of them still
+            # has an actuator.
+            stewards = [e for e in self.org.employees(d["id"])
+                        if "repair" in e["stages"] or "retro" in e["stages"]]
             props = self.work.messages(to_refs=[f"dept:{d['slug']}"], kind="proposal", unacked=True, limit=500)
             props = [m for m in props if m["to_ref"] == f"dept:{d['slug']}"]
             breaches = self._metric_breaches(d["slug"])
@@ -5102,15 +5109,15 @@ class Kernel:
                                    "No employee in this department performs the retro stage, so a metric "
                                    "breach had no actuator: the sensor ran, the review was skipped, and "
                                    "nothing was opened. " + "; ".join(breaches))
-                    out.append({"dept_retro": None, "dept": d["slug"], "proposals": len(props),
+                    out.append({"dept_repair": None, "dept": d["slug"], "proposals": len(props),
                                 "breaches": breaches, "stewardless": True})
                 continue
             if len(props) < int(c["dept_retro_min_proposals"]) and not breaches:
                 continue
             last_row = self.wconn.execute("SELECT id, max(created_at) FROM tasks WHERE stage IS NULL "
-                                          "AND task_class='retro' AND dept_id=?", (d["id"],)).fetchone()
+                                          "AND task_class='repair' AND dept_id=?", (d["id"],)).fetchone()
             last = last_row[1] if last_row else None
-            open_ = self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='retro' AND dept_id=? "
+            open_ = self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='repair' AND dept_id=? "
                                        "AND status='open'", (d["id"],)).fetchone()
             due = last is None or last < (datetime.now(timezone.utc) - timedelta(days=int(c["dept_retro_days"]))
                                           ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -5147,14 +5154,18 @@ class Kernel:
             if open_ or not (due or len(props) >= 5 or breach_due):
                 continue
             with write_txn(self.wconn):
-                w = self.work._add_work(f"Department retro: {d['slug']} {now()[:10]}",
+                # G0's effector: a department out of bounds is a DEFICIENCY to remediate, so it
+                # joins the evolution branch's `repair` queue, not the immune branch's `retro`.
+                # The method and its config keys keep the `retro` spelling -- renaming a config key
+                # breaks every live instance's holon.toml, which is a worse debt than a stale word.
+                w = self.work._add_work(f"Department repair: {d['slug']} {now()[:10]}",
                                         f"Review {len(props)} pending proposals and the department's numbers, "
                                         "which are in your brief; turn what should change into actions."
                                         + "".join(f"\nOut of bounds: {b}." for b in breaches),
-                                        dept=d["id"], source="kernel", requested_by="kernel", task_class="retro",
+                                        dept=d["id"], source="kernel", requested_by="kernel", task_class="repair",
                                         expand=False)
-                self.work._add_stage(w, "retro", [])
-            out.append({"dept_retro": w["id"], "dept": d["slug"], "proposals": len(props), "breaches": breaches})
+                self.work._add_stage(w, "repair", [])
+            out.append({"dept_repair": w["id"], "dept": d["slug"], "proposals": len(props), "breaches": breaches})
         return out
 
     def _metric_breaches(self, dept: str, since: str | None = None) -> list[str]:
