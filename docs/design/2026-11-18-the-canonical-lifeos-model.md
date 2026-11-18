@@ -331,6 +331,30 @@ else. **The operator makes one required choice** (Genre); `Lesson Domain` is opt
 
 ## 8 · Falsifiers — what would show this model wrong
 
+> **F9 — EMERGENT, 2026-11-18: the measure loses its referent at the top of the ladder.**
+> Two independent authoring agents, on two different axes, reported the same structure:
+>
+> - **A2 / `attention`**: the reading rule (*level = deliberate focus, capture = subtractor*) is
+>   correct for rungs 5–13 and **inverts above 14**. At rung 14 effort stops being the mechanism;
+>   focus is *inhabited* rather than maintained, and a person can show low capture and low
+>   effortful focus while being at a high stage. The rule would read them as low.
+> - **A3 / `bond`**: the measure (*depth, frequency, repair quality*) **stops having a referent**
+>   at rungs 14–17, where the rungs come to name the holon's relation to its own relatedness
+>   rather than properties of a tie.
+>
+> **The shape:** a line defined by a measure that works at low and middle stages and loses its
+> referent at the top. If it holds across the remaining lines, the fifteen-line frame needs either
+> a second measure for rungs 14–17 or an admission that the ladder is not measurable there.
+>
+> **Not yet resolved.** The authoring agents are instructed to write what is true and mark cells
+> `partial` rather than invent a second measure. This goes to the operator as a model question.
+>
+> **A second, weaker observation from A2:** at rungs 1–2 the *evidence* does not determine the
+> line — "I ate when I saw food" is both orienting and approach. The cells are distinct (orienting
+> vs valence); the evidence underdetermines them. So a stage reading at rungs 1–2 has low
+> discriminative power regardless of the line it claims. That is a property of low rungs, not a
+> line defect.
+
 | # | if observed | then |
 |---|---|---|
 | F1 | a required capacity cannot be mapped to any line | the frame is short; add a line |
