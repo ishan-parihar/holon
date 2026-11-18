@@ -284,6 +284,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
 
+## unclassified: census
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon census` `--scope` `--check` `--prune` | any | the tree and the instance read as CLASSES, with what each holds |
+
 ## unclassified: manifest
 
 | Command | Actor | What it does |
