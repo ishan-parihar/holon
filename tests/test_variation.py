@@ -98,13 +98,18 @@ class LedgerCase(KernelCase):
         return variation.open_trial(self.k, key, dimension=dimension, surface=surface,
                                     work_id=work_id)
 
-    def assayed(self, *, before_pass=2, before_fail=0, after_pass=2, after_fail=0,
+    def assayed(self, *, before_pass=1, before_fail=1, after_pass=2, after_fail=0,
                 key="shared"):
-        """A variation with a COMPLETE assay: two verify tasks either side of the experiment.
+        """A variation with a COMPLETE, IMPROVING assay: samples either side of the experiment.
 
-        `min_samples` is 2 in this case, so two samples a side is the smallest complete assay --
-        which is the point of the fixture: it lets a test reach the gate without inventing a
-        thirty-sample department.
+        `min_samples` is 2, so two samples a side is the smallest complete assay -- which is the
+        point of the fixture: it lets a test reach the gate without inventing a thirty-sample
+        department.
+
+        The DEFAULT improves (0.5 before, 1.0 after). It read 2 passes / 0 fails until 2026-11-18,
+        which is 1.0 -> 1.0 -- a COMPLETE assay that shows no improvement, so `successes` correctly
+        refused and any test reaching the promotion gate had to pass explicit arguments to get past
+        it. A fixture named `assayed` should not quietly mean "measured and flat".
         """
         start, end = _ago(days=4), _ago(hours=1)
         work = self.experiment(started=start, closed=end)
@@ -656,3 +661,96 @@ class TheLadderHasRungsYouCanClimb(LedgerCase):
             if (self.k.home.root / "bylaws").is_dir() else []
         self.assertEqual(before, after, "the kernel wrote law")
         self.assertEqual(variation.get_trial(self.k, vid)["state"], "proposed")
+
+
+class TheGraftSurvivesItsOwnCrash(LedgerCase):
+    """Audit findings 2 and 3, in the ladder's reversibility promise.
+
+    "Every graft is reversible" is the property the whole ladder rests on. Two ways it broke:
+
+    2. `_graft` wrote the playbook FILES and then, in a separate transaction, recorded the bytes the
+       undo needs. Fault-injected: files written, undo rows 0, variation still `retained` -- a graft
+       nobody could reverse, and nothing in the ledger said so.
+
+    3. The playbook name came from the shortfall alone, so two variations on one shortfall wrote to
+       ONE directory with `version: 1` both times; reverting the first DELETED the directory while
+       the second's undo row still pointed at it. The second graft was live with no recorded reversal.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # the success gate is proved in its own class; these three measure what the rung DOES, so the
+        # gate is lowered to one rather than re-proved three times
+        self.k.config["healing"]["promotion_successes"] = 1
+
+    def _retained(self, key="graft-probe"):
+        """A retained variation with a complete, improving assay -- the LedgerCase fixture.
+
+        Two attempts to hand-roll this failed the same way: an experiment work that never closed
+        gives the assay no after window, and an assay with no verify samples either side is not
+        complete. `LedgerCase.assayed` is the one that gets all three right.
+        """
+        from holon.execution import variation
+
+        a = LedgerCase.assayed(self, key=key)
+        # one class per shortfall: `record_manifest.class` is UNIQUE, and two variations on one
+        # shortfall are exactly the collision finding 3 is about
+        variation.retain(self.k, a["variation"], cls=f"c-{key}", carrier="x", consumer="y")
+        return a
+
+    def test_a_crash_between_the_files_and_the_undo_row_leaves_no_living_graft(self):
+        import holon.execution.variation as V
+        from holon.capabilities import playbooks
+
+        a = self._retained()
+
+        real = V.write_txn
+        calls = []
+
+        def flaky(conn):
+            calls.append(1)
+            raise RuntimeError("simulated crash while recording the graft")
+        V.write_txn = flaky
+        try:
+            with self.assertRaises(RuntimeError):
+                variation.promote(self.k, a["variation"], "playbook", revert="delete it")
+        finally:
+            V.write_txn = real
+
+        lib = playbooks.Library(self.k.home)
+        root = lib.instance / "@eng" / playbooks.for_routine("graft-probe")
+        # either nothing was written, or the undo is recorded -- never one without the other
+        rows = self.k.wconn.execute("SELECT count(*) FROM variation_graft_files").fetchone()[0]
+        if root.exists():
+            self.assertGreaterEqual(rows, 1,
+                                    f"the playbook exists with {rows} undo rows: a graft nobody "
+                                    f"can reverse, which is the defect this test names")
+        state = variation.get_trial(self.k, a["variation"])["state"]
+        self.assertNotEqual(state, "grafted",
+                            "the ledger claims a graft that has no recorded reversal")
+
+    def test_a_second_promotion_to_a_live_path_is_refused_rather_than_overwritten(self):
+        from holon.execution import variation
+
+        # TWO shortfall keys, ONE playbook path: `for_routine` slugs, and `Shared Graft`,
+        # `shared-graft` and `shared graft!` all become `operation-shared-graft`. The collision is
+        # not "the same shortfall twice" -- `retain` refuses a second class for one shortfall -- it is
+        # two shortfalls whose titles slug to the same routine.
+        first = self._retained(key="Shared Graft")
+        variation.promote(self.k, first["variation"], "playbook", revert="undo one")
+
+        second = self._retained(key="shared-graft!")
+        with self.assertRaises(variation.GraftCollision) as caught:
+            variation.promote(self.k, second["variation"], "playbook", revert="undo two")
+        self.assertIn("already", str(caught.exception))
+
+    def test_after_a_revert_the_path_is_free_again(self):
+        from holon.execution import variation
+
+        first = self._retained(key="Shared Graft Two")
+        variation.promote(self.k, first["variation"], "playbook", revert="undo one")
+        variation.revert_graft(self.k, first["variation"])
+
+        second = self._retained(key="shared-graft-two!")
+        variation.promote(self.k, second["variation"], "playbook", revert="undo two")
+        self.assertEqual(variation.get_trial(self.k, second["variation"])["state"], "grafted")
