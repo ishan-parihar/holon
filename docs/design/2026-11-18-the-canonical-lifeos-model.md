@@ -191,6 +191,8 @@ lesson's presence is orthogonal to the entry's kind. The parser reads an entry a
 | 11–12 | integral / embodied — meta-systems, presence embodied |
 | 13–17 | vision / systemic / universal — civilisational and beyond |
 
+**The corpus contributes the ladder and no rung of stage science for these lines.** Measured: 13 of 14 canonical lines have no cells at all, and `meaning` — the one name match — belongs to the corpus's `spiritual` axis and is 2/17 articulated. Anything that reads a stage for A1–A4 today is reading an empty set.
+
 **Personal evidence currently lives in rungs 1–12.** Rungs 13–17 stay on the scale but **no line
 claims them unless the evidence reaches there** — a ladder with rungs nobody can reach is a
 sermon, not a diagnostic.
@@ -314,7 +316,7 @@ honest to say so: it is derived, not calibrated, and no log has ever been read f
 |---|---|
 | The drive layer | **uninstrumented** — derived, not calibrated |
 | `audience`, `community`, `rest`, `Lesson Domain` | declared, thin or no evidence |
-| Stage science per line per rung | **unwritten** — inventing it is the failure mode |
+| Stage science per line per rung | **unwritten, and the corpus cannot bootstrap it.** Measured 2026-11-18 against `_kernel/stage_library_manifest.json` (816 cells, 48 lines): of the fourteen canonical lines, **thirteen have zero cells at zero rungs** and the fourteenth (`meaning`) exists only as a false friend — it sits under the corpus's `spiritual` axis, not A2, and holds **2 non-empty cells of 17**. The corpus contributes the **ladder** and nothing else. So `stage-diagnostics` will correctly report `uninstrumented` for 13 of 14 lines until the cells are authored; that is the honest state, not a defect. |
 | Pre-2025-06 journal formats | **unchecked** — the genre set is proven on 75 entries only |
 | 2,738 unclassified Logbook rows | may contain the practice/lesson material that changes §4 |
 | Notion writes | **none applied** — the API was unreachable throughout |
