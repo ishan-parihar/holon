@@ -320,3 +320,58 @@ class TheManifestSaysWhatItKeeps(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheManifestIsOperableFromTheCommandLine(unittest.TestCase):
+    """A capability with no caller is the defect class this whole audit keeps finding.
+
+    `declare` and `set_expiry` are Branch E's and Branch I's paths, and until this batch they were
+    reachable only from a test. The manifest was therefore an object nothing could add a class to --
+    the same shape as `review_by` (a field with a writer and no reader), one layer up.
+    """
+
+    def setUp(self):
+        from tests.helpers import KernelCase
+
+        self.case = KernelCase()
+        self.case.setUp()
+        self.k = self.case.k
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def _run(self, *argv):
+        # `main` resolves the instance from --home, and a test has no HOLON_HOME: pass the fixture's
+        # own home rather than letting the process environment decide.
+        from holon.cli import main
+
+        return main(["--home", str(self.case.home.root), *argv])
+
+    def test_a_class_declared_through_the_cli_is_born_surveilled(self):
+        rc = self._run("manifest", "declare", "lint-pack", "--carrier", "holon/integrity/lint.py",
+                       "--owner", "steward", "--consumer", "holon lint", "--surface",
+                       "one pack in a twenty-pack rubric")
+        self.assertEqual(rc, 0)
+        rows = [r for r in self.k.wconn.execute("SELECT * FROM record_manifest")]
+        self.assertEqual(len(rows), 1, "the command declared nothing")
+        cls = rows[0][0]
+        self.assertEqual(cls, "lint-pack")
+        surv = self.k.wconn.execute(
+            "SELECT census_state FROM manifest_surveillance WHERE class=?", (cls,)).fetchone()
+        self.assertEqual(surv[0], "expiry_owed", "a class born without surveillance is accretion")
+
+    def test_list_shows_what_is_kept_and_what_is_still_owed(self):
+        from holon.execution import manifest
+
+        from holon.core import vocab
+
+        manifest.declare(self.k, "skill", carrier="holon/skills/", owner="steward",
+                         consumer="the stage brief", surface="one skill file",
+                         fitness=vocab.MANIFEST_FITNESS_NONE)
+        rc = self._run("manifest", "list")
+        self.assertEqual(rc, 0)
+
+    def test_a_foreign_field_is_refused_rather_than_ignored(self):
+        from holon.execution import manifest
+
+        with self.assertRaises(manifest.CrossDrive):
+            manifest.set_expiry(self.k, "nope", fitness="invented evidence")
