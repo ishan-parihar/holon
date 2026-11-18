@@ -835,6 +835,75 @@ class DoctorDisarmedBody(KernelCase):
 
 
 class Doctor(KernelCase):
+
+    def test_the_dashboard_surface_is_checked_as_a_hard_blocker(self):
+        """A dead dashboard unit means messages arrive and every button is dead.
+
+        The instance declares a `telegram-surface` health probe, but it tests the COMMUNITY bot
+        (`capabilities/telegram/bin/surface-probe.sh`, `~/.config/holon/loo.env`,
+        `ip_hermesvps_bot`) -- not the dashboard adapter that carries the Chair's digest. So the
+        surface the Chair actually taps had no check at all.
+
+        The failure is asymmetric and invisible: `[notify] command` is a separate short-lived
+        process, so a dead `holon-telegram-dashboard.service` keeps delivering messages while
+        nothing answers taps. The Chair sees work, taps Approve, and nothing happens forever.
+        That is an ERROR, because `_doctor` escalates only errors and a warning is one of the 26
+        nobody is woken for.
+
+        It calls the check directly rather than `doctor.run`: the whole doctor is 15s of
+        unrelated probes per call, and this test is about one function.
+        """
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        import json as _json
+
+        # the check asks the instance where its token lives (Kernel.home), so the fixture goes
+        # in this test's own home -- never in the repo's tree
+        (self.home.root / "telegram.json").write_text(_json.dumps({"bot_token": "123:abc"}))
+        os.environ["HOLON_HOME"] = str(self.home.root)
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return _json.dumps({"ok": True, "result": {"username": "x"}}).encode()
+
+        def probe(state):
+            def fake_run(cmd, **kw):
+                joined = " ".join(str(c) for c in (cmd or []))
+                if "is-active" in joined:
+                    return types.SimpleNamespace(
+                        returncode=0 if state == "active" else 3,
+                        stdout=state + "\n", stderr="")
+                if "unittest" in joined:
+                    return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            found = []
+
+            def add(sev, check, msg):
+                found.append({"severity": sev, "check": check, "message": msg})
+
+            with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+                 mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch("urllib.request.urlopen", return_value=Resp()):
+                doc._telegram_surface(self.k, add)
+            return found
+
+        # a live unit: no telegram finding at all
+        self.assertEqual([f for f in probe("active") if f["check"].startswith("telegram.")], [],
+                         "a healthy dashboard must not raise a finding")
+        # a dead unit: exactly one, and an error
+        dead = [f for f in probe("inactive") if f["check"] == "telegram.buttons"]
+        self.assertEqual(len(dead), 1, "a dead dashboard unit must be reported exactly once")
+        self.assertEqual(dead[0]["severity"], "error",
+                         "a warning is one of the 26 nobody reads")
+        self.assertIn("taps", dead[0]["message"])
+
     def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
         """The heartbeat must not run untested code without saying so (2026-11-14).
 
@@ -1402,6 +1471,9 @@ class Doctor(KernelCase):
         self.k.wconn.execute("DELETE FROM outputs WHERE task_id=?", (plan_id,))
         found = [f for f in doctor.run(self.k) if f["check"] == "schedule.dead" and s["id"] in f["message"]]
         self.assertEqual(len(found), 1, "a schedule with no approved output is reported")
+
+
+
 
 
 class Operations(KernelCase):
