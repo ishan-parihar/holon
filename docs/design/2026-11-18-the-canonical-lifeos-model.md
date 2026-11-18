@@ -603,11 +603,40 @@ the signs, not inferred from the vocabulary.
 both a flow and a stock — or lets a row declare its own class independently of its stream — the
 pass is void and the two lines collapse into one.
 
+**8.4.1 · SUPERSEDED — the variable is not the axis, it is FRAME-INVARIANCE OF THE MEASURE'S TERMS.**
+`stewardship` rung 14 came out `partial` where `craft` and `earning` came out `complete`. That
+breaks the axis-based reading and replaces it with a better one:
+
+| rung 14 | measure type | verdict | why |
+|---|---|---|---|
+| `bond`, `community`, `audience` | **dyadic** (a tie, a group, a receiver) | `partial` | **the other drops out** — no tie to be deep in |
+| `craft`, `earning` | **activity / flow**, frame-invariant | `complete` | denominable in any frame |
+| `stewardship` | **relation between two frame-dependent terms** | `partial` | **the terms go perspectival** — a ratio in one frame has no common denominator with a ratio in another, and a ratio without a common denominator is not a ratio |
+
+**The general rule:** rungs 14–17 are unfillable by any line whose measure is **either dyadic
+or constituted by a relation between frame-dependent terms**. A3 lines are dyadic. `stewardship`
+is the latter. Activity-and-flow lines hold.
+
+**This is a stronger form of F9 than "the object became plural."** On A3 the other person drops
+out. On `stewardship` the object is still present — the *terms of the measure* have become
+perspectival, which is the measure losing its **denominator** rather than its referent.
+
+**Testable prediction:** `operations` measures *running projects, processes and institutions* —
+an **activity** — so it should come out `complete`. If it does, the rule holds with a clean
+three-way split. If it comes out `partial`, the rule needs a fourth case.
+
 **Falsifier, stated by the author before I could:** this may be an authoring artefact — it knew
 A3 was `partial` and may have unconsciously protected `craft` to preserve the asymmetry. **The
 honest test is `earning`/`stewardship`/`operations` at rungs 14–17.** If those come out
 `complete` too, the asymmetry is real. If they come out `partial`, `craft` is the outlier and the
 A3 finding stands alone. Measurement pending.
+
+**A note on how `stewardship/14` was written**, because it is the standard I want recorded:
+the author wrote the case for `complete` **and** the case for `partial`, said which it thought
+stronger and why, and offered to flip it if I read it differently. I read the cell: the `partial`
+case is stronger, for exactly the reason given — a ratio without a common denominator is not a
+ratio. **Both cases are in the file.** A cell that pretends to be settled is worth less than a
+cell that shows its disagreement.
 
 ## 8.5 · What A2 established
 
