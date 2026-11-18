@@ -754,3 +754,55 @@ class TheGraftSurvivesItsOwnCrash(LedgerCase):
         second = self._retained(key="shared-graft-two!")
         variation.promote(self.k, second["variation"], "playbook", revert="undo two")
         self.assertEqual(variation.get_trial(self.k, second["variation"])["state"], "grafted")
+
+
+class ThePlaybookVersionFollowsTheOneBeforeIt(LedgerCase):
+    """Audit finding 9: a promotion hardcoded `version=1`, so a second one reset the counter.
+
+    With the collision refusal (finding 3) two LIVE grafts cannot share a path, so the reachable case
+    is sequential: graft a routine, revert it, graft it again. The second promotion rendered
+    `version: 1` over a playbook whose own history had already reached 1 -- and `playbooks.bump`,
+    the function that increments it, is not called from here at all.
+    """
+
+    def setUp(self):
+        LedgerCase.setUp(self)
+        self.k.config["healing"]["promotion_successes"] = 1
+
+    def _retained(self, key):
+        from holon.execution import variation
+
+        a = LedgerCase.assayed(self, key=key)
+        variation.retain(self.k, a["variation"], cls=f"v-{key}", carrier="x", consumer="y")
+        return a
+
+    def test_a_graft_over_an_existing_playbook_increments_its_version(self):
+        """The honest case: the routine ALREADY has a playbook, and the graft replaces it.
+
+        A first cut of this test grafted twice with a revert between, and asserted 1 then 2. The
+        revert REMOVES a playbook the graft created, so the second graft correctly started at 1 --
+        the test was wrong, not the code. The case where the version matters is a graft over bytes
+        that existed before it, which is also the case where the undo has something to restore.
+        """
+        from holon.capabilities import playbooks
+        from holon.execution import variation
+
+        lib = playbooks.Library(self.k.home)
+        name = playbooks.for_routine("Versioned Routine")
+        root = lib.instance / "@eng" / name
+        files = playbooks.render(name, "Versioned Routine", "the old way", ["step one"], ["old"],
+                                 version=3)
+        playbooks.write(lib, "eng", name, files)
+        self.assertEqual(3, self._version(root / "SKILL.md"))
+
+        a = self._retained(key="Versioned Routine")
+        variation.promote(self.k, a["variation"], "playbook", revert="undo")
+        self.assertEqual(4, self._version(root / "SKILL.md"),
+                         "the graft restarted the version instead of following it")
+
+    @staticmethod
+    def _version(path):
+        import re
+
+        m = re.search(r"^version:\s*(\d+)", path.read_text(), flags=re.M)
+        return int(m.group(1)) if m else 0

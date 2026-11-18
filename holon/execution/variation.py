@@ -709,6 +709,21 @@ _RUNG_TARGETS = {
 }
 
 
+def _existing_version(root) -> int:
+    """The `version:` the playbook at `root` already carries, or 0 when there is none.
+
+    Read rather than tracked: a stored counter would be a second definition of the version that no
+    query can check, and the number is already in the file the kernel is about to rewrite.
+    """
+    import re
+
+    p = root / "SKILL.md"
+    if not p.exists():
+        return 0
+    m = re.search(r"^version:\s*(\d+)", p.read_text(), flags=re.M)
+    return int(m.group(1)) if m else 0
+
+
 def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
     """Perform the rung's effect. Returns (whether bytes changed, what was done).
 
@@ -755,10 +770,15 @@ def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
             "INSERT OR REPLACE INTO variation_graft_files VALUES (?,?,?,?)",
             (t["id"], json.dumps(prior) if prior is not None else None, name, dept))
 
+    # The version follows the one before it. It was hardcoded to 1, so grafting a routine a second
+    # time -- after a revert, which is the normal way to try again -- reset the counter to 1 over a
+    # playbook whose history had already reached it. `playbooks.bump` is the kernel's incrementer and
+    # is used here rather than a second copy of the same arithmetic.
+    version = _existing_version(root) + 1
     files = playbooks.render(
         name, t["shortfall"][:120], t["dimension"], [t["surface"]],
         [f"the measured verify pass rate holds or improves on {t.get('before') or 'its baseline'}"],
-        version=1)
+        version=version)
     playbooks.write(lib, dept, name, files)
     return True, f"wrote {len(files)} file(s) at @{dept}/{name}"
 
