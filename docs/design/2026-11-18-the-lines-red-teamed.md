@@ -16,7 +16,15 @@ a distinction.**
 
 ---
 
-## 1 · The genre set: 6 → 3
+## 1 · The genre set — SUPERSEDED
+
+> **Superseded 2026-11-18 by `2026-11-18-genre-and-the-operational-model.md`.** The 6→3
+> collapse below answered the wrong question (*are these statistically different as prose?*). The
+> operator was proposing **two pairs**, not six kinds, and the test is whether a distinction
+> changes the **parse**, not whether it changes the prose. Corrected there: 5 genres, each a parse
+> plan. The prose measurements below are retained because they are still true and still useful.
+
+### 1.1 The genre set: 6 → 3 (superseded reasoning)
 
 The prior draft carried six genres. Four of them are the same thing under different openings:
 
