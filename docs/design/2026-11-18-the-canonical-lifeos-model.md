@@ -527,6 +527,33 @@ changed.
 **The fabricated claim is withdrawn. The real findings are stronger than the invention**, which
 is the usual direction of this error.
 
+## 8.4 · The A3 measure-loss does NOT generalise to A4 — the asymmetry is structural
+
+F9 said relational lines lose their measure at rung 14. **Measured on `craft`: they do not.**
+`craft/14` is `complete`. Four lines, same rung, different `depth_status`:
+
+| line | rung 14 | why |
+|---|---|---|
+| `bond` | `partial` | the measure is **dyadic** — once the holon's account becomes plural, the other person drops out of the cell; there is no tie to be deep in |
+| `community` | `partial` | same |
+| `audience` | `partial` | same |
+| **`craft`** | **`complete`** | the measure is **agentic** — the maker still makes and still assesses; what changes is that the *object* of assessment becomes plural, not that assessment becomes impossible |
+
+**The structural rule this suggests:** a **relational** line's measure requires an *other*;
+a **material** line's measure requires only the *self and the object*. When the self's account
+becomes the object at high rungs, the other drops out but the artefact does not. So the top of the
+ladder is unfillable **by dyadic lines**, not universally.
+
+**Consequence for §5's flat rule:** it should not be flat. The ladder stops at 13 **for A3** and
+probably not for A4. The rule "no line claims rungs 13–17 unless the evidence reaches there" would
+then be doing *different work* on different axes — which is fine, but it should say so.
+
+**Falsifier, stated by the author before I could:** this may be an authoring artefact — it knew
+A3 was `partial` and may have unconsciously protected `craft` to preserve the asymmetry. **The
+honest test is `earning`/`stewardship`/`operations` at rungs 14–17.** If those come out
+`complete` too, the asymmetry is real. If they come out `partial`, `craft` is the outlier and the
+A3 finding stands alone. Measurement pending.
+
 ## 8.2 · Ruling: two facts, two fields
 
 A stage cell conflated two independent facts, and the conflation produced a code defect
