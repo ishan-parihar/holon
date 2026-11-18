@@ -568,6 +568,24 @@ ladder is unfillable **by dyadic lines**, not universally.
 probably not for A4. The rule "no line claims rungs 13–17 unless the evidence reaches there" would
 then be doing *different work* on different axes — which is fine, but it should say so.
 
+**F21 — the disjointness test must be MECHANISM, not score.** Measured: `audience`/`craft`
+scores 0.14–0.20 and was called a failure; `earning`/`stewardship` scores 0.08–0.19 and was
+called a pass. **The bands are the same, so the score cannot justify different verdicts.** The
+author flagged this against its own claim, correctly.
+
+The distinction is whether **one row can feed both lines**:
+
+| pair | can one row feed both? | verdict |
+|---|---|---|
+| `audience` / `craft` | **yes** — making and publishing are one activity; a shipped work session is both | **fails** from the rung where that becomes true (7) |
+| `earning` / `stewardship` | **no** — `Money Class` gives each row exactly one of income/expense/transfer/balance, enforced in `sign_ok` (`tools/lifeos_rules.py`). A flow and a stock are different row types that cannot be summed | **passes**, conditional on the schema |
+
+**So a disjointness rule is sound only if a schema rule enforces it.** A split by *instrument*
+(separate data sources) fails when one activity produces both rows; a split by *ontology*
+(different row types that cannot be summed) holds. **The `earning`/`stewardship` pass is void if
+a future schema change lets one row carry both a flow and a balance** — that dependency must be
+written down, not assumed.
+
 **Falsifier, stated by the author before I could:** this may be an authoring artefact — it knew
 A3 was `partial` and may have unconsciously protected `craft` to preserve the asymmetry. **The
 honest test is `earning`/`stewardship`/`operations` at rungs 14–17.** If those come out
