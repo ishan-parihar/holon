@@ -9,6 +9,9 @@ role slots of its bylaws profile.
 Every piece of work is a node. Its pipeline is a chain of stages, one role each:
 research (researcher) → shape (head) → plan (planner) → approve (head or a higher approver) →
 execute (executor) → verify (verifier), with a retro (steward) when something went wrong.
+A `repair` (steward) is the other review stage and the same role with a different queue: a
+retro asks what went WRONG and is opened by a failure, a repair asks what should CHANGE and is
+opened by a deficiency -- a missed metric, a backlog, work a department keeps doing by hand.
 Research and shape run only when the department's bylaws calls for them. A plan may split work
 into child work nodes in any department; children may wait on each other. Rework appends new
 stages, so the history is never rewritten.
