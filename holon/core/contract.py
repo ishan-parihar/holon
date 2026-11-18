@@ -139,6 +139,17 @@ SPECS: dict[str, dict[str, dict[str, F]]] = {
                          "`cron` becomes an operation proposal for its approver"),
         "objective_met": F("bool", doc="an objective's review: its key results are met, so it closes"),
     }},
+    # The twin of `retro`, and NOT the same contract: `retro` asks what went WRONG (cause,
+    # actions), `repair` asks what should CHANGE. A department's metric breach or proposal
+    # backlog is a deficiency to remediate, not a failure to explain -- so `cause` is optional
+    # here where it is required there, and `summary` names the deficiency and its evidence.
+    "repair": {"": {
+        "summary": F("text", required=True, doc="the deficiency and the evidence for it, in one paragraph"),
+        "cause": F("text", doc="the mechanism behind the deficiency, when the review found one"),
+        "actions": F("list", items=F("object", fields=dict(WORK_ITEM)),
+                     doc="each becomes new work in the department, planned and approved like any other; one with a "
+                         "`cron` becomes an operation proposal for its approver"),
+    }},
 }
 assert set(SPECS) == set(vocab.STAGES)
 

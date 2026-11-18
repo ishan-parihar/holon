@@ -10,14 +10,33 @@ from __future__ import annotations
 ROLES = ("head", "researcher", "planner", "executor", "verifier", "steward")
 
 # A stage is one unit of work done by one role. A work node's pipeline is a chain of stages.
-STAGES = ("research", "shape", "plan", "approve", "execute", "verify", "retro")
+#
+# TWO REVIEW STAGES, TWO BRANCHES. They used to share one name, `retro`, created by two
+# mechanisms with opposite purposes -- so every evolution loop read a queue the immune branch
+# owns and cannot drain. The split:
+#
+#   retro   FAILURE ANALYSIS -- what went wrong. A failed run, a failed verification, a second
+#           rejected plan. The immune branch's queue.
+#   repair  REMEDIATION -- what should change. A department's metric breach, its proposal
+#           backlog, its repeated manual work. The evolution branch's queue.
+#
+# The ROLE is the same (the steward keeps a department healthy and learning); the QUEUE each
+# stage drains is what differs, and that is the entire point. Never collapse them back into one
+# name.
+#
+# 0032 widened the tasks.stage CHECK to admit `repair`; this is the enumeration it widened it
+# TOWARD. Landing the migration without this line is the exact drift `lint`'s schema.vocab
+# rule exists to catch, and it caught it: the database would accept a stage the kernel could
+# not name.
+STAGES = ("research", "shape", "plan", "approve", "execute", "verify", "retro", "repair")
 STAGE_ROLE = {"research": "researcher", "shape": "head", "plan": "planner", "approve": "head",
-              "execute": "executor", "verify": "verifier", "retro": "steward"}
+              "execute": "executor", "verify": "verifier", "retro": "steward",
+              "repair": "steward"}
 ROLE_STAGES = {r: tuple(s for s in STAGES if STAGE_ROLE[s] == r) for r in ROLES}
 # observe = may read anything, must change nothing outside Holon's records; act = changes the world
 POSTURE = {s: ("act" if s == "execute" else "observe") for s in STAGES}
 LEASE_S = {"research": 1800, "shape": 900, "plan": 1800, "approve": 900, "execute": 3600, "verify": 1200,
-           "retro": 1200}
+           "retro": 1200, "repair": 1200}
 
 # ── nodes ────────────────────────────────────────────────────────────────
 # a work node has no stage; it holds stages (its pipeline) and/or child work nodes
@@ -118,6 +137,7 @@ OUTCOMES = {
     "execute": ("success", "partial", "failure", "noop"),
     "verify": ("pass", "fail"),
     "retro": ("done",),
+    "repair": ("done",),
 }
 
 # ── runs ─────────────────────────────────────────────────────────────────
