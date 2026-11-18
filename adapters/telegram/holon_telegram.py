@@ -62,7 +62,19 @@ import time
 import tomllib
 from pathlib import Path
 
-from holon.core import vocab
+# ── make this runnable from ANY working directory ────────────────────────────
+# This file is a script inside the checkout, not an installed module: when it runs as
+# `python3 <path>/holon_telegram.py`, sys.path[0] is the adapter's own directory, so
+# `import holon` fails unless the caller happens to set PYTHONPATH. It runs from two places
+# that do not -- a systemd unit and the kernel's own `[notify]` subprocess -- and both
+# failed with ModuleNotFoundError until this bootstrap existed. The checkout root is two
+# levels up (adapters/telegram/ -> adapters/ -> root); it is added only if import fails, so
+# an installed package and a test that already has the path are unaffected.
+try:
+    from holon.core import vocab
+except ModuleNotFoundError:                                   # pragma: no cover
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from holon.core import vocab
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -71,6 +83,8 @@ from urllib.request import Request, urlopen
 # the 2026-10-21 rule applied to a second place. `PYTHONPATH=<dist>` is how the kernel's
 # own launcher is meant to be imported from anywhere.
 HERE = Path(__file__).resolve().parent
+# Runtime state (the poll offset) lives in the INSTANCE, never in this tracked checkout.
+OFFSET = Path(os.environ.get("HOLON_HOME") or Path.home() / "holon") / "telegram-offset"
 DIST_ROOT = HERE.parent.parent            # <dist>/adapters/telegram → <dist>
 if str(DIST_ROOT) not in sys.path:
     sys.path.insert(0, str(DIST_ROOT))
@@ -581,12 +595,12 @@ def main(argv: list[str] | None = None) -> int:
                     text = argv[i + 1]
                 else:
                     digest = argv[i + 1]
-        bot = Bot(Telegram(cfg["bot_token"]), Holon(home), HERE / "offset")
+        bot = Bot(Telegram(cfg["bot_token"]), Holon(home), OFFSET)
         # A non-zero exit is the only signal the kernel has that the digest did NOT land: it
         # reads `returncode == 0` as delivered and advances its cursor, so returning 0 here
         # loses those rows permanently and records the loss as a success.
         return 1 if bot.deliver(text, digest) else 0
-    Bot(Telegram(cfg["bot_token"]), Holon(home), HERE / "offset").serve()
+    Bot(Telegram(cfg["bot_token"]), Holon(home), OFFSET).serve()
     return 0
 
 
