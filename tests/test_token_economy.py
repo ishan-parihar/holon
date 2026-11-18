@@ -89,11 +89,11 @@ class BreachMakesTheRetroDue(TokenEconomy):
         self.k.config["metrics"]["min_samples"] = 2
         self.reject_twice()
         self.assertTrue(self.k._metric_breaches(self.dept), "the breach is detected")
-        retro = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        retro = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertEqual(len(retro), 1, "one department, one retro")
         self.assertEqual(retro[0]["proposals"], 0, "no proposal was needed")
         self.assertIn("rejection_rate 1.0 is above 0.5 over 2",
-                      self.k.work.get(retro[0]["dept_retro"])["intent"])
+                      self.k.work.get(retro[0]["dept_repair"])["intent"])
 
     def test_a_breach_opens_a_SECOND_retro_once_its_cadence_passes(self):
         """The defect: the breach bypassed only the proposals gate, so the due condition never saw it.

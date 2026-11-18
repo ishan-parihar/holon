@@ -965,9 +965,22 @@ class Work:
             self._finish(self.get(work_id), "failed" if failed else "done", note, "kernel")
         return self.get(work_id)
 
+    def submit_repair(self, run_id: str, env: dict, exit_code: int | None = 0) -> dict:
+        """A repair's actions become new work in the department -- the twin of `submit_retro`.
+
+        Same terminal step, different queue: `retro` asks what went wrong, `repair` asks what should
+        change, and both end with actions that enter the ordinary pipeline. One body behind two
+        names rather than two copies, because the expensive part -- pricing each script action
+        BEFORE the transaction opens -- is where a duplicate would drift.
+        """
+        return self._submit_followup(run_id, env, exit_code)
+
     def submit_retro(self, run_id: str, env: dict, exit_code: int | None = 0) -> dict:
         """A retro's actions become new work in the department: changes to playbooks, skills, staffing or
         the bylaws go through the same pipeline as any other work."""
+        return self._submit_followup(run_id, env, exit_code)
+
+    def _submit_followup(self, run_id: str, env: dict, exit_code: int | None = 0) -> dict:
         created, operations = [], []
         actions = list(env.get("actions") or [])
         # A body says "this repeated job should be a command" and THIS is where it becomes one — the
@@ -979,16 +992,17 @@ class Work:
         # The body obeyed the brief and lost its work. Same defect `decide` already had on the
         # decompose route; this is its second copy.
         run_now, node_now = self.get_run(run_id), self.get(self.get_run(run_id)["task_id"])
+        stage = node_now["stage"]          # 'retro' or 'repair': the queue this body is draining
         work_now, actor_now = self.get(node_now["parent_id"]), (
             f"emp:{run_now['employee_id']}" if run_now["employee_id"] else None)
         prices = (self.rules.script_action_prices(work_now, actions, actor_now)
                   if any(p.get("lane") == "script" and not p.get("cron")
                          and (p.get("command") or "").strip() for p in actions) else {})
         with write_txn(self.conn):
-            run, node, work, actor = self._begin_submit(run_id, "retro", exit_code)
+            run, node, work, actor = self._begin_submit(run_id, stage, exit_code)
             objective = work["task_class"] == "objective"
-            self._output(node["id"], run_id, "retro", env, env.get("summary"))
-            self._set(node["id"], "done", "retro done", actor, outcome="done")
+            self._output(node["id"], run_id, stage, env, env.get("summary"))
+            self._set(node["id"], "done", f"{stage} done", actor, outcome="done")
             for i, p in enumerate(actions):
                 if p.get("cron"):  # a new operation: a proposal for its approver (a retro approves nothing)
                     operations.append({**p, "dept": p.get("dept") or work["dept_id"],
@@ -1029,15 +1043,34 @@ class Work:
                 self._finish(work, "done", "retro complete", actor)
         return {"node": self.get(node["id"]), "work": self.get(work["id"]), "created": created, "operations": operations}
 
-    def add_retro(self, work_id: str, why: str) -> dict | None:
-        """Queue a retro on a work node (once per reason while one is pending)."""
+    def add_repair(self, work_id: str, why: str) -> dict | None:
+        """Queue a `repair` on a work node (once per reason while one is pending).
+
+        The twin of `add_retro`, and deliberately not the same stage (G0,
+        docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8). `retro` is failure analysis --
+        what went WRONG, owned by the immune branch. `repair` is remediation of an identified
+        deficiency -- what should CHANGE, owned by the evolution branch. One stage name served both
+        until 2026-11-18, so every evolution loop read a queue it did not own and could not drain.
+        """
+        return self._add_followup("repair", work_id, why)
+
+    def _add_followup(self, stage: str, work_id: str, why: str) -> dict | None:
+        """One follow-up stage of this kind at a time, chained after whatever came before it.
+
+        Shared by `add_retro` and `add_repair` because they differ only in WHICH queue they join:
+        both are once-per-reason while one is pending, both chain after the node's last stage, and
+        both carry the reason as the new stage's blocked_reason so the brief explains itself.
+        """
         work = self.get(work_id)
-        pending = [s for s in self.stages(work_id, "retro") if s["status"] in ("ready", "claimed")]
+        pending = [s for s in self.stages(work_id, stage) if s["status"] in ("ready", "claimed")]
         if pending:
             return None
         prev = self.stages(work_id)
-        r = self._add_stage(work, "retro", [prev[-1]["id"]] if prev else [], blocked_reason=why[:500])
-        return r
+        return self._add_stage(work, stage, [prev[-1]["id"]] if prev else [], blocked_reason=why[:500])
+
+    def add_retro(self, work_id: str, why: str) -> dict | None:
+        """Queue a retro on a work node (once per reason while one is pending)."""
+        return self._add_followup("retro", work_id, why)
 
     def _active_stages(self, work_id: str) -> list[dict]:
         return [s for s in self.stages(work_id) if s["status"] in ("ready", "claimed")]

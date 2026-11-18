@@ -67,24 +67,55 @@ class Loops(KernelCase):
         c = self.k.claim("execute", self.maker)
         self.k.submit(c.run["id"], self.exec_env(proposals=["automate restarts"]))
         out = self.k.tick()
-        retro = [x for x in out["triggered"] if "dept_retro" in x]
+        retro = [x for x in out["triggered"] if "dept_repair" in x]
         self.assertEqual((retro[0]["dept"], retro[0]["proposals"]), ("ops", 1))
-        self.assertEqual(self.k.tick()["triggered"], [], "one department retro at a time")
-        c = self.k.claim("retro", self.lead)
+        self.assertEqual(self.k.tick()["triggered"], [], "one department review at a time")
+        c = self.k.claim("repair", self.lead)
         self.assertIn("automate restarts", (c.brief_dir / "context.md").read_text())
         self.k.submit(c.run["id"], {"summary": "s", "cause": "c"})
-        self.assertEqual(self.status(retro[0]["dept_retro"]), "done")
+        self.assertEqual(self.status(retro[0]["dept_repair"]), "done")
         self.assertEqual(self.k.work.messages(to_refs=["dept:ops"], kind="proposal", unacked=True), [])
 
     def test_a_rate_past_its_bound_makes_a_department_retro_due(self):
         self.k.config["metrics"]["min_samples"] = 2
         t = self.add("Tune alerts", dept="ops", task_class="alerts")
         self.k.reject(self.plan(t, planner=self.maker)["id"], "too broad")
-        self.assertFalse([x for x in self.k.tick()["triggered"] if "dept_retro" in x], "one sample is not a rate")
+        self.assertFalse([x for x in self.k.tick()["triggered"] if "dept_repair" in x], "one sample is not a rate")
         self.k.reject(self.plan(t, planner=self.maker)["id"], "still too broad")
-        retro = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        retro = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertEqual((retro[0]["dept"], retro[0]["proposals"]), ("ops", 0), "no proposal was needed")
-        self.assertIn("rejection_rate 1.0 is above 0.5 over 2", self.k.work.get(retro[0]["dept_retro"])["intent"])
+        self.assertIn("rejection_rate 1.0 is above 0.5 over 2", self.k.work.get(retro[0]["dept_repair"])["intent"])
+
+    def test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro(self):
+        """G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+
+        The stage vocabulary was split -- `retro` for failure analysis, `repair` for remediation --
+        and the contract, schema and brief landed with it. Nothing created a `repair`, so the split
+        was vocabulary without a queue: a department out of bounds still opened a `retro`, and the
+        evolution branch still had nothing of its own to drain.
+
+        The two drives are told apart here by what caused them, not by which loop ran: a rejected
+        plan twice is a FAILURE and belongs to the immune branch; a rate past its bound is a
+        DEFICIENCY and belongs to the evolution branch.
+        """
+        t = self.add("Tune alerts", dept="ops", task_class="alerts")
+        self.k.config["metrics"]["min_samples"] = 2
+        self.k.reject(self.plan(t, planner=self.maker)["id"], "too broad")
+        self.k.reject(self.plan(t, planner=self.maker)["id"], "still too broad")
+        out = self.k.tick()["triggered"]
+        self.assertTrue([x for x in out if "dept_repair" in x], "a breach opened no repair queue")
+        self.assertFalse([x for x in out if "dept_retro" in x],
+                         "a deficiency opened the immune branch's failure queue")
+        work = self.k.work.get([x for x in out if "dept_repair" in x][0]["dept_repair"])
+        self.assertEqual(work["task_class"], "repair")
+        self.assertEqual(self.pipeline_of(work), [("repair", "ready")])
+        # and a real failure still goes to retro, which is the other half of the split
+        t2 = self.add("Two plans", dept="ops", task_class="alerts")
+        self.plan_and_approve(t2, planner=self.maker, assignee=self.maker, writes=[])
+        c = self.k.claim("execute", self.maker)
+        self.k.submit(c.run["id"], self.exec_env())
+        self.k.verify(t2["id"], "fail", "nope")
+        self.assertIn(("retro", "ready"), self.pipeline_of(t2))
 
     def test_a_stage_nobody_can_claim_is_reported_not_left_waiting(self):
         from holon.integrity import doctor
