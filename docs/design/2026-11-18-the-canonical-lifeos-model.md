@@ -402,6 +402,51 @@ honest to say so: it is derived, not calibrated, and no log has ever been read f
 
 ---
 
+## 8.1 · The stage-science authoring findings (2026-11-18, measured)
+
+Seven agents authored and reviewed against this model. What they found:
+
+**F9 is real and is a PATTERN, not a one-off.** Two A3 lines (`bond`, `community`) fail at
+**the same four rungs, in the same order, with the same mechanism**:
+
+| rung | what happens |
+|---|---|
+| 13 | last good rung — the object as one system among many |
+| 14 | the line's **measure loses its referent** |
+| 15 | practice becomes the content |
+| 16 | translation becomes technique — a property of a **relation between frames**, not of a holon |
+| 17 | apparatus optional; **negative observables only** |
+
+The four-step exhaustion is identical on both lines (accumulation → transfer → derivation →
+systematisation for depth; co-authorship → portability → derivation → systematisation for
+belonging). Diagnostic cues go **monadic** from rung 11 — the rungs get *easier* to attest the
+further they get from relatedness. **That correlation is the finding.**
+
+> **The sentence for the operator:** A3's rungs 14–17 may be measuring the holon's *vocabulary
+> about* relationships rather than relationships, and no instrument in the model can tell those
+> apart. A `bond`-15 holon with a coherent practice and several good ties is
+> indistinguishable, on current evidence, from a `bond`-10 holon with one worked 20-year tie
+> except by articulacy.
+
+**F12 — the corpus's "(Agape / Eros)" pathology label is a STAGE contrast wearing a DRIVE
+label.** Measured: 3,135 pathology markers across 816 cells, **all uniformly stage-relative**
+("clinging to this rung" / "grasping the next"); 380 of 816 cells carry **both** hold- and
+reach-language. Reading drives off the corpus would have been reading stage and calling it drive.
+
+**F13 — the drive layer's F3 is UNANSWERABLE, not "not-fired".** `f3_evidence()` returns
+`unanswerable` on the real journal: **0 comparable pairs**, because nothing has ever read the same
+line at the same rung under two drives. Reporting "not-fired" would be a fabrication. The missing
+evidence: a stage per line, a recorded **action** per reading (the journal records states and
+intentions, not what was done), a blind label, and paired readings.
+
+**F14 — 16 of 81 real entries carry BOTH drive poles.** §1.1's rule (multi-select across axes,
+never within) forces a choice between `mixed` and one pole when the truth is mixed. The
+implementation works within it (unset `Drive` + `mixed` counted separately) but the rule should
+either grant within-axis multi-select for orthogonal pairs or name `mixed` as first-class.
+
+**Measured on the real journal:** 34/81 legible (42%) · 7 mixed (9%) · **40 unread (49%)**. All
+four cells reachable. The 49% unread is the number that decides whether the layer works.
+
 ## 9 · Open items
 
 | item | status |
