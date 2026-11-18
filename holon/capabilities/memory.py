@@ -289,6 +289,17 @@ class Memory:
         deliberate human or consolidation decisions, and undoing one is a different act with a
         different owner.
         """
+        row = self.conn.execute("SELECT superseded_by FROM items WHERE id=?", (item_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"no memory item {item_id}")
+        if row[0] != self.EXPIRED:
+            # REFUSE, rather than update a row that cannot match. The WHERE clause already made this
+            # a no-op, but the caller could not tell: `memory restore <retired-item>` printed
+            # "restored" and changed nothing. A command that reports success for an act it did not
+            # perform is worse than one that refuses -- the operator believes the item is back.
+            raise ValueError(
+                f"item {item_id} is {row[0] or 'live'}, not expired: only an expiry is lifted. A "
+                f"retired or superseded item was a deliberate decision and is undone differently")
         with write_txn(self.conn):
             self.conn.execute("UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by=?",
                               (item_id, self.EXPIRED))

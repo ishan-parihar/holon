@@ -1865,3 +1865,70 @@ class TheWriteScanSaysHowPartialItIs(unittest.TestCase):
         # a partial scan sees strictly less.
         self.assertTrue(svc._writes_between(before, full, [self.tmp]),
                         "the uncapped scan saw the write and reported nothing")
+
+
+class AnExpiredItemCanBeRestoredFromTheCommandLine(unittest.TestCase):
+    """Audit finding 4: an unattended expiry was reversible only from a Python prompt.
+
+    `_memory_expiry` quarantines aged items on the heartbeat and the design says the sweep is
+    reversible by construction -- `Memory.restore` clears the marker. But the `memory` command had no
+    `restore` subcommand and no MCP tool either, so "reversible" was true for whoever can open a
+    Python shell, which is not who gets paged.
+
+    The door is chair-actor, like `retire` and `promote`: the loop acts unattended, the undo is a
+    deliberate human act.
+    """
+
+    def setUp(self):
+        from tests.helpers import KernelCase
+
+        self.case = KernelCase()
+        self.case.setUp()
+        self.k = self.case.k
+        self.case.k.auth.init_chair_key()
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def _expired(self):
+        """One item the expiry sweep would quarantine."""
+        import holon.capabilities.memory as M
+
+        item = self.k.memory.add_item("org", "fact", "the deploy step is manual",
+                                      "expiry-probe", confidence="medium")
+        self.k.mconn.execute("UPDATE items SET superseded_by=? WHERE id=?",
+                             (M.Memory.EXPIRED, item["id"]))
+        self.k.mconn.commit()
+        return item["id"]
+
+    def _args(self, **kw):
+        import types
+
+        base = {"as_": None, "json": False, "home": None, "token": None, "mode": "rw",
+                "help": False, "dry_run": False}
+        base.update(kw)
+        return types.SimpleNamespace(**base)
+
+    def test_restore_clears_the_expiry_marker(self):
+        from holon.cli import cmd_memory_restore
+
+        iid = self._expired()
+        cmd_memory_restore(self._args(item_id=iid), self.k)
+        row = self.k.mconn.execute("SELECT superseded_by FROM items WHERE id=?", (iid,)).fetchone()
+        self.assertIsNone(row[0], "the expiry marker is still set")
+
+    def test_restore_refuses_an_item_that_was_retired_on_purpose(self):
+        from holon.cli import cmd_memory_restore
+
+        item = self.k.memory.add_item("org", "fact", "a superseded fact", "retire-probe")
+        self.k.memory.retire(item["id"])
+        with self.assertRaises(Exception):
+            cmd_memory_restore(self._args(item_id=item["id"]), self.k)
+
+    def test_the_command_is_registered_as_chair(self):
+        from holon import cli
+
+        row = next((c for c in cli.manifest() if c["command"] == "restore"), None)
+        self.assertIsNotNone(row, "memory restore is not in the registry")
+        self.assertEqual(row["actor"], "chair",
+                         "undoing an unattended expiry is a deliberate human act")

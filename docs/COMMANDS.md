@@ -145,6 +145,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory episodes` `--scope` `--limit` <query> | any | search past run digests for problems like this |
 | `holon memory pin` <item_id> | chair | pin an item (every run in its scope sees it) |
 | `holon memory promote` `--to` <item_id> | chair | promote an item to a wider scope |
+| `holon memory restore` <item_id> | chair | lift an EXPIRY quarantine: the undo for the heartbeat sweep |
 | `holon memory retire` <item_id> | chair | retire an item |
 | `holon memory review` `--limit` | chair | what memory is due for review: decaying items past their review date |
 | `holon memory search` `--scope` `--limit` <query> | any | search institutional memory |
