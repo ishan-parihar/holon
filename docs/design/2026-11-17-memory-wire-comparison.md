@@ -161,13 +161,13 @@ writer and no reader — one layer down. `uses` had a writer and no *dimension*.
 | **U1** | Truncate-never-drop recall budget | memory-wire `TRUNCATION_MARKER` | S | **done** |
 | **U2** | Usage attributed to its reader (0007 + `usage_log` + `readers_of`) | neither — Holon's own gap | S | **done** |
 | **U3** | Recall eval with R@k / NDCG / MRR and a labelled basis | memory-wire's `eval/` discipline | M | **done** (`eval/recall_eval.py`) |
-| **U4** | Two-stream RRF fusion | memory-wire `src/recall.rs` | S | **done, off** |
-| **U5** | Re-run U3 once `usage_log` has rows, then decide U4 | this record | S | open — needs live runs |
-| **U6** | Reconsider memory-wire as the `wider` recall service | this record §4.3 | L | open — gated on U5 |
+| **U4** | Two-stream RRF fusion | memory-wire `src/recall.rs` | S | **done, ON** (§4.2) |
+| **U5** | Re-run U3 once `usage_log` has rows, then decide U4 | this record | S | **done 2026-11-18** — 28 queries, basis `usage_log` at 498 rows / 175 items (was 314 / 155): bm25 RR 0.5060 vs fused **0.7946**, delta **+0.2886**, up 18 / down 2 / tied 8. Fusion ON confirmed (§4.2) |
+| **U6** | Reconsider memory-wire as the `wider` recall service | this record §4.3 | L | **answered NO 2026-11-18** — U5 is done and the capability memory-wire was to supply (two-stream RRF over a usage-attributed basis, `src/recall.rs`) is now internal and measured ahead. Adopting it as an external `wider` service would add a dependency, a second index and a second writer of the same evidence for no measured gain. Reopen only if a future eval puts the internal path behind |
 
 ## 7. Falsifiers
 
-1. **U4 is wrong** if a correct eval (post-0007, usage-log basis, more queries) puts fusion ahead.
+1. ~~**U4 is wrong** if a correct eval (post-0007, usage-log basis, more queries) puts fusion ahead.~~ **FIRED 2026-11-18.** U5 ran that eval: 28 queries on the usage_log basis, fused RR 0.7946 vs bm25 0.5060. U4 was wrong, fusion is ON, and §4.2-history keeps the superseded reading.
    Then flip the default and record the numbers here.
 2. **U1 is wrong** if a truncated item misleads more than a dropped one does. Test: count bundles
    where a `[truncated]` marker sits inside a *constraint* rather than a lesson.
