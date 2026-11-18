@@ -4138,8 +4138,14 @@ class Kernel:
             #   question -- an answer the Chair owes: a question on work, or one from a body
             #   incident -- the AOS needs a fix: the verb is `task show` (open and read)
             #   notice  -- nothing owed: the classifier being down, a digest line with no id
-            row = {"text": line, "id": None, "kind": "notice", "action": None}
+            row = {"text": line, "id": None, "kind": vocab.DIGEST_NOTICE, "action": None}
             assert row["kind"] in vocab.DIGEST_KINDS
+            # What a surface's BUTTON does with each kind is the vocabulary's answer, not this
+            # function's. `vocab.DIGEST_VERBS` maps kind -> callback verb, so a surface that
+            # re-derives it from the prose is guessing at a mapping the kernel already owns.
+            # tests/test_tg_render.py cross-checks the renderer's copy against this table.
+            assert set(vocab.DIGEST_VERBS) == set(vocab.DIGEST_KINDS), (
+                "every digest kind needs a verb a surface can call")
             m = re.search(r"\((?:holon )?([a-zA-Z][a-zA-Z ]+?) ([a-zA-Z][a-zA-Z0-9_]{5,})\)$",
                           line.strip())
             if m:
