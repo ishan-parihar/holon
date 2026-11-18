@@ -367,12 +367,44 @@ class Bot:
         # A press is either CONFIRM (tap the same button again) or INPUT (type the answer).
         # They are different modes because they ask different things of the same person, and
         # a telegram message carries either a button press or typed text, never both.
-        self.pending: dict[int, dict] = {}
+        self.pending: dict[int, dict] = self._load_pending()
         # A nav stack per chat: every screen you visit is remembered, so `back` means the
         # screen you came from rather than a second Home button. One list of names, one entry
         # per visit, no persistence across restart -- a chat that loses its stack re-enters at
         # home, which is where a first message goes anyway.
         self._nav_stack: dict[int, list[str]] = {}
+
+    # ── the pending state, across a restart ─────────────────────────────────
+    #
+    # An armed confirmation used to live only in memory, so a unit restart between the
+    # first and second tap silently discarded it: the Chair pressed [Approve], the service
+    # restarted, they pressed it again and got "Press again to confirm" instead of an
+    # approval -- with no explanation and no way to tell a lost tap from a slow one.
+    #
+    # It rides beside the offset (one small JSON file in $HOLON_HOME, mode 0600 by
+    # construction because the offset's own directory is private) and is written on every
+    # change to `pending`. A corrupt or unreadable file means "nothing is armed", which is
+    # the same state as a fresh start and therefore safe to fall back to.
+    def _pending_file(self) -> Path:
+        return self.offset_file.with_name(self.offset_file.name + "-pending")
+
+    def _load_pending(self) -> dict:
+        try:
+            raw = json.loads(self._pending_file().read_text())
+            if isinstance(raw, dict):
+                return {int(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def _save_pending(self) -> None:
+        try:
+            self._pending_file().write_text(json.dumps(
+                {str(k): v for k, v in self.pending.items()}))
+        except OSError:
+            # Losing the arming is recoverable (the Chair taps again); raising here would
+            # take the whole poll loop down for a cache write.
+            pass
 
     # ── outbound ──
     def deliver(self, message: str, digest_json: str) -> int:
@@ -423,12 +455,20 @@ class Bot:
     def poll_once(self) -> None:
         res = self.api.call("getUpdates", {"offset": self._offset(), "timeout": 25})
         for u in res.get("result", []):
-            self._offset(u["update_id"] + 1)
+            # THE OFFSET ADVANCES AFTER THE UPDATE IS HANDLED, not before. It used to be the
+            # first statement in the loop, which is at-most-once delivery: a crash anywhere below
+            # -- a raise in `_callback`, the unit restarting mid-batch -- lost that update
+            # permanently, because Telegram will not resend it and the offset on disk already
+            # says it was consumed. The Chair's tap then vanished with no trace on any surface.
+            # Advancing last means a crash REPLAYS the update instead, which for this surface is
+            # safe: every handler is idempotent (a confirm that was already confirmed reports
+            # done; an answer already sent is re-asked).
             msg = u.get("message") or {}
             cb = u.get("callback_query") or {}
             chat = (msg.get("chat") or cb.get("from", {}).get("chat") or {}).get("id") \
                 or cb.get("message", {}).get("chat", {}).get("id")
             if not chat:
+                self._offset(u["update_id"] + 1)
                 continue
             identity = f"telegram:{msg.get('from', {}).get('id') or cb.get('from', {}).get('id')}"
             who = self.k.actor(identity)
@@ -462,6 +502,8 @@ class Bot:
                 self.api.send("sendMessage", {
                     "chat_id": chat,
                     "text": "Send /help to see what I can do."})
+            # handled: only now is the update consumed
+            self._offset(u["update_id"] + 1)
 
     def _command(self, chat: int, text: str) -> None:
         parts = text.split()
@@ -512,6 +554,7 @@ class Bot:
         if wait and wait.get("mode") == "confirm" and wait.get("data") == data:
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "done"})
             self.pending.pop(chat, None)
+            self._save_pending()
             body = self._act(data)
             self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id, "text": body[:3900]})
             return
@@ -524,7 +567,7 @@ class Bot:
             kind, key = action, rid
             if kind == "incidents":
                 rows = [r for r in (self.k.json("digest", "--all", "--json") or [])
-                        if _render._failure_class(r) == key]
+                        if _render.failure_class(r) == key]
                 body, keys = _render.screen("incidents", rows, page=0)
                 self.api.send("sendMessage", {"chat_id": chat, "text": body[:3900],
                                               **({"reply_markup": {"inline_keyboard": keys}}
@@ -551,12 +594,14 @@ class Bot:
         # cross-seam drift the button contract test now catches.
         if ns == "act" and action in ("answer", "reply"):
             self.pending[chat] = {"mode": "input", "verb": action, "id": rid}
+            self._save_pending()
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                                   "text": "Send your answer."})
             self.api.send("sendMessage", {"chat_id": chat,
                                           "text": "What is your answer? Type it here (or /cancel)."})
             return
         self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid}
+        self._save_pending()
         self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                               "text": "Press again to confirm — this changes work."})
         self.api.send("sendMessage", {"chat_id": chat,
@@ -569,6 +614,7 @@ class Bot:
         anything else typed while a confirmation is pending cancels it.
         """
         wait = self.pending.pop(chat, None)
+        self._save_pending()
         if not wait:
             self.api.send("sendMessage", {"chat_id": chat, "text": "Nothing is waiting for an answer."})
             return
