@@ -483,7 +483,9 @@ class Hiring(KernelCase):
                                driver="fake", reason="r")
         self.assertEqual(self.k.org.employee(worker["id"])["reports_to"], head["id"])
         self.assertEqual(head["reports_to"], self.ceo)
-        self.assertEqual(head["stages"], ["shape", "approve", "retro"])
+        # `repair` is the steward's second review stage (remediation, not failure analysis), so
+        # it appears in every head's stages once the vocabulary carries it.
+        self.assertEqual(head["stages"], ["shape", "approve", "retro", "repair"])
 
 
 if __name__ == "__main__":
