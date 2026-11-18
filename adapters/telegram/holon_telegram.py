@@ -330,8 +330,11 @@ def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dic
         # every input, which is a bare button where Telegram requires an array, and it
         # rejected every real digest. Proven by running _fit on three rendered rows.
         row_buttons = len(row_keys)
-        if cur and (size + cost > MAX_MESSAGE_CHARS
-                    or sum(len(r) for r in cur_keys) + row_buttons > MAX_BUTTONS):
+        # The budgets belong to the renderer and live there; reading them from this module's
+        # globals raised NameError on the first real `deliver`, which no test caught because
+        # every test that exercises `_fit` imports it through a path that also loaded render.py.
+        if cur and (size + cost > _render.MAX_MESSAGE_CHARS
+                    or sum(len(r) for r in cur_keys) + row_buttons > _render.MAX_BUTTONS):
             flush()
         cur.append(line)
         # `row_keys` is a LIST OF ROWS, and `cur_keys` is a list of rows -- so it extends. The
