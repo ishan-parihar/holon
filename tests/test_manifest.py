@@ -375,3 +375,64 @@ class TheManifestIsOperableFromTheCommandLine(unittest.TestCase):
 
         with self.assertRaises(manifest.CrossDrive):
             manifest.set_expiry(self.k, "nope", fitness="invented evidence")
+
+
+class TheCensusIsReadableFromTheDoor(unittest.TestCase):
+    """Audit finding 6: `manifest.census()` had no caller.
+
+    A derived summary that nothing reads is a fixture, not a capability -- the same shape this
+    programme kept finding. The census is the one number a reader wants first ("how many classes, in
+    which state"), so it belongs in `manifest list` rather than in a module nobody calls.
+
+    `census.brief()` in `holon/integrity/census.py` was the other one and is DELETED rather than
+    surfaced: `holon census` already prints every row, and a second one-line rendering of the same
+    query is two places to keep in step.
+    """
+
+    def setUp(self):
+        from tests.helpers import KernelCase
+
+        self.case = KernelCase()
+        self.case.setUp()
+        self.k = self.case.k
+        self.k.auth.init_chair_key()
+
+    def tearDown(self):
+        self.case.tearDown()
+
+    def _args(self, **kw):
+        import types
+
+        base = {"as_": None, "json": False, "home": None, "token": None, "mode": "rw",
+                "help": False, "owed": False}
+        base.update(kw)
+        return types.SimpleNamespace(**base)
+
+    def test_the_census_counts_every_class_in_its_state(self):
+        from holon.execution import manifest
+
+        manifest.declare(self.k, "design-record", carrier="docs/design", owner="steward",
+                         consumer="a reader", surface="one record", fitness="none")
+        c = manifest.census(self.k)
+        self.assertEqual(c["classes"], 1)
+        self.assertEqual(sum(v for k, v in c.items() if k != "classes"), 1,
+                         "the per-state counts must add up to the class count")
+
+    def test_manifest_list_prints_the_census(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from holon.cli import cmd_manifest_list
+        from holon.execution import manifest
+
+        manifest.declare(self.k, "design-record", carrier="docs/design", owner="steward",
+                         consumer="a reader", surface="one record", fitness="none")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cmd_manifest_list(self._args(), self.k)
+        out = buf.getvalue()
+        # the COUNT, not merely the word: a first cut asserted "census:" appears, which a mutation
+        # printing `census: 0 classes` still satisfied
+        self.assertIn("census: 1 class(es)", out, f"the count is wrong or absent: {out!r}")
+        self.assertIn("expiry_owed=1", out, f"the per-state tally is wrong or absent: {out!r}")
+        self.assertIn("design-record", out)

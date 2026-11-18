@@ -2391,12 +2391,16 @@ def cmd_manifest_list(args, k):
     from holon.execution import manifest
 
     rows = manifest.owed(k) if args.owed else manifest.rows(k)
-    _out(args, rows, "\n".join(
-        f"{r['class']}  carrier={r['carrier']}  consumer={r['consumer']}"
-        f"  fitness={r['fitness'] or 'UNDECLARED'}  expiry={r['expiry'] or '-'}"
-        f"  census={r.get('census_state') or '-'}" for r in rows)
-        or ("nothing is declared, so nothing is surveilled" if not args.owed
-            else "every declared class has an expiry condition"))
+    # The census first (audit finding 6): `manifest.census()` was a derived summary with no caller,
+    # and it is the one number a reader wants before the rows -- how many classes, in which state.
+    c = manifest.census(k)
+    tally = "  ".join(f"{state}={n}" for state, n in c.items() if state != "classes")
+    body = [f"{r['class']}  carrier={r['carrier']}  consumer={r['consumer']}"
+            f"  fitness={r['fitness'] or 'UNDECLARED'}  expiry={r['expiry'] or '-'}"
+            f"  census={r.get('census_state') or '-'}" for r in rows]
+    if not body and args.owed:
+        body = ["every declared class has an expiry condition"]
+    _out(args, rows, "\n".join([f"census: {c['classes']} class(es)  {tally}"] + body))
 
 
 @command("manifest declare", "chair",
