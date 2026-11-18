@@ -41,8 +41,11 @@ FAMILY_ORDER = [
     # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
     # found both of them built and unread.
     # the two drives' ledger (docs/design/2026-11-18-the-two-drives-in-tandem.md): the record
-    # manifest is what is KEPT, the variation ledger is what was TRIED to deserve keeping.
-    ("the variation ledger", "variation"),
+    # manifest is what is KEPT, the variation ledger is what was TRIED to deserve keeping, and the
+    # census is the only reader that puts the two against what is actually on disk. All three were
+    # built as one mechanism and a reader who has to know which of three families to look in has not
+    # been answered -- which is the whole reason this pack exists.
+    ("the two drives' ledger", "manifest", "census", "variation"),
     ("the Chair's surface", "digest", "chair-check"),
     ("communication", "msg"),
     ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),

@@ -1201,7 +1201,11 @@ class Kernel:
                     f"- `{d['slug']}`: {d.get('mission') or d['name']}" for d in others)
                     + "\n\nWork another department should do is a child with its `dept` (in a decomposition) or "
                       "`$holon msg request <dept> …`; its head shapes it."))
-        if node["stage"] == "retro" and work.get("dept_id"):
+        if node["stage"] in ("retro", "repair") and work.get("dept_id"):
+            # G0 split the department review into its own queue (`repair`), and this gate said
+            # `stage == "retro"` -- so the review's brief silently STOPPED carrying the numbers while
+            # its intent still said "which are in your brief". A brief that names evidence it does
+            # not carry is the defect this comment was written to prevent, reintroduced by the rename.
             # The review is TOLD to review the department's numbers, and an observe stage cannot run
             # the command that prints them: the fence is 31 POSIX read tools with no `holon` in it.
             # So the numbers travel with the brief -- the same fact the kernel already computed to

@@ -26,7 +26,13 @@ class TokenEconomy(KernelCase):
         super().setUp()
         o = self.k.org
         o.create_dept("ops", "Operations", "Run things")
-        self.lead = o.hire(name="Lu", title="Head of Ops", dept="ops", job_description=JD, slot="lead",
+        # G0 split one stage name into two queues: `retro` is failure analysis, `repair` is
+        # remediation of a deficiency. A department that reviews its own numbers performs BOTH, and a
+        # fixture whose head performs only one of them cannot claim the other.
+        # the steward role performs BOTH follow-up queues after G0 (`retro` = failure analysis,
+        # `repair` = remediation), so a steward is the one hire that can drain either
+        self.lead = o.hire(name="Lu", title="Head of Ops", dept="ops", job_description=JD,
+                           roles=["steward"],
                            driver="fake", reason="r", status="active")["id"]
         self.maker = o.hire(name="Mo", title="Ops engineer", dept="ops", job_description=JD, slot="maker",
                             driver="fake", reason="r", status="active")["id"]
@@ -40,8 +46,10 @@ class TokenEconomy(KernelCase):
         self.k.reject(self.plan(t2, planner=self.maker)["id"], "still too broad")
 
     def retros(self):
+        """The department's review work. Named `retros` because that is what it was; since G0 it is
+        a `repair` -- remediation of a deficiency -- and `retro` is the failure-analysis queue."""
         return [t for t in self.k.work.list(kind="work", limit=200)
-                if t["task_class"] == "retro" and t["title"].startswith("Department retro")]
+                if t["task_class"] == "repair" and t["title"].startswith("Department repair")]
 
 
 class ARetroGetsItsNumbers(TokenEconomy):
@@ -73,11 +81,11 @@ class ARetroGetsItsNumbers(TokenEconomy):
 
     def test_the_retro_brief_carries_the_departments_numbers(self):
         w = self._open_retro()
-        stage = self.k.work.stages(w["id"], "retro")[0]
+        stage = self.k.work.stages(w["id"], "repair")[0]
         steward = next(e["id"] for e in self.k.org.employees(self.k.org.dept(self.dept)["id"])
-                       if "retro" in e["stages"])
-        run = self.k.claim("retro", steward)
-        self.assertIsNotNone(run, "the retro stage is claimable by the department's steward")
+                       if "repair" in e["stages"])
+        run = self.k.claim("repair", steward)
+        self.assertIsNotNone(run, "the repair stage is claimable by the department's steward")
         md = (self.home.run_dir(run.run["id"]) / "context.md").read_text()
         for name in ("first_pass_rate", "agent_share", "repeat_count"):
             self.assertIn(name, md, f"the brief the review reads does not carry {name}")
@@ -113,7 +121,7 @@ class BreachMakesTheRetroDue(TokenEconomy):
         """
         self.k.config["metrics"]["min_samples"] = 2
         self.reject_twice()
-        first = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        first = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertEqual(len(first), 1, first)
         self.k.work.cancel(self.retros()[0]["id"], "the retro is done")
         # the department's metrics are still past the bound
@@ -121,13 +129,13 @@ class BreachMakesTheRetroDue(TokenEconomy):
         # ... and something has happened since the review
         self.reject_twice()
         # ... but the breach's own cadence has not passed, so no second retro yet
-        self.assertEqual([x for x in self.k.tick()["triggered"] if "dept_retro" in x], [],
+        self.assertEqual([x for x in self.k.tick()["triggered"] if "dept_repair" in x], [],
                          "the breach cadence has not passed")
         # let it pass, and the second retro is due
         self.k.config["cadence"]["dept_retro_breach_days"] = 0
-        second = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        second = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertTrue(second, "a department still out of bounds gets another retro")
-        self.assertIn("rejection_rate", self.k.work.get(second[0]["dept_retro"])["intent"])
+        self.assertIn("rejection_rate", self.k.work.get(second[0]["dept_repair"])["intent"])
 
     def test_a_department_that_was_reviewed_and_did_not_move_is_not_reviewed_again(self):
         """The loop's largest line item, measured.
@@ -142,11 +150,11 @@ class BreachMakesTheRetroDue(TokenEconomy):
         """
         self.k.config["metrics"]["min_samples"] = 2
         self.reject_twice()
-        first = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        first = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertEqual(len(first), 1, first)
         self.k.work.cancel(self.retros()[0]["id"], "the retro is done")
         self.k.config["cadence"]["dept_retro_breach_days"] = 0
-        again = [x for x in self.k.tick()["triggered"] if "dept_retro" in x]
+        again = [x for x in self.k.tick()["triggered"] if "dept_repair" in x]
         self.assertEqual(again, [],
                          "a department that was reviewed and did not move is reviewed again, "
                          "and every review says the same thing")
@@ -168,9 +176,9 @@ class BreachMakesTheRetroDue(TokenEconomy):
         self.assertTrue(self.k._metric_breaches(self.dept), "the breach is detected")
         opened = 0
         for _ in range(5):
-            opened += len([x for x in self.k.tick()["triggered"] if "dept_retro" in x])
+            opened += len([x for x in self.k.tick()["triggered"] if "dept_repair" in x])
             for w in self.k.work.list(kind="work", limit=50):
-                if w["task_class"] == "retro" and w["status"] == "open":
+                if w["task_class"] == "repair" and w["status"] == "open":
                     self.k.work.cancel(w["id"], "reviewed")
         self.assertEqual(opened, 1, "a persistent breach opens one retro, then waits for its cadence")
         self.assertEqual(len(self.retros()), 1)

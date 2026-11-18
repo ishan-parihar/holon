@@ -1843,8 +1843,18 @@ class ReadOnlyPublishingIsRefused(KernelCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             cmd_contract_schemas(self._args(write=str(out)), k)
-        self.assertEqual(7, len(sorted(out.glob("*.json"))),
+        # The count is DERIVED from the vocabulary, not restated. It read 7 until G0 added the
+        # `repair` stage (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8) and the publisher
+        # correctly wrote an eighth schema -- at which point this assertion, not the code, was the
+        # thing that was wrong. A constant that restates a vocabulary member is the defect the
+        # `surface.vocab` pack exists to name.
+        from holon.core import vocab
+
+        written = sorted(p.name for p in out.glob("*.json"))
+        self.assertEqual(len(vocab.STAGES), len(written),
                          "every stage's schema is still published on a writable connection")
+        self.assertIn("repair-result.schema.json", written,
+                      "the newest stage's schema is missing, so a harness cannot see it")
 
 
 if __name__ == "__main__":

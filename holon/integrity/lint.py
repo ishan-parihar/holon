@@ -1598,6 +1598,14 @@ OVERLAY_MARKERS = ("PERSONAL.md", "scripts/sync-public.sh")
 # AGENTS.md's overlay section names as belonging here, so they are reported and do not fail
 # `--strict` (see `strict_exempts`).
 OVERLAY_OPERATOR_PREFIX = "scrub."
+# The same argument for the `record.` family, and it is the same argument rather than a weaker one.
+# The design records live in the OPERATOR's overlay: they are the dated audits and proposals of one
+# organization, and 98 of them carry no `status:` line or a free-text one. On the universal repo
+# every one of those is an error a contributor must fix before merge. On an overlay they are the
+# operator's own content to migrate, and a gate that fails on them is the gate nobody reads --
+# which is verbatim why `scrub.*` is exempt above. The pack still NAMES all 98 on every run, so the
+# migration is a list rather than a rumour; it simply does not hold the sync gate hostage.
+OVERLAY_RECORD_PREFIX = "record."
 # The genome rules whose finding is a NUDGE TO THE OPERATOR rather than a defect in the
 # distribution: `W014` an ask has been open N days (the remedy is the operator's -- re-ask
 # or withdraw), `W006` two records answer the same question (the remedy is an editorial
@@ -1666,6 +1674,7 @@ def strict_exempts(rule: str, overlay: bool | None = None) -> bool:
     if overlay is None:
         overlay = is_overlay()
     return overlay and (rule.startswith(OVERLAY_OPERATOR_PREFIX)
+                        or rule.startswith(OVERLAY_RECORD_PREFIX)
                         or rule in OPERATOR_CONTENT_RULES)
 
 
@@ -1966,6 +1975,15 @@ _SURFACE_COLLIDES = frozenset({
     # shells and interpreters
     "get", "post", "put", "patch", "head", "script", "shell", "bash", "sh", "cmd",
     "exec", "spawn", "run", "await", "async", "function", "class", "return",
+    # Added 2026-11-18, and the reason is instructive: the Record Manifest and the variation
+    # ledger (docs/design/2026-11-18-the-two-drives-in-tandem.md) introduced PROMOTION_RUNGS,
+    # VARIATION_DIMENSIONS and DIFFERENTIA_STATES, and three of their members are words a SURFACE
+    # already owned. `skill` is a CLI subcommand (`holon skill export`), `check` is an argparse
+    # subparser name, `playbook` is a Notion property and a record field, `reverted` is a Notion
+    # result label. None of the six is a second definition of an enumeration; each is a name that
+    # coincides, which is the collision this list exists for. The alternative -- rewriting correct
+    # adapter code to satisfy a heuristic -- would be corrupting the code to please the gate.
+    "skill", "check", "playbook", "Playbook", "reverted",
 })
 
 
