@@ -155,6 +155,76 @@ class Loops(KernelCase):
         self.assertTrue(repair, f"the pattern opened nothing: {out}")
         self.assertEqual(repair[0]["dept"], self.k.config["healing"]["incident_dept"] or repair[0]["dept"])
 
+    def test_the_rubric_is_a_sensor_and_a_broken_rubric_opens_an_incident(self):
+        """G2 (docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md §8).
+
+        `holon lint` is the repo's own law, and nothing ran it on a cadence: the rubric was a gate a
+        human or CI remembered to invoke. This session proved the cost three times -- a migration
+        landed that the vocabulary did not declare (schema.vocab), a ledger row naming a test that did
+        not exist (ref.guard), and a config key with no BYLAWS row (bind.config) all sat in the tree
+        while the heartbeat ran clean, because nothing was looking.
+
+        One incident per RULE, not per finding: the dedupe is already keyed on a normalised title, so
+        a rule with forty findings is one cause with one owner, not forty tickets.
+        """
+        self.k.config["healing"]["lint_every_min"] = 30
+        from holon.integrity import lint as lint_mod
+
+        class FakeLint:
+            def run(self, k, packs=None):
+                return [{"severity": "error", "rule": "genome.E999", "where": "docs/x.md",
+                         "message": "a planted defect"},
+                        {"severity": "error", "rule": "genome.E999", "where": "docs/y.md",
+                         "message": "the same rule again"},
+                        {"severity": "warning", "rule": "genome.W001", "where": "docs/z.md",
+                         "message": "a warning is not an error"}]
+
+        real = lint_mod.run
+        lint_mod.run = FakeLint().run
+        try:
+            out = self.k.tick()["triggered"]
+            lint_out = [x for x in out if x.get("lint")]
+            self.assertEqual(len(lint_out), 1, "one incident per rule, not per finding")
+            self.assertEqual(lint_out[0]["errors"], 2)
+            self.assertEqual(lint_out[0]["rules"], ["genome.E999"], "warnings are not errors")
+            self.assertEqual(self.k.tick()["triggered"].count(lint_out[0]), 0,
+                             "a second tick must not re-open the same cause")
+        finally:
+            lint_mod.run = real
+
+    def test_a_clean_rubric_opens_nothing_and_a_raising_rubric_is_contained(self):
+        self.k.config["healing"]["lint_every_min"] = 30
+        from holon.integrity import lint as lint_mod
+
+        real = lint_mod.run
+        lint_mod.run = lambda k, packs=None: []
+        try:
+            self.assertEqual([x for x in self.k.tick()["triggered"] if x.get("lint")], [],
+                             "a clean tree must buy no body")
+        finally:
+            lint_mod.run = real
+
+        # the first phase stamped `lint_ts`, so re-arm the cadence: a rubric that runs once a tick
+        # because a test forgot the clock is the defect the cadence exists to prevent
+        with __import__("holon.core.db", fromlist=["write_txn"]).write_txn(self.k.wconn):
+            self.k.wconn.execute("DELETE FROM settings WHERE key='lint_ts'")
+
+        def boom(k, packs=None):
+            raise RuntimeError("the rubric itself is broken")
+
+        lint_mod.run = boom
+        try:
+            out = self.k.tick()          # must not raise: one broken loop cannot silence the rest
+            self.assertEqual(out["trigger_failures"], [],
+                             "the loop contains its own raise rather than leaking it to the tick")
+            self.assertEqual(out["trigger_failures"], [],
+                             "a raising rubric must not register as a failed trigger")
+            titles = [r["title"] for r in self.k.work.list(status="open")]
+            self.assertTrue([t for t in titles if "rubric could not run" in t],
+                            f"a raising rubric must be reported, not swallowed: {titles}")
+        finally:
+            lint_mod.run = real
+
     def test_a_stage_nobody_can_claim_is_reported_not_left_waiting(self):
         from holon.integrity import doctor
         w = self.add("Unplannable", dept="ops", task_class="restart")
