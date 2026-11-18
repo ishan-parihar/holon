@@ -214,18 +214,4 @@ def prune(k, keep: int | None = None) -> list[dict]:
     return removed
 
 
-def brief(k, scope: str = "repo") -> str:
-    """The one-line reading, for `holon status` and the CLI."""
-    rows = instance(k) if scope == "instance" else repo(k)
-    total = sum(r["found"] for r in rows)
-    problems = check(k, scope)
-    if scope == "instance":
-        strays = [r for r in rows if r["class"] == "stray-db"][0]["found"]
-        backups = [r for r in rows if r["class"] == "config-backup"][0]["found"]
-        return (f"census: {total} instance artifacts · {strays} stray db · {backups} config backups"
-                + (f" · {len(problems)} problem(s)" if problems else ""))
-    return (f"census: {len(rows)} classes, {total} files"
-            + (f" · {len(problems)} problem(s)" if problems else ""))
-
-
-__all__ = ["repo", "instance", "check", "prune", "brief", "RUNTIME", "now"]
+__all__ = ["repo", "instance", "check", "prune", "RUNTIME", "now"]
