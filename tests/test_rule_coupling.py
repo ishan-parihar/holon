@@ -11,6 +11,7 @@ The four tests are the four ways the layer can lie:
   - the summary must count enforcement, not files
 """
 
+import os
 import unittest
 from pathlib import Path
 
@@ -18,12 +19,19 @@ from holon.core.paths import Home
 from holon.execution.service import Kernel
 from holon.integrity import integrity, rules
 
-INSTANCE = Path("/home/ishanp/holon")
+# The operator's live instance. This suite reads the real corpus, so it cannot use a fixture -- but
+# it must never WRITE to it. `Kernel(...)` defaults to read-write and `connect` runs `migrate`, which
+# executes DDL and stamps the database. Twice in one session an agent ran the full suite and
+# migrated production to a schema its checkout did not have; the heartbeat then refused to open its
+# own database and exited 1 every two minutes (07:59-08:12 on 2026-11-18, and again earlier the same
+# day). `readonly=True` opens `mode=ro` and skips migration, which is all a reader needs.
+INSTANCE = Path(os.environ.get("HOLON_TEST_INSTANCE", "/home/ishanp/holon"))
 
 
+@unittest.skipUnless(INSTANCE.exists(), "no live instance on this machine")
 class Coupling(unittest.TestCase):
     def setUp(self):
-        self.k = Kernel(Home(INSTANCE))
+        self.k = Kernel(Home(INSTANCE), readonly=True)
 
     def tearDown(self):
         self.k.close()

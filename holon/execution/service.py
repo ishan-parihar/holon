@@ -249,7 +249,12 @@ DEFAULT_CONFIG = {
                 # Item #4 of the tandem record: how many times ONE cause may open an incident before
                 # the recurrence itself becomes work. 0 = off. Three, because two occurrences can be
                 # one job happening twice; three is a fact about the system rather than about a task.
-                "incident_repeat_threshold": 3},
+                "incident_repeat_threshold": 3,
+                # G2: the rubric is a sensor, not a gate someone remembers to run. Same cadence as
+                # doctor, and 0 turns it off. Measured cost of leaving it manual, this session: a
+                # schema/vocabulary split, a ledger row naming a test that did not exist, and a
+                # config key with no BYLAWS row all sat in the tree while the heartbeat ran clean.
+                "lint_every_min": 30},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
@@ -4332,6 +4337,7 @@ class Kernel:
         for name, fn in (("incidents", lambda: self._incidents(swept or [])),
                          ("failure incidents", self._resolve_failure_incidents),
                          ("recurring findings", self._recurring_findings),
+                         ("rubric", self._lint_health),
                          ("build regression", self._build_regression),
                          ("guards", self._guard_triggers),
                          ("invariants", self._invariant_triggers),
@@ -4973,6 +4979,56 @@ class Kernel:
                 self.work._add_stage(w, "repair", [])
             out.append({"recurring_finding": w["id"], "cause": key, "occurrences": len(rows),
                         "dept": self.org.dept(dept)["slug"] if dept else None})
+        return out
+
+    def _lint_health(self) -> list[dict]:
+        """G2: run the rubric on the heartbeat and open one incident per failing RULE.
+
+        `holon lint` is this repo's own law and nothing ran it on a cadence -- it was a gate a human
+        or CI remembered to invoke, which is not a sensor. The cost is measured, not hypothetical:
+        this session shipped a migration the vocabulary did not declare, a ledger row naming a test
+        that did not exist, and a config key with no BYLAWS row, and the heartbeat ran clean through
+        all three because nothing was looking at the tree.
+
+        One incident per rule rather than per finding, because the incident dedupe is keyed on a
+        normalised title and a rule with forty findings is one cause with one owner. Warnings are
+        not errors and open nothing.
+
+        Contained by `triggers()` like every other loop: a rubric that raises -- a broken pack, an
+        unreadable file -- costs its own line and never the tick.
+        """
+        from holon.integrity import lint as lint_mod
+
+        # The SAME cadence shape as `_doctor`: a timestamp in settings, not a per-tick run. The first
+        # cut of this loop computed `every` and then ignored it, so the whole twenty-pack rubric ran
+        # on every heartbeat -- and on every test that ticks, which is how the suite found it (34s ->
+        # over ten minutes). A cadence key that is not honoured as a cadence is worse than none.
+        every = int(self.config["healing"].get("lint_every_min", 30) or 0)
+        last = self._setting("lint_ts")
+        if not every or (last and last > (datetime.now(timezone.utc) - timedelta(minutes=every))
+                         .strftime("%Y-%m-%dT%H:%M:%S.%fZ")):
+            return []
+        from holon.integrity import lint as lint_mod
+        try:
+            found = [f for f in lint_mod.run(self) if f.get("severity") == "error"]
+        except Exception as e:      # the rubric itself failed: say so once, and carry on
+            if not self._incident_open(f"Incident: the rubric could not run ({type(e).__name__})"):
+                self._incident(f"Incident: the rubric could not run ({type(e).__name__})",
+                               f"`holon lint` raised, so the tree is unchecked rather than clean.\n{e}")
+            return []
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('lint_ts', ?)", (now(),))
+        by_rule: dict[str, list[dict]] = {}
+        for f in found:
+            by_rule.setdefault(f["rule"], []).append(f)
+        out = []
+        for rule, rows in sorted(by_rule.items()):
+            title = f"Incident: the rubric fails {rule}"
+            if self._incident_open(title):
+                continue
+            detail = "; ".join(f"{r['where']}: {r['message']}" for r in rows[:5])
+            self._incident(title, f"{len(rows)} finding(s) from `holon lint`, rule {rule}.\n{detail}")
+            out.append({"lint": rule, "errors": len(rows), "rules": [rule]})
         return out
 
     def _build_regression(self) -> list[dict]:
