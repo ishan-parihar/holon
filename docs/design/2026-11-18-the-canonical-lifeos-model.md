@@ -582,9 +582,26 @@ The distinction is whether **one row can feed both lines**:
 
 **So a disjointness rule is sound only if a schema rule enforces it.** A split by *instrument*
 (separate data sources) fails when one activity produces both rows; a split by *ontology*
-(different row types that cannot be summed) holds. **The `earning`/`stewardship` pass is void if
-a future schema change lets one row carry both a flow and a balance** — that dependency must be
-written down, not assumed.
+(different row types that cannot be summed) holds.
+
+**The enforcement point, verified — it is the STREAM, not the row.** `stream_classes(rows)`
+(`tools/lifeos_rules.py:119`) builds `{stream id → money class}` **once**, and both
+`weekly_filing_pass` and `weekly_dimension_rollup` read it and apply it to every row in that
+stream. So the invariant is:
+
+> every row inherits exactly one money class from its stream, and no row can carry two.
+
+**This is stronger than a per-row check**, because the disjointness becomes a property of the
+**stream taxonomy** rather than of row entry: a row cannot be mis-filed as both a flow and a stock
+unless the *stream itself* is mis-classed. And `sign_ok` carries the ontology in its own docstring
+— *"a balance is a stock measured at a time and is never signed by this rule"*, with `BALANCE`
+returning `True` unconditionally. The stock/flow distinction is written into the rule that enforces
+the signs, not inferred from the vocabulary.
+
+**Dependency clause, corrected:** the pass is conditional on `MONEY_CLASSES` remaining a
+**single-select assignment per stream**. If a future schema change ever lets one *stream* carry
+both a flow and a stock — or lets a row declare its own class independently of its stream — the
+pass is void and the two lines collapse into one.
 
 **Falsifier, stated by the author before I could:** this may be an authoring artefact — it knew
 A3 was `partial` and may have unconsciously protected `craft` to preserve the asymmetry. **The
