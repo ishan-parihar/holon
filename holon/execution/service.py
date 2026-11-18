@@ -422,6 +422,61 @@ CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 CONFIG_KEYS["classes"] = set()   # [classes] org = [...], <dept slug> = [...]: checked by lint against departments
 
 
+def config_owners() -> dict[str, set[str]]:
+    """**Every config key the kernel reads, in one place** — the one answer three readers share.
+
+    Measured 2026-11-17, three live readers each computed this by hand:
+
+      * `config._owners()` — `CONFIG_KEYS` + grading + autonomy + pipeline + classes
+      * `lint.pack_bind` — `DEFAULT_CONFIG ∪ CONFIG_KEYS`
+      * `lint.pack_schema` — `CONFIG_KEYS` + `{grading, autonomy, pipeline, authority}`
+
+    Two of the three were hand-written unions and they had already diverged: the legacy
+    `[authority]` section is known to `pack_schema` (which warns it is legacy) and to
+    `autonomy.policy` (which still reads it as the pre-autonomy fallback) but unknown to
+    `config set`, which answers "not a section this kernel reads" — so a pre-autonomy operator's
+    caps could be read and warned about, and not set. `authority` is the *visible* symptom; the
+    structural fact is that nothing enforces agreement, so the next new section lands in one
+    reader and not the others.
+
+    Derives from the registries and the three owners' own defaults rather than listing a fourth
+    union. A section named here with an empty set (`classes`) is still a section: its keys are
+    DEPARTMENT SLUGS — data, not settings — so it is declared and its contents are never
+    checked for typos.
+    """
+    from holon.execution import bylaws, grading
+    from holon.execution import autonomy as autonomy_mod
+    owners: dict[str, set[str]] = {}
+    for registry in (DEFAULT_CONFIG, CONFIG_KEYS):
+        for section, keys in registry.items():
+            names = (set(keys) if isinstance(keys, (set, frozenset, list, tuple))
+                     else set(keys) if isinstance(keys, dict) else None)
+            if names is not None:
+                owners.setdefault(section, set()).update(names)
+    owners["grading"] = set(grading.DEFAULTS)
+    owners["autonomy"] = set(autonomy_mod.PRESETS["supervised"]) | {"mode"}
+    owners["pipeline"] = set(bylaws.PIPELINE_DEFAULTS)
+    owners["classes"] = set()
+    return owners
+
+
+def known_sections() -> set[str]:
+    """Every section a `holon.toml` may declare — including the legacy ones.
+
+    A SUPERSET of `config_owners()`, and deliberately not equal to it. `[authority]` is the
+    pre-autonomy spelling of `[autonomy]`: `autonomy.policy` still reads it as a fallback, so a
+    checkout carrying one is not malformed and a reader asking "is this a section at all?" must
+    say yes -- otherwise the specific, useful warning ("`[authority]` is legacy: move its keys to
+    `[autonomy]`") is replaced by a generic "unknown section", which tells the operator nothing
+    about where to go.
+
+    The distinction is the whole point: *known* and *settable* are different questions, and the
+    three readers had been answering both with one hand-written set each. `config set` uses
+    `config_owners()` and refuses `[authority]`; the schema reader uses this and explains it.
+    """
+    return {*config_owners(), "authority"}
+
+
 def _kernel_owns(p: Path) -> bool:
     """True when the kernel's own uid can create a file at `p`.
 
@@ -4573,6 +4628,36 @@ class Kernel:
                 done.append(cmd[-1])
         return done
 
+    _DOCTOR_COMMAND_PAREN = re.compile(r"\([^)]*`[^`]*?\s[^`]*?`[^)]*\)")
+    _DOCTOR_GIT_COMMAND = re.compile(r"`git[^`]*`")
+
+    def _doctor_incident_intent(self, check: str, msgs: list[str]) -> str:
+        """The doctor incident, as the Chair reads it over a phone.
+
+        `holon doctor`'s findings are written for an operator at a terminal: they name the working
+        tree by host path and tell the reader to run a shell command. Neither is actionable from a
+        phone, and the incident's stored text is what the digest and `task show` read — so the
+        intent carries what the Chair needs: what is wrong (absolute host paths mapped onto the
+        instance's own name), what it means (the fault is live and unattended), and what to run
+        (`holon doctor`, the re-check that closes this incident). A backticked command that names a
+        step — `git status --porcelain`, the one offender — is dropped, never shown mid-sentence; a
+        bare `git` command outside backticks is left alone rather than guessed at. The raw finding
+        text is reproducible with `holon doctor` and is deliberately not stored in the incident
+        row. The incident's TITLE is unchanged on purpose: `_resolve_incidents` and `incident_key`
+        are keyed on it, so changing the wording here would open a second incident per cause.
+        """
+        # lazy: cli loads the registry; the heartbeat does not want that on every tick
+        from holon.cli import _instance_relative
+        findings = " ".join(_instance_relative(str(m)) for m in msgs[:10])
+        findings = self._DOCTOR_COMMAND_PAREN.sub("", findings)  # "(`git status --porcelain` names them)"
+        findings = self._DOCTOR_GIT_COMMAND.sub("", findings)
+        findings = re.sub(r"\(\s*\)", "", findings)
+        findings = re.sub(r"\s{2,}", " ", findings)
+        findings = findings.strip(" .—-")
+        return (f"`holon doctor` reports a fault: {findings}\n\n"
+                f"What this means: the fault is live and unattended — the next tick repeats it until it is fixed.\n"
+                f"What to run: `holon doctor` — this incident is done when the `{check}` check reports clean.")
+
     def _doctor(self) -> list[dict]:
         """Integrity on the heartbeat: every `doctor_every_min`, run `holon doctor`; each failing check opens
         an incident (one per check until it is resolved), which the Chair is told about."""
@@ -4591,8 +4676,7 @@ class Kernel:
         out = []
         for check, msgs in errors.items():
             r = self._incident(f"Incident: doctor reports {check}",
-                               "`holon doctor` reports:\n" + "\n".join(f"- {m}" for m in msgs[:10])
-                               + "\nFind the cause and fix it; the incident is done when doctor is clean for this check.")
+                               self._doctor_incident_intent(check, msgs))
             if r:
                 out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
