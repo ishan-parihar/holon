@@ -48,7 +48,8 @@ class Lint(KernelCase):
                          and not lint.strict_exempts(f["rule"])})
         self.assertEqual([], leaked,
                          "a warning outside the two carve-outs reached the rubric: "
-                         f"{leaked} -- allowed are {sorted(lint.OVERLAY_OPERATOR_PREFIX + r for r in lint.OPERATOR_CONTENT_RULES)}")
+                         f"{leaked} -- allowed are {sorted(lint.OVERLAY_OPERATOR_PREFIX + r for r in lint.OPERATOR_CONTENT_RULES)}"
+                         f" plus the {lint.OVERLAY_RECORD_PREFIX}* family")
 
     def test_strict_excludes_only_the_overlays_scrub_findings(self):
         """`lint --strict` means warnings fail too -- which is right for the universal repo and

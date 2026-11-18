@@ -200,10 +200,14 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
 
-## the variation ledger
+## the two drives' ledger
 
 | Command | Actor | What it does |
 |---|---|---|
+| `holon manifest declare` `--carrier` `--owner` `--consumer` `--surface` `--fitness` <class_name> | chair | declare an artifact class (Branch E's move): the birth creates Agape's surveillance for it |
+| `holon manifest list` `--owed` | any | the record manifest: one row per artifact class, and what each is owed |
+| `holon manifest review` `--limit` | chair | what the manifest is still owed: classes with no expiry condition |
+| `holon census` `--scope` `--check` `--prune` | any | the tree and the instance read as CLASSES, with what each holds |
 | `holon variation assay` `--metric` `--days` <id> | any | measure fitness before and after one variation (the Assay) |
 | `holon variation list` `--shortfall` `--state` `--limit` | any | Branch E's ledger: stated shortfalls, and what was tried against them |
 | `holon variation promote` `--revert` <id> <rung> | chair | graft a retained variation onto the ladder (gates: N successes past a skill, and a reversal) |
@@ -283,17 +287,3 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
-
-## unclassified: census
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon census` `--scope` `--check` `--prune` | any | the tree and the instance read as CLASSES, with what each holds |
-
-## unclassified: manifest
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon manifest list` `--owed` | any | the record manifest: one row per artifact class, and what each is owed |
-| `holon manifest declare` `--carrier` `--owner` `--consumer` `--surface` `--fitness` <class_name> | chair | declare an artifact class (Branch E's move): the birth creates Agape's surveillance for it |
-| `holon manifest review` `--limit` | chair | what the manifest is still owed: classes with no expiry condition |

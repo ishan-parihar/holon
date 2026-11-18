@@ -360,12 +360,29 @@ class Smoke(LaneCase):
         self.assertIsNotNone(self.k.claim("plan", self.hod))
 
     def test_a_check_for_everyone_spares_the_incident_department(self):
+        # The spare follows `[healing] incident_dept`, whose DEFAULT is empty in the universal repo:
+        # an operator's slug is instance state, and baking one into a default is what the scrub pack
+        # exists to catch. The mechanism is unchanged -- a test that depends on the setting states it.
         self.k.org.create_dept("it", "IT", "fix things")
+        # `configure` rewrites the config file and builds a fresh Kernel from it, so assigning
+        # `k.config` first is discarded; and its `extra` lands after `[classifier]`, where a second
+        # `[healing]` header is a duplicate table tomllib refuses. The fixture's pipeline already
+        # opens `[healing]`, so the key rides inside it -- the same idiom line 81 uses.
+        self.pipeline = self.pipeline + 'incident_dept = "it"\n'
         self.configure('[[smoke.checks]]\nname = "gateway"\ncmd = "false"\ncritical = true\n')
         self.k.run_smoke()
         blocked = {self.k.org.dept(d)["slug"] for d in self.k.smoke_blocked()}
         self.assertIn("eng", blocked)
         self.assertNotIn("it", blocked)
+
+    def test_an_unset_incident_department_spares_nobody_and_says_so(self):
+        """The default is empty, and empty must mean "nobody is spared" rather than "the first
+        department" or a silent match on every slug."""
+        self.k.org.create_dept("it", "IT", "fix things")
+        self.configure('[[smoke.checks]]\nname = "gateway"\ncmd = "false"\ncritical = true\n')
+        self.k.run_smoke()
+        blocked = {self.k.org.dept(d)["slug"] for d in self.k.smoke_blocked()}
+        self.assertIn("it", blocked, "with no incident department configured, nobody is spared")
 
     def test_lint_checks_what_the_instance_will_run(self):
         self.configure('[checks]\ncommands = ["no-such-tool --flag", "test -f /no/such/file"]\n'
