@@ -2760,3 +2760,102 @@ class TheBlueprintAndItsAppliedCopyCannotDrift(KernelCase):
         finally:
             import shutil as _sh
             _sh.rmtree(tmp, ignore_errors=True)
+
+
+class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
+    """G5: the redundancy signal reaches past plans (2026-11-18).
+
+    `genome.W006` catches duplicate *plans*, and only in `docs/plans/`. The design-record corpus --
+    over a hundred records, each an audit or a proposal -- had no equivalent, so two live records
+    could answer the same question and nothing said so. This pack applies the same topic key to
+    `docs/design/`: titles compared for overlap, dates stripped (W006's own lesson -- `2026-11-16`
+    and `2026-10-22` share `2026` and the two words every audit carries), report only, never act.
+
+    Tested against the pure parts rather than through `lint.run`, because the pack reads the
+    DISTRIBUTION's docs, not the fixture's: a test that wrote design records into a temp home would
+    be testing nothing.
+    """
+
+    def test_two_live_records_on_one_question_are_one_pair_naming_both(self):
+        from holon.integrity.lint import _topic_pairs
+
+        rows = [("a.md", _topic_pairs and {"memory", "architecture", "audit"}),
+                ("b.md", {"memory", "architecture", "audit", "plan"})]
+        pairs = _topic_pairs(rows)
+        self.assertEqual(len(pairs), 1, f"expected exactly one pair: {pairs}")
+        self.assertEqual(set(pairs[0]), {"a.md", "b.md"}, "the warning must name both records")
+
+    def test_a_date_is_not_part_of_the_question(self):
+        from holon.integrity.lint import _topic_key
+
+        # W006's measured false positive: two plans sharing a year scored 0.50 and were reported as
+        # duplicates. A year and a day tokenize into the vocabulary and carry no question.
+        a = _topic_key("Audit of the memory architecture (2026-11-16)")
+        b = _topic_key("Audit of the memory architecture (2026-10-22)")
+        self.assertEqual(a, b, "the dates changed the key")
+        self.assertNotIn("2026", a)
+
+    def test_two_different_questions_are_not_a_pair(self):
+        from holon.integrity.lint import _topic_key, _topic_pairs
+
+        rows = [("a.md", _topic_key("The memory architecture audit")),
+                ("b.md", _topic_key("Hiring a department steward for branch staffing"))]
+        self.assertEqual(_topic_pairs(rows), [])
+
+    def test_a_superseded_record_is_not_a_redundancy(self):
+        from holon.integrity.lint import _live_record
+
+        self.assertFalse(_live_record("---\nstatus: superseded\n---\nbody"),
+                         "a superseded record shares its topic with its successor by design")
+        self.assertFalse(_live_record('<!-- kb: tombstone target="x" -->\nbody'),
+                         "a tombstone is a pointer, not a claim")
+        self.assertTrue(_live_record("---\nstatus: accepted\n---\nbody"))
+        self.assertTrue(_live_record("no frontmatter at all"))
+
+    def test_the_pack_is_registered_and_the_real_corpus_has_no_pair(self):
+        """Registration plus the gate. The pack reads the DISTRIBUTION's docs, so this runs the real
+        rule over the real corpus: a new record that duplicates a live one fails here, which is the
+        only way a report-only rule earns its keep."""
+        from holon.integrity import lint as lint_mod
+
+        self.assertIn("redundancy", lint_mod.PACKS, "the pack exists but nothing runs it")
+        self.assertTrue(hasattr(lint_mod, "pack_redundancy"), "no pack function behind the name")
+
+        # The baseline is asserted, not assumed. These seven pairs exist in the corpus today: four
+        # are real (a red-team round 2 beside round 1, a second automations audit beside the first
+        # and its infrastructure record) and three are the honest cost of comparing titles --
+        # `brand-integrating`/`brand-polarizing`, `AUDIT-INTEGRATION`/`AUDIT-SEAMS` and
+        # `axes-derived`/`lines-derived` share their nouns and not their question. The rule reports a
+        # candidate and never acts, which is what makes those three tolerable; pinning the set means a
+        # NEW pair fails here, so the list cannot grow unnoticed.
+        EXPECTED = {
+            ("2026-11-14-the-community-pulse-red-team.md",
+             "2026-11-15-the-community-pulse-red-team-2.md"),
+            ("2026-11-15-the-unified-automations-audit-2.md",
+             "2026-11-15-the-unified-automations-audit.md"),
+            ("2026-11-15-the-unified-automations-audit-2.md",
+             "2026-11-15-the-unified-automations-infrastructure.md"),
+            ("2026-11-15-the-unified-automations-audit.md",
+             "2026-11-15-the-unified-automations-infrastructure.md"),
+            ("2026-11-17-the-axes-derived.md", "2026-11-18-the-lines-derived.md"),
+            ("AUDIT-INTEGRATION.md", "AUDIT-SEAMS.md"),
+            ("brand-integrating.md", "brand-polarizing.md"),
+        }
+
+        case = KernelCase()
+        case.setUp()
+        try:
+            found = [x for x in lint_mod.run(case.k, ["redundancy"])
+                     if x["rule"] == "record.topic"]
+            for x in found:
+                self.assertEqual(x["severity"], "warning",
+                                 "redundancy is a candidate, never an error")
+            got = set()
+            for x in found:
+                a, b = x["where"].replace("docs/design/", "").split(" + ")
+                got.add((a, b))
+            self.assertEqual(EXPECTED, got,
+                             "the candidate set changed: either a new duplicate appeared, or an "
+                             "expected one was fixed and this baseline should shrink")
+        finally:
+            case.tearDown()

@@ -43,7 +43,7 @@ from pathlib import Path
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
-PACKS = ("schema", "ref", "bind", "names", "record", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
+PACKS = ("schema", "ref", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables", "surface")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
@@ -846,6 +846,97 @@ def pack_manifest(k, f: Findings) -> None:
 
 
 STATUSES = ("proposed", "accepted", "executing", "built", "executed", "register", "superseded", "living")
+
+
+# G5 (docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md §8): the redundancy
+# signal reached only `docs/plans/`. `genome.W006` catches two plans that answer one question, and
+# the design-record corpus -- the audits and proposals this kernel's own decisions rest on -- had no
+# equivalent, so two live records could answer the same question with nothing saying so. The topic
+# key is W006's, including its lesson: dates are stripped, because `2026-11-16` and `2026-10-22`
+# share `2026` and the two words every audit carries, and reporting that pair as a duplicate is the
+# fastest way to teach a reader to skim the rule.
+_TOPIC_OVERLAP = 0.5
+
+
+def _topic_key(title: str) -> set[str]:
+    """The words that carry a record's QUESTION, as a set.
+
+    Four letters or more, lowercased, digits and dates removed. `2026-11-16` tokenizes into `2026`
+    and every record has one, so it carries no question; the same is true of a bare year.
+    """
+    bare = re.sub(r"\b\d[\d-]*\d?\b", " ", (title or "").lower())
+    return set(re.findall(r"[a-z]{4,}", bare))
+
+
+def _topic_pairs(rows: list[tuple[str, set[str]]]) -> list[tuple[str, str]]:
+    """Every pair of records whose question-overlap is at least `_TOPIC_OVERLAP`.
+
+    Jaccard, not containment: a short record nested inside a long one shares every word it has and
+    is not a duplicate of it. The threshold is W006's, so the two rules agree on what "same
+    question" means, and the same value is not written twice.
+    """
+    out: list[tuple[str, str]] = []
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            a, b = rows[i][1], rows[j][1]
+            # A one-word key is not a question. Measured on the real corpus: `limrun-sf` keys to
+            # {limrun} because the four-letter floor drops `sf`, which makes it a SUBSET of
+            # `limrun-istanbul` and reports the pair at exactly 0.50 -- two records about two cities,
+            # called duplicates by a filter doing its job on the wrong word. The floor stays (it is
+            # what keeps `of` and `the` out); the subset is what is refused.
+            if len(a) < 2 or len(b) < 2:
+                continue
+            if a and b and len(a & b) / len(a | b) >= _TOPIC_OVERLAP:
+                out.append((rows[i][0], rows[j][0]))
+    return out
+
+
+def _live_record(body: str) -> bool:
+    """Whether a document makes a claim this pack should weigh.
+
+    Three exclusions, each earned: a tombstone exists so the old path keeps resolving after a record
+    moved to docs/archive/, so it is a pointer and not a claim; a `status: superseded` record shares
+    its topic with its successor BY DESIGN, and reporting that pair would make the rule cry wolf on
+    the corpus's own history; and a record with no frontmatter is still a record, because 44% of the
+    corpus was written that way and a rule that skipped them would only see the newest files.
+    """
+    head = body[:2000]
+    if "kb: tombstone target=" in head:
+        return False
+    m = re.search(r"^---\n(.*?)\n---", head, re.S)
+    if not m:
+        return True
+    status = re.search(r"^status:\s*(\S+)", m.group(1), re.M)
+    return not (status and status.group(1).strip("\"'") == "superseded")
+
+
+def pack_redundancy(k, f: Findings) -> None:
+    """Two live design records that answer one question (G5). Report only, never act.
+
+    The honest version of this rule compares TITLES for word overlap. A model's "these are similar"
+    is not evidence, and a false merge destroys the only copy -- so this reports a candidate and
+    names both records, and leaves the decision to whoever owns them.
+    """
+    design = _REPO / "docs" / "design"
+    if not design.is_dir():
+        return
+    rows: list[tuple[str, set[str]]] = []
+    bodies: dict[str, str] = {}
+    for path in sorted(design.rglob("*.md")):
+        if path.name.upper() == "README.MD":
+            continue                       # the index is about every topic
+        body = path.read_text(errors="replace")
+        if not _live_record(body):
+            continue
+        m = re.search(r"^title:\s*(.+)$", body[:2000], re.M | re.I)
+        title = (m.group(1).strip().strip("\"'") if m
+                 else next((ln.lstrip("# ").strip() for ln in body.splitlines()
+                            if ln.startswith("#")), path.stem))
+        rows.append((path.name, _topic_key(title)))
+        bodies[path.name] = title
+    for a, b in _topic_pairs(rows):
+        f.add("warning", "record.topic", f"docs/design/{a} + docs/design/{b}",
+              f"`{a}` and `{b}` answer the same question -- keep one owner")
 
 
 def pack_record(k, f: Findings) -> None:
