@@ -163,3 +163,31 @@ class TheStandingPopulationsAreCensusedWhetherDeclaredOrNot(unittest.TestCase):
         self.assertEqual(row["owner"], "steward")
         self.assertFalse([p for p in census.check(self.k, "repo") if "'docs'" in p],
                          "a declared class must not be reported as undeclared")
+
+
+class TheCensusStaysOffTheHeartbeat(unittest.TestCase):
+    """Audit finding 10, recorded rather than "fixed".
+
+    `holon census --scope instance` walks every file under the instance root: measured on the live
+    instance, 1.33 s against the repo scope's 0.18 s, because it walks `departments/` and
+    `capabilities/`. That is fine on demand and fine on no loop at all -- so the guard is that it
+    STAYS off the heartbeat, not that it gets faster.
+
+    A future change that adds the census to `Kernel.triggers()` would put a 1.3 s filesystem walk on a
+    2-minute timer. This test fails if that happens, so the decision has to be made deliberately.
+    """
+
+    def test_the_census_is_not_a_heartbeat_loop(self):
+        import inspect
+        import re
+
+        from holon.execution.service import Kernel
+
+        src = inspect.getsource(Kernel.triggers)
+        registered = " ".join(re.findall(r'\("([^"]+)",', src))
+        for name in ("census", "Census"):
+            self.assertNotIn(name, registered,
+                             "the census is on the heartbeat: a 1.3s walk every two minutes")
+        # and nothing in the tick path calls it
+        tick = inspect.getsource(Kernel.tick)
+        self.assertNotIn("census", tick, "the tick calls the census")
