@@ -22,7 +22,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
-from holon_telegram import Bot, FakeApi, Holon, render_digest, _fit, _render  # noqa: E402
+from holon_telegram import (Bot, FakeApi, Holon, render_digest, _fit, _render,  # noqa: E402
+                            _escape_markdown)
 
 from holon.core import vocab                      # noqa: E402
 from tests.helpers import KernelCase               # noqa: E402
@@ -340,5 +341,39 @@ class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
             self.assertLessEqual(sum(len(r) for r in keyboard), 100)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestKernelTextCannotBreakTheMessage(unittest.TestCase):
+    """A single backtick in kernel text used to cost the operator the WHOLE message.
+
+    Telegram parses the entire body as Markdown, so one unbalanced backtick opens a code span
+    that never closes and the API refuses the send: 400 "can't parse entities: Can't find end
+    of the entity starting at byte offset 609". Measured on the live digest -- the incident
+    subject "`holon doctor` reports:" was enough to lose all 202 rows, and `deliver` only
+    printed the failure to stderr while the kernel recorded the digest as delivered.
+    """
+
+    def test_a_backtick_in_kernel_text_is_escaped(self):
+        out = _escape_markdown("doctor reports `holon doctor` reports:")
+        # every backtick is preceded by a backslash, so none can open a code span
+        self.assertEqual(out.count("`"), out.count(chr(92) + "`"))
+        self.assertIn(chr(92) + "`holon", out)
+
+    def test_markdown_characters_in_a_title_are_escaped(self):
+        out = _escape_markdown("it *failed* badly_at 3:00 [now](ish)")
+        for ch in ("*", "_", "[", "]"):
+            self.assertIn(chr(92) + ch, out)
+
+    def test_the_renderers_own_heading_markers_survive(self):
+        """Only the renderer's own `*heading*` markup should stay live.
+
+        A heading is a whole line of its own; a `*word*` in the MIDDLE of a line is content and
+        is escaped. That distinction is why the restore is line-anchored, not global.
+        """
+        out = _escape_markdown("*NEEDS A FIX*")
+        self.assertEqual(out, "*NEEDS A FIX*")
+        # ...while the same markers inside a sentence are just characters in kernel text
+        inline = _escape_markdown("it *failed* badly")
+        self.assertIn(chr(92) + "*failed" + chr(92) + "*", inline)
+
+    def test_an_ordinary_subject_is_unchanged(self):
+        text = "the nightly backup failed"
+        self.assertEqual(_escape_markdown(text), text)

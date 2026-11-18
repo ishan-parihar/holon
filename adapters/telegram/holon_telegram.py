@@ -262,6 +262,27 @@ def _row_buttons(r: dict) -> list[dict]:
     return [{"text": f"🔎 {label}", "callback_data": f"act:show:{rid}"}]
 
 
+def _escape_markdown(text: str) -> str:
+    """Make kernel text safe to send with `parse_mode=Markdown`.
+
+    The renderer's own headings use `*emphasis*, and those must stay live. Everything else
+    arrives from the kernel -- a title, an intent, a failure reason -- and can contain any of
+    Telegram's Markdown characters. One unbalanced backtick is enough: the live digest carried
+    `` `holon doctor` `` and the API refused the whole message with
+    "can't parse entities: Can't find end of the entity starting at byte offset 609", which is
+    a silent loss from the reader's side and a failed send from ours.
+
+    Rather than escape the content and then un-escape the renderer's markup, this escapes
+    everything and then restores the renderer's own heading markers, which are the only
+    intentional markup in a digest: a line that begins and ends with `*`.
+    """
+    escaped = re.sub(r"([_*`\[\]()~>#+\-=|{}.!])", r"\\\1", str(text or ""))
+    # the renderer's section headings: a whole line wrapped in single asterisks. The escape
+    # pass above turned those markers into `\*`, so restore the PAIR on any line that is
+    # nothing but an emphasised phrase -- the only intentional markup in a digest.
+    return re.sub(r"(?m)^\\?\*(.+?)\\?\*$", r"*\1*", escaped)
+
+
 def _nav_row() -> list[dict]:
     return [{"text": "Status", "callback_data": "nav:status"},
             {"text": "Board", "callback_data": "nav:board"},
@@ -409,7 +430,13 @@ class Bot:
         for chat in channels:
             chat_id = chat.rsplit(":", 1)[-1]
             body = f"{message}\n\n{text}" if rows else message
-            for chunk, chunk_keys in _fit(body, keys):
+            # The body is KERNEL text, and the renderer's own headings use Markdown for
+            # emphasis. Telegram parses the whole message as Markdown, so a single backtick in
+            # an incident subject -- `holon doctor`, which the kernel emits -- opens a code span
+            # that never closes and the API rejects the ENTIRE message: 400 "can't parse
+            # entities". Measured on the live digest, 202 rows, byte offset 609. Content-derived
+            # text is escaped; only the renderer's own markers stay live.
+            for chunk, chunk_keys in _fit(_escape_markdown(body), keys):
                 res = self.api.send("sendMessage", {
                     "chat_id": chat_id, "text": chunk, "parse_mode": "Markdown",
                     **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
@@ -487,7 +514,8 @@ class Bot:
             body, keys = self.k.run("msg", "reply", args[0], " ".join(args[1:])), None
         else:
             body, keys = "I don't know that one. /help lists what I can do.", None
-        self.api.send("sendMessage", {"chat_id": chat, "text": body[:3900],
+        self.api.send("sendMessage", {"chat_id": chat,
+                                      "text": _escape_markdown(body)[:3900],
                                       **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
 
     def _callback(self, chat: int, cb: dict) -> None:
