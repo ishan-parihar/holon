@@ -578,3 +578,81 @@ class TheSurfaceReadsTheLedger(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheLadderHasRungsYouCanClimb(LedgerCase):
+    """Item #6: the promotion ladder (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.3).
+
+    `promote` recorded a rung and a reversal, and nothing moved an artifact between rungs -- so the
+    ladder was vocabulary with gates and no rungs. Worse, `revert_graft` only SET a state: it stored
+    the undo and never performed it, so "every graft is reversible" was a promise about a text field.
+
+    Three rungs, two treatments, and the difference is ownership rather than difficulty:
+
+      skill -> playbook   the kernel OWNS this substrate (`capabilities/playbooks.py` writes it), so
+                          the promotion writes it and the reversal restores the prior bytes.
+      playbook -> bylaw   a bylaw is law. The kernel records the exact graft as a proposal for the
+      bylaw -> law        Chair and does not write it. Autonomously editing law is the one thing the
+                          standing ruling reserves.
+    """
+
+    def assayed(self, key="ladder"):
+        """A variation with a COMPLETE, improving assay -- the smallest one that reaches the gate."""
+        start, end = _ago(days=4), _ago(hours=1)
+        work = self.experiment(started=start, closed=end)
+        # one pass and one fail before, two passes after: 0.5 -> 1.0, which is what "improved"
+        # means to `successes`. A fixture that passes both sides reads as NO improvement, and a gate
+        # that then refuses is behaving correctly.
+        self.stage("verify", "pass", at=_ago(days=5, hours=1))
+        self.stage("verify", "fail", at=_ago(days=5, minutes=1))
+        for i in range(2):
+            self.stage("verify", "pass", at=_ago(minutes=30 - i))
+        t = self.trial(work_id=work["id"], key=key)
+        variation.close_trial(self.k, t["id"], runs=1, tokens=10, cost=None)
+        return variation.assay(self.k, t["id"])
+
+    def test_a_playbook_promotion_writes_it_and_the_reversal_removes_it(self):
+        """The rung the kernel legitimately owns, proved in both directions.
+
+        A first cut of this test was vacuous: it computed the playbook's name from a variable the
+        rewrite had removed, so the `exists()` check was asking about a path nothing writes and
+        passing whatever the rung did. Mutation found it -- disabling the undo entirely left the
+        suite green. The name now comes from the same call `_graft` makes.
+        """
+        from holon.capabilities import playbooks
+        from holon.execution import variation
+
+        a = self.assayed(key="playbook-probe")
+        variation.retain(self.k, a["variation"], cls="c3", carrier="x", consumer="y")
+        vid = a["variation"]
+        name = playbooks.for_routine("playbook-probe")
+        root = self.k.home.root / "skills" / "@eng" / name
+
+        # the success count is proved in its own class; here it is lowered so this test measures
+        # what the PLAYBOOK rung does rather than re-proving the gate
+        self.k.config["healing"]["promotion_successes"] = 1
+        variation.promote(self.k, vid, "playbook", revert="delete the generated playbook")
+        self.assertTrue((root / "SKILL.md").exists(),
+                        f"the promotion recorded a rung and wrote nothing at {root}")
+        self.assertEqual(variation.get_trial(self.k, vid)["state"], "grafted")
+
+        variation.revert_graft(self.k, vid)
+        self.assertFalse(root.exists(),
+                         "the reversal was recorded and not performed: the playbook is still there")
+
+    def test_a_law_rung_is_proposed_and_never_written(self):
+        from holon.execution import variation
+
+        a = self.assayed(key="law-probe")
+        variation.retain(self.k, a["variation"], cls="c2", carrier="x", consumer="y")
+        vid = a["variation"]
+        key = "law-probe"
+        before = sorted(p.name for p in (self.k.home.root / "bylaws").glob("*.toml")) \
+            if (self.k.home.root / "bylaws").is_dir() else []
+        # the gate is tested in its own class; here it is set to one so this test measures what the
+        # LAW rung does rather than re-proving the success count
+        self.k.config["healing"]["promotion_successes"] = 1
+        variation.promote(self.k, vid, "law", revert="revert the AGENTS.md line")
+        after = sorted(p.name for p in (self.k.home.root / "bylaws").glob("*.toml")) \
+            if (self.k.home.root / "bylaws").is_dir() else []
+        self.assertEqual(before, after, "the kernel wrote law")
+        self.assertEqual(variation.get_trial(self.k, vid)["state"], "proposed")

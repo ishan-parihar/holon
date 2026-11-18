@@ -38,6 +38,7 @@ writes nothing but its own rows.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from holon.core import vocab
@@ -662,14 +663,102 @@ def promote(k, vid, rung: str, *, revert: str) -> dict:
                 f"N is counted as distinct experiment works with a complete, improving assay, so "
                 f"three attempts of one work are one success")
     ts = now()
+    # Item #6: the rung has to DO something. A rung that only set a column was vocabulary with a
+    # gate in front of it -- and `revert_graft` below only set a state, so "every graft is
+    # reversible" was a promise about a text field rather than about the tree.
+    #
+    # The two treatments differ by OWNERSHIP, not by difficulty:
+    #   playbook  the kernel owns this substrate (`capabilities/playbooks.py`), so the promotion
+    #             writes it and snapshots whatever was there so the undo can put it back.
+    #   bylaw/law law is the Chair's. The kernel records the graft it would make and says so.
+    # The skill rung is not a graft into anything: it is where a variation LIVES while it is being
+    # tried, so it changes no bytes and stays `grafted` as it always did. Only the rungs above it
+    # touch a substrate, and those split by ownership.
+    if rung == "skill":
+        written, note, state = True, "the skill rung: no substrate is written yet", vocab.DIFFERENTIA_GRAFTED
+    else:
+        written, note = _graft(k, t, rung)
+        state = vocab.DIFFERENTIA_GRAFTED if written else vocab.DIFFERENTIA_PROPOSED
     with write_txn(k.wconn):
         k.wconn.execute(
             "UPDATE differentia SET rung=?, revert=?, grafted_at=?, reverted_at=NULL, state=?, "
             "updated_at=? WHERE id=?",
-            (rung, revert, ts, vocab.DIFFERENTIA_GRAFTED, ts, vid))
+            (rung, revert, ts, state, ts, vid))
         log_event(k.wconn, ENTITY, str(vid), None, None, k.actor,
-                  f"grafted at rung {rung}: {t['surface']}; reversal recorded")
+                  f"{'grafted' if written else 'proposed'} at rung {rung}: {t['surface']}; "
+                  f"reversal recorded; {note}")
     return get_trial(k, vid)
+
+
+# The top rungs' target files, for a proposal. A bylaw is a TOML the Chair authors; a law is
+# AGENTS.md. Naming the target is the whole content of a proposal that cannot be written.
+_RUNG_TARGETS = {
+    "bylaw": ("holon/bylaws/units.toml", "a rule in the department's own profile"),
+    "law": ("AGENTS.md", "a law in the distribution's own instructions"),
+}
+
+
+def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
+    """Perform the rung's effect. Returns (whether bytes changed, what was done).
+
+    The playbook rung is the one the kernel legitimately owns. Its content is deliberately thin and
+    entirely derived from what the ledger already holds -- the dimension is the objective, the
+    surface is the single step, and the rubric is the assay's own before-value, because a rubric
+    nobody measured is the fabricated claim this record exists to refuse.
+    """
+    if rung != "playbook":
+        target, what = _RUNG_TARGETS.get(rung, ("(unknown)", "nothing"))
+        return False, (f"NOT WRITTEN: {what} lives at `{target}` and law is the Chair's to author; "
+                       f"the graft is proposed, not applied")
+    from holon.capabilities import playbooks
+
+    lib = playbooks.Library(k.home)
+    if lib.instance is None:
+        return False, "no skills library on this home"
+    name = playbooks.for_routine(t["shortfall"])
+    root = lib.instance / ("@" + (t.get("dept") or "eng")) / name
+    prior = {f.name: f.read_text() for f in root.glob("*.md")} if root.is_dir() else None
+    files = playbooks.render(
+        name, t["shortfall"][:120], t["dimension"], [t["surface"]],
+        [f"the measured verify pass rate holds or improves on {t.get('before') or 'its baseline'}"],
+        version=1)
+    playbooks.write(lib, (t.get("dept") or "eng"), name, files)
+    # The undo is DATA, not prose: `_revert_playbook` puts these bytes back, or removes what was
+    # made. The table is created by migration 0035, never here -- law 6, and a runtime CREATE would
+    # make an instance's schema depend on which code path ran first.
+    with write_txn(k.wconn):
+        k.wconn.execute(
+            "INSERT OR REPLACE INTO variation_graft_files VALUES (?,?,?,?)",
+            (t["id"], json.dumps(prior) if prior is not None else None, name,
+             (t.get("dept") or "eng")))
+    return True, f"wrote {len(files)} file(s) at @{(t.get('dept') or 'eng')}/{name}"
+
+
+def _revert_playbook(k, t: dict) -> str:
+    """Put back what was there before the graft, or remove what the graft created."""
+    row = k.wconn.execute(
+        "SELECT prior, name, dept FROM variation_graft_files WHERE variation=?",
+        (t["id"],)).fetchone()
+    if row is None:
+        return "no playbook bytes were recorded for this graft"
+    from holon.capabilities import playbooks
+
+    lib = playbooks.Library(k.home)
+    root = lib.instance / ("@" + row["dept"]) / row["name"]
+    prior = json.loads(row["prior"]) if row["prior"] is not None else None
+    if prior is None:
+        for f in root.glob("*.md"):
+            f.unlink()
+        if root.is_dir() and not any(root.iterdir()):
+            root.rmdir()
+        with write_txn(k.wconn):
+            k.wconn.execute("DELETE FROM variation_graft_files WHERE variation=?", (t["id"],))
+        return f"removed the playbook @ {row['dept']}/{row['name']}"
+    for fname, text in prior.items():
+        (root / fname).write_text(text)
+    with write_txn(k.wconn):
+        k.wconn.execute("DELETE FROM variation_graft_files WHERE variation=?", (t["id"],))
+    return f"restored {len(prior)} file(s) at @ {row['dept']}/{row['name']}"
 
 
 def revert_graft(k, vid) -> dict:
@@ -687,11 +776,15 @@ def revert_graft(k, vid) -> dict:
         raise NotRetained(f"variation {vid} is {t['state']!r}, not {vocab.DIFFERENTIA_GRAFTED}: "
                           f"there is no graft to revert")
     ts = now()
+    # The undo is PERFORMED, not just recorded (item #6). A playbook graft puts its prior bytes back
+    # or removes what it created; a proposed graft (bylaw, law) wrote nothing, so there is nothing to
+    # undo and the revert only closes the proposal.
+    note = _revert_playbook(k, t) if t["rung"] == "playbook" else "no substrate was written"
     with write_txn(k.wconn):
         k.wconn.execute("UPDATE differentia SET state=?, reverted_at=?, updated_at=? WHERE id=?",
                         (vocab.DIFFERENTIA_REVERTED, ts, ts, vid))
         log_event(k.wconn, ENTITY, str(vid), None, None, k.actor,
-                  f"graft reverted: {t['revert']}")
+                  f"graft reverted: {t['revert']}; {note}")
     return get_trial(k, vid)
 
 
