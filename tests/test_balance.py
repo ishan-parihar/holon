@@ -1,0 +1,395 @@
+"""The balance reading: four measures of the two drives, and a report that gates nothing.
+
+The specification is docs/design/2026-11-18-the-two-drives-in-tandem.md §4.1 (remediation #2).
+Three properties are load-bearing, and each has its own class below:
+
+1. **It measures.** Every measure names the source it read, and a source that does not exist
+   reports `state="unmeasured"` with a reason -- never a zero. A fabricated 0 is the one outcome
+   that makes the whole reading worse than nothing, because it is indistinguishable from health.
+2. **It does not gate.** No incident, no exit code, no lint. That is enforced structurally: the
+   module writes nothing, `triggers()` names no balance loop, `holon status` still exits 0 under
+   the heaviest repair load the test can build, and the same call changes neither database.
+3. **It is contained.** One broken source degrades its own measure and leaves the other three
+   readable, and a raise inside the whole reading never reaches the surface that prints it.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import re
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from holon.core import vocab
+from holon.execution import service
+from holon.execution.service import now, write_txn
+from holon.integrity import balance
+
+from .helpers import KernelCase
+
+REPO = Path(__file__).resolve().parents[1]
+BALANCE_SRC = REPO / "holon" / "integrity" / "balance.py"
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _guard(k, work_id: str, name: str, check: str) -> None:
+    """Put a registered guard in place the way `Kernel._register_guard` does.
+
+    A test that needs a guard without a full incident → fix → verify run writes the row directly,
+    through the kernel's own write transaction on its own connection.
+    """
+    with write_txn(k.wconn):
+        k.wconn.execute("INSERT OR REPLACE INTO guards VALUES (?,?,?,?,?)",
+                        (work_id, name, check, 60, now()))
+
+
+class TheVocabularyOwnsTheNames(unittest.TestCase):
+    """Law 5: the measure names and the two states are enumerations, so they live in vocab.py.
+
+    A reading that restates "measured" in its own module is a second definition of a set that the
+    surface, the tests and the docstring all have to agree about.
+    """
+
+    def test_the_four_measures_are_named_in_vocab(self):
+        self.assertEqual(vocab.BALANCE_MEASURES,
+                         ("repair_load", "integrity_debt", "exploration_rate", "exploration_debt"))
+
+    def test_every_measure_belongs_to_one_of_the_two_drives(self):
+        self.assertEqual(set(vocab.BALANCE_DRIVE_OF), set(vocab.BALANCE_MEASURES))
+        self.assertEqual(set(vocab.BALANCE_DRIVE_OF.values()), set(vocab.BALANCE_DRIVES))
+        self.assertEqual(vocab.BALANCE_DRIVES, ("integrity", "evolution"))
+
+    def test_a_measure_is_either_measured_or_unmeasured(self):
+        self.assertEqual(vocab.MEASURE_STATES, ("measured", "unmeasured"))
+
+    def test_the_module_does_not_restate_a_measure_name_as_a_literal(self):
+        tree = ast.parse(BALANCE_SRC.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and node.value in vocab.BALANCE_MEASURES:
+                self.fail(f"balance.py restates the measure {node.value!r} at line {node.lineno}: "
+                          "the name belongs to vocab.py")
+
+
+class TheFourMeasuresAreReadable(KernelCase):
+    def reading(self, **kw):
+        return balance.reading(self.k, **kw)
+
+    def test_the_reading_names_exactly_the_four_measures(self):
+        out = self.reading()
+        self.assertEqual(tuple(out["measures"]), vocab.BALANCE_MEASURES)
+        for name, m in out["measures"].items():
+            self.assertEqual(m["drive"], vocab.BALANCE_DRIVE_OF[name])
+            self.assertIn(m["state"], vocab.MEASURE_STATES)
+            self.assertTrue(m["basis"], f"{name} does not say what its value is")
+            if m["state"] == "unmeasured":
+                self.assertIsNone(m["value"], f"{name} is unmeasured but carries a value")
+                self.assertTrue(m["reason"], f"{name} is unmeasured and says nothing about why")
+            else:
+                self.assertIn("value", m, f"{name} is measured but carries no value field")
+                self.assertIsNotNone(m["value"], f"{name} is measured and carries no number")
+
+    def test_the_reading_names_its_window(self):
+        out = self.reading(days=7)
+        self.assertEqual(out["days"], 7)
+        self.assertTrue(out["since"])
+
+    def test_the_window_is_a_parameter_not_a_new_config_key(self):
+        """No new config key: the window is a parameter with metrics()'s own default."""
+        self.assertNotIn("balance", service.DEFAULT_CONFIG)
+        self.assertEqual(self.reading()["days"], 30)
+        self.assertEqual(self.reading(days=1)["days"], 1)
+
+
+class RepairLoadIsReal(KernelCase):
+    def parts(self):
+        return balance.reading(self.k)["measures"]["repair_load"]["parts"]
+
+    def test_open_incidents_are_counted_once_per_incident(self):
+        before = self.parts()["open_incidents"]["value"]
+        self.k.work.add_work("Incident: the widget broke", "find out why", source="kernel",
+                             task_class="incident", requested_by="kernel")
+        m = balance.reading(self.k)["measures"]["repair_load"]
+        self.assertEqual(m["parts"]["open_incidents"]["value"], before + 1)
+        self.assertEqual(m["value"], m["parts"]["open_incidents"]["value"],
+                         "the headline is the queue of repair the integrity drive owes")
+
+    def test_a_closed_incident_stops_counting(self):
+        w = self.k.work.add_work("Incident: the widget broke", "find out why", source="kernel",
+                                 task_class="incident", requested_by="kernel")
+        self.k.work._set(w["id"], "done", "fixed")
+        self.assertEqual(self.parts()["open_incidents"]["value"], 0)
+
+    def test_rework_and_backlog_age_are_the_numbers_metrics_already_reports(self):
+        self.add(title="Write hello")
+        m = self.k.metrics(days=30)
+        parts = self.parts()
+        self.assertEqual(parts["rework_rate"]["value"], m["rework_rate"]["value"])
+        self.assertEqual(parts["rework_rate"]["n"], m["rework_rate"]["n"])
+        self.assertEqual(parts["backlog_age_h"]["value"], m["backlog"]["oldest_age_h"])
+        self.assertEqual(parts["backlog_age_h"]["n"], m["backlog"]["ready_stages"])
+
+    def test_a_dead_guard_is_reported_and_a_live_one_is_not(self):
+        """A guard whose [checks.class] is gone is the one failing state the data can prove.
+
+        A guard's last RUN is stored nowhere (0012 has no status column), so a live failure count
+        would be invented. What is knowable is `guards_dead`, and this says so by name.
+        """
+        w = self.k.work.add_work("Incident: guarded thing", "fix it", source="kernel",
+                                 task_class="incident", requested_by="kernel")
+        other = self.k.work.add_work("Incident: another guarded thing", "fix it too", source="kernel",
+                                     task_class="incident", requested_by="kernel")
+        self.k.config["checks"]["class"] = {"smoke.healthy": {"commands": ["true"]}}
+        _guard(self.k, w["id"], "live-guard", "smoke.healthy")
+        _guard(self.k, other["id"], "dead-guard", "checks.class.nope")
+        parts = self.parts()
+        self.assertEqual(parts["guards_registered"]["value"], 2)
+        self.assertEqual(parts["guards_dead"]["value"], 1)
+
+    def test_invariant_breaches_are_the_open_incidents_the_invariant_loop_mints(self):
+        self.k.work.add_work("Incident: invariant 9f2a1c violated", "restore it", source="kernel",
+                             task_class="incident", requested_by="kernel")
+        self.k.work.add_work("Incident: something else", "unrelated", source="kernel",
+                             task_class="incident", requested_by="kernel")
+        self.assertEqual(self.parts()["invariant_breaches"]["value"], 1)
+
+
+class IntegrityDebtIsHonestAboutWhatIsMissing(KernelCase):
+    def parts(self):
+        return balance.reading(self.k)["measures"]["integrity_debt"]["parts"]
+
+    def test_a_class_with_no_manifest_is_unmeasured_not_zero(self):
+        for name in ("artifact_classes_without_expiry", "capabilities_without_fitness"):
+            self.assertIsNone(self.parts()[name]["value"],
+                              f"{name} reported a number for a source that does not exist")
+            self.assertTrue(self.parts()[name]["reason"], f"{name} is null and does not say why")
+
+    def test_an_off_switch_is_not_a_clean_corpse(self):
+        """`[memory] review_days = 0` means nothing sets `review_by`.
+
+        Reporting 0 there would say "the corpus is clean" when the truth is "the window is off" --
+        exactly the substitution this whole mechanism exists to refuse.
+        """
+        self.assertEqual(int(self.k.config["memory"]["review_days"]), 0)
+        part = self.parts()["items_past_review"]
+        self.assertEqual(part["state"], "unmeasured")
+        self.assertIsNone(part["value"])
+        self.assertIn("review_days", part["reason"])
+
+    def test_a_populated_window_is_measured_and_counts(self):
+        self.k.memory.add_item("dept:eng", "fact", "the widget is single-threaded", "test",
+                               review_by=_iso(datetime.now(timezone.utc) - timedelta(days=1)))
+        self.k.memory.review_window_days = 30
+        part = self.parts()["items_past_review"]
+        self.assertEqual(part["state"], "measured")
+        self.assertEqual(part["value"], 1)
+
+    def test_a_populated_window_with_nothing_due_is_a_real_zero(self):
+        self.k.memory.add_item("dept:eng", "fact", "the widget is single-threaded", "test",
+                               review_by=_iso(datetime.now(timezone.utc) + timedelta(days=30)))
+        self.k.memory.review_window_days = 30
+        part = self.parts()["items_past_review"]
+        self.assertEqual(part["state"], "measured")
+        self.assertEqual(part["value"], 0)
+
+    def test_unverified_results_are_measured_even_on_an_empty_instance(self):
+        part = self.parts()["unverified_results"]
+        self.assertEqual(part["state"], "measured")
+        self.assertIsInstance(part["value"], int)
+
+    def test_the_debt_value_is_a_lower_bound_and_names_what_it_could_not_count(self):
+        m = balance.reading(self.k)["measures"]["integrity_debt"]
+        self.assertEqual(m["unmeasured"],
+                         sorted(k for k, p in m["parts"].items() if p["state"] == "unmeasured"))
+        self.assertEqual(m["state"], "measured", "one readable part is enough for a lower bound")
+
+
+class ExplorationRateIsReal(KernelCase):
+    def parts(self):
+        return balance.reading(self.k)["measures"]["exploration_rate"]["parts"]
+
+    def test_a_playbook_refinement_is_a_variation_opened(self):
+        before = self.parts()["variations_opened"]["value"]
+        self.k.work.add_work("Refine playbook: widget", "sharpen the rubric", source="kernel",
+                             task_class="playbook-refinement", requested_by="kernel")
+        self.assertEqual(self.parts()["variations_opened"]["value"], before + 1)
+
+    def test_an_items_first_surfacing_is_the_novelty_rate(self):
+        item = self.k.memory.add_item("dept:eng", "fact", "a brand new fact nobody read", "test")
+        before = self.parts()["novel_items_surfaced"]["value"]
+        self.k.memory.mark_used([item["id"]], run_id="run_test")
+        self.assertEqual(self.parts()["novel_items_surfaced"]["value"], before + 1)
+
+    def test_an_experiment_has_no_ledger_and_says_so(self):
+        part = self.parts()["experiments_opened"]
+        self.assertIsNone(part["value"])
+        self.assertTrue(part["reason"])
+
+    def test_a_promotion_with_no_cohort_is_no_sample_not_a_zero(self):
+        self.k.memory.add_item("org", "lesson", "check the lease before dispatch",
+                               "promoted:mem:a,mem:b", confidence="high")
+        part = self.parts()["promotions_survived_1m"]
+        self.assertEqual(part["n"], 0, "nothing was promoted a month ago")
+        self.assertIsNone(part["value"], "a survival rate with no cohort is no sample")
+
+
+class ExplorationDebtIsReal(KernelCase):
+    def test_repeated_manual_work_is_the_repeat_count_metrics_already_reports(self):
+        for _ in range(4):
+            self.k.work.add_work("Refactor the widget", "again", dept="eng", task_class="widget")
+        m = balance.reading(self.k)["measures"]["exploration_debt"]
+        self.assertEqual(m["value"], self.k.metrics(days=30)["repeat_count"]["value"])
+        self.assertEqual(m["parts"]["repeat_count"]["task_class"],
+                         self.k.metrics(days=30)["repeat_count"]["task_class"])
+
+    def test_a_stated_shortfall_with_no_experiment_against_it_is_unmeasured(self):
+        part = balance.reading(self.k)["measures"]["exploration_debt"]["parts"][
+            "shortfalls_without_experiment"]
+        self.assertIsNone(part["value"])
+        self.assertTrue(part["reason"])
+
+    def test_proposals_surfaced_are_counted_because_they_are_the_shortfall_stream(self):
+        part = balance.reading(self.k)["measures"]["exploration_debt"]["parts"]["proposals_surfaced"]
+        self.assertEqual(part["state"], "measured")
+        self.assertIsInstance(part["value"], int)
+
+
+class TheSplitStatesItsRuleAndItsFloors(KernelCase):
+    def test_the_split_names_both_floors_and_does_not_invent_them(self):
+        split = balance.reading(self.k)["split"]
+        # the repair floor is [context] recall_floor_chars against budget_chars -- the reservation
+        # context.py computes as `other_allowance`
+        self.assertEqual(split["floors"]["repair"]["recall_floor_chars"],
+                         int(self.k.config["context"]["recall_floor_chars"]))
+        self.assertEqual(split["floors"]["repair"]["budget_chars"],
+                         int(self.k.config["context"]["budget_chars"]))
+        # the exploration floor is [memory] novelty_slots, the group _steering_portfolio reserves
+        self.assertEqual(split["floors"]["exploration"]["novelty_slots"],
+                         int(self.k.config["memory"]["novelty_slots"]))
+        self.assertGreater(split["floors"]["exploration"]["novelty_slots"], 0,
+                           "the exploration floor stays non-zero: that is the ruling")
+
+    def test_the_split_refuses_to_pretend_when_neither_debt_has_a_number(self):
+        split = balance.reading(self.k)["split"]
+        self.assertIsNone(split["repair_share"])
+        self.assertIsNone(split["toward"])
+        self.assertTrue(split["reason"])
+
+    def test_the_split_points_at_the_bigger_debt(self):
+        for _ in range(4):
+            self.k.work.add_work("Refactor the widget", "again", dept="eng", task_class="widget")
+        split = balance.reading(self.k)["split"]
+        self.assertEqual(split["toward"], "exploration")
+        self.assertLess(split["repair_share"], 0.5)
+
+    def test_the_docstring_states_the_rule_the_four_measures_imply(self):
+        doc = (balance.__doc__ or "").lower()
+        self.assertIn("shift", doc)
+        self.assertIn("floor", doc)
+        self.assertIn("report", doc)
+        self.assertIn("never as a zero", doc)
+
+
+class NothingActsOnTheReading(KernelCase):
+    """The no-gate property, structurally and behaviourally."""
+
+    def test_the_reading_changes_neither_database(self):
+        w, m = self.k.wconn.total_changes, self.k.mconn.total_changes
+        balance.reading(self.k)
+        self.assertEqual((w, m), (self.k.wconn.total_changes, self.k.mconn.total_changes),
+                         "the reading wrote to a database it does not own (law 3)")
+
+    def test_the_reading_opens_no_incident_and_files_no_work(self):
+        before = self.k.work.counts()["work"]
+        balance.reading(self.k)
+        self.assertEqual(before, self.k.work.counts()["work"])
+
+    def test_triggers_names_no_balance_loop(self):
+        src = (REPO / "holon" / "execution" / "service.py").read_text()
+        tree = ast.parse(src)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "triggers")
+        body = ast.get_source_segment(src, fn)
+        self.assertNotIn("balance", body,
+                         "triggers() acts on the reading -- the report became a gate")
+
+    def test_the_module_writes_no_sql_and_calls_no_mutator(self):
+        tree = ast.parse(BALANCE_SRC.read_text())
+        writes = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|DROP\s+TABLE"
+                            r"|ALTER\s+TABLE|CREATE\s+TABLE|CREATE\s+INDEX)\b", re.I)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                self.assertIsNone(writes.search(node.value),
+                                  f"balance.py carries a write statement at line {node.lineno}")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                self.assertNotIn(node.func.attr,
+                                 ("add_work", "_incident", "_set", "_event", "add_item", "retire",
+                                  "add_items", "mark_used", "link"),
+                                 f"balance.py calls the mutator {node.func.attr} at line {node.lineno}")
+
+    def test_status_still_exits_zero_under_a_heavy_repair_load(self):
+        from holon import cli
+        for i in range(9):
+            self.k.work.add_work(f"Incident: breakage {i}", "look", source="kernel",
+                                 task_class="incident", requested_by="kernel")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(["--home", str(self.k.home.root), "status"])
+        self.assertEqual(code, 0, "the reading must not be able to change an exit code")
+        text = out.getvalue()
+        self.assertIn("drives:", text)
+        self.assertIn("repair load", text)
+        self.assertIn("exploration debt", text)
+
+    def test_status_prints_a_measure_that_could_not_be_read_as_unmeasured(self):
+        from holon import cli
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.main(["--home", str(self.k.home.root), "status"])
+        text = out.getvalue()
+        self.assertIn("integrity debt", text)
+        self.assertIn("unmeasured", text)
+
+    def test_status_survives_a_reading_that_raises(self):
+        from holon import cli
+        original = balance.reading
+        balance.reading = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("a source went away"))
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli.main(["--home", str(self.k.home.root), "status"])
+        finally:
+            balance.reading = original
+        self.assertEqual(code, 0, "a broken reading must not fail the surface that prints it")
+        self.assertIn("unreadable", out.getvalue())
+
+    def test_one_broken_source_degrades_its_own_measure_only(self):
+        original = self.k.metrics
+        self.k.metrics = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("metrics is down"))
+        try:
+            out = balance.reading(self.k)
+        finally:
+            self.k.metrics = original
+        self.assertEqual(out["measures"]["repair_load"]["parts"]["rework_rate"]["state"], "unmeasured")
+        self.assertEqual(out["measures"]["exploration_debt"]["parts"]["repeat_count"]["state"], "unmeasured")
+        self.assertEqual(out["measures"]["repair_load"]["parts"]["open_incidents"]["state"], "measured")
+
+    def test_a_json_caller_gets_the_same_four_measures(self):
+        from holon import cli
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.main(["--home", str(self.k.home.root), "--json", "status"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(tuple(payload["balance"]["measures"]), vocab.BALANCE_MEASURES)
+
+
+if __name__ == "__main__":
+    unittest.main()

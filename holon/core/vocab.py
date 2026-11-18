@@ -192,3 +192,27 @@ DIGEST_KINDS_OWED = ("decision", "question")
 
 # ── skills ───────────────────────────────────────────────────────────────
 SKILL_KINDS = ("protocol", "role", "operation", "playbook")
+
+# ── the balance reading: the two drives, measured ────────────────────────
+#
+# The two drives share one uncapped `[budget]`, and the Chair's ruling withdrew the only thing that
+# used to regulate the split: the plasticity cap. What replaces it is a READING -- four measures of
+# what each drive actually did and owes -- reported every period and gated on nothing
+# (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.1, and §5 item 2). A reading that gated
+# before it had been observed for a period goes red for reasons unrelated to drift, and the reader
+# learns to skim it.
+#
+# The names live here because three places read them: the module that computes them, the surface
+# that prints them, and the test that says the list is exactly these four. Law 5: one definition.
+BALANCE_MEASURES = ("repair_load", "integrity_debt", "exploration_rate", "exploration_debt")
+# Which drive each measure belongs to. Agape (integrity) keeps what exists true; Eros (evolution)
+# finds what should exist. A measure answering to both would be measuring the coupling rather than
+# a drive -- and the coupling object itself is not built (2026-11-18 F1).
+BALANCE_DRIVES = ("integrity", "evolution")
+BALANCE_DRIVE_OF = {"repair_load": "integrity", "integrity_debt": "integrity",
+                    "exploration_rate": "evolution", "exploration_debt": "evolution"}
+# Whether a measure was read, or has no source yet. UNMEASURED is not zero and not an error: it is
+# the reading's word for "the system does not record that yet", and it always travels with a
+# reason. A fabricated zero is the one outcome that makes the reading worse than nothing, because
+# it is indistinguishable from health.
+MEASURE_STATES = ("measured", "unmeasured")

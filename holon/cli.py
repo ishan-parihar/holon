@@ -399,6 +399,223 @@ def _line(t: dict) -> str:
             f"{t['title']}" + (f"  — {t['blocked_reason']}" if t.get("blocked_reason") else ""))
 
 
+# ── human-readable rows ─────────────────────────────────────────────────────
+# `_line` above is the row formatter every surface and the MCP contract read; it is NOT changed
+# here. `human_row` is the projection for a person holding a phone: subject first, facts second,
+# the id once at the very end as a small footer — present and copyable, never part of the
+# sentence. The words below are this surface's copy, not an enumeration: Law 5 puts enums in
+# `holon/core/vocab.py`, and a status *word* for a phone is display copy for one renderer (a
+# second surface sharing them would freeze both on one wording). `tsk_` + 26 base32 = 30.
+_HUMAN_STATUS = {
+    "done": "finished",
+    "failed": "failed",
+    "blocked": "stuck",
+    "ready": "waiting for someone",
+    "claimed": "being worked on",
+    "cancelled": "stopped",
+    "open": "in hand",
+    "waiting": "waiting for someone",
+    "needs_input": "needs your answer",
+}
+_HUMAN_PRIORITY = {1: "urgent", 2: "high"}     # P3/P4 change no decision at this size
+_HUMAN_KIND_NOTE = {"question": "needs your answer"}
+_HUMAN_ROW_CHARS = 120
+_HUMAN_INTENT_CHARS = 600
+_HUMAN_LEAD_CHARS = 220
+# a bare absolute host path identifies the machine and acts on nothing from a phone
+_INSTANCE_ROOT = re.compile(r"(?<![\w.])(?:/home|/Users|/root)(?:/[^/\s`)\],]+)*/holon(?P<tail>/[^\s`)\]]*)?")
+_HOST_HOME = re.compile(r"(?<![\w.])/(?:home|Users|root)(?:/[^/\s`)\],]+)")
+
+
+def _instance_relative(text: str) -> str:
+    """Map a bare absolute host path in operator-facing prose to a name for it.
+
+    The instance root becomes "the instance's" (keeping the path relative to it, so
+    `.../holon/adapters/x.py` still points at something), anything else under a user's home
+    becomes "the operator's home". Operator-facing text never carries a host path: it is
+    unactionable on a phone and it names the machine. Imported by `holon/execution/service.py`
+    for the doctor incident intent (lazily: `cli` loads the registry, the heartbeat does not
+    want that on every tick).
+    """
+    def repl(m: "re.Match[str]") -> str:
+        tail = (m.group("tail") or "").lstrip("/")
+        return "the instance's" + (f" {tail}" if tail else "")
+    if not text:
+        return ""
+    return _HOST_HOME.sub("the operator's home", _INSTANCE_ROOT.sub(repl, text))
+
+
+def _short_id(tid: str) -> str:
+    """`tsk_01M7…FT15HM`: first 8 and last 6, present and copyable, never a sentence lead."""
+    tid = str(tid)
+    return f"{tid[:8]}…{tid[-6:]}" if len(tid) > 18 else tid
+
+
+def _clip_words(text: str, limit: int) -> str:
+    """Clip to `limit` at a word boundary (never mid-word), marking what was cut."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    keep = text[: max(1, limit - 1)].rstrip()
+    sp = keep.rfind(" ")
+    if sp > limit // 2:
+        keep = keep[:sp].rstrip()
+    return keep + "…"
+
+
+def human_row(t: dict) -> str:
+    """One line the Chair can read over a phone: subject first, facts second, id last.
+
+    The row leads with what it is about (the title, and the stage's name for a stage node),
+    then the status in words, the priority as a word when it is 1 or 2 (P3/P4 are noise), and
+    the kind only when it changes the reading (`question` says it needs an answer; `incident`
+    says it by having the word `Incident:` in the title). The id is shown once, last, as
+    `🆔 tsk_01M7…FT15HM` — first 8 + ellipsis + last 6. The line is clipped at a word boundary
+    so it fits a phone.
+    """
+    status = str(t.get("status") or "")
+    facts = [_HUMAN_STATUS.get(status, status or "unknown")]
+    blocked = " ".join(str(t.get("blocked_reason") or "").split())
+    if blocked:
+        facts.append(blocked)
+    try:
+        p = int(t.get("priority"))
+    except (TypeError, ValueError):
+        p = 0
+    if _HUMAN_PRIORITY.get(p):
+        facts.append(_HUMAN_PRIORITY[p])
+    kind = str(t.get("task_class") or "").strip()
+    if note := _HUMAN_KIND_NOTE.get(kind):
+        facts.append(note)
+    title = " ".join(str(t.get("title") or "").split())
+    stage = str(t.get("stage") or "").strip()
+    subject = title
+    if stage and not title.lower().startswith(f"{stage}:"):
+        subject = f"{stage}: {title}"
+    tid = str(t.get("id") or "")
+    footer = f"  🆔 {_short_id(tid)}" if tid else ""
+    facts_s = ", ".join(facts)
+    budget = _HUMAN_ROW_CHARS - len(footer) - len(" — ") - len(facts_s)
+    if len(subject) > budget:
+        subject = _clip_words(subject, budget)
+    return f"{subject} — {facts_s}{footer}"
+
+
+def _lead_and_rest(intent: str) -> tuple[str, str]:
+    """Split an intent into its leading sentence (the consequence) and the rest."""
+    raw = intent.strip()
+    paras = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
+    if not paras:
+        return "", ""
+    first = " ".join(paras[0].split())
+    m = re.search(r"[.!?](?:\s|$)", first)
+    lead = _clip_words(first[: m.end()].strip() if m else first, _HUMAN_LEAD_CHARS)
+    rest = first[m.end():].strip() if m else ""
+    parts = ([rest] if rest else []) + paras[1:]
+    return lead, "\n\n".join(parts).strip()
+
+
+def _trim_paragraphs(text: str, limit: int = _HUMAN_INTENT_CHARS) -> tuple[str, bool]:
+    """Trim `text` on a paragraph boundary; the marker says what was cut and where the rest is.
+
+    A single paragraph longer than the budget is clipped at a word boundary instead.
+    """
+    text = text.strip()
+    if len(text) <= limit:
+        return text, False
+    paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    kept: list[str] = []
+    used = 0
+    for p in paras:
+        if kept and used + len(p) + 2 > limit:
+            break
+        kept.append(p)
+        used += len(p) + 2
+    body = "\n\n".join(kept).rstrip()
+    if len(body) > limit:                          # one paragraph, longer than the budget
+        body = _clip_words(body, limit)
+    return body, True
+
+
+def _acceptance_items(text: str) -> list[str]:
+    """Acceptance as checklist items: split on `;` and newlines only — a sentence is one item."""
+    out = []
+    for item in re.split(r"[;\n]", str(text)):
+        item = item.strip().lstrip("-•* ").strip()
+        if item:
+            out.append(item)
+    return out or [str(text).strip()]
+
+
+def _grade_reasons(s: dict) -> list[str]:
+    why = s.get("grade_reasons")
+    if not why:
+        return []
+    try:
+        parsed = json.loads(why)
+    except (TypeError, ValueError):
+        parsed = [why]
+    return [r for r in (parsed if isinstance(parsed, list) else [parsed])]
+
+
+def _human_task_detail(t: dict, w, data: dict) -> str:
+    """The `task show` text, for a person: consequence first, then the row, then the checklist.
+
+    Nothing about the machine path changes: `--json` prints the payload this function was not
+    allowed to touch. Absolute host paths are mapped, and a long intent is cut at a paragraph
+    boundary with a marker naming where the whole text lives.
+    """
+    intent = _instance_relative(str(t.get("intent") or "").strip())
+    lead, rest = _lead_and_rest(intent)
+    lines: list[str] = []
+    if lead:
+        lines.append(lead)
+    lines.append("")
+    lines.append(human_row(t))
+    if rest:
+        rest, trimmed = _trim_paragraphs(rest)
+        lines += ["", rest]
+        if trimmed:
+            lines += ["", "… [trimmed — the whole intent is in `--json`]"]
+    if t.get("acceptance"):
+        lines += ["", "done when:"]
+        mark = "x" if str(t.get("status") or "") == "done" else " "
+        for item in _acceptance_items(t["acceptance"]):
+            lines.append(f"  [{mark}] {item}")
+    lines += ["", "pipeline:"]
+    for s in data["stages"]:
+        word = _HUMAN_STATUS.get(str(s.get("status") or ""), str(s.get("status") or ""))
+        line = f"  {s['stage']:<10}{word}"
+        if s.get("outcome"):
+            line += f" ({s['outcome']})"
+        if s.get("grade") is not None:
+            line += f"  G{s['grade']}"
+        if s.get("approver"):
+            line += f" → {s['approver']}"
+        lines.append(line)
+        o = s.get("output") or {}
+        summary = (o.get("summary") or "")[:200]
+        if summary:
+            lines.append(f"      {_instance_relative(summary)}")
+        # The command and the reasons it was priced at. BYLAWS §10 says "the approver reads the
+        # command and the reasons" — and the Chair is the DEFAULT approver for a G2/G3 command on
+        # an instance where nobody in the department holds G2, so the surface must show the code
+        # that runs unattended, not only the title it runs under.
+        body = o.get("body") or {}
+        if body.get("command"):
+            lines.append(f"      command: {body['command']}")
+        for r in _grade_reasons(s):
+            lines.append(f"      why: {r}")
+        if s.get("decision_note"):
+            lines.append(f"      note ({s['decided_by']}): {s['decision_note']}")
+    ex = w.last_execute_output(t["id"])
+    if ex and ex.get("documentation"):
+        lines += ["", f"result (verified={ex['verified']}):", _instance_relative(ex["documentation"])]
+    for c in data["children"]:
+        lines.append("  child " + human_row(c))
+    return "\n".join(lines)
+
+
 def _read(path: str) -> str:
     """A file a command was given. Under the broker only what the client sent: the broker runs as the
     kernel's user and must never read a path an agent names."""
@@ -486,12 +703,26 @@ def cmd_status(args, k):
     data = {**counts, "awaiting_chair": len(mine), "awaiting_delegated": len(delegated), "needs_input": len(needs),
             "audit_samples": len(k.audit_samples()), "employees": len(k.org.employees()),
             "departments": len(k.org.depts()), "auth": "configured" if k.auth.configured else "OPEN (run holon init)"}
+    # The balance reading (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.1, remediation #2):
+    # repair load against exploration debt, and the split they imply. It lives on THIS surface
+    # because `status` is the one read surface with no exit code -- `doctor` returns 1 on an error,
+    # and a reading that shares a gate with the error population is a reading the heartbeat acts
+    # on. It is contained for the same reason: a source going away costs its own line, never the
+    # command, and never the caller's exit code.
+    try:
+        from holon.integrity import balance
+        data["balance"] = balance.reading(k)
+        drives = balance.brief(data["balance"])
+    except Exception as e:      # a report that cannot be computed is reported, not raised
+        data["balance"] = None
+        drives = f"drives: unreadable ({type(e).__name__}: {e})"
     _out(args, data, "\n".join([
         "work: " + (", ".join(f"{s}={n}" for s, n in sorted(counts["work"].items())) or "none"),
         "ready stages: " + (", ".join(f"{s}={n}" for s, n in sorted(counts["ready_stages"].items())) or "none"),
         f"awaiting YOUR approval: {len(mine)}   awaiting CEO/HOD approval: {len(delegated)}",
         f"needs your input: {len(needs)}   audit samples to judge: {data['audit_samples']}",
-        f"organization: {data['departments']} departments, {data['employees']} employees · auth: {data['auth']}"]))
+        f"organization: {data['departments']} departments, {data['employees']} employees · auth: {data['auth']}",
+        drives]))
 
 
 @command("chair-channels", "any",
@@ -1035,38 +1266,11 @@ def cmd_task_show(args, k):
     data = {"work": t, "stages": [{**s, "output": w.output(s["id"])} for s in stages],
             "children": w.children(t["id"]), "needs": w.needs(t["id"]), "messages": w.messages(t["id"]),
             "events": w.events(t["id"], limit=20)}
-    lines = [_line(t), "", t["intent"]]
-    if t.get("acceptance"):
-        lines += ["", f"acceptance: {t['acceptance']}"]
-    lines.append("\npipeline:")
-    for s in data["stages"]:
-        o = s["output"] or {}
-        lines.append("  " + _line(s) + (f"  G{s['grade']}" if s["grade"] is not None else "")
-                     + (f" → {s['approver']}" if s["approver"] else "")
-                     + (f"\n      {(o.get('summary') or '')[:200]}" if o.get("summary") else "")
-                     + (f"\n      note ({s['decided_by']}): {s['decision_note']}" if s["decision_note"] else ""))
-        # The command and the reasons it was priced at. BYLAWS §10 says "the approver reads the
-        # command and the reasons" — and the Chair is the DEFAULT approver for a G2/G3 command on
-        # an instance where nobody in the department holds G2. `task show` printed the summary and
-        # nothing else, so the Chair was approving a title and an intent, and never saw the code
-        # that runs unattended. The employee approver sees it in their brief; the Chair's surface
-        # now shows it too.
-        body = (o.get("body") or {})
-        if body.get("command"):
-            lines.append(f"      command: {body['command']}")
-        if s.get("grade_reasons"):
-            try:
-                why = json.loads(s["grade_reasons"])
-            except (TypeError, ValueError):
-                why = [s["grade_reasons"]]
-            for r in why if isinstance(why, list) else [why]:
-                lines.append(f"      why: {r}")
-    ex = w.last_execute_output(t["id"])
-    if ex and ex.get("documentation"):
-        lines += ["", f"result (verified={ex['verified']}):", ex["documentation"]]
-    for c in data["children"]:
-        lines.append("  child " + _line(c))
-    _out(args, data, "\n".join(lines))
+    if args.json:
+        # the machine contract: the payload is unchanged, so this branch is not touched
+        _out(args, data, None)
+        return
+    _out(args, data, _human_task_detail(t, w, data))
 
 
 @command("task tree", "any", "the holarchy under a work node", arg("task_id"), mutates=False)
