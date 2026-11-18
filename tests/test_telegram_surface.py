@@ -560,3 +560,107 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
                     unhandled.append(name)
         self.assertEqual(unhandled, [],
                          f"render.py emits buttons the handler does not route: {unhandled}")
+
+
+class TestTheHealthScreenTellsTheTruth(unittest.TestCase):
+    """A surface that says "no findings" while the doctor reports 23 errors is worse than none.
+
+    THE DEFECT. `Holon.run` returned `p.stdout` only when `returncode == 0`, and `holon doctor`
+    exits 1 WHEN IT HAS FINDINGS -- that is the job. So `run("doctor")` returned the string
+    "holon doctor failed:", `json()` swallowed the parse error into `{}`, and the [Health]
+    screen rendered `absence("empty")`: "Nothing needs you. No findings right now."
+    Measured on the live host 2026-11-18: 23 errors and 77 warnings, and the screen said healthy.
+    An inversion -- healthy BECAUSE sick -- and the one output a Chair cannot recover from.
+    """
+
+    class Kernel:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *argv):
+            self.calls.append(argv)
+            # the shape that broke it: a non-zero exit is how doctor reports findings
+            return "holon doctor failed (exit 1): "
+
+        def json(self, *argv):
+            self.calls.append(argv)
+            if argv and argv[0] == "doctor":
+                return {"errors": 2, "findings": [
+                    {"severity": "error", "check": "telegram.buttons", "message": "unit is dead"},
+                    {"severity": "warning", "check": "schedule.nowork", "message": "nothing to do"},
+                ]}
+            if argv and argv[0] == "org":
+                return [{"slug": "ops", "name": "Ops", "employees": []}]
+            return []
+
+        def actor(self, identity):
+            return vocab.CHAIR
+
+    def _bot(self):
+        api = FakeApi()
+        return Bot(api, self.Kernel(), Path("/tmp/holon-telegram-health-offset")), api
+
+    @staticmethod
+    def _body(api):
+        """A nav tap renders with editMessageText, not sendMessage -- read both."""
+        return "\n".join(str(p.get("text") or "") for m, p in api.sent
+                          if m in ("sendMessage", "editMessageText"))
+
+    def test_findings_are_rendered_with_their_check_and_message(self):
+        bot, api = self._bot()
+        bot._callback(1, {"id": "c", "data": "nav:health",
+                          "message": {"message_id": 1, "chat": {"id": 1}},
+                          "from": {"id": 5297486612}})
+        body = self._body(api)
+        self.assertNotIn("No findings right now", body,
+                         "the doctor reported findings; the screen must not claim there are none")
+        self.assertIn("telegram.buttons", body, "the check name is what makes a finding actionable")
+        self.assertIn("unit is dead", body)
+
+    def test_the_doctor_severity_vocabulary_is_translated(self):
+        """`error`/`warning` are the doctor's words; the renderer knows critical..info.
+
+        Untranslated, every finding rendered under a grey glyph as "an unnamed finding" -- a
+        severity the reader cannot triage.
+        """
+        bot, api = self._bot()
+        bot._callback(1, {"id": "c", "data": "nav:health",
+                          "message": {"message_id": 1, "chat": {"id": 1}},
+                          "from": {"id": 5297486612}})
+        body = self._body(api)
+        self.assertNotIn("an unnamed finding", body,
+                         "the doctor names its findings under `check`; the screen must read it")
+        self.assertIn("\U0001f534", body, "an error must not render with the unknown glyph")
+
+    def test_the_home_screen_counts_the_real_teams(self):
+        """The digest rows carry no department, so the count came from nothing: "Teams · 0"."""
+        bot, api = self._bot()
+        bot._callback(1, {"id": "c", "data": "nav:home",
+                          "message": {"message_id": 1, "chat": {"id": 1}},
+                          "from": {"id": 5297486612}})
+        body = self._body(api)
+        self.assertIn("Teams · 1", body,
+                      "the home screen counted departments from digest rows, which carry none")
+
+    def test_a_command_that_answers_with_json_is_not_discarded_for_its_exit_code(self):
+        """`holon doctor` exits 1 when it has findings, and that is its job.
+
+        `Holon.run` returned stdout only on `returncode == 0`, so the doctor's whole report was
+        thrown away exactly when there was something to report, `json()` swallowed the parse
+        failure into `{}`, and [Health] read "Nothing needs you." -- measured live with 23 errors
+        behind it. The rule is: JSON on stdout means the command answered, whatever it exited.
+        """
+        from unittest import mock
+        import types as _types
+        payload = '{"errors": 1, "findings": [{"severity": "error", "check": "x", "message": "y"}]}'
+        k = Holon("/tmp/holon-doctor-exit-test")
+        with mock.patch("subprocess.run", return_value=_types.SimpleNamespace(
+                returncode=1, stdout=payload, stderr="")):
+            self.assertTrue(k.run("doctor").startswith("{"),
+                            "a JSON answer must survive a non-zero exit")
+            self.assertEqual(k.json("doctor").get("errors"), 1,
+                             "the findings were parsed, not discarded")
+        # and a command that printed NO json is still a failure, with its stderr named
+        with mock.patch("subprocess.run", return_value=_types.SimpleNamespace(
+                returncode=2, stdout="", stderr="boom")):
+            self.assertIn("boom", k.run("task", "show", "x"))
