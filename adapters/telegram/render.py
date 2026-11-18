@@ -514,7 +514,7 @@ def _screen_inbox(rows: list[dict], page: int, kw: dict):
     return body, _with_nav("inbox", keyboard, page, pages)
 
 
-def _failure_class(row: dict) -> str:
+def failure_class(row: dict) -> str:
     """The failure class of an incident, derived -- because the kernel does not send one.
 
     `digest_rows()` emits `text`, `id`, `kind` and `action` and nothing else (service.py's
@@ -541,7 +541,7 @@ def _screen_incidents(rows: list[dict], page: int, kw: dict):
     groups: dict[str, list[dict]] = {}
     for r in rows:
         cls = str((r or {}).get(F_FAILURE) or (r or {}).get(F_CLASS)
-                  or _failure_class(r)).strip().lower() or "unclassified"
+                  or failure_class(r)).strip().lower() or "unclassified"
         groups.setdefault(cls, []).append(r)
     if not groups:
         return absence("empty", hint="No incidents right now.")

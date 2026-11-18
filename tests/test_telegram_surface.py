@@ -15,10 +15,14 @@ The HTTP is never touched: the fake records the calls, so a guard that passes he
 statement about what the adapter WOULD send.
 """
 
+import contextlib
 import json
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
@@ -664,3 +668,105 @@ class TestTheHealthScreenTellsTheTruth(unittest.TestCase):
         with mock.patch("subprocess.run", return_value=_types.SimpleNamespace(
                 returncode=2, stdout="", stderr="boom")):
             self.assertIn("boom", k.run("task", "show", "x"))
+
+
+class TestTheSurfaceSurvivesARestart(unittest.TestCase):
+    """Two states that lived only in memory, and what a restart did to each.
+
+    THE DEFECTS. `_offset` was written to disk BEFORE the update was handled, so a crash
+    mid-batch -- a raise in `_callback`, the unit restarting -- lost that update permanently:
+    Telegram will not resend it and the offset already said it was consumed. And the armed
+    confirmation (`self.pending`) was never written at all, so a restart between the first and
+    second tap silently discarded it: the Chair pressed [Approve], the service restarted, they
+    pressed it again and got "Press again to confirm" with no way to tell a lost tap from a slow
+    one. Both are one-sided versions of the same mistake -- the surface forgot what it was doing.
+    """
+
+    ROWS = [{"text": "approve? operation the facilitator cycle (holon plan approve "
+                     "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+             "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "decision", "action": None}]
+
+    class Kernel:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, *argv):
+            self.calls.append(argv)
+            return "RAN: " + " ".join(argv)
+
+        def json(self, *argv):
+            return []
+
+        def actor(self, identity):
+            return vocab.CHAIR
+
+    def _bot(self, offset):
+        api = FakeApi()
+        return Bot(api, self.Kernel(), offset), api
+
+    def _tap(self, bot, data):
+        bot._callback(1, {"id": "cb", "data": data,
+                          "message": {"message_id": 7, "chat": {"id": 1}},
+                          "from": {"id": 5297486612}})
+
+    def test_the_offset_does_not_advance_past_an_update_that_was_not_handled(self):
+        """A crash inside the handler must replay the update, not lose it.
+
+        Hermetic: a fresh temp dir per run, because a fixed path made this test read whatever
+        the PREVIOUS run left there -- including the very value it asserts against, which is
+        how a correct implementation started failing.
+        """
+        tmp = Path(tempfile.mkdtemp(prefix="holon-tg-offset-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        offset = tmp / "offset"
+        bot, _api = self._bot(offset)
+        bot.pending[1] = {"mode": "confirm", "data": "act:approve:x", "verb": "approve", "id": "x"}
+
+        class Boom(FakeApi):
+            def call(self, method, payload):
+                if method == "getUpdates":
+                    return {"ok": True, "result": [
+                        {"update_id": 900, "callback_query": {
+                            "id": "cb", "data": "act:approve:x",
+                            "message": {"message_id": 1, "chat": {"id": 1}},
+                            "from": {"id": 5297486612}}}]}
+                return {"ok": True}
+
+        bot.api = Boom()
+        # a handler that raises mid-batch is exactly the crash the ordering guards
+        with mock.patch.object(Bot, "_callback", side_effect=RuntimeError("boom")):
+            with contextlib.suppress(RuntimeError):
+                bot.poll_once()
+        # update 900 was never handled, so it must not be recorded as consumed: the file
+        # must not say 901, because Telegram will not resend it and the tap would be gone
+        self.assertNotEqual((offset.read_text().strip() if offset.exists() else ""), "901",
+                            "the offset advanced past an update that was never handled; that "
+                            "update is now lost for good because Telegram will not resend it")
+
+    def test_an_armed_confirmation_survives_a_restart(self):
+        """Press, restart, press: the second press must still confirm."""
+        tmp = Path(tempfile.mkdtemp(prefix="holon-tg-pending-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        offset = tmp / "offset"
+        bot, api = self._bot(offset)
+        self._tap(bot, "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y")
+        self.assertIn(1, bot.pending, "the first press did not arm anything")
+
+        # the unit restarts: a brand-new Bot over the same files
+        again, api2 = self._bot(offset)
+        self.assertIn(1, again.pending, "a restart lost the armed confirmation")
+        again._callback(1, {"id": "cb2", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
+                            "message": {"message_id": 9, "chat": {"id": 1}},
+                            "from": {"id": 5297486612}})
+        self.assertNotIn(1, again.pending, "the second press did not resolve the confirmation")
+        calls = " ".join(" ".join(c) for c in again.k.calls)
+        self.assertIn("approve", calls, "the second press did not perform the approval")
+
+    def test_a_corrupt_pending_file_means_nothing_is_armed(self):
+        """A cache is an optimisation; losing it must degrade, never crash."""
+        tmp = Path(tempfile.mkdtemp(prefix="holon-tg-corrupt-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        offset = tmp / "offset"
+        offset.with_name(offset.name + "-pending").write_text("{not json")
+        bot, _api = self._bot(offset)
+        self.assertEqual(bot.pending, {}, "a corrupt pending file must read as empty, not raise")
