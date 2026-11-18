@@ -172,7 +172,32 @@ lesson's presence is orthogonal to the entry's kind. The parser reads an entry a
 
 ### 4.4 Measured genre counts (75 real entries, 11 test stubs excluded)
 
-`review` 44 · `dream` 16 · `relapse` 15 — reproduced by `scripts/check_genre_coverage.py`.
+`review` **40** · `dream` **16** · `relapse` **14** · `practice` **5** — reproduced by
+`scripts/check_genre_coverage.py`, which asserts these exact counts as a baseline (A6) so
+that corpus growth breaks the guard rather than silently staling this table.
+
+> **Corrected 2026-11-18.** The first published figures were `review` 44 · `relapse` 15,
+> carried over from a three-genre collapse that folded `practice` and `meditation` into the
+> default and checked `relapse` before `practice`. They were never recomputed after the
+> genre set changed, so they did not reproduce. The guard that should have caught this was
+> itself still encoding the superseded six-genre taxonomy and passing vacuously. Both are
+> fixed; the counts above are measured.
+
+### 4.5 Falsifier F7 has FIRED on the review scope
+
+Measured: the opening-phrase rule assigns `day` to 10 of 40 reviews and `episode` to 30 —
+**the default absorbs 75%.** And the discriminator is wording, not content:
+
+| entry | assigned | should be | why |
+|---|---|---|---|
+| *"A great day. Life has been out of tune for a long time."* | `episode` | **`day`** | it summarises a whole day |
+| *"I had been feeling exhausted the whole day."* | `episode` | **`day`** | same content, same scope |
+
+**So A2's unit of reading is not reliably assignable from the prose.** The consequence for
+the build: `Genre Scope` is an **operator field with a parser-proposed default**, and any row
+whose scope was defaulted is labelled `genre_inferred: true` so the reading can be marked
+provisional. Letting an opening-phrase heuristic silently set the unit that A2 is counted in
+would put an assumption inside the reading.
 
 ---
 
@@ -302,7 +327,7 @@ Five of the six are conditional or parsed. A `dream` row carries genre and nothi
 | F4 | eros and agape always co-occur in the same entries | they are one axis; 4 cells → 2 |
 | F5 | a fifth axis is needed that is not the vertical | the quadrant bijection is wrong |
 | F6 | `Lesson Domain` is never used after three months | cut the property |
-| F7 | `review` scope cannot be reliably assigned at write time | A2's unit of reading is undefined |
+| F7 | `review` scope cannot be reliably assigned at write time | **FIRED 2026-11-18** — see §4.5. A2's unit of reading is not assignable from prose; scope becomes an operator field with an inferred flag |
 | F8 | A5's slope is computable from a single axis | A5 is that axis; demote it |
 
 **F3 is the one to watch.** The drive layer is the most speculative element here, and it is

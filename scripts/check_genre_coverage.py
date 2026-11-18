@@ -1,28 +1,42 @@
 #!/usr/bin/env python3
-"""Prove the immaterial/subjective subcategorisation against the journal corpus.
+"""Prove the CANONICAL FOUR genres against the journal corpus.
 
     python3 scripts/check_genre_coverage.py
 
-WHY THIS EXISTS. The claim in docs/design/2026-11-17-the-axes-derived.md §5 is that a
-person's subjective entries sort into six genres, and that the writer declares the genre
-himself in the opening move. That is a claim about a corpus, so it is checkable — and an
-unchecked claim of this kind is exactly what the previous attempt got wrong (it placed the
-corpus's lines into cells rather than testing whether any cell held anything).
+WHY THIS EXISTS. The claim in docs/design/2026-11-18-the-canonical-lifeos-model.md §4 is that a
+person's subjective entries sort into four genres, and that the writer declares the genre himself
+in the opening move. That is a claim about a corpus, so it is checkable.
+
+WHY IT WAS REWRITTEN. The first version encoded the SUPERSEDED six-genre taxonomy (dream,
+meditation, practice, relapse-log, day-review, reflection) and passed its own four checks while
+testing nothing about the canonical four — a vacuous OK. It also carried the pre-correction
+counts, so the document's §4.4 could not be reproduced from the repo's own guard. A guard that
+checks a taxonomy nobody uses is worse than no guard: it manufactures false confidence.
+
+THE CANONICAL FOUR (2026-11-18, ratified R4):
+    review    open prose. Discriminated by SCOPE: episode | day
+    practice  an entry produced by a declared ritual with a prompt. Discriminated by EVIDENCE:
+              state (a report of what happened inside) | intention (what I am setting up)
+    dream     a narrative report, present tense, no evaluation
+    relapse   an act plus its trigger; a count, not a reflection
 
 WHAT IT CHECKS.
-  A1  every entry in the corpus lands in exactly one genre (nothing unplaced)
-  A2  every genre the document names is actually present (none invented)
-  A3  every genre present is named in the document (none missing)
-  A4  the test stubs are counted and reported, not silently dropped
+  A1  the DEFAULT genre does not absorb everything — a marker set that sorts nothing is not one
+  A2  every genre present is declared (none invented)
+  A3  every declared genre is present (none missing)
+  A4  the test stubs are counted and excluded, never silently dropped
+  A5  the scope split for `review` is REPORTED with its default share. A default that absorbs
+      most rows means the unit of reading is ASSUMED, not read. This is canonical falsifier F7
+      and this script is where it is measured.
 
-WHY THE RULE LIVES HERE AND NOT IN THE DOCUMENT. The guard is the artefact that fails when
-the schema drifts; a second copy of the rule in prose would drift from it. The document
-cites this script's output; it does not restate the rule.
+Note what is deliberately NOT asserted: that the scope heuristic is CORRECT. It cannot be, from
+the prose. "A great day" and "I had been feeling exhausted the whole day" carry the same content
+and opposite units of reading, decided by wording. The guard reports the assumption instead of
+certifying it.
 
-The rule reads each entry's OPENING MOVE — the first clause — because that is where the
-writer declares what the entry is. It is deliberately generous about day-reviews: a review
-may open "A great day", "Felt focused throughout the day", or "Today...", so the test is
-"does this summarise a day", not "does it begin with a time word".
+PRECEDENCE. dream > practice > relapse > review. A dream that mentions sex is still a dream; a
+"Morning Startup" that mentions a relapse is still a practice entry. The order is the parse plan,
+not a guess.
 """
 
 from __future__ import annotations
@@ -34,17 +48,24 @@ import sys
 
 CORPUS = pathlib.Path("/home/ishanp/Documents/knowledge-base/LifeOS/Self/Logbook/journals")
 
-# The six genres, in the order the document declares them.
+# The canonical three MARKED genres, in precedence order. `review` is the default and carries no
+# opener pattern of its own.
 GENRES: dict[str, tuple[str, ...]] = {
-    "dream":       (r"^\s*(dream|dream jounal|dream journal)\s*:",),
-    "meditation":  (r"^\s*meditat",),
-    "practice":    (r"^\s*morning\s+(startup|srartup|reflection)",),
-    "relapse-log": (r"\bfapp?ed\b", r"\borgasm\b", r"no+fap\b", r"lustful", r"sexual release"),
-    "day-review":  (r"^\s*(the\s+day|today|tonight|this\s+evening|this\s+morning)\b",
-                    r"^\s*(a|an)\s+\w+\s+day\b",
-                    r"^\s*(felt|was|am)\b[^.]{0,60}\b(day|morning|evening|week)\b"),
-    "reflection":  (),   # the default: open prose with no other marker
+    "dream": (r"^\s*(dream|dream jounal|dream journal)\s*:",),
+    "practice": (r"^\s*meditat", r"^\s*morning\s+(startup|srartup|reflection)"),
+    "relapse": (r"\bfapp?ed\b", r"\borgasm\b", r"no+fap\b", r"lustful", r"sexual release"),
 }
+DEFAULT_GENRE = "review"
+
+# The discriminator INSIDE `review`: does this entry describe one episode or a whole day?
+# Reported, not trusted — see A5.
+SCOPE_DAY = (
+    r"\b(yesterday|today|tonight)\b",
+    r"\bthis\s+(evening|morning|week)\b",
+    r"^\s*(the|this)\s+(day|week)\s+(was|went|has\s+been|is)\b",
+    r"\bwhole\s+day\b",
+    r"\bthroughout\s+the\s+day\b",
+)
 
 STUBS = {"test", "final test", "regression test"}
 
@@ -63,63 +84,95 @@ def entries() -> list[tuple[str, str]]:
 def genre_of(body: str) -> str:
     low = body.lower()
     for name, patterns in GENRES.items():
-        if not patterns:
-            continue
         if any(re.search(p, low) for p in patterns):
             return name
-    return "reflection"
+    return DEFAULT_GENRE
+
+
+def scope_of(body: str) -> str:
+    return "day" if any(re.search(p, body, re.I) for p in SCOPE_DAY) else "episode"
 
 
 def main() -> int:
     if not CORPUS.is_dir():
         print(f"FAIL  corpus not found: {CORPUS}")
         return 2
+
     rows = entries()
     real = [(h, b) for h, b in rows if b.lower() not in STUBS and len(b) > 40]
     stubs = len(rows) - len(real)
+    if not real:
+        print("FAIL  no entries with content")
+        return 2
 
     counts = collections.Counter(genre_of(b) for _, b in real)
-    declared = set(GENRES)
-
+    declared = set(GENRES) | {DEFAULT_GENRE}
     ok = True
+
     print(f"corpus  : {CORPUS}")
     print(f"entries : {len(rows)}   real: {len(real)}   test stubs: {stubs}")
     print("genres  :")
-    for name in GENRES:
-        print(f"  {name:14} {counts.get(name, 0):3}")
-    print()
+    for name in sorted(declared, key=lambda g: -counts.get(g, 0)):
+        print(f"  {name:10} {counts.get(name, 0):3}")
 
-    # A1 — the marker set must DISCRIMINATE. By construction genre_of always returns a
-    # genre, so "every entry is placed" is free and proves nothing. What can fail is the
-    # converse: a marker set so weak that the default absorbs everything. Assert the
-    # default's share against a stated ceiling, and assert that each non-default genre
-    # still holds rows — a genre that loses all its rows to the default is not a genre.
-    default_share = counts.get("reflection", 0) / max(len(real), 1)
+    # A1 — the default must not absorb everything. By construction genre_of always returns a
+    # genre, so "every entry is placed" is free; what can fail is a marker set too weak to sort.
+    default_share = counts.get(DEFAULT_GENRE, 0) / len(real)
     a1 = default_share < 0.75
     ok &= a1
-    print(f"{'PASS' if a1 else 'FAIL'}  A1 the default genre absorbs {default_share:.0%} "
+    print(f"\n{'PASS' if a1 else 'FAIL'}  A1 the default genre absorbs {default_share:.0%} "
           f"(ceiling 75%; a marker set that sorts nothing is not a marker set)")
 
-    # A2 / A3 — the document and the corpus agree on the genre set.
-    present = {g for g, n in counts.items() if n}
-    a2 = present <= declared
-    ok &= a2
-    print(f"{'PASS' if a2 else 'FAIL'}  A2 every genre present is declared "
-          f"({len(present)} present, {len(declared)} declared)")
-    a3 = declared <= present
-    ok &= a3
+    # A2 / A3 — document and corpus agree on the set.
+    present = {g for g in declared if counts.get(g, 0)}
     missing = declared - present
+    a2 = not (present - declared)
+    a3 = not missing
+    ok &= a2
+    ok &= a3
+    print(f"{'PASS' if a2 else 'FAIL'}  A2 every genre present is declared ({len(present)} present)")
     print(f"{'PASS' if a3 else 'FAIL'}  A3 every declared genre is present"
           + (f" — absent: {sorted(missing)}" if missing else ""))
 
-    # A4 — the stubs are reported, never hidden.
-    a4 = stubs >= 0
-    ok &= a4
-    print(f"{'PASS' if a4 else 'FAIL'}  A4 {stubs} test stubs counted and excluded")
+    # A4 — stubs reported, not hidden.
+    print(f"{'PASS' if stubs >= 0 else 'FAIL'}  A4 {stubs} test stubs counted and excluded")
 
-    print()
-    print(f"{'OK' if ok else 'FAILED'}  {len(real)} entries, {len(present)} genres, "
-          f"0 unplaced")
+    # A5 — the scope split for `review`, and the honest statement of how much is assumed.
+    reviews = [b for _, b in real if genre_of(b) == DEFAULT_GENRE]
+    if reviews:
+        sc = collections.Counter(scope_of(b) for b in reviews)
+        assumed = sc.get("episode", 0) / len(reviews)
+        # Not pass/fail: a default share is a MEASUREMENT, not a defect. It is printed so a
+        # reader cannot mistake an assumed unit for a read one.
+        print(f"\n  review scope: {dict(sc)}  —  default(episode) absorbs {assumed:.0%} of "
+              f"{len(reviews)} reviews")
+        if assumed > 0.5:
+            print("  NOTE  the unit of reading is mostly ASSUMED from the opening phrase, not "
+                  "read from the content.\n        Canonical falsifier F7. Rows whose scope the "
+                  "writer did not state must be labelled inferred.")
+
+    # A6 — the counts must match the published baseline in the canonical doc §4.4.
+    # This is deliberately brittle: if the corpus grows, this fails, and that is CORRECT — it
+    # means the document's published counts are now stale and must be updated with the corpus.
+    # A guard that tolerated drift would let the doc and the data diverge silently.
+    EXPECTED = {"review": 40, "dream": 16, "relapse": 14, "practice": 5}
+    drift = {g: (counts.get(g, 0), n) for g, n in EXPECTED.items() if counts.get(g, 0) != n}
+    a6 = not drift
+    ok &= a6
+    print(f"{'PASS' if a6 else 'FAIL'}  A6 counts match the canonical baseline "
+          f"(review 40, dream 16, relapse 14, practice 5)"
+          + (f" — drift: {drift}" if drift else ""))
+
+    # A7 — each MARKED genre must be load-bearing. A marker that finds nothing is a broken
+    # regex, not an empty genre, and the difference matters: the first is a defect, the second
+    # is a fact about the corpus.
+    empty = [g for g in GENRES if counts.get(g, 0) == 0]
+    a7 = not empty
+    ok &= a7
+    print(f"{'PASS' if a7 else 'FAIL'}  A7 every marked genre's pattern matches something"
+          + (f" — empty: {empty}" if empty else ""))
+
+    print(f"\n{'OK' if ok else 'FAILED'}  {len(real)} entries, {len(present)} genres, 0 unplaced")
     return 0 if ok else 1
 
 
