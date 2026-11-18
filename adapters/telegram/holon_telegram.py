@@ -110,7 +110,6 @@ CFG = HERE / "telegram.json"               # {"bot_token": "...", "timeout_s": 2
 # The two-tap rule. EVERY mutating action — an approve, a reject, a reply — asks for a
 # second tap, because a single mis-tap on a phone destroys work and there is no undo.
 # Measured: this is the whole of finding R4, and the second tap is the cheapest fix for it.
-DESTRUCTIVE = ("act:approve", "act:reject", "act:reply", "act:cancel")
 
 
 # ── the transport, injectable for tests ────────────────────────────────────────
@@ -358,6 +357,11 @@ class Bot:
         # They are different modes because they ask different things of the same person, and
         # a telegram message carries either a button press or typed text, never both.
         self.pending: dict[int, dict] = {}
+        # A nav stack per chat: every screen you visit is remembered, so `back` means the
+        # screen you came from rather than a second Home button. One list of names, one entry
+        # per visit, no persistence across restart -- a chat that loses its stack re-enters at
+        # home, which is where a first message goes anyway.
+        self._nav_stack: dict[int, list[str]] = {}
 
     # ── outbound ──
     def deliver(self, message: str, digest_json: str) -> int:
@@ -487,7 +491,7 @@ class Bot:
         rid = parts[2] if len(parts) > 2 else ""
         if ns == "nav":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            body, keys = self._screen(action)
+            body, keys = self._screen(action, chat_key=chat)
             self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id, "text": body[:3900],
                                               **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
             return
@@ -500,10 +504,44 @@ class Bot:
             body = self._act(data)
             self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id, "text": body[:3900]})
             return
-        if ns == "act" and action == "reply":
-            # A question wants an ANSWER, not a confirmation: the second step is typing it.
+        if ns == "open":
+            # A GROUP button: "Open · 85" opens the incidents in one failure class. It has to be
+            # routed BEFORE the confirm gate -- a read is not a change, and the old fall-through
+            # turned it into `holon task show "doctor reports"`, which is not a task id and
+            # shows nothing. That was the only way into the 216 incidents in the digest.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            kind, key = action, rid
+            if kind == "incidents":
+                rows = [r for r in (self.k.json("digest", "--all", "--json") or [])
+                        if _render._failure_class(r) == key]
+                body, keys = _render.screen("incidents", rows, page=0)
+                self.api.send("sendMessage", {"chat_id": chat, "text": body[:3900],
+                                              **({"reply_markup": {"inline_keyboard": keys}}
+                                                 if keys else {})})
+                return
+            self.api.send("sendMessage", {"chat_id": chat,
+                                          "text": f"I don't know how to open {kind}."})
+            return
+        # A READ is not a change: `act:show` opens one item and must never arm the two-tap gate.
+        # The old code sent it through the confirm branch, so "Read" asked
+        # "Press again to confirm -- this changes work" about opening a document.
+        if ns == "act" and action == "show":
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            body = self._act(data)
+            self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id,
+                                              "text": body[:3900]})
+            return
+        # A question wants an ANSWER, not a confirmation: the second step is typing it.
+        # The renderer emits `act:answer`; this checked `action == "reply"`, a name render.py
+        # stopped emitting. So every Answer button fell through to the confirm gate and then
+        # to `task show` -- tapping Answer asked "Press again to confirm" and then showed the
+        # item instead of asking the question. tests/test_telegram_surface.py documents the
+        # rename while the handler still read the old name; that is exactly the kind of
+        # cross-seam drift the button contract test now catches.
+        if ns == "act" and action in ("answer", "reply"):
             self.pending[chat] = {"mode": "input", "verb": action, "id": rid}
-            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Send your answer."})
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
+                                                  "text": "Send your answer."})
             self.api.send("sendMessage", {"chat_id": chat,
                                           "text": "What is your answer? Type it here (or /cancel)."})
             return
@@ -542,21 +580,88 @@ class Bot:
             return self.k.run("plan", "reject", rid)
         return self.k.run("task", "show", rid)
 
-    def _screen(self, name: str) -> tuple[str, list[list[dict]]]:
-        if name == "board":
-            return (self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY, "--limit", "15"),
-                    _nav_row())
-        if name == "approvals":
-            return self.k.run("plan", "queue"), _nav_row()
-        if name == "digest":
-            # This button rendered `status` -- a digest button that shows a status screen is
-            # the kind of lie a reader stops trusting. It renders the digest it is named for.
-            # `holon digest --json` is the same rows `digest_rows()` builds -- the CLI is
-            # this surface's only seam to the kernel, and it must not invent a second path.
+    def _screen(self, name: str, page: int = 0,
+                chat_key: int | None = None) -> tuple[str, list[list[dict]]]:
+        """Every screen the renderer's nav row can ask for, served by the renderer.
+
+        THE DEFECT THIS REPLACES. `_screen` handled four names -- board, approvals, digest,
+        status -- and fell through to `holon status` for everything else. The renderer emits
+        nine: home, inbox, incidents, approvals, people, health, back, details, refresh. So
+        eight of nine buttons the reader actually taps showed a status screen, including
+        [Incidents] -- the only way into the 216 incidents that make up most of the digest.
+        A nav row is a promise, and eight of the nine promises were lies.
+
+        It now asks the renderer, which owns every screen, and the kernel's rows are the only
+        input: `tests/test_tg_render.py` guards what each screen renders, so this function has
+        one job per screen -- fetch the rows -- and no rendering left of its own.
+        """
+        # remember where we are, so `back` has somewhere to go
+        if chat_key is not None and name not in ("back", "refresh", "details"):
+            hist = self._nav_stack.setdefault(chat_key, [])
+            if not hist or hist[-1] != name:
+                hist.append(name)
+        if name == "digest" or name == "inbox":
             return render_digest(self.k.json("digest", "--all", "--json") or [])
+        if name == "incidents":
+            return _render.screen("incidents", self.k.json("digest", "--all", "--json") or [],
+                                  page=int(page or 0))
+        if name == "approvals":
+            return _render.screen("approvals", self.k.json("digest", "--all", "--json") or [],
+                                  page=int(page or 0))
+        if name == "people":
+            # `holon --json org` returns departments with their employees nested. The renderer
+            # reads a FLAT list of people rows, so this is the one place the nesting is undone
+            # -- the renderer must not know the kernel's shape and the kernel must not know the
+            # renderer's.
+            rows = []
+            org = self.k.json("org")
+            for dept in (org if isinstance(org, list) else []):
+                for emp in ((dept or {}).get("employees") or []):
+                    # The renderer reads `department` and `name` (render.py's _ROW_FIELDS).
+                    # Writing `dept` here grouped every person under "Other" -- a field-name
+                    # drift between two modules, which is the class of bug the button
+                    # contract test exists to catch.
+                    rows.append({"name": emp.get("name"), "title": emp.get("title"),
+                                 "role": emp.get("title"),
+                                 "department": dept.get("name") or dept.get("slug"),
+                                 "status": emp.get("status")})
+            return _render.screen("people", rows, page=int(page or 0))
+        if name == "health":
+            # `holon --json doctor` returns {"errors": n, "findings": [...]}. The real seam
+            # returns `{}` on any failure, so this is normally a dict -- but a caller may hand
+            # a bare list, and a screen that raises takes the whole poll loop's exception
+            # handler with it. Read whichever shape arrived.
+            raw = self.k.json("doctor")
+            findings = raw.get("findings") if isinstance(raw, dict) else raw
+            return _render.screen("health", findings or [], page=int(page or 0))
+        if name == "back":
+            # `back` means the screen you came from. A nav row with no stack makes it a second
+            # Home button, which is decoration -- two names for one screen. The stack is one
+            # list per chat, pushed on every nav that is not `back`, and the stub that folded
+            # `back` into `home` is what made the two identical.
+            history = self._nav_stack.setdefault(chat_key, [])
+            if history:
+                history.pop()
+                return self._screen(history[-1] if history else "home", page=page)
+            return self._screen("home", page=page)
+        if name in ("refresh", "details"):
+            # `refresh` re-renders the current screen: it exists so a reader can poll without
+            # losing their place, so it re-asks for the SAME screen rather than resetting.
+            history = self._nav_stack.get(chat_key) if chat_key else None
+            return self._screen(history[-1] if history else "home", page=page)
+        if name == "home":
+            return _render.screen("home", self.k.json("digest", "--all", "--json") or [],
+                                  page=int(page or 0))
+        if name == "board":
+            return (self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY,
+                              "--limit", "15"), _nav_row())
         if name == "status":
             return self.k.run("status"), _nav_row()
-        return self.k.run("status"), _nav_row()
+        # An UNKNOWN screen name is reported, not silently served as status. A screen that does
+        # not exist is a bug in the renderer or a typo in a callback, and both are real
+        # findings -- rendering status here is how eight of nine buttons went unnoticed.
+        return (f"I don't know a screen called {name}. This is a bug -- send /help to see what "
+                f"I do know.", _nav_row())
 
     # ── the offset, so a restart does not replay the whole history ──
     def _offset(self, next_: int | None = None) -> int:
