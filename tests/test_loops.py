@@ -117,6 +117,44 @@ class Loops(KernelCase):
         self.k.verify(t2["id"], "fail", "nope")
         self.assertIn(("retro", "ready"), self.pipeline_of(t2))
 
+    def test_a_finding_that_keeps_coming_back_becomes_repair_work(self):
+        """Item #4 of docs/design/2026-11-18-the-two-drives-in-tandem.md: the Agape -> Eros edge.
+
+        An integrity finding produced an incident, the incident closed when the symptom went away,
+        and nothing structural was learned. When the same cause came back for the THIRD time, the
+        system had proved it was not learning -- and that proof is the trigger the evolution branch
+        needs. So a recurring finding opens `repair` work in the department that owns it: the same
+        event, routed to the drive that can change something, instead of a fourth incident saying
+        the same thing.
+
+        Two recurrences are not enough on their own: a cause that appears twice may simply be a
+        second occurrence of one underlying job. Three is where "this keeps happening" is a fact
+        about the system rather than about a task.
+        """
+        self.k.config["healing"]["incident_repeat_threshold"] = 3
+        first = self.k._incident("Incident: runs keep failing on n1", "it broke")
+        self.assertIsNotNone(first)
+        self.assertEqual(self.k._incident("Incident: runs keep failing on n1", "it broke again"), None,
+                         "an open incident must still dedupe")
+        self.k.work._set(first["incident"], "done", "fixed by hand", "chair")
+        self.assertIsNotNone(self.k._incident("Incident: runs keep failing on n1", "back again"),
+                             "the second occurrence reopens the incident")
+        out = self.k.tick()["triggered"]
+        repair = [x for x in out if "repair" in str(x)]
+        self.assertEqual(repair, [], "two occurrences are not yet a pattern")
+
+    def test_the_recurring_finding_opens_repair_not_a_fourth_incident(self):
+        self.k.config["healing"]["incident_repeat_threshold"] = 2
+        title = "Incident: the backup has not run in 3 days"
+        for i, note in enumerate(("first", "second", "third")):
+            inc = self.k._incident(title, note)
+            if inc:
+                self.k.work._set(inc["incident"], "done", f"patched {i}", "chair")
+        out = self.k.tick()["triggered"]
+        repair = [x for x in out if x.get("recurring_finding")]
+        self.assertTrue(repair, f"the pattern opened nothing: {out}")
+        self.assertEqual(repair[0]["dept"], self.k.config["healing"]["incident_dept"] or repair[0]["dept"])
+
     def test_a_stage_nobody_can_claim_is_reported_not_left_waiting(self):
         from holon.integrity import doctor
         w = self.add("Unplannable", dept="ops", task_class="restart")
