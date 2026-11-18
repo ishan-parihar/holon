@@ -638,6 +638,31 @@ case is stronger, for exactly the reason given — a ratio without a common deno
 ratio. **Both cases are in the file.** A cell that pretends to be settled is worth less than a
 cell that shows its disagreement.
 
+## 8.6 · The four `stewardship` failures are four different failures — and `depth_status` cannot say so
+
+Re-derived per rung rather than templated, which was the right call:
+
+| rung | why `partial` | what is lost |
+|---|---|---|
+| **14** | the *terms* go perspectival | the **denominator** — assets and claims are frame-dependent, so a ratio has no cross-frame common term |
+| **15** | the *practice* becomes the object | still the denominator, now settled *inside* a practice rather than emergent — same mechanism, one step on |
+| **16** | **the unit drops out** | not a denominator but a **unit**: the cell's subject is a relation *between* practices of holding, while the measure is a property of a position *inside one* practice — different kinds of object |
+| **17** | **unfalsifiable** | not a measure problem at all: a holon that owes without apparatus may be at 17 *or* at 3 with no apparatus to set down |
+
+**Rung 16 is stronger than 14, not a louder version of it.** At 14 the capacity could still be
+described and the loss named. At 16 the cell cannot be a rung of *this* line without ceasing to be
+about it.
+
+**F22 — `depth_status` alone cannot tell a reader why a cell is partial.** A3 rung 17 and
+`stewardship` rung 17 are both `partial` for **entirely different reasons** (A3: the other dropped
+out; `stewardship`: subtraction indistinguishable from absence). Same value, different failure.
+**A single `partial` value collapses "the measure lost its referent", "the measure lost its
+denominator", "the unit dropped out" and "the claim is unfalsifiable" into one token.**
+
+Recommendation: `depth_status` needs a companion field naming the *class* of failure, so a reader
+can tell a build task from a cut from an unfalsifiable limit-concept. Candidates from the evidence
+so far: `referent-lost` · `denominator-lost` · `unit-lost` · `unfalsifiable` · `evidence-thin`.
+
 ## 8.5 · What A2 established
 
 **The rung-14 break is per-line, not global.** "The measure breaks at rung 14" is too coarse:
