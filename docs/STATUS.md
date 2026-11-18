@@ -22,7 +22,7 @@ which decisions the Chair has already made (do not re-open them), and what comes
 in the same commit as any change it describes. Hosts, ids and keys stay out of it (AGENTS.md).
 The emitted decision/regression registry is [`docs/RECORDS.md`](RECORDS.md) (`scripts/genome`).
 
-Last updated: 2026-11-17 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
+Last updated: 2026-11-18 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
 remaining rows were not kernel work — they were the Chair's own approve/reject, clock, hire and
 signed re-link. All four are now executed and measured, and the outline is archived with every row
 closed. **G9:** all 26 imported revenue operations approved on objectives, none rejected — every
@@ -150,6 +150,7 @@ whose inputs changed (AGENTS.md).
 
 | Date | Decision |
 |---|---|
+| 2026-11-18 | **The Life-OS model is canonical** (`docs/design/2026-11-18-the-canonical-lifeos-model.md`): five axes — four quadrants (interior/exterior × individual/collective) plus A5 as the **vertical**, not a fifth peer; two orthogonal drive pairs (eros/agape × agency/communion) crossing them; fourteen lines; four journal genres plus a lesson property; a seventeen-rung ladder. The diagnostic unit is the **cell**, not the axis. Three subagents are refactoring stage-diagnostics, deriving the Notion schematics, and architecting the stack against it. |
 | 2026-11-17 | **The life axes are four, not five** (AD-006): Physical · Immaterial/subjective (merging psychological and spiritual) · Material/systemic (merging resourcefulness and systemic) · Relational/social. The five-axis model is superseded; AX-001/002/004/005 are superseded and AX-003/006/007/008 are current. The telos now carries the three-process core thesis — healing (entropy falls), evolution (throughput rises), sophistication (the previous subject becomes the object). The capture dimensions are unchanged: axes are where a person stands, dimensions are where a row lands. |
 | 2026-10-12 | Org vocabulary is intentional (CEO, heads, employees, hire/fire, reviews); every term binds to a mechanism. No contractor agents. |
 | 2026-10-12 | One holarchic work graph (tasks, parent, needs); six roles; `light` profile for small departments; safe-default autonomy. |
@@ -264,6 +265,17 @@ The charter text was left exactly as written; the ruling is the Chair's.
 Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
 
 ## 6. What is next
+
+> **2026-11-18, the onboarding surface is audited and the `onboard` command plan is
+> grounded** — every load-bearing claim of the inherited Nod-parity proposal re-verified
+> against `main` @ `4160b37`: the invented `manifest.toml` seam refuted, the async
+> dual-track boot and the broker vault rejected, the idle-burn claim corrected (dispatch
+> claims first — an idle wake runs no harness), and the thin state machine kept. Five
+> findings ranked, two of them P1 (the runbook's first copy-paste fails on `@jd`
+> resolution; the advertised adapter set contradicts the adapter table), and the work
+> split into fix-now rows and the Chair's D1–D3. The record is
+> [`docs/design/2026-11-18-onboarding-surface-audit.md`](design/2026-11-18-onboarding-surface-audit.md);
+> the register carries H24–H28.
 
 > **2026-11-12, the credibility engine's foundation is declared and proven; the
 > organisation around it had three faults** — the `oss-growth` department now exists on
