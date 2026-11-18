@@ -2342,6 +2342,61 @@ def cmd_memory_episodes(args, k):
         + (f" (task:{e['task_id']})" if e.get("task_id") else "") for e in eps) or "no matches")
 
 
+@command("manifest list", "any", "the record manifest: one row per artifact class, and what each is owed",
+         arg("--owed", action="store_true", help="only classes whose expiry condition is still owed"))
+def cmd_manifest_list(args, k):
+    # Item #3 of docs/design/2026-11-18-the-two-drives-in-tandem.md. The object exists to be READ by
+    # both drives: Agape needs to know what it is watching, Eros needs to know what it has already
+    # added before adding more. Until this command the module's only caller was a test.
+    from holon.execution import manifest
+
+    rows = manifest.owed(k) if args.owed else manifest.rows(k)
+    _out(args, rows, "\n".join(
+        f"{r['class']}  carrier={r['carrier']}  consumer={r['consumer']}"
+        f"  fitness={r['fitness'] or 'UNDECLARED'}  expiry={r['expiry'] or '-'}"
+        f"  census={r.get('census_state') or '-'}" for r in rows)
+        or ("nothing is declared, so nothing is surveilled" if not args.owed
+            else "every declared class has an expiry condition"))
+
+
+@command("manifest declare", "chair",
+         "declare an artifact class (Branch E's move): the birth creates Agape's surveillance for it",
+         arg("class_name"), arg("--carrier", required=True), arg("--owner", required=True),
+         arg("--consumer", required=True), arg("--surface", required=True),
+         arg("--fitness", default=None,
+             help="the evidence a retention claim rests on, or 'none' for no evidence yet"))
+def cmd_manifest_declare(args, k):
+    # The actor is the Chair and not an employee on purpose: declaring a class adds permanent surface
+    # that Agape must watch for as long as it exists. That is an architecture act, which is the one
+    # thing the standing ruling reserves for the Chair -- the system operates its own routines, and
+    # this is not a routine.
+    from holon.core import vocab
+    from holon.execution import manifest
+
+    fitness = args.fitness if args.fitness else None
+    if fitness and fitness != vocab.MANIFEST_FITNESS_NONE:
+        pass
+    row = manifest.declare(k, args.class_name, carrier=args.carrier, owner=args.owner,
+                           consumer=args.consumer, surface=args.surface, fitness=fitness)
+    _out(args, {"manifest": row},
+         f"{row['class']} declared; Agape is already watching it "
+         f"(census={row.get('census_state') or 'expiry_owed'})")
+
+
+@command("manifest review", "chair", "what the manifest is still owed: classes with no expiry condition",
+         arg("--limit", type=int, default=50, help="rows to show"))
+def cmd_manifest_review(args, k):
+    # The reader for `manifest_surveillance.census_state = 'expiry_owed'`. A writer with no reader is
+    # the defect this audit keeps finding, so the census state gets a door in the same batch as the
+    # class that writes it.
+    from holon.execution import manifest
+
+    owed = manifest.owed(k)[:args.limit]
+    _out(args, owed, "\n".join(
+        f"{r['class']}: no expiry condition set (carrier={r['carrier']})" for r in owed)
+        or "every declared class has an expiry condition")
+
+
 @command("memory review", "chair", "what memory is due for review: decaying items past their review date",
          arg("--limit", type=int, default=50, help="rows to show, oldest first"))
 def cmd_memory_review(args, k):

@@ -273,3 +273,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
+
+## unclassified: manifest
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon manifest list` `--owed` | any | the record manifest: one row per artifact class, and what each is owed |
+| `holon manifest declare` `--carrier` `--owner` `--consumer` `--surface` `--fitness` <class_name> | chair | declare an artifact class (Branch E's move): the birth creates Agape's surveillance for it |
+| `holon manifest review` `--limit` | chair | what the manifest is still owed: classes with no expiry condition |
