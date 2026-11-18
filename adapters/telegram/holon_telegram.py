@@ -75,6 +75,22 @@ try:
 except ModuleNotFoundError:                                   # pragma: no cover
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from holon.core import vocab
+
+# The renderer is a sibling module, and it is imported by PATH rather than by name. A plain
+# `import render` works only when this file is run as a script (sys.path[0] is then the
+# adapter directory); it fails the moment anything imports this file as a module -- which is
+# exactly what the tests do, and what a future `holon adapter` entry point would. Loading the
+# file next to this one needs no path at all.
+def _load_renderer():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "holon_telegram_render", Path(__file__).resolve().parent / "render.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_render = _load_renderer()
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -204,46 +220,19 @@ class Holon:
 # ── rendering: a row becomes a button ─────────────────────────────────────────
 
 def render_digest(rows: list[dict]) -> tuple[str, list[list[dict]]]:
-    """`digest_rows()` → Telegram text + inline keyboard.
+    """`digest_rows()` -> Telegram text + inline keyboard.
 
-    The kernel gives one row per item with `text`, `kind`, `id` and the verb that
-    resolves it. This function knows Telegram and nothing else: it groups by kind so the
-    Chair's eye lands on a decision before an incident, and each row becomes a button
-    whose callback data is the verb the kernel already named.
+    THE RENDERER LIVES IN `render.py` AND THIS IS ITS ONLY CALLER. Two renderers for one
+    surface is how a fix lands on the path nobody uses: this function used to build the
+    whole digest itself, and it was the copy the live unit ran while the better one sat in a
+    design document. It now delegates, so there is one place where a row becomes a line.
 
-    The button's LABEL carries no id. `approve tsk_01M79…` is 30 characters of nothing on
-    a phone; "Approve: the Thursday upstream hunt" is the whole point of the row. The id
-    rides in the callback data, where it is not typable and cannot be mistyped.
+    What it keeps, because only the adapter knows it: the kernel's grouping order and the
+    callback namespace the rest of this file routes on. Everything about *shape* -- budgets,
+    pagination, the array-of-rows keyboard, plain language, the absence states -- belongs to
+    the renderer and is tested there (`tests/test_tg_render.py`).
     """
-    lines, keys = [], []
-    # The kind set comes from the kernel's vocabulary, and the headers hang off it. This used to
-    # be a literal 4-tuple -- so when the kernel added a fifth kind, every row of it matched no
-    # group and the Chair was told "Nothing needs you." about work that was owed. A surface that
-    # restates an enumeration is a surface that goes stale in silence.
-    headers = {vocab.DIGEST_DECISION: "NEEDS YOUR YES/NO",
-               vocab.DIGEST_QUESTION: "NEEDS YOUR ANSWER",
-               vocab.DIGEST_INCIDENT: "THE ORG NEEDS A FIX",
-               vocab.DIGEST_NOTICE: "NOTICE"}
-    known = set(vocab.DIGEST_KINDS)
-    unknown = [r for r in rows if r.get("kind") not in known]
-    for kind in vocab.DIGEST_KINDS:
-        group = [r for r in rows if r.get("kind") == kind]
-        if not group:
-            continue
-        lines.append(f"*{headers.get(kind, kind.upper())}* ({len(group)})")
-        for r in group:
-            lines.append(f"• {_digest_line(r)}")
-            keys.append(_row_buttons(r))
-    # A kind this surface has never heard of is RENDERED, under its own name, with a Show
-    # button. Omitting it is the one behaviour that cannot be recovered from: the row is owed
-    # and the Chair is told nothing is owed.
-    if unknown:
-        lines.append(f"*ALSO NEEDS YOU* ({len(unknown)})")
-        for r in unknown:
-            lines.append(f"• {_digest_line(r)}")
-            keys.append(_row_buttons(r))
-    text = "\n".join(lines) or "Nothing needs you."
-    return text, [k for k in keys if k] + [_nav_row()]
+    return _render.screen("inbox", rows)
 
 
 def _digest_line(r: dict) -> str:
@@ -309,11 +298,41 @@ def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dic
     """
     out: list[tuple[str, list[list[dict]]]] = []
     lines = text.split("\n")
-    # key_rows is parallel to the non-nav rows render_digest emitted; the nav row is appended
-    # last by render_digest, so align by dropping it from the tail for distribution.
-    nav = key_rows[-1:] if key_rows and all(b.get("callback_data", "").startswith("nav:")
-                                            for b in key_rows[-1]) else []
-    content = key_rows[:-1] if nav else key_rows
+    # key_rows is parallel to the non-nav rows the renderer emitted; the nav rows are appended
+    # last, and THERE MAY BE MORE THAN ONE (the renderer's `_with_nav` emits a paging row and a
+    # home row). Stripping only the last one made a nav row look like content, so it was
+    # distributed among the bullets and a real row lost its place -- which is how the button
+    # count came out short. Strip every trailing nav row.
+    def _is_nav(row: list[dict]) -> bool:
+        return bool(row) and all(b.get("callback_data", "").startswith("nav:")
+                                 for b in row)
+
+    nav: list[list[dict]] = []
+    while key_rows and _is_nav(key_rows[-1]):
+        nav.insert(0, key_rows.pop())
+    content = list(key_rows)
+    # THE LINE/ROW MAP IS NOT 1:1. `render_digest` once emitted exactly one button row per
+    # bullet line, and `_fit` relied on that. The renderer does not: the incidents screen emits
+    # one row per GROUP and one per ITEM beneath it, so 6 bullet lines carried 12 rows and half
+    # the buttons were silently dropped -- `sum` counted 18 produced and 7 delivered. So the
+    # rows are distributed by PROPORTION of the lines that carry bullets, and any remainder is
+    # appended to the last piece, where the subject it belongs to already sits.
+    bullet_idx = [i for i, l in enumerate(lines) if l.startswith("• ")]
+    per_line: dict[int, list[list[dict]]] = {}
+    if bullet_idx and content:
+        # rows that belong to a bullet line, in order; a screen with more rows than bullets
+        # gives each bullet the rows its position implies and leaves the rest to the tail.
+        base, extra = divmod(len(content), len(bullet_idx))
+        at = 0
+        for n, li in enumerate(bullet_idx):
+            take = base + (1 if n < extra else 0)
+            per_line[li] = content[at:at + take]
+            at += take
+        # whatever the proportion did not place (a screen that emits trailing rows with no
+        # bullet at all) goes to the last bullet line rather than vanishing.
+        if at < len(content) and bullet_idx:
+            per_line[bullet_idx[-1]] = per_line[bullet_idx[-1]] + content[at:]
+
     ki = 0
     cur: list[str] = []
     cur_keys: list[list[dict]] = []
@@ -326,13 +345,10 @@ def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dic
         out.append(("\n".join(cur), cur_keys + nav))
         cur, cur_keys, size = [], [], 0
 
-    for line in lines:
+    for line_no, line in enumerate(lines):
         cost = len(line) + 1
         # a line that belongs to a row with buttons takes that row's buttons with it
-        row_keys = []
-        if ki < len(content) and line.startswith("• "):
-            row_keys = content[ki]
-            ki += 1
+        row_keys = per_line.get(line_no, [])
         # `inline_keyboard` is an ARRAY OF ROWS: [[button, ...], [button, ...]]. A row is
         # appended whole, never spliced in -- extending here produced [btn, btn, [nav]] for
         # every input, which is a bare button where Telegram requires an array, and it
@@ -342,8 +358,12 @@ def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dic
                     or sum(len(r) for r in cur_keys) + row_buttons > MAX_BUTTONS):
             flush()
         cur.append(line)
+        # `row_keys` is a LIST OF ROWS, and `cur_keys` is a list of rows -- so it extends. The
+        # earlier `append` nested a list inside the keyboard (`[[btn, btn]]` became
+        # `[[[btn, btn]]]`) and made the button budget count rows as one button each, which is
+        # the other half of why the count came out short.
         if row_keys:
-            cur_keys.append(row_keys)
+            cur_keys.extend(row_keys)
         size += cost
     flush()
     return out or [("Nothing needs you.", nav)]

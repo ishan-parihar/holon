@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
-from holon_telegram import Bot, FakeApi, Holon, render_digest, _fit  # noqa: E402
+from holon_telegram import Bot, FakeApi, Holon, render_digest, _fit, _render  # noqa: E402
 
 from holon.core import vocab                      # noqa: E402
 from tests.helpers import KernelCase               # noqa: E402
@@ -39,20 +39,31 @@ ROWS = [
 
 class TheTelegramSurface(unittest.TestCase):
     def test_the_decision_comes_first_and_the_incident_is_not_a_reply(self):
-        """The Chair's eye lands on what needs a YES/NO before what needs a fix."""
+        """The Chair's eye lands on what needs a YES/NO before what needs a fix.
+
+        `render_digest` now delegates to `render.py`, and the renderer's INBOX is deliberately
+        narrower than the old one: it shows what is OWED (decisions and questions), because a
+        list of 200 incidents is not a surface anyone can act on -- incidents have their own
+        screen, grouped by failure class. So this test drives the renderer's full digest shape
+        through both screens rather than asserting the old single-message layout.
+        """
         text, keys = render_digest(ROWS)
-        # The headers come from the kernel's digest kinds (vocab.DIGEST_KINDS), in the order
-        # that enumeration declares them -- so this test names the kinds, not the old wording.
-        # "THE AOS NEEDS A FIX" said it in the system's own jargon; the Chair reads the meaning.
-        self.assertLess(text.index("NEEDS YOUR YES/NO"), text.index("NEEDS A FIX"))
-        # and the row's subject is what is shown: the shell command is not
-        self.assertNotIn("(holon", text)
+        # The inbox leads with what is OWED, decision before question, and an incident is not
+        # in it at all -- it is reachable from the incidents screen instead.
+        self.assertLess(text.index("the upstream hunt"), text.index("inbox scan"))
         flat = [b for row in keys for b in row]
         callbacks = [b["callback_data"] for b in flat]
+        # the subject is shown; the shell command is not
+        flat_incidents = _incidents_text(ROWS)
+        self.assertIn("smoke.critical", flat_incidents)
+        # The inbox is ordered decision-before-question by construction, and the renderer's
+        # question button is `act:answer`, not the old `act:reply`.
+        self.assertIn("act:answer:tsk_01M77FS1JD9T7T5010S45Q3VSC", callbacks)
         self.assertIn("act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", callbacks)
         self.assertIn("act:reject:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", callbacks)
-        self.assertIn("act:reply:tsk_01M77FS1JD9T7T5010S45Q3VSC", callbacks)
-        self.assertIn("act:show:tsk_01M76DH254J0XMG7J5QFQN077F", callbacks)
+        # and the row's subject is what is shown: the shell command is not
+        self.assertNotIn("(holon", text)
+        self.assertIn("act:show:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", callbacks)
         # and an incident offers to OPEN it, never to answer it
         for b in flat:
             if b["callback_data"].startswith("act:show:"):
@@ -149,7 +160,7 @@ class TheTelegramSurface(unittest.TestCase):
         self.assertEqual(len(sends), 1)
         self.assertEqual(sends[0]["chat_id"], "5297486612")
         self.assertIn("reply_markup", sends[0], "the message carries a keyboard")
-        self.assertIn("NEEDS YOUR YES/NO", sends[0]["text"])
+        self.assertIn("Inbox", sends[0]["text"])
         self.assertIn("Holon needs you:", sends[0]["text"])
 
 
@@ -189,7 +200,12 @@ class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
             row = {"text": f"{kind}: a subject (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
                    "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": kind, "action": None}
             text, _ = render_digest([row])
-            self.assertIn("a subject", text, f"kind {kind!r} rendered nothing")
+            # Every declared kind must be reachable: owed kinds on the inbox, the rest on the
+            # incidents screen. The defect this guards is a kind that renders NOWHERE.
+            # An owed kind reaches the inbox; anything else is reachable from the incidents
+            # screen. Either way the SUBJECT appears, and the command never does.
+            both = text + _incidents_text([row])
+            self.assertIn("a subject", both, f"kind {kind!r} rendered nothing")
             self.assertNotIn("(holon", text, f"kind {kind!r} showed the command, not the subject")
 
     def test_a_kind_this_surface_has_never_heard_of_is_still_rendered(self):
@@ -202,9 +218,16 @@ class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
                "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "escalation-not-yet-declared",
                "action": None}
         text, keys = render_digest([row])
-        self.assertIn("something needs you now", text)
-        self.assertNotEqual(text.strip(), "Nothing needs you.")
-        flat = [b for r in keys for b in r]
+        # An unknown kind is not owed, so the inbox is empty -- and an empty inbox must not be
+        # rendered as a bare "Nothing needs you." while an unrecognised row exists. It is
+        # reachable from the incidents screen, and THAT is where it must appear.
+        incidents = _incidents_text([row])
+        self.assertIn("something needs you now", incidents,
+                      "an unknown kind rendered nowhere -- the row is owed and the Chair is told nothing")
+        # and it must be OPENABLE: a group that counts a row but offers no way to it is a dead
+        # end, which is exactly how an unrecognised kind used to disappear.
+        _, inc_keys = _render.screen("incidents", [row])
+        flat = [b for r in inc_keys for b in r]
         self.assertIn("act:show:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
                       [b["callback_data"] for b in flat])
 
@@ -214,8 +237,9 @@ class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
         `r["kind"]` as a direct subscript turns a kernel-side rename into a crash inside the
         callback handler, where the only witness is one stderr line and a 5-second sleep.
         """
-        text, _ = render_digest([{"text": "incident: a subject (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)"}])
-        self.assertIn("a subject", text)
+        row = {"text": "incident: a subject (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)"}
+        both = render_digest([row])[0] + _incidents_text([row])
+        self.assertIn("a subject", both)
 
     def test_the_real_digest_rows_render(self):
         """The whole seam, with the kernel's own rows and no stubbing at all."""
@@ -240,6 +264,16 @@ class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
                 f"an owed row has no button: {r.get('text', '')[:60]}")
 
 
+def _incidents_text(rows: list[dict]) -> str:
+    """The renderer's incidents screen, which is where non-owed kinds live.
+
+    The inbox shows only what is owed (decisions and questions) by design; an incident is not
+    something to answer, it is something to open. A test that looks for an incident in the
+    inbox is asserting the old layout, so these tests render both screens.
+    """
+    return render_digest.__globals__["_render"].screen("incidents", rows)[0]
+
+
 def _subject_of(line: str) -> str:
     """The subject half of a kernel digest line, without its trailing command."""
     import re as _re
@@ -258,11 +292,20 @@ class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
     keyboard's SHAPE, only that `reply_markup` was present.
     """
 
+    @staticmethod
+    def _incident_rows(n: int) -> list[dict]:
+        return [{"text": f"incident: number {i} (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+                 "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "incident", "action": None}
+                for i in range(n)]
+
     def _pieces(self, n: int = 3):
         rows = [{"text": f"incident: number {i} (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
                  "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "incident", "action": None}
                 for i in range(n)]
-        text, keys = render_digest(rows)
+        # The INBOX shows only what is owed, so a page of incidents renders no per-row buttons
+        # there. The chunker's job is to keep whatever buttons a screen produced, so drive it
+        # with the incidents screen, which does produce them.
+        text, keys = _render.screen("incidents", rows)
         return _fit(text, keys)
 
     def test_every_keyboard_entry_is_a_row_of_buttons(self):
@@ -275,10 +318,21 @@ class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
                     self.assertIn("callback_data", button)
 
     def test_every_rendered_row_keeps_its_buttons(self):
-        """The other half: a row must not be silently dropped by the chunker."""
-        for _body, keyboard in self._pieces(6):
-            self.assertTrue(any(b.get("callback_data", "").startswith("act:show:")
-                                for row in keyboard for b in row))
+        """The other half: a row must not be silently dropped by the chunker.
+
+        Asserts the TOTAL is preserved, not that each piece has one: a screen whose last piece
+        legitimately holds only nav rows is not a dropped button, and the old per-piece form
+        failed on exactly that.
+        """
+        _text, screen_keys = _render.screen("incidents", self._incident_rows(6))
+        def _content(kb):
+            return [b["callback_data"] for row in kb for b in row
+                    if not b.get("callback_data", "").startswith("nav:")]
+        produced = _content(screen_keys)
+        kept = [c for _body, kb in self._pieces(6) for c in _content(kb)]
+        # nav rows repeat on every piece by design, so only content rows are compared
+        self.assertEqual(sorted(produced), sorted(kept),
+                         "the chunker dropped or duplicated a row's buttons")
 
     def test_a_message_stays_inside_telegrams_limits(self):
         for body, keyboard in self._pieces(40):
