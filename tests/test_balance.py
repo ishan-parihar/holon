@@ -215,10 +215,19 @@ class ExplorationRateIsReal(KernelCase):
     def parts(self):
         return balance.reading(self.k)["measures"]["exploration_rate"]["parts"]
 
-    def test_a_playbook_refinement_is_a_variation_opened(self):
+    def test_a_variation_in_the_ledger_is_a_variation_opened(self):
+        """2026-11-18 §4.4: the Differentia records variations AS variations.
+
+        This used to count `task_class='playbook-refinement'` works, because that was the only loop
+        that varied anything. The count is now of experiments, which is a different number -- and a
+        reader who wants the old shape can still count the works.
+        """
+        from holon.execution import variation
+
         before = self.parts()["variations_opened"]["value"]
-        self.k.work.add_work("Refine playbook: widget", "sharpen the rubric", source="kernel",
-                             task_class="playbook-refinement", requested_by="kernel")
+        variation.record(self.k, {"key": "balance:k1", "source": "proposal", "subject": "dept:eng",
+                                  "dept_id": self.k.org.dept("eng")["id"], "statement": "a thing"})
+        variation.open_trial(self.k, "balance:k1", dimension="check", surface="a lint pack")
         self.assertEqual(self.parts()["variations_opened"]["value"], before + 1)
 
     def test_an_items_first_surfacing_is_the_novelty_rate(self):
@@ -227,10 +236,13 @@ class ExplorationRateIsReal(KernelCase):
         self.k.memory.mark_used([item["id"]], run_id="run_test")
         self.assertEqual(self.parts()["novel_items_surfaced"]["value"], before + 1)
 
-    def test_an_experiment_has_no_ledger_and_says_so(self):
+    def test_an_experiment_is_countable_now_that_the_ledger_exists(self):
+        """The reason this part used to carry said no variation ledger exists. 0034 is that ledger,
+        so the part is measured -- and an empty ledger reads 0 because nothing was opened, not
+        because nothing can be counted."""
         part = self.parts()["experiments_opened"]
-        self.assertIsNone(part["value"])
-        self.assertTrue(part["reason"])
+        self.assertEqual(part["state"], "measured")
+        self.assertEqual(0, part["value"])
 
     def test_a_promotion_with_no_cohort_is_no_sample_not_a_zero(self):
         self.k.memory.add_item("org", "lesson", "check the lease before dispatch",
@@ -249,11 +261,29 @@ class ExplorationDebtIsReal(KernelCase):
         self.assertEqual(m["parts"]["repeat_count"]["task_class"],
                          self.k.metrics(days=30)["repeat_count"]["task_class"])
 
-    def test_a_stated_shortfall_with_no_experiment_against_it_is_unmeasured(self):
+    def test_a_stated_shortfall_with_no_experiment_against_it_is_counted(self):
+        """2026-11-18 §4.4: the join the old reason said did not exist.
+
+        `shortfalls` (stated, deduped) LEFT JOIN `differentia` (tried) is two tables the kernel now
+        has, so this part is measured. The direction of the old error was toward MORE exploration
+        debt, so a reader comparing the two readings knows which way the number moved.
+        """
+        from holon.execution import variation
+
         part = balance.reading(self.k)["measures"]["exploration_debt"]["parts"][
             "shortfalls_without_experiment"]
-        self.assertIsNone(part["value"])
-        self.assertTrue(part["reason"])
+        self.assertEqual(part["state"], "measured")
+        before = part["value"]
+        variation.record(self.k, {"key": "balance:k2", "source": "proposal", "subject": "dept:eng",
+                                  "dept_id": self.k.org.dept("eng")["id"], "statement": "a thing"})
+        after = balance.reading(self.k)["measures"]["exploration_debt"]["parts"][
+            "shortfalls_without_experiment"]
+        self.assertEqual(after["value"], before + 1)
+        variation.open_trial(self.k, "balance:k2", dimension="check", surface="a lint pack")
+        settled = balance.reading(self.k)["measures"]["exploration_debt"]["parts"][
+            "shortfalls_without_experiment"]
+        self.assertEqual(settled["value"], before,
+                         "a shortfall with a variation against it is no longer exploration debt")
 
     def test_proposals_surfaced_are_counted_because_they_are_the_shortfall_stream(self):
         part = balance.reading(self.k)["measures"]["exploration_debt"]["parts"]["proposals_surfaced"]

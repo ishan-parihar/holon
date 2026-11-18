@@ -40,6 +40,9 @@ FAMILY_ORDER = [
     # the one rule that says whether a sender is you. They sit together because they are the
     # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
     # found both of them built and unread.
+    # the two drives' ledger (docs/design/2026-11-18-the-two-drives-in-tandem.md): the record
+    # manifest is what is KEPT, the variation ledger is what was TRIED to deserve keeping.
+    ("the variation ledger", "variation"),
     ("the Chair's surface", "digest", "chair-check"),
     ("communication", "msg"),
     ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),

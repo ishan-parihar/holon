@@ -20,7 +20,7 @@ TEST_KEY_FILE = Path(tempfile.mkdtemp(prefix="holon-test-keys-")) / "chair.key"
 os.environ["HOLON_CHAIR_KEY_FILE"] = str(TEST_KEY_FILE)
 # the minimal pipeline (plan -> approve -> execute -> verify) unless a test turns stages on; no doctor on
 # the heartbeat (test instances run in open mode, which doctor reports) unless a test turns it on
-MINIMAL = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\n'
+MINIMAL = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\nlint_every_min = 0\n'
 ENV_KEYS = ("HOLON_CHAIR_KEY_FILE", "HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_TOKEN")
 
 

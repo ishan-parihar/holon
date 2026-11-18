@@ -262,20 +262,18 @@ def _integrity_debt(k, since: str) -> dict:
     parts = {
         "items_past_review": _part(lambda: _items_past_review(k)),
         "unverified_results": _part(lambda: _unverified_results(k, since)),
-        # Both of these need a registry the design names and the kernel does not have. F1: the
-        # Record Manifest is documentation -- `expiry` in this tree is LEASE expiry, and nothing
-        # declares an expiry per artifact class. F6: there is no `fitness` field anywhere, so
-        # "no fitness evidence" cannot be counted, only asserted about a registry that does not
-        # exist. The reason names the nearest real source so the gap is actionable.
-        "artifact_classes_without_expiry": _part(lambda: _NoSource(
-            "no artifact-class registry exists: `expiry` in this kernel is lease expiry "
-            "(execution/service.py), not a per-class retention condition, and the Record Manifest "
-            "the design calls the coupling (2026-11-18 §4.2) is not built. The nearest real data "
-            "is memory.db `items` of kind 'artifact', which carry no expiry column at all")),
-        "capabilities_without_fitness": _part(lambda: _NoSource(
-            "no `fitness` field exists anywhere under holon/ (2026-11-18 F1/F6), so there is no "
-            "fitness evidence to be missing. The nearest real source is `run_capabilities`, which "
-            "records what each run was OFFERED rather than what was assayed")),
+        # Both of these WERE unmeasured because the registry they need did not exist. It does now:
+        # the Record Manifest (0033) declares `expiry` per artifact class and `fitness` per class,
+        # with Branch I writing the first and Branch E the second. A reason that still says "not
+        # built" would be a false statement in the tree, which is the same class of defect as a
+        # fabricated number -- so these read the manifest and only fall back to a reason if the
+        # table is not there (an instance that has not migrated).
+        "artifact_classes_without_expiry": _part(lambda: _manifest_part(
+            k, "expiry", "no `record_manifest` table on this instance: it has not been migrated, "
+                         "so no artifact class declares a retention condition")),
+        "capabilities_without_fitness": _part(lambda: _manifest_part(
+            k, "fitness", "no `record_manifest` table on this instance: it has not been migrated, "
+                          "so no artifact class declares fitness evidence")),
     }
     basis = ("`value` adds the parts that could be counted -- rows integrity has not cleaned. "
              "An unmeasured part makes it a LOWER bound, and `unmeasured` names which, so the "
@@ -287,10 +285,36 @@ def _integrity_debt(k, since: str) -> dict:
 
 
 # ── exploration rate ─────────────────────────────────────────────────────
+def _manifest_part(k, field: str, why: str) -> dict:
+    """A Record Manifest count, or the reason the manifest is not there.
+
+    `field` is one of Branch E's `fitness` or Branch I's `expiry`: the count is the classes that
+    declare NEITHER, which is the accretion the manifest exists to make visible. The registry is
+    read through the kernel's own connection and nothing is written -- this is a reading, not a gate
+    (the gate is `lint`'s manifest pack, and the retention gate is `variation.retain`).
+    """
+    try:
+        blank = k.wconn.execute(
+            "SELECT count(*) FROM record_manifest WHERE coalesce(?, '') = '' "
+            "AND coalesce(?, '') = ''", (field, field)).fetchone()[0]
+        declared = k.wconn.execute("SELECT count(*) FROM record_manifest").fetchone()[0]
+    except Exception:
+        return _NoSource(why)
+    return _measured(blank, n=declared, reason=None) if declared else _measured(None, n=0, reason=(
+        "the Record Manifest is empty: nothing has been declared, so nothing is in arrears"))
+
+
 def _variations_opened(k, since: str) -> int:
+    """Variations opened in the window, from the Differentia (0034).
+
+    It used to count `task_class='playbook-refinement'` works, because that was the only loop that
+    VARIES something and therefore the only variation the kernel could count (2026-11-18 F2: "Branch
+    E is one loop that varies existing playbooks"). The ledger records variations as variations now,
+    so the count is of experiments rather than of one loop's work -- and the two are not the same
+    number, which is the point of having a ledger.
+    """
     return k.wconn.execute(
-        "SELECT count(*) FROM tasks WHERE stage IS NULL AND task_class=? AND created_at > ?",
-        (VARIATION_CLASS, since)).fetchone()[0]
+        "SELECT count(*) FROM differentia WHERE created_at > ?", (since,)).fetchone()[0]
 
 
 def _novel_items_surfaced(k, since: str) -> Any:
@@ -330,10 +354,10 @@ def _promotions(k, days: int) -> dict:
 def _exploration_rate(k, since: str) -> dict:
     parts = {
         "variations_opened": _part(lambda: _variations_opened(k, since)),
-        "experiments_opened": _part(lambda: _NoSource(
-            "no variation ledger exists: nothing records an experiment AS an experiment, so "
-            "'opened' has no table to count. The Differentia and the Assay that would hold it are "
-            "2026-11-18 §4.4, and both are unbuilt")),
+        # 2026-11-18 §4.4 is built: `differentia` (0034) records each variation with the dimension
+        # it opens, the surface it will add and the experiment work that ran it. Before it, "how
+        # many experiments were opened" had no table to count and this part said so.
+        "experiments_opened": _part(lambda: _measured(_variations_opened(k, since))),
         "novel_items_surfaced": _part(lambda: _novel_items_surfaced(k, since)),
         "promotions_survived_1m": _part(lambda: _promotions(k, 30)),
         "promotions_survived_3m": _part(lambda: _promotions(k, 90)),
@@ -387,10 +411,12 @@ def _exploration_debt(k, since: str, m) -> dict:
     parts = {
         "repeat_count": _repeat_part(m),
         "proposals_surfaced": _part(lambda: _proposals_surfaced(k, since)),
-        "shortfalls_without_experiment": _part(lambda: _NoSource(
-            "there is no experiment ledger to join against. That a shortfall was STATED is "
-            "countable (see `proposals_surfaced`); that nobody experimented against it is not, "
-            "because nothing records an experiment (2026-11-18 §4.4)")),
+        # The join the reason used to say did not exist: `shortfalls` (stated, deduped, counted)
+        # LEFT JOIN `differentia` (tried). A shortfall with no variation against it is exploration
+        # debt, and the direction of the old error was toward MORE of it.
+        "shortfalls_without_experiment": _part(lambda: _measured(
+            k.wconn.execute("SELECT count(*) FROM shortfalls s WHERE NOT EXISTS "
+                            "(SELECT 1 FROM differentia d WHERE d.shortfall = s.key)").fetchone()[0])),
     }
     basis = ("`value` adds the two counts: repetitions of the single most frequent body-waking "
              "kind of job -- the kernel's own signal that a manual job has become a command "

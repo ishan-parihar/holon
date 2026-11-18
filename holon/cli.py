@@ -716,13 +716,23 @@ def cmd_status(args, k):
     except Exception as e:      # a report that cannot be computed is reported, not raised
         data["balance"] = None
         drives = f"drives: unreadable ({type(e).__name__}: {e})"
+    # The variation ledger (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.4, remediation
+    # #5): what was tried, and what is still stated with nothing tried against it. It belongs on
+    # THIS line because the balance reading's exploration-debt measure reads these two tables --
+    # the number and the source it came from, on one surface. Contained separately from the
+    # balance reading: a ledger that cannot be read must not cost the drives their line.
+    try:
+        from holon.execution import variation
+        ledger = variation.brief(k)
+    except Exception as e:      # a report that cannot be computed is reported, not raised
+        ledger = f"variations: unreadable ({type(e).__name__}: {e})"
     _out(args, data, "\n".join([
         "work: " + (", ".join(f"{s}={n}" for s, n in sorted(counts["work"].items())) or "none"),
         "ready stages: " + (", ".join(f"{s}={n}" for s, n in sorted(counts["ready_stages"].items())) or "none"),
         f"awaiting YOUR approval: {len(mine)}   awaiting CEO/HOD approval: {len(delegated)}",
         f"needs your input: {len(needs)}   audit samples to judge: {data['audit_samples']}",
         f"organization: {data['departments']} departments, {data['employees']} employees · auth: {data['auth']}",
-        drives]))
+        drives, ledger]))
 
 
 @command("chair-channels", "any",
@@ -2395,6 +2405,87 @@ def cmd_manifest_review(args, k):
     _out(args, owed, "\n".join(
         f"{r['class']}: no expiry condition set (carrier={r['carrier']})" for r in owed)
         or "every declared class has an expiry condition")
+
+
+@command("variation list", "any", "Branch E's ledger: stated shortfalls, and what was tried against them",
+         arg("--shortfall", metavar="KEY", help="one shortfall's variations"),
+         arg("--state", choices=list(vocab.DIFFERENTIA_STATES), help="only variations in this state"),
+         arg("--limit", type=int, default=50, help="rows to show"))
+def cmd_variation_list(args, k):
+    # Item #5 of docs/design/2026-11-18-the-two-drives-in-tandem.md. The intake loop writes this
+    # ledger on every heartbeat; until this command nothing could read it, which is the defect this
+    # audit keeps finding one layer up -- a writer with no reader is a fixture.
+    from holon.execution import variation
+
+    rows = [r for r in variation.ledger(k, args.shortfall) if not args.state or r["state"] == args.state]
+    lines = []
+    for r in rows[:args.limit]:
+        lines.append(f"{r['id']}. [{r['state']}] {r['dimension']} -> {r['surface']}"
+                     f"  cost={'unpriced' if r['cost'] is None else r['cost']}"
+                     f"  successes={r['successes']}")
+        for a in r["assays"][-1:]:
+            lines.append(f"   {a['metric']} {a['before_value']} -> {a['after_value']} "
+                         f"(n={a['before_n']}/{a['after_n']})"
+                         + ("" if a["complete"] else f"  INCOMPLETE: {a['reason']}"))
+    _out(args, rows[:args.limit], "\n".join(lines) or "nothing has been tried yet")
+
+
+@command("variation assay", "any", "measure fitness before and after one variation (the Assay)",
+         arg("id", type=int, metavar="VARIATION_ID"),
+         arg("--metric", choices=list(vocab.ASSAY_METRICS), default=vocab.ASSAY_DEFAULT_METRIC),
+         arg("--days", type=int, default=None, help="each window's length (default: 30)"))
+def cmd_variation_assay(args, k):
+    # The terminal step, callable: the loop measures a variation once when its experiment closes,
+    # and this is a reader's way to re-measure after the after-window has filled.
+    from holon.execution import variation
+
+    a = variation.assay(k, args.id, metric=args.metric, days=args.days)
+    _out(args, a, "" if a["complete"] else
+         f"NOT COMPLETE: {a['reason']} (min_samples={a['min_samples']})")
+
+
+@command("variation retain", "chair",
+         "retain a variation (gate: nothing is retained without a complete assay)",
+         arg("id", type=int, metavar="VARIATION_ID"), arg("--class", dest="cls", required=True),
+         arg("--carrier", required=True), arg("--consumer", required=True),
+         arg("--owner", default=None), arg("--surface", default=None))
+def cmd_variation_retain(args, k):
+    # The first gate, and the edge into the Record Manifest: retention DECLARES the variation as a
+    # class with the assay as its fitness, which is what opens Branch I's census row and expiry
+    # condition. The Chair's call, for the same reason `manifest declare` is -- a retained variation
+    # adds permanent surface that integrity must watch for as long as it exists.
+    from holon.execution import variation
+
+    row = variation.retain(k, args.id, cls=args.cls, carrier=args.carrier,
+                           consumer=args.consumer, owner=args.owner, surface=args.surface)
+    _out(args, {"variation": row},
+         f"{row['id']} retained as {row['manifest_class']}; Agape is already watching it")
+
+
+@command("variation promote", "chair",
+         "graft a retained variation onto the ladder (gates: N successes past a skill, and a reversal)",
+         arg("id", type=int, metavar="VARIATION_ID"),
+         arg("rung", choices=list(vocab.PROMOTION_RUNGS)),
+         arg("--revert", required=True,
+             help="how to undo this graft -- the command, or the change, that puts the previous state back"))
+def cmd_variation_promote(args, k):
+    # Gates 2 and 3 in one call, because they are one act: a graft is a promotion, and a promotion
+    # with no recorded reversal is refused before it is written rather than audited afterwards.
+    from holon.execution import variation
+
+    row = variation.promote(k, args.id, args.rung, revert=args.revert)
+    _out(args, {"variation": row},
+         f"{row['id']} grafted at rung {row['rung']}: {row['surface']}. Undo: {row['revert']}")
+
+
+@command("variation revert", "chair", "undo a graft, using the reversal it recorded",
+         arg("id", type=int, metavar="VARIATION_ID"))
+def cmd_variation_revert(args, k):
+    from holon.execution import variation
+
+    row = variation.revert_graft(k, args.id)
+    _out(args, {"variation": row},
+         f"{row['id']} reverted from {row['rung']}. Undo was: {row['revert']}")
 
 
 @command("memory review", "chair", "what memory is due for review: decaying items past their review date",

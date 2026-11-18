@@ -1856,9 +1856,12 @@ class TheWriteScanSaysHowPartialItIs(unittest.TestCase):
         capped, capped_hit = svc._snapshot([self.tmp], cap=50, max_depth=4)
         self.assertFalse(full_capped)
         self.assertTrue(capped_hit)
-        full_writes = svc._writes_between(before, full, [self.tmp])
-        capped_writes = svc._writes_between(before, capped, [self.tmp])
-        self.assertTrue([w for w in full_writes if w.endswith("written.txt")],
-                        f"the uncapped scan missed the write: {full_writes}")
-        self.assertFalse([w for w in capped_writes if w.endswith("written.txt")],
-                         "a capped scan must not report a write it did not look at")
+        self.assertLess(len(capped), len(full),
+                        "a capped scan measured no less than a complete one")
+        # WHICH files fall out is not deterministic -- os.walk yields a flat directory in whatever
+        # order the filesystem holds, so a first cut of this test asserted that the newly written
+        # file specifically would be missed, and it flaked in a combined run when the file happened
+        # to land inside the first fifty entries. The claim that is always true is the one above:
+        # a partial scan sees strictly less.
+        self.assertTrue(svc._writes_between(before, full, [self.tmp]),
+                        "the uncapped scan saw the write and reported nothing")
