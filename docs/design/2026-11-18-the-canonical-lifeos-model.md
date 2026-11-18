@@ -1,0 +1,332 @@
+---
+status: canonical
+date: 2026-11-18
+description: "The canonical Life-OS model: five axes (four quadrants plus a vertical), two orthogonal drive pairs, fourteen lines, four journal genres plus a lesson property, the seventeen-rung stage scale, and the operational stack that reads them. Everything else in this repository derives from this file; where another document disagrees, this one wins."
+tags: [life-os, canonical, axes, drives, lines, stage-diagnostics]
+supersedes: []
+---
+
+# The canonical model
+
+**2026-11-18. This is the single ground truth for the Life-OS architecture.**
+
+Everything below was ratified by the operator across 2026-11-17/18, or is explicitly marked
+**proposed**. Where any other document in this repository disagrees with this one, **this file
+wins** and the other is stale.
+
+### Ratified (operator's own words, this session)
+
+| # | decision |
+|---|---|
+| R1 | The axes are **four quadrants plus a vertical**, not five peers. |
+| R2 | **Multi-select axes.** A row may carry several axes; each is synthesised separately. |
+| R3 | The **fourteen lines** are the capacities that develop. |
+| R4 | **Four journal genres** for the subjective log, plus an optional lesson property. |
+| R5 | **Two drive pairs** — eros/agape (direction) and agency/communion (scope) — cross the quadrants. |
+| R6 | The **seventeen-rung** stage ladder is the scale for every line. |
+| R7 | **Nothing is deleted** — supersede and archive. |
+
+### Provenance
+
+| document | what it contributed |
+|---|---|
+| `2026-11-17-the-ratified-axes-and-the-core-thesis.md` | the three-process thesis; the four-axis ratification |
+| `2026-11-17-the-axes-derived.md` | first-principles derivation, laws L1–L7, habits H1–H5 |
+| `2026-11-18-the-lines-derived.md` | the sixteen lines, derived without the corpus |
+| `2026-11-18-the-lines-red-teamed.md` | the hostile pass; 16 → 14 |
+| `2026-11-18-genre-and-the-operational-model.md` | genre as parse plan; the operational model |
+| `2026-11-18-the-drive-layer.md` | the quadrants bijection; the drive pairs; lesson → property |
+
+---
+
+## 1 · The five axes
+
+Four are quadrants of one grid; the fifth is the vertical through it.
+
+| | **individual** | **collective** |
+|---|---|---|
+| **interior** | **A2** immaterial / subjective | **A3** relational |
+| **exterior** | **A1** physical | **A4** material / systemic |
+
+| axis | quadrant | the question it answers | why it is irreducible |
+|---|---|---|---|
+| **A1** physical | exterior-individual | *what is my substrate doing?* | the only axis another person can measure without asking me |
+| **A2** immaterial/subjective | interior-individual | *what is it like to be me?* | the only axis with first-person-only access |
+| **A3** relational | interior-collective | *who am I with?* | its object is other people — the **inside** of the collective |
+| **A4** material/systemic | exterior-collective | *what do I hold, and through what?* | its object is structures and stocks — the **outside** of the collective |
+| **A5** teleological | **the vertical** | *what is this becoming?* | not a state but a **relation between states** |
+
+**The bijection is exact:** four quadrants, four axes, nothing left over and nothing doubled.
+A5 cannot be a fifth quadrant because no cell remains — it is the movement *between* quadrants.
+
+**A5 is read as a slope, never as a level.** It answers *is this compounding?* from whether
+A1–A4 are rising together. One axis rising while the rest are flat is **local growth, not
+compounding**, and must never be averaged into a single number.
+
+### 1.1 The multi-select rule
+
+A row may carry **several** axes (ratified R2). The felt-state boundary that looked hard under a
+one-axis-per-row rule dissolves: *"I slept badly and feel awful"* carries `A1` **and** `A2`, and
+the two are synthesised separately. This follows from **L2** (a reportable state and a measurable
+state are both real and only partially identical) and **L3** (substrate and state covary without
+being identical).
+
+> **The rule:** multi-select is granted **across** axes. It is **never** granted **within** one
+> axis — an axis whose values may co-occur is a tag set, and its cells stop discriminating.
+
+---
+
+## 2 · The drives
+
+Two orthogonal pairs. Read as a list they are four labels; read as two axes they cross into four
+cells.
+
+| pair | question | poles |
+|---|---|---|
+| **eros / agape** | **which direction?** | *eros* — transcend, reach beyond the current state · *agape* — integrate, make the substrate work, heal what is here |
+| **agency / communion** | **what scope?** | *agency* — wholeness, become a whole · *communion* — partness, become part of a larger whole |
+
+| | **eros** (transcend) | **agape** (integrate) |
+|---|---|---|
+| **agency** (wholeness) | becoming a whole, beyond the current self | healing the self into a working whole |
+| **communion** (partness) | transcending the group I am part of | healing the group I belong to |
+
+**Why the drive is load-bearing:** *"I fix my sleep because my body is broken"* (agape-agency) and
+*"I fix my sleep because I want to train harder"* (eros-agency) are **the same line at the same
+stage with opposite prescriptions** — one needs rest, the other needs load. A stage reading
+without the drive cannot tell them apart.
+
+**Status: proposed and uninstrumented.** No log has ever been read for drive. Falsifier §8.
+
+---
+
+## 3 · The fourteen lines
+
+A line is a **capacity that develops**. Each must pass three legs: *a capacity a person can
+demonstrably improve · visible evidence · a different action at a low stage than at a high one.*
+
+| axis | lines | what each measures |
+|---|---|---|
+| **A1** physical | `vitality` · `form` · `rest` | usable energy · the body as structure · the capacity to stop without guilt |
+| **A2** imm/subj | `attention` · `emotion` · `cognition` · `conation` · `meaning` | chosen focus vs capture · feeling without being governed · holding complexity · doing what was decided · what is held as worth wanting and as final |
+| **A3** relational | `bond` · `community` · `audience` | one-to-one ties · belonging to a group · reach through what one makes |
+| **A4** material | `craft` · `earning` · `stewardship` · `operations` | making things well · converting craft into income · holding assets against liabilities · running systems and institutions |
+| **A5** teleological | *(none — A5 reads the slope of A1–A4)* | — |
+
+### 3.1 Rules that keep the lines honest
+
+1. **Disjoint evidence.** `craft` reads sessions, `earning` reads income events, `stewardship`
+   reads balances. **No row feeds two lines.** Same discipline as the stock/flow split.
+2. **Uninstrumented is not zero.** `audience`, `community`, `rest`, and the drive layer have
+   declared signals but thin or no evidence. They report **"unreadable"**, never a low stage.
+3. **`attention` has a reading rule.** Its level comes from **deliberate focus**; media/capture
+   rows are the **subtractor**. A week with zero media and low output is *not* high-attention.
+
+### 3.2 Lines cut, and why (do not re-add without evidence)
+
+| cut | reason |
+|---|---|
+| `regulation` | it was `conation` applied to appetite; the relapse rows fed both |
+| `evaluation` + `ultimate` | merged to `meaning` — the second is the first at the limit |
+| `self-revision` | a frame-change is a relation, not a state; A5 absorbs it as slope |
+| `identity` | **refused on evidence**: ~4 real cases in 75 entries |
+| time | not a capacity — the constraint all lines run on |
+
+---
+
+## 4 · The journal genres
+
+**Four genres, each a parse plan.** A genre earns its place only if knowing it **changes the
+parse** — which lines the entry is read against, or the unit the reading is counted in.
+
+| genre | discriminator | the parse it selects |
+|---|---|---|
+| **`review`** | scope: `episode` \| `day` | read against A2 (emotion, cognition, meaning); **unit = episode or day** |
+| **`practice`** | evidence: `state` \| `intention` | state → A2 level · intention → conation + A5 |
+| **`dream`** | — | read against `meaning` and `attention` **only**; never for evaluation |
+| **`relapse`** | — | read against `conation`; counted as **frequency + antecedent**, not narrated |
+
+### 4.1 Why `review` needs its scope
+
+As prose, reflection and day-review are indistinguishable (88–91 words, ~8.5 self-reference,
+~0.45 evaluation verbs). **As a unit of reading they are not:** a reflection is one data point
+per *episode*, a day-review is one per *day*. Parse them alike and **a day is counted twice** —
+once by the review that summarises it and once by each reflection inside it — so the week's
+reading gets weighted by how much the operator wrote rather than by what happened.
+
+### 4.2 Why `practice` needs its evidence-type
+
+A meditation reports a **state** (read for level); a morning practice reports an **intention**
+(read for follow-through). Parse them alike and a morning plan is scored as an attainment, which
+inflates every day a plan is written and not executed.
+
+### 4.3 `lesson` is a property, not a genre
+
+A meditation entry can carry a transferable principle — the operator's 2025-12-24 entry
+(*"a principle of alternating cycles of Yin and Yang"*) is both a practice state-report **and** a
+lesson. Two genres cannot both own it.
+
+**`Lesson Domain`** is a relation to the line the lesson came from, settable on **any** entry. A
+lesson's presence is orthogonal to the entry's kind. The parser reads an entry against its genre
+**and**, if `Lesson Domain` is set, against that line as well.
+
+### 4.4 Measured genre counts (75 real entries, 11 test stubs excluded)
+
+`review` 44 · `dream` 16 · `relapse` 15 — reproduced by `scripts/check_genre_coverage.py`.
+
+---
+
+## 5 · The stage scale
+
+**Seventeen rungs, one ladder for every line.** The corpus's contribution is the ladder as a
+**coordinate**; its line boundaries are **not** inherited.
+
+| rungs | shape |
+|---|---|
+| 1–2 | impulsive / active — drives enacted, environment as object |
+| 3–4 | reactive / conventional — pattern noticed, rule governed |
+| 5–6 | self-aware / diplomatic — pattern owned, persona holds |
+| 7–8 | strategist / expert — system designed, expertise synthesised |
+| 9–10 | self-directed / integrating — multiple perspectives offset |
+| 11–12 | integral / embodied — meta-systems, presence embodied |
+| 13–17 | vision / systemic / universal — civilisational and beyond |
+
+**Personal evidence currently lives in rungs 1–12.** Rungs 13–17 stay on the scale but **no line
+claims them unless the evidence reaches there** — a ladder with rungs nobody can reach is a
+sermon, not a diagnostic.
+
+---
+
+## 6 · The diagnostic unit
+
+Five layers, each answering a different question:
+
+| layer | question | values |
+|---|---|---|
+| **quadrant** | where? | interior/exterior × individual/collective = **4** |
+| **axis** | which reading? | one per quadrant (**A1–A4**) |
+| **drive** | why move? | eros-agency · eros-communion · agape-agency · agape-communion = **4** |
+| **line** | what capacity? | **14** |
+| **stage** | how far? | **17 rungs** |
+
+> **The diagnostic unit is the cell, not the axis:** (quadrant × drive × line) at a stage.
+> **A5 is the vertical** — the slope of A1–A4 across the drives.
+
+### 6.1 The sixteen cells
+
+| quadrant | axis | eros-agency | eros-communion | agape-agency | agape-communion |
+|---|---|---|---|---|---|
+| int-ind | A2 | transcending my own frame | reaching beyond my bonds | healing my inner state | healing my relationships |
+| ext-ind | A1 | pushing past limits | training for others | restoring the body | recovering to be present |
+| int-col | A3 | lifting the group's vision | transcending belonging | repairing a tie | restoring the group |
+| ext-col | A4 | building new systems | scaling what we run | fixing the machinery | maintaining what we share |
+
+Every cell names a **different action**. If two cells in a row called for the same response, the
+row would collapse.
+
+---
+
+## 7 · The operational stack
+
+> **Genre is the parse plan. Lines are what gets parsed. Axes are how readings synthesise.
+> Drives are why the movement happens. Centres are where a synthesis is acted on.**
+
+```
+capture ──► parse ──► store ──► synthesise ──► read ──► act
+   │          │         │          │            │        │
+ genre     genre     logbook    per-line      axis     command
+ (1 choice) + rules   rows       stage         reading   centre
+ optional            + drives   + drive       + A5 slope
+ Lesson Domain
+```
+
+### 7.1 Capture — the only operator decision
+
+| field | who fills it | note |
+|---|---|---|
+| Title | operator | existing |
+| Body | operator | existing |
+| Date | automatic | existing |
+| **Genre** | **operator — one single-select** | **the only required new decision** |
+| `Lesson Domain` | operator, optional | any genre; marks transferable content |
+
+**Everything else is parsed.** No line picker, no stage picker, no axis picker at capture. This
+respects AD-003/AD-006: 2,738 of 7,984 rows already carry no subcategory, and any additional
+required choice is a tax on the habit.
+
+### 7.2 What each layer reads
+
+| axis | lines | read from | the stage question |
+|---|---|---|---|
+| **A1** | vitality | sleep/load rows | recovering or degrading? |
+| | form | workout sessions | capacity rising or maintained? |
+| | rest | `review` (episode) + festival/walk rows | can I stop without guilt? |
+| **A2** | attention | capture streams **minus** chosen-focus sessions | chosen focus vs capture |
+| | emotion | `review` (episode) | named and witnessed, or acted from? |
+| | cognition | `review` (episode) + `Lesson Domain` | how many frames held at once? |
+| | conation | `relapse` + `practice` (intention) vs completion | intention → action reliability |
+| | meaning | `practice` (state) + `dream` + `review` (day) | is what I hold as worth it stable? |
+| **A3** | bond | socialize/meeting streams | depth and repair of one-to-one ties |
+| | community | group events | do I belong and contribute? |
+| | audience | published work + responses | **unreadable** (no evidence) |
+| **A4** | craft | work sessions + shipped artefacts | is the making deliberate? |
+| | earning | income events | is craft converting? |
+| | stewardship | balances vs flows | solvent, liquid, de-risking? |
+| | operations | systems/projects | does the machinery run? |
+| **A5** | *(slope)* | A1–A4 across drives | compounding or decaying? |
+
+### 7.3 The logbook schema
+
+| property | type | who sets it | note |
+|---|---|---|---|
+| `Axis` | **multi-select** | parsed | which quadrants the row touches (ratified R2) |
+| `Genre` | single-select (4) | **operator** | the parse plan |
+| `Genre Scope` | select: episode \| day | parsed | `review` only |
+| `Practice Form` | select: state \| intention | parsed | `practice` only |
+| `Lesson Domain` | relation → line | operator, optional | any genre |
+| `Drive` | select: 4 drive-cells | parsed | which drive the entry evidences |
+
+Five of the six are conditional or parsed. A `dream` row carries genre and nothing else.
+
+---
+
+## 8 · Falsifiers — what would show this model wrong
+
+| # | if observed | then |
+|---|---|---|
+| F1 | a required capacity cannot be mapped to any line | the frame is short; add a line |
+| F2 | two lines always trigger the same action | they are one line |
+| F3 | `A1 + agape-agency` and `A1 + eros-agency` call for the same action | **the drive layer is decoration — cut it** |
+| F4 | eros and agape always co-occur in the same entries | they are one axis; 4 cells → 2 |
+| F5 | a fifth axis is needed that is not the vertical | the quadrant bijection is wrong |
+| F6 | `Lesson Domain` is never used after three months | cut the property |
+| F7 | `review` scope cannot be reliably assigned at write time | A2's unit of reading is undefined |
+| F8 | A5's slope is computable from a single axis | A5 is that axis; demote it |
+
+**F3 is the one to watch.** The drive layer is the most speculative element here, and it is
+honest to say so: it is derived, not calibrated, and no log has ever been read for drive.
+
+---
+
+## 9 · Open items
+
+| item | status |
+|---|---|
+| The drive layer | **uninstrumented** — derived, not calibrated |
+| `audience`, `community`, `rest`, `Lesson Domain` | declared, thin or no evidence |
+| Stage science per line per rung | **unwritten** — inventing it is the failure mode |
+| Pre-2025-06 journal formats | **unchecked** — the genre set is proven on 75 entries only |
+| 2,738 unclassified Logbook rows | may contain the practice/lesson material that changes §4 |
+| Notion writes | **none applied** — the API was unreachable throughout |
+| A5's measurement | specified as a slope; no implementation yet |
+
+---
+
+## 10 · Authority
+
+This file is **canonical**. The documents in §Provenance are the derivation record: they explain
+*how* each element was reached, and they are superseded wherever they disagree.
+
+**Amend by ratifying a change here first**, then update the provenance document that derives it.
+An amendment that changes an axis, a line, or a genre requires the operator's ratification and a
+new `AD-NNN`.
