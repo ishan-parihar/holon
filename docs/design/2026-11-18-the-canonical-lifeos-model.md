@@ -728,6 +728,83 @@ A line may be fully articulated and unmeasurable (`audience`: `depth_status: com
 "we do not understand this rung" indistinguishable from "we have no rows", and those call for
 opposite actions.
 
+## 8.7 · Stage science complete — 255 cells, and the authoring overturned my F21
+
+All fifteen lines written: **255 cells** (15 × 17). A1 51 · A2 85 · A3+A4 119. Crosswalk: **0
+mismatches on every line.**
+
+### F21 RESTATEMENT — the mechanism is a schema fact, and the Jaccard cannot test it
+
+I proposed that `earning`/`stewardship` disjointness holds because `Money Class` enforces one class
+per stream, and I accepted a lexical test as corroboration. **The author ran that test and it
+points the other way:**
+
+| pair | mean Jaccard | max |
+|---|---|---|
+| `earning`/`stewardship` (**enforced**) | **0.172** | 0.25 |
+| all other pairs (unenforced) | **0.105** | 0.40 |
+
+**The enforced pair is lexically CLOSER than the unenforced ones.** If schema enforcement kept
+lines apart, the enforced pair should score lower.
+
+**The resolution is a category error in my F21, and the author was right to refuse the claim:**
+the Jaccard measures **prose vocabulary**; enforcement operates on **rows at ingest**. They are
+different domains, so the Jaccard can neither corroborate nor refute the mechanism. My error was
+proposing a mechanism and then treating a lexical statistic as its test.
+
+**Restated correctly:** the mechanism is a *verified schema fact* (`stream_classes`,
+`tools/lifeos_rules.py:119`), not a hypothesis needing lexical support. What the Jaccard measures
+is **authorial convergence** — a different quantity, and the one that matters for whether cells are
+readable as distinct.
+
+### F23 — the drive-cell requirement is vacuous above rung 3
+
+The brief requires every cell to name which drive cell the distortion belongs to. **From rung 3 to
+17, every cell names all four**, so the requirement selects nothing. The discriminating signal is
+the **dominant** drive ("dark side"), which the frontmatter does not record — it had to be
+extracted from prose. **Record `dominant_drive`, not `drive_cells`.**
+
+### F24 — the four drives converge at the ceiling
+
+All seven lines mark **eros-communion** dominant at rungs 16–17. Combined with A2's identical
+11/11/3/4 attribution across five lines, this is accumulating support for **F3**: the drives may
+be four *lower-rung* distortions whose orthogonality breaks at the top.
+
+### F25 — A4 has the WORSE internal disjointness, and convergence is monotone with rung
+
+Measured, and reproduced by me exactly:
+
+| comparison | mean Jaccard |
+|---|---|
+| within **A4** | **0.147** |
+| within A3 | 0.105 |
+| cross-axis | 0.090 |
+
+**I framed A3 as the problem axis. That was wrong — A4 is worse internally.** And the worst single
+pair on the entire matrix is **`craft`/`operations` (0.179)**, not `audience`/`craft` (0.129),
+which the author had been flagging while a worse pair sat higher. Convergence is monotone:
+
+| rungs | mean |
+|---|---|
+| 1–6 | 0.066 |
+| 7–13 | 0.112 |
+| 14–17 | 0.166 |
+
+**The rungs get less distinct as they go up.** That is the measure-loss seen from the other side.
+
+### The three-way rule HOLDS, with no fourth case
+
+`operations` came out **complete** against the prediction — it measures running projects and
+processes, an activity, so it patterns with `craft`/`earning`. At rungs 14–17:
+
+| class | lines | cells |
+|---|---|---|
+| dyadic | `bond`, `community`, `audience` | 12 `partial` |
+| relation between frame-dependent terms | `stewardship` | 4 `partial` |
+| activity / flow | `craft`, `earning`, `operations` | 12 **`complete`** |
+
+**A3 has zero complete cells at rungs 14–17; A4 has twelve.** §8.4.1 is confirmed.
+
 ## 9 · Open items
 
 | item | status |
