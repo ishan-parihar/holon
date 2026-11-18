@@ -433,12 +433,32 @@ canonical model asserts the boundary; it does not demonstrate one. Where a bound
 shown, the two lines are candidates for merging, and F2 (two lines triggering the same action)
 is the test.
 
-**F20 — the whole top of the matrix converges, across axes.** Measured: `bond`/`community`
-reaches 0.40 at rung 17, 0.30 at 16, 0.24 at 15; `attention`/`emotion` 0.45 at 17 and 0.37 at 16;
-`audience`/`craft` 0.14–0.20 at rungs 9–12. Every pair at every other rung sits at or below
-0.28. **At high rungs, cells across different lines describe the same thing: the holon's relation
-to its own vocabulary.** This is F9 stated generally — the lines converge as the rung rises, and
-by rung 16 the matrix is closer to one line observed repeatedly than to fifteen.
+**F20 — RETRACTED 2026-11-18. My measurement conflated two sections.**
+
+I reported that "the whole top of the matrix converges" from a *whole-cell* 8-gram Jaccard. The
+A2 author localised it per section and the claim does not survive:
+
+| rung | whole cell | **Expression** (the stage science) | Pathology (drive attribution) |
+|---|---|---|---|
+| 13 | 0.20 | **0.01** | 0.46 |
+| 14 | 0.17 | **0.01** | 0.45 |
+| 15 | 0.19 | **0.04** | 0.35 |
+| 16 | 0.44 | **0.10** | 0.75 |
+| 17 | 0.48 | **0.15** | **0.88** |
+
+**The lines do not converge.** Expression — what each line actually looks like at the rung — is
+0.01–0.04 at rungs 13–14 and 0.10–0.15 at 16–17. What converges is the **pathology attribution**,
+rising monotonically to 0.88, because the same argument was applied to every line five times.
+
+**So F20 is withdrawn and replaced by evidence for F13/F3:** the drive attribution is
+**line-independent as applied**. Identical counts across five lines — `eros-agency` in 11 cells,
+`agape-agency` in 11, `eros-communion` in 3, `agape-communion` in 4. Not approximately: exactly.
+That is what the whole-cell number was picking up, and it is **direct evidence for F3** — the four
+drive cells may be a general theory of movement that does not discriminate lines.
+
+**The methodological lesson, recorded because it is the reusable one:** a whole-document similarity
+score is not a stage-science measurement. The cell has parts, and only one of them is the claim.
+Anyone repeating this check must localise per section or they will reproduce my error.
 
 **F16 — §3.1's disjointness holds for EVIDENCE but fails as a claim about CONTENT.**
 Measured: `vitality`/`form` 8-gram Jaccard 0.16–0.37 from rung 9 up. They share structure and
@@ -553,6 +573,55 @@ A3 was `partial` and may have unconsciously protected `craft` to preserve the as
 honest test is `earning`/`stewardship`/`operations` at rungs 14–17.** If those come out
 `complete` too, the asymmetry is real. If they come out `partial`, `craft` is the outlier and the
 A3 finding stands alone. Measurement pending.
+
+## 8.5 · What A2 established
+
+**The rung-14 break is per-line, not global.** "The measure breaks at rung 14" is too coarse:
+
+| line | what breaks at 14 |
+|---|---|
+| `attention` | **the construct** — chosen-focus-minus-capture loses its referent; a rung-14 holon's choice is at the level of *conditions*, not sessions |
+| `emotion`, `cognition`, `conation` | **the evidence only** — the construct survives; the rows go thin |
+| `meaning` | **nothing breaks** — a final is a *terminus*, a structure of the evaluative life rather than a property of the valuer, so the line keeps its object |
+
+**The test that discriminates:** does the holon's *behaviour* still answer the line's question at
+rung 14? For `attention`, no. For the other four, yes. A global amendment would be wrong for
+three of five lines.
+
+**Rungs 1–3 are the substrate, not low stages.** For a line defined by a *ratio* or *relation*,
+the rung where neither term exists is not a low score. Written as genuine rungs, marked
+`unreadable` rather than scored — the rule earns its keep here.
+
+**Rung 17 should be `unscorable`, not `partial`.** Every description reproduces rung 15 in more
+exalted vocabulary, and the claim ("there is no one who attends / feels / thinks / acts / values")
+is unfalsifiable by its own structure. Two specific failure modes:
+
+- `conation/17` would be scored as **success** by a relapse-based instrument — a rung-17 claim
+  produces no relapse rows *because a relapse requires an intention and an agent*, so the absence
+  reads as perfect conation.
+- `meaning/17` is unfalsifiable by value-based, behaviour-based *and* longitudinal readings: "the
+  ultimate has no holder" is formally identical to a rung-15 attainment in the most exalted
+  available terms.
+
+**`UNINSTRUMENTED` does two different jobs and must be split.** For `audience`/`community` it
+means *no evidence exists* (a build task). For `rest` it means *this is not a line* (a cut). Two
+facts, two fields — the same conflation as §8.2.
+
+**The `relapse` antecedent field is rung-dependent, not a schema constant.** A holon below rung 11
+**cannot supply an antecedent** — it cannot see the pattern — so empty antecedent fields look like
+missing data but are missing *capacity*. At rungs 4–8 the antecedent is **outside the holon** (mood,
+interruption, absent witness, wrong plan, un-discriminable appetite), so the instrument mis-frames
+the row. The antecedent is the most valuable missing field in the schema and it should be **gated
+on rung, not assumed**.
+
+**`rest` is not a line; it is a case of `conation`.** Supported by eight cells across `conation`
+and `meaning`: the guilt is a rung-6 structure, the failure to stop is rung-5, the inability to
+*plan* to stop is rung-8, the inability to *keep* the commitment is rung-9, the inability to
+discriminate need from preference is rung-10, and the condition that makes discontinuation feel
+undeserved is rung-14 (an evaluative formation, not a behaviour). `Recreation`/`Travel` rows would
+not fix it — they record *that you recreated*, which is a conation row. **Recommendation:
+demote to a case, pending ratification.** That also makes `UNINSTRUMENTED` collapse to
+`{audience, community}`.
 
 ## 8.2 · Ruling: two facts, two fields
 
