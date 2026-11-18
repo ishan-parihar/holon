@@ -136,6 +136,25 @@ demonstrably improve · visible evidence · a different action at a low stage th
 
 ## 4 · The journal genres
 
+> **SUPERSEDED 2026-11-18 — see `2026-11-18-the-evidence-class-taxonomy.md`.** The four genres
+> were induced from an 86-entry markdown journal and then generalised to the whole Logbook. That
+> was a scope error. Measured against the live schema: **the genre model's actual coverage is 2
+> rows in 4,871 (0.04%)** — the seven mind/spirit streams hold two rows, both `Dream`. The journal
+> corpus it came from is markdown with `channel: mind` and is **not in those streams at all**.
+>
+> The replacement splits the parse into three slots — **evidence class** (measured / mixed /
+> narrated), **reading plan**, **narrative kind** — with the **stream** owning the two derivable
+> ones, which *deletes* the operator's required capture choice rather than adding one.
+>
+> What survives verbatim: the four **names** (demoted to a sub-vocabulary for rows with a prose
+> component), the parse-plan test, `Lesson Domain`, Falsifier F7, and the drive layer.
+>
+> **F9 (new, below) records the ratified-decision conflict this exposed.**
+
+### 4.0 What the genres actually were
+
+The four genres below are retained as the derivation record. They are **not** the live model.
+
 **Four genres, each a parse plan.** A genre earns its place only if knowing it **changes the
 parse** — which lines the entry is read against, or the unit the reading is counted in.
 
@@ -331,6 +350,18 @@ else. **The operator makes one required choice** (Genre); `Lesson Domain` is opt
 
 ## 8 · Falsifiers — what would show this model wrong
 
+> **F10 — EMERGENT, 2026-11-18: R2 (multi-select axes) contradicts §3.1 rule 2 (disjoint
+> evidence).** R2 says a row may carry several axes and each is synthesised separately. §3.1 says
+> no row feeds two lines. A row with two axes will, in general, feed a line on each — so the two
+> ratified rules cannot both hold unless rows **split at ingest**. The evidence-class proposal
+> assumes splitting and flags it. **Unresolved; needs ratification.**
+>
+> **F11 — EMERGENT, 2026-11-18: `UNINSTRUMENTED` is a permanent block, not a statement about
+> today's evidence.** `read_line` returns `unreadable` for a line in `UNINSTRUMENTED` *even when
+> evidence is supplied*. That is correct while the set is accurate, but it means adding an
+> instrument later requires a code change rather than new data. The set is also contested:
+> `rest` is in it, yet 83 rows (`Recreation` 70 + `Travel` 13) arguably bear on it. **Unresolved.**
+>
 > **F9 — EMERGENT, 2026-11-18: the measure loses its referent at the top of the ladder.**
 > Two independent authoring agents, on two different axes, reported the same structure:
 >
