@@ -4359,7 +4359,7 @@ class Kernel:
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         """Every feedback loop, one at a time, each contained (2026-11-15).
 
-        This was a bare chain of eleven calls, and eight of them had no error handling of their own.
+        This was a bare chain of fifteen calls, and eight of them had no error handling of their own.
         A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
         backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
         So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
