@@ -188,7 +188,18 @@ class Holon:
         cmd = [sys.executable, "-m", "holon", "--home", self.home, "--json", *map(str, argv)]
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=str(DIST_ROOT),
                            env={**os.environ, "PYTHONPATH": str(DIST_ROOT)})
-        return p.stdout if p.returncode == 0 else f"holon {argv[0]} failed: {(p.stderr or '')[:800]}"
+        # A NON-ZERO EXIT IS NOT ALWAYS A FAILURE. `holon doctor` exits 1 when it has findings --
+        # that is its whole job -- so treating returncode as "no answer" threw away the report
+        # exactly when there was the most to report. Measured live 2026-11-18: `doctor` exited 1
+        # with 23 errors and 1288 guard warnings, `run()` returned "holon doctor failed:", and the
+        # [Health] screen read "Nothing needs you. No findings right now." -- a surface that says
+        # healthy BECAUSE the system is sick, which is the worst inversion available.
+        #
+        # The rule: a command that produced parseable JSON on stdout answered, whatever it exited
+        # with. Only a stdout that is not JSON is a failure, and then the stderr is the report.
+        if p.stdout.strip().startswith(("{", "[")):
+            return p.stdout
+        return f"holon {argv[0] if argv else '?'} failed (exit {p.returncode}): {(p.stderr or p.stdout or '')[:800]}"
 
     def json(self, *argv: str):
         try:
@@ -633,7 +644,23 @@ class Bot:
             # handler with it. Read whichever shape arrived.
             raw = self.k.json("doctor")
             findings = raw.get("findings") if isinstance(raw, dict) else raw
-            return _render.screen("health", findings or [], page=int(page or 0))
+            # The renderer reads `severity`/`text`; `holon --json doctor` emits
+            # `severity`/`check`/`message`, and its severities are `error`/`warning` where the
+            # renderer knows `critical`/`high`/`medium`/`low`/`info`. Unmapped, every finding
+            # rendered as "an unnamed finding" under a grey glyph -- a health screen that says
+            # nothing while 22 errors sit behind it. The adapter is the only side that knows both
+            # vocabularies, so the translation belongs here rather than in the renderer.
+            sev_map = {"error": "high", "warning": "medium"}
+            rows = []
+            for f in (findings or []):
+                if not isinstance(f, dict):
+                    continue
+                sev = str(f.get("severity") or "").strip().lower()
+                rows.append({
+                    "severity": sev_map.get(sev, sev or "info"),
+                    "text": f"{f.get('check') or 'finding'}: {f.get('message') or ''}".strip(),
+                })
+            return _render.screen("health", rows, page=int(page or 0))
         if name == "back":
             # `back` means the screen you came from. A nav row with no stack makes it a second
             # Home button, which is decoration -- two names for one screen. The stack is one
@@ -650,8 +677,14 @@ class Bot:
             history = self._nav_stack.get(chat_key) if chat_key else None
             return self._screen(history[-1] if history else "home", page=page)
         if name == "home":
+            # The home screen's "Teams · n" is derived from the digest rows' department field,
+            # and digest rows carry none -- so it read "Teams · 0" for an organisation of ten
+            # departments. The renderer takes the count as a kwarg for exactly this reason; the
+            # adapter is the only side that can ask the kernel.
+            org = self.k.json("org")
+            teams = len(org) if isinstance(org, list) else 0
             return _render.screen("home", self.k.json("digest", "--all", "--json") or [],
-                                  page=int(page or 0))
+                                  page=int(page or 0), teams=teams)
         if name == "board":
             return (self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY,
                               "--limit", "15"), _nav_row())
