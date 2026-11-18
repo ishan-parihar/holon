@@ -340,11 +340,15 @@ SHORTFALL_RETIRED = "retired"
 #   retained  it was kept, which DECLARED IT in the Record Manifest with the assay as its fitness
 #   grafted   it was inserted at a rung of the promotion ladder, with a recorded reversal
 #   reverted  the graft was undone
-DIFFERENTIA_STATES = ("tried", "assayed", "retained", "grafted", "reverted")
+# `proposed` is the top rungs' honest state (item #6): a bylaw or a law is the Chair's to write, so
+# the kernel records the graft it WOULD make and says so, rather than claiming a graft that did not
+# happen. `grafted` means the bytes changed.
+DIFFERENTIA_STATES = ("tried", "assayed", "retained", "grafted", "proposed", "reverted")
 DIFFERENTIA_TRIED = "tried"
 DIFFERENTIA_ASSAYED = "assayed"
 DIFFERENTIA_RETAINED = "retained"
 DIFFERENTIA_GRAFTED = "grafted"
+DIFFERENTIA_PROPOSED = "proposed"
 DIFFERENTIA_REVERTED = "reverted"
 
 # The numbers an Assay may read. These are `metrics()`' own keys -- the kernel already computes
