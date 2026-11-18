@@ -62,6 +62,22 @@
             "items": {
               "type": "string"
             }
+          },
+          "dimension": {
+            "type": "string",
+            "enum": [
+              "automation",
+              "protocol",
+              "skill",
+              "check",
+              "staffing",
+              "law"
+            ],
+            "description": "the dimension this action varies: automation, protocol, skill, check, staffing or law"
+          },
+          "surface": {
+            "type": "string",
+            "description": "the surface it will add -- the file, command, class or role it changes"
           }
         },
         "required": [
@@ -69,7 +85,7 @@
           "intent"
         ]
       },
-      "description": "each becomes new work in the department, planned and approved like any other; one with a `cron` becomes an operation proposal for its approver"
+      "description": "each becomes new work in the department, planned and approved like any other; one with a `cron` becomes an operation proposal for its approver. An action that names `dimension` and `surface` also opens a variation in the Differentia, and is assayed before and after"
     },
     "learnings": {
       "type": "array",

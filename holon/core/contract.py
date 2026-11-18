@@ -71,6 +71,17 @@ WORK_ITEM = {"title": F("text", required=True), "intent": F("text", required=Tru
              "cron": F("str", doc="makes the item an operation (a recurring job) on this 5-field schedule"),
              "command": F("str", doc="a script operation's command (lane script)"),
              "rubric": STR_LIST}
+# A repair's action is a WORK_ITEM plus the two fields the variation ledger needs. docs/design/
+# 2026-11-18-the-two-drives-in-tandem.md §4.4: "every proposal names the dimension it opens and the
+# surface it will add". They are OPTIONAL because most remediation is ordinary work; when a body
+# names them the kernel opens a VARIATION for that action, and the two answers become the
+# Differentia's row rather than prose in a summary nothing can count.
+REPAIR_ACTION = dict(WORK_ITEM,
+                     dimension=F("str", enum=vocab.VARIATION_DIMENSIONS,
+                                 doc="the dimension this action varies: automation, protocol, skill, "
+                                     "check, staffing or law"),
+                     surface=F("str", doc="the surface it will add -- the file, command, class or role "
+                                          "it changes"))
 
 SPECS: dict[str, dict[str, dict[str, F]]] = {
     "research": {"": {
@@ -146,9 +157,11 @@ SPECS: dict[str, dict[str, dict[str, F]]] = {
     "repair": {"": {
         "summary": F("text", required=True, doc="the deficiency and the evidence for it, in one paragraph"),
         "cause": F("text", doc="the mechanism behind the deficiency, when the review found one"),
-        "actions": F("list", items=F("object", fields=dict(WORK_ITEM)),
+        "actions": F("list", items=F("object", fields=REPAIR_ACTION),
                      doc="each becomes new work in the department, planned and approved like any other; one with a "
-                         "`cron` becomes an operation proposal for its approver"),
+                         "`cron` becomes an operation proposal for its approver. An action that names "
+                         "`dimension` and `surface` also opens a variation in the Differentia, and is "
+                         "assayed before and after"),
     }},
 }
 assert set(SPECS) == set(vocab.STAGES)

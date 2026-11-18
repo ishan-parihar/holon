@@ -1,0 +1,580 @@
+"""The Differentia and the Assay: Branch E's ledger, and the three gates that close it.
+
+The specification is docs/design/2026-11-18-the-two-drives-in-tandem.md §4.4 (remediation #5).
+Five properties, one class each:
+
+1. **The intake reads sources that exist, and says so when one does not.** A metric breach, a
+   repeated manual workaround, a proposal a body routed to its steward, a stalled objective and a
+   recurring incident cause are all already computed by loops that exist. A capability a job needed
+   and lacked is NOT recorded anywhere, so the intake reports it `unmeasured` with the reason --
+   never a zero, because a fabricated zero is indistinguishable from health.
+2. **The Differentia records what was tried, on which dimension, at what cost.** Both are required:
+   the record's own sentence is "every proposal names the dimension it opens and the surface it will
+   add", and a variation that names neither is not a variation.
+3. **The Assay measures fitness before and after, with min_samples.** It reads `metrics()` twice --
+   the kernel's own numbers, never a second definition of fitness -- and stores both sample counts.
+4. **The three gates are code.** Nothing retained without a complete assay; nothing promoted past a
+   skill without N independent successes; every graft reversible. Each has its own class below, and
+   each was mutation-verified by breaking exactly that gate and watching these tests go red.
+5. **The loop is wired and the surface reads it.** `triggers()` names the intake, and
+   `holon variation list|assay|retain|promote|revert` reach the ledger from a shell.
+"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from holon.core import vocab
+from holon.core.db import now, write_txn
+from holon.execution import variation
+
+from .helpers import KernelCase
+
+def _iso(when: datetime) -> str:
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _ago(**kw) -> str:
+    return _iso(datetime.now(timezone.utc) - timedelta(**kw))
+
+
+class LedgerCase(KernelCase):
+    """A shortfall, an experiment and a variation, built through the kernel's own writers.
+
+    The task rows are shaped the way `work.py` shapes them (`add_work` then `_add_stage`, with the
+    stage row's `created_at` moved into the window the test is measuring). Nothing here writes
+    `tasks` directly: work.py is the only writer of tasks, and a test that bypassed it would be
+    asserting against a shape the kernel never produces.
+    """
+
+    metrics_min_samples = 2
+
+    def setUp(self):
+        super().setUp()
+        self.k.config["metrics"]["min_samples"] = self.metrics_min_samples
+        # The intake ships disarmed (`evolution_intake_every_min = 0`), because it is the one loop
+        # here that buys bodies rather than a reading. A test about the loop states its own cadence
+        # rather than inheriting the shipped default, so the suite cannot go green or red because
+        # someone changed an unrelated operator setting.
+        self.k.config["cadence"]["evolution_intake_every_min"] = 60
+        self.dept = self.k.org.dept("eng")["id"]
+
+    # ── builders ──
+    def stage(self, name: str, outcome: str | None = None, at: str | None = None,
+              attempt: int = 1) -> str:
+        """One stage task under a fresh work, dated and (optionally) finished."""
+        w = self.k.work.add_work(f"probe {name}", "probe", dept=self.dept, source="kernel",
+                                 requested_by="kernel")
+        node = self.k.work._add_stage(w, name, [])
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "UPDATE tasks SET status=?, outcome=?, created_at=?, updated_at=?, attempt=? "
+                "WHERE id=?",
+                ("done" if outcome is not None else "ready", outcome, at or now(), at or now(),
+                 attempt, node["id"]))
+        return node["id"]
+
+    def experiment(self, *, started: str, closed: str, outcome: str = "success") -> dict:
+        """A closed experiment work, dated either side of the windows the assay will read."""
+        w = self.k.work.add_work("the experiment", "try one thing", dept=self.dept, source="kernel",
+                                 requested_by="kernel")
+        node = self.k.work._add_stage(w, "repair", [])
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done', outcome=?, created_at=?, updated_at=? WHERE id=?",
+                (outcome, started, closed, w["id"]))
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done', outcome='done', created_at=?, updated_at=? "
+                "WHERE id=?", (closed, closed, node["id"]))
+        return self.k.work.get(w["id"])
+
+    def trial(self, *, work_id=None, dimension="check", surface="a lint pack", key=None):
+        """A stated shortfall and one variation against it, with its experiment closed."""
+        key = key or f"test:{len(variation.trials(self.k))}"
+        variation.record(self.k, {"key": key, "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept,
+                                  "statement": "verify_pass_rate 0.2 is below 0.5 over 9"})
+        return variation.open_trial(self.k, key, dimension=dimension, surface=surface,
+                                    work_id=work_id)
+
+    def assayed(self, *, before_pass=2, before_fail=0, after_pass=2, after_fail=0,
+                key="shared"):
+        """A variation with a COMPLETE assay: two verify tasks either side of the experiment.
+
+        `min_samples` is 2 in this case, so two samples a side is the smallest complete assay --
+        which is the point of the fixture: it lets a test reach the gate without inventing a
+        thirty-sample department.
+        """
+        start, end = _ago(days=4), _ago(hours=1)
+        work = self.experiment(started=start, closed=end)
+        # The before samples must PRECEDE the experiment: a baseline that contains the change is
+        # not a baseline, which is exactly why `metrics()` grew an `until`.
+        for i in range(before_pass):
+            self.stage("verify", "pass", at=_ago(days=5, hours=i))
+        for i in range(before_fail):
+            self.stage("verify", "fail", at=_ago(days=5, minutes=i))
+        for i in range(after_pass):
+            self.stage("verify", "pass", at=_ago(minutes=30 - i))
+        for i in range(after_fail):
+            self.stage("verify", "fail", at=_ago(minutes=10 - i))
+        t = self.trial(work_id=work["id"], key=key)
+        variation.close_trial(self.k, t["id"], runs=1, tokens=10, cost=None)
+        return variation.assay(self.k, t["id"])
+
+
+class TheIntakeReadsSourcesThatExist(LedgerCase):
+    """A number without a source is worse than no number. This class is that rule, as tests."""
+
+    def test_a_proposal_a_body_stated_becomes_a_shortfall(self):
+        self.k.work.post_message(f"emp:{self.dev1}", "dept:eng",
+                                 "the verify stage keeps failing on flaky checks",
+                                 kind="proposal")
+        got = variation.collect(self.k)
+        stated = [s for s in got["shortfalls"] if s["source"] == vocab.SHORTFALL_SOURCES[4]]
+        self.assertEqual(1, len(stated), "a stated proposal reached no shortfall")
+        self.assertIn("flaky checks", stated[0]["statement"])
+
+    def test_a_capability_a_job_needed_and_lacked_is_reported_unmeasured(self):
+        """The unbuilt source, named as unbuilt. The nearest real data is the wrong direction."""
+        got = variation.collect(self.k)
+        gaps = [u for u in got["unmeasured"] if u["source"] == vocab.SHORTFALL_SOURCES[2]]
+        self.assertEqual(1, len(gaps), "the capability gap must be reported, not silently dropped")
+        self.assertEqual(vocab.MEASURE_STATES[1], gaps[0]["state"])
+        self.assertIn("run_capabilities", gaps[0]["reason"])
+        self.assertNotIn("value", gaps[0], "an unmeasured source must not carry a number")
+
+    def test_a_source_that_raises_costs_itself_and_nothing_else(self):
+        self.k.config["metrics"]["verify_pass_rate_min"] = "not a number"
+        got = variation.collect(self.k)          # must not raise
+        self.assertIn("shortfalls", got)
+
+    def test_the_same_shortfall_stated_twice_is_one_row_said_twice(self):
+        one = {"key": "proposal:m1", "source": vocab.SHORTFALL_SOURCES[4], "subject": "dept:eng",
+               "dept_id": self.dept, "statement": "a thing"}
+        variation.record(self.k, one)
+        variation.record(self.k, one)
+        rows = variation.shortfalls(self.k)
+        self.assertEqual(1, len(rows), "five statements of one shortfall made five problems")
+        self.assertEqual(2, rows[0]["occurrences"])
+        self.assertEqual(vocab.SHORTFALL_OPEN, rows[0]["state"])
+
+    def test_a_shortfall_with_no_key_or_no_statement_is_refused(self):
+        with self.assertRaises(ValueError):
+            variation.record(self.k, {"source": vocab.SHORTFALL_SOURCES[0], "statement": "x"})
+        with self.assertRaises(ValueError):
+            variation.record(self.k, {"key": "k", "source": vocab.SHORTFALL_SOURCES[0]})
+
+    def test_a_source_outside_the_vocabulary_is_refused_by_name(self):
+        with self.assertRaises(ValueError) as caught:
+            variation.record(self.k, {"key": "k", "statement": "s", "source": "hunch"})
+        self.assertIn("hunch", str(caught.exception))
+
+    def test_the_sources_are_the_ones_the_design_lists_plus_the_two_that_exist(self):
+        """Law 5: the enumeration is in vocab, and every member has a reader or says it does not."""
+        self.assertIn("metric_breach", vocab.SHORTFALL_SOURCES)
+        self.assertIn("repeated_workaround", vocab.SHORTFALL_SOURCES)
+        self.assertIn("capability_gap", vocab.SHORTFALL_SOURCES)
+        self.assertIn("stalled_objective", vocab.SHORTFALL_SOURCES)
+        for name in vocab.SHORTFALL_SOURCES:
+            self.assertIn(name, variation._READERS,
+                          f"source {name!r} has no reader, so it can never be stated")
+
+
+class TheDifferentiaRecordsWhatWasTried(LedgerCase):
+    """What was tried, on which dimension, at what cost. All three are required or recorded."""
+
+    def test_a_variation_names_a_dimension_from_the_vocabulary(self):
+        with self.assertRaises(ValueError) as caught:
+            self.trial(dimension="vibes")
+        self.assertIn("vibes", str(caught.exception))
+
+    def test_a_variation_names_the_surface_it_will_add(self):
+        variation.record(self.k, {"key": "k1", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        with self.assertRaises(ValueError):
+            variation.open_trial(self.k, "k1", dimension="check", surface="   ")
+
+    def test_a_variation_answers_a_stated_shortfall(self):
+        """A change nobody asked for is not a variation; it is a mood."""
+        with self.assertRaises(KeyError):
+            variation.open_trial(self.k, "never stated", dimension="check", surface="a pack")
+
+    def test_the_cost_is_null_when_nothing_was_priced(self):
+        """The `cost_per_verified_result` lesson, one object down: 0 would read as 'free'."""
+        work = self.experiment(started=_ago(days=3), closed=_ago(hours=1))
+        t = self.trial(work_id=work["id"])
+        variation.close_trial(self.k, t["id"], runs=2, tokens=5, cost=None)
+        row = variation.get_trial(self.k, t["id"])
+        self.assertIsNone(row["cost"], "an unpriced experiment must not read as a free one")
+        self.assertEqual(2, row["runs"], "the denominator a reader needs beside the NULL")
+
+    def test_a_variation_moves_the_shortfall_to_experimented(self):
+        variation.record(self.k, {"key": "k2", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        self.assertEqual(vocab.SHORTFALL_OPEN,
+                         variation.get_shortfall(self.k, "k2")["state"])
+        self.trial(key="k2")
+        self.assertEqual(vocab.SHORTFALL_EXPERIMENTED,
+                         variation.get_shortfall(self.k, "k2")["state"])
+
+    def test_unexperimented_is_the_shortfall_with_no_variation_against_it(self):
+        self.trial(key="stated")
+        variation.record(self.k, {"key": "unstated", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        self.assertEqual(["unstated"], [r["key"] for r in variation.unexperimented(self.k)])
+
+
+class TheAssayMeasuresWhatTheKernelAlreadyComputes(LedgerCase):
+    """Fitness before and after, in the windows either side, with both sample counts."""
+
+    def test_a_complete_assay_carries_both_values_and_both_counts(self):
+        a = self.assayed()
+        self.assertTrue(a["complete"], a["reason"])
+        self.assertEqual(vocab.ASSAY_DEFAULT_METRIC, a["metric"])
+        self.assertEqual(2, a["min_samples"], "min_samples is [metrics] min_samples")
+        self.assertEqual(2, a["before_n"])
+        self.assertEqual(2, a["after_n"])
+
+    def test_the_numbers_are_metrics_numbers_and_not_a_second_definition(self):
+        a = self.assayed()
+        m = self.k.metrics("eng", days=3)
+        self.assertIn(a["metric"], m)
+        self.assertIsNotNone(m[a["metric"]]["value"],
+                             "the assay must read a metric the kernel actually computes")
+
+    def test_a_direction_is_recorded_and_a_rate_that_fell_is_not_an_improvement(self):
+        """verify_pass_rate is higher-is-better: 1.0 before and 0.5 after is a REGRESSION."""
+        a = self.assayed(before_pass=2, after_pass=1, after_fail=1)
+        self.assertTrue(a["complete"])
+        self.assertEqual(0, a["improved"], "a falling pass rate was recorded as an improvement")
+
+    def test_a_rate_that_rose_is_an_improvement(self):
+        a = self.assayed(before_pass=1, before_fail=1, after_pass=2)
+        self.assertEqual(1, a["improved"])
+
+    def test_too_few_samples_is_incomplete_and_says_which_side(self):
+        """The gate's own reason: a rate over one sample is not a measurement."""
+        a = self.assayed(before_pass=2, after_pass=1, after_fail=0)
+        self.assertFalse(a["complete"])
+        self.assertIsNone(a["improved"], "an incomplete assay must not carry a verdict")
+        self.assertIn("after", a["reason"])
+        self.assertIn("min_samples", a["reason"])
+
+    def test_no_samples_on_a_side_names_that_side(self):
+        a = self.assayed(before_pass=2, after_pass=0, after_fail=0)
+        self.assertFalse(a["complete"])
+        self.assertIn("no value", a["reason"])
+
+    def test_an_experiment_that_has_not_closed_cannot_be_assayed(self):
+        start = _ago(days=3)
+        w = self.k.work.add_work("still running", "try one thing", dept=self.dept,
+                                 source="kernel", requested_by="kernel")
+        self.k.work._add_stage(w, "repair", [])
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE tasks SET created_at=? WHERE id=?", (start, w["id"]))
+        t = self.trial(work_id=w["id"])
+        with self.assertRaises(variation.NoAssay) as caught:
+            variation.assay(self.k, t["id"])
+        self.assertIn("has not closed", str(caught.exception))
+
+    def test_a_variation_with_no_experiment_work_cannot_be_assayed(self):
+        t = self.trial()
+        with self.assertRaises(KeyError):
+            variation.assay(self.k, t["id"])
+
+    def test_an_unknown_metric_is_refused_by_name(self):
+        start, end = _ago(days=3), _ago(hours=1)
+        work = self.experiment(started=start, closed=end)
+        t = self.trial(work_id=work["id"])
+        with self.assertRaises(ValueError) as caught:
+            variation.assay(self.k, t["id"], metric="vibes")
+        self.assertIn("vibes", str(caught.exception))
+
+    def test_the_assay_moves_a_tried_variation_to_assayed_only_when_complete(self):
+        a = self.assayed(before_pass=2, after_pass=1, after_fail=0)
+        row = variation.get_trial(self.k, a["variation"])
+        self.assertEqual(vocab.DIFFERENTIA_TRIED, row["state"],
+                         "an incomplete assay is not an assay")
+
+    def test_an_assay_is_not_taken_twice_a_day(self):
+        start, end = _ago(days=3), _ago(hours=1)
+        work = self.experiment(started=start, closed=end)
+        for i in range(2):
+            self.stage("verify", "pass", at=_ago(days=2, hours=i))
+            self.stage("verify", "pass", at=_ago(minutes=30 - i))
+        t = self.trial(work_id=work["id"])
+        variation.close_trial(self.k, t["id"], runs=1, tokens=1, cost=None)
+        self.assertTrue(variation.assay_due(self.k, variation.get_trial(self.k, t["id"])))
+        variation.assay(self.k, t["id"])
+        self.assertFalse(variation.assay_due(self.k, variation.get_trial(self.k, t["id"])),
+                         "a variation nobody touched was measured twice")
+
+
+class NothingIsRetainedWithoutAnAssay(LedgerCase):
+    """Gate 1. Mutation-verified: delete the `latest_assay` refusal and these go red."""
+
+    def test_a_variation_with_no_assay_cannot_be_retained(self):
+        t = self.trial()
+        with self.assertRaises(variation.NoAssay) as caught:
+            variation.retain(self.k, t["id"], cls="a-class", carrier="holon/x.py",
+                             consumer="holon lint")
+        self.assertIn("no assay", str(caught.exception))
+
+    def test_an_incomplete_assay_cannot_be_retained_and_says_why(self):
+        a = self.assayed(before_pass=2, after_pass=1, after_fail=0)
+        with self.assertRaises(variation.NoAssay) as caught:
+            variation.retain(self.k, a["variation"], cls="a-class", carrier="holon/x.py",
+                             consumer="holon lint")
+        self.assertIn("not complete", str(caught.exception))
+        self.assertIn("min_samples", str(caught.exception))
+
+    def test_a_complete_assay_is_enough_even_when_it_reads_worse(self):
+        """The gate is that an assay EXISTS, not that it flatters. A ledger of only successes is
+        the plausible-number failure this record is about."""
+        a = self.assayed(before_pass=2, after_pass=1, after_fail=1)
+        self.assertEqual(0, a["improved"])
+        row = variation.retain(self.k, a["variation"], cls="a-class", carrier="holon/x.py",
+                               consumer="holon lint")
+        self.assertEqual(vocab.DIFFERENTIA_RETAINED, row["state"])
+
+    def test_retention_declares_the_class_with_the_assay_as_its_fitness(self):
+        """Item #3 landed `declare` with no caller outside its tests. This is the caller."""
+        from holon.execution import manifest
+
+        a = self.assayed()
+        row = variation.retain(self.k, a["variation"], cls="flaky-check-pack",
+                               carrier="holon/integrity/lint.py", consumer="holon lint")
+        cls = manifest.get(self.k, "flaky-check-pack")
+        self.assertIsNotNone(cls, "retention did not declare anything")
+        self.assertIn("verify_pass_rate", cls["fitness"])
+        self.assertIn(f"assay {a['id']}", cls["fitness"])
+        self.assertEqual("expiry_owed", cls["census_state"],
+                         "a retained class is born surveilled, like every other")
+        self.assertEqual("flaky-check-pack", row["manifest_class"])
+
+    def test_a_refused_retention_changes_nothing(self):
+        from holon.execution import manifest
+
+        t = self.trial()
+        before = variation.get_trial(self.k, t["id"])
+        with self.assertRaises(variation.NoAssay):
+            variation.retain(self.k, t["id"], cls="nope", carrier="c", consumer="r")
+        self.assertEqual(before, variation.get_trial(self.k, t["id"]))
+        self.assertIsNone(manifest.get(self.k, "nope"))
+
+
+class NothingIsPromotedPastASkillWithoutNIndependentSuccesses(LedgerCase):
+    """Gate 2. Mutation-verified: drop the `have < need` refusal and these go red."""
+
+    def promote(self, a, rung, revert="git revert <sha>"):
+        return variation.promote(self.k, a["variation"], rung, revert=revert)
+
+    def test_the_skill_rung_needs_nothing_beyond_the_assay(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        row = self.promote(a, vocab.SKILL_RUNG)
+        self.assertEqual(vocab.DIFFERENTIA_GRAFTED, row["state"])
+
+    def test_a_rung_above_a_skill_needs_the_configured_successes(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        with self.assertRaises(variation.NotPromoted) as caught:
+            self.promote(a, vocab.RUNGS_ABOVE_SKILL[0])
+        self.assertIn("independent success", str(caught.exception))
+
+    def test_three_attempts_of_one_work_are_one_success(self):
+        """Independence is COUNTED. The same experiment measured three times is one experiment."""
+        a = self.assayed(before_pass=1, before_fail=1)
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        for _ in range(3):
+            variation.assay(self.k, a["variation"])
+        self.assertEqual(1, variation.successes(self.k))
+        with self.assertRaises(variation.NotPromoted):
+            self.promote(a, vocab.RUNGS_ABOVE_SKILL[0])
+
+    def test_three_distinct_works_are_three_successes_and_the_rung_opens(self):
+        first = self.assayed(before_pass=1, before_fail=1)
+        variation.retain(self.k, first["variation"], cls="c1", carrier="x", consumer="y")
+        for _ in range(2):
+            self.assayed(before_pass=1, before_fail=1)
+        self.assertGreaterEqual(variation.successes(self.k), 3)
+        row = self.promote(first, vocab.RUNGS_ABOVE_SKILL[0])
+        self.assertEqual(vocab.RUNGS_ABOVE_SKILL[0], row["rung"])
+
+    def test_a_graft_promotes_something_that_was_retained(self):
+        a = self.assayed()
+        with self.assertRaises(variation.NotRetained):
+            self.promote(a, vocab.SKILL_RUNG)
+
+    def test_an_unknown_rung_is_refused_by_name(self):
+        a = self.assayed()
+        with self.assertRaises(ValueError) as caught:
+            self.promote(a, "law-ish")
+        self.assertIn("law-ish", str(caught.exception))
+
+
+class EveryGraftIsReversible(LedgerCase):
+    """Gate 3. Mutation-verified: accept a blank `revert` and these go red."""
+
+    def test_a_graft_with_no_recorded_reversal_is_refused(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        with self.assertRaises(variation.Irreversible) as caught:
+            variation.promote(self.k, a["variation"], vocab.SKILL_RUNG, revert="   ")
+        self.assertIn("undo", str(caught.exception))
+
+    def test_a_refused_graft_leaves_the_variation_retained(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        with self.assertRaises(variation.Irreversible):
+            variation.promote(self.k, a["variation"], vocab.SKILL_RUNG, revert="")
+        self.assertEqual(vocab.DIFFERENTIA_RETAINED,
+                         variation.get_trial(self.k, a["variation"])["state"])
+
+    def test_a_graft_records_the_reversal_and_a_revert_undoes_it(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        grafted = variation.promote(self.k, a["variation"], vocab.SKILL_RUNG,
+                                    revert="rm holon/skills/eng/check.md")
+        self.assertEqual("rm holon/skills/eng/check.md", grafted["revert"])
+        self.assertIsNotNone(grafted["grafted_at"])
+        undone = variation.revert_graft(self.k, a["variation"])
+        self.assertEqual(vocab.DIFFERENTIA_REVERTED, undone["state"])
+        self.assertEqual("rm holon/skills/eng/check.md", undone["revert"],
+                         "the record of what was undone must survive the undoing")
+
+    def test_only_a_graft_can_be_reverted(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        with self.assertRaises(variation.NotRetained):
+            variation.revert_graft(self.k, a["variation"])
+
+    def test_a_reverted_variation_keeps_its_assays(self):
+        a = self.assayed()
+        variation.retain(self.k, a["variation"], cls="c1", carrier="x", consumer="y")
+        variation.promote(self.k, a["variation"], vocab.SKILL_RUNG, revert="undo")
+        variation.revert_graft(self.k, a["variation"])
+        self.assertEqual(1, len(variation.assays(self.k, a["variation"])),
+                         "a reverted graft is evidence, and its assays are the evidence")
+
+
+class TheLoopIsWiredAndTheSurfaceReads(LedgerCase):
+    """A capability with no caller is the defect class this whole audit keeps finding."""
+
+    def test_triggers_names_the_evolution_intake(self):
+        import ast
+        from pathlib import Path
+
+        src = Path(__file__).resolve().parents[1] / "holon" / "execution" / "service.py"
+        text = src.read_text()
+        tree = ast.parse(text)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "triggers")
+        body = ast.get_source_segment(text, fn)
+        self.assertIn("_evolution_intake", body,
+                      "the intake is not reachable from the heartbeat")
+
+    def test_a_stated_shortfall_with_no_experiment_opens_one(self):
+        self.k.work.post_message(f"emp:{self.dev1}", "dept:eng", "the deploy step is manual",
+                                 kind="proposal")
+        out = self.k._evolution_intake()
+        self.assertTrue(any("evolution_intake" in o for o in out), f"the loop opened nothing: {out}")
+        rows = variation.shortfalls(self.k)
+        self.assertTrue(rows, "the loop stated nothing")
+        self.assertEqual(vocab.SHORTFALL_EXPERIMENTED, rows[0]["state"])
+        self.assertIsNotNone(rows[0]["work_id"], "no experiment was linked to the shortfall")
+
+    def test_a_department_with_repair_in_flight_gets_no_second_body(self):
+        self.k.work.post_message(f"emp:{self.dev1}", "dept:eng", "the deploy step is manual",
+                                 kind="proposal")
+        self.k.work.add_work("Department repair: eng", "review the numbers", dept=self.dept,
+                             source="kernel", requested_by="kernel", task_class="repair")
+        out = self.k._evolution_intake()
+        self.assertFalse(any(o.get("evolution_intake", {}).get("opened") for o in out),
+                         f"a second body was opened behind a live repair: {out}")
+
+    def test_a_shortfall_is_not_reopened_every_tick(self):
+        self.k.work.post_message(f"emp:{self.dev1}", "dept:eng", "the deploy step is manual",
+                                 kind="proposal")
+        first = [o for o in self.k._evolution_intake() if "evolution_intake" in o]
+        second = [o for o in self.k._evolution_intake() if "evolution_intake" in o]
+        self.assertTrue(first, "the first tick opened nothing")
+        self.assertFalse(any(o["evolution_intake"]["opened"] for o in second),
+                         "the same shortfall opened a second experiment on the next tick")
+
+    def test_the_reading_reports_what_it_could_not_read(self):
+        """A quiet tick reports nothing, so the sensor's own blind spot is a property of the
+        READING rather than of whether the loop fired -- `variation.brief` always says it."""
+        unmeasured = {u["source"] for u in variation.reading(self.k)["unmeasured"]}
+        self.assertIn(vocab.SHORTFALL_SOURCES[2], unmeasured,
+                      "the unbuilt source was dropped rather than reported")
+        self.assertIn("run_capabilities", variation.brief(self.k))
+
+
+class TheSurfaceReadsTheLedger(KernelCase):
+    """`holon variation …`: the reader for a ledger the heartbeat writes every two minutes."""
+
+    def setUp(self):
+        super().setUp()
+        self.k.config["metrics"]["min_samples"] = 2
+        self.dept = self.k.org.dept("eng")["id"]
+
+    def _run(self, *argv):
+        from holon.cli import main
+
+        return main(["--home", str(self.home.root), *argv])
+
+    def _variation(self):
+        work = self.k.work.add_work("the experiment", "try one thing", dept=self.dept,
+                                    source="kernel", requested_by="kernel")
+        node = self.k.work._add_stage(work, "repair", [])
+        start, end = _ago(days=3), _ago(hours=1)
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done', outcome='success', created_at=?, updated_at=? "
+                "WHERE id=?", (start, end, work["id"]))
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done', outcome='done', created_at=?, updated_at=? "
+                "WHERE id=?", (end, end, node["id"]))
+        for at, outcome in ((_ago(days=2), "pass"), (_ago(days=2, hours=1), "pass"),
+                            (_ago(minutes=30), "pass"), (_ago(minutes=20), "pass")):
+            w = self.k.work.add_work("probe", "probe", dept=self.dept, source="kernel",
+                                     requested_by="kernel")
+            n = self.k.work._add_stage(w, "verify", [])
+            with write_txn(self.k.wconn):
+                self.k.wconn.execute(
+                    "UPDATE tasks SET status='done', outcome=?, created_at=?, updated_at=? WHERE id=?",
+                    (outcome, at, at, n["id"]))
+        variation.record(self.k, {"key": "k1", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        t = variation.open_trial(self.k, "k1", dimension="check", surface="a lint pack",
+                                 work_id=work["id"])
+        variation.close_trial(self.k, t["id"], runs=1, tokens=1, cost=None)
+        return t["id"]
+
+    def test_list_shows_the_variation_and_its_last_assay(self):
+        vid = self._variation()
+        self.assertEqual(0, self._run("variation", "list"))
+        self.assertEqual(0, self._run("variation", "list", "--shortfall", "k1"))
+        self.assertEqual(0, self._run("variation", "list", "--state", vocab.DIFFERENTIA_TRIED))
+        self.assertTrue(variation.get_trial(self.k, vid))
+
+    def test_assay_measures_and_restates_an_incomplete_one(self):
+        vid = self._variation()
+        self.assertEqual(0, self._run("variation", "assay", str(vid)))
+        self.assertTrue(variation.latest_assay(self.k, vid))
+
+    def test_the_three_gates_are_reachable_from_the_command_line(self):
+        vid = self._variation()
+        self.assertEqual(0, self._run("variation", "assay", str(vid)))
+        self.assertNotEqual(0, self._run("variation", "retain", str(vid), "--class", "c",
+                                         "--carrier", "x", "--consumer", "y"),
+                            "retain must fail on an incomplete assay")
+        self.assertNotEqual(0, self._run("variation", "promote", str(vid), vocab.SKILL_RUNG,
+                                         "--revert", ""),
+                            "a graft with no reversal must fail")
+
+
+if __name__ == "__main__":
+    unittest.main()

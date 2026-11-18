@@ -286,3 +286,73 @@ MANIFEST_FITNESS_NONE = "none"
 MANIFEST_CENSUS = ("expiry_owed", "satisfied")
 MANIFEST_EXPIRY_OWED = "expiry_owed"
 MANIFEST_SATISFIED = "satisfied"
+
+# ── the Differentia and the Assay: Branch E's variation ledger ───────────
+#
+# docs/design/2026-11-18-the-two-drives-in-tandem.md §4.4, remediation item #5. Two objects and
+# three gates: the Differentia records what was TRIED, on which dimension, at what cost; the Assay
+# records fitness before and after with `min_samples`, the same rule `metrics()` uses. Nothing is
+# retained without an assay, nothing is promoted past a skill without N independent successes, and
+# every graft is reversible.
+#
+# WHY THE DIMENSION IS AN ENUMERATION AND NOT PROSE. "Every proposal names the dimension it opens
+# and the surface it will add" is the record's own sentence, and a dimension that is free text is a
+# dimension nothing can count -- the ledger exists so that "how much of this month's variation was
+# automation rather than protocol" is a query rather than an opinion. The six below are the six
+# things this kernel can actually vary, and each has a writer already in the tree:
+#
+#   automation  a body-waking job becomes a command            (lanes, operations, `repeat_count`)
+#   protocol    a playbook or its rubric changes               (`capabilities/playbooks.py`)
+#   skill       a department skill file changes                (`capabilities/skills.py`)
+#   check       an acceptance check, guard or lint rule is added (`[checks]`, `integrity/lint.py`)
+#   staffing    who does the work changes                      (`execution/org.py`)
+#   law         a bylaw, profile or law changes                (`bylaws/units.py`, `holon/bylaws/`)
+#
+# A dimension with no writer is a dimension the organization cannot vary, so the list is a partition
+# of the real surface rather than a taxonomy somebody invented.
+VARIATION_DIMENSIONS = ("automation", "protocol", "skill", "check", "staffing", "law")
+
+# The promotion ladder (F6: "the ladder has rungs and no ladder"). Skill is the FIRST rung and the
+# only one that needs no evidence beyond the assay: a skill is where a variation is allowed to live
+# while it is still being tried. Everything above it is a claim about the organization rather than
+# about one department, which is why the success gate starts there.
+PROMOTION_RUNGS = ("skill", "playbook", "bylaw", "law")
+SKILL_RUNG = "skill"
+RUNGS_ABOVE_SKILL = ("playbook", "bylaw", "law")
+
+# Where a stated shortfall came from. The design's own list (2026-11-18 §4.1, "exploration debt:
+# stated shortfalls with no experiment against them, repeated manual workarounds"), plus the two
+# other loops that already compute a deficiency. `capability_gap` is DECLARED AND UNBUILT: nothing
+# records a capability a job needed and lacked -- `run_capabilities` records what each run was
+# OFFERED -- so the intake reports it unmeasured with that reason rather than inventing a number.
+SHORTFALL_SOURCES = ("metric_breach", "repeated_workaround", "capability_gap", "stalled_objective",
+                     "proposal", "recurring_finding")
+# The states a shortfall moves through. `open` means stated and not yet experimented against;
+# `experimented` means a variation names it; `retired` means it stopped being true or was absorbed.
+SHORTFALL_STATES = ("open", "experimented", "retired")
+SHORTFALL_OPEN = "open"
+SHORTFALL_EXPERIMENTED = "experimented"
+SHORTFALL_RETIRED = "retired"
+
+# The states a variation moves through, in the order the gates impose:
+#   tried     the experiment ran and closed; its cost is recorded
+#   assayed   an Assay measured fitness before and after
+#   retained  it was kept, which DECLARED IT in the Record Manifest with the assay as its fitness
+#   grafted   it was inserted at a rung of the promotion ladder, with a recorded reversal
+#   reverted  the graft was undone
+DIFFERENTIA_STATES = ("tried", "assayed", "retained", "grafted", "reverted")
+DIFFERENTIA_TRIED = "tried"
+DIFFERENTIA_ASSAYED = "assayed"
+DIFFERENTIA_RETAINED = "retained"
+DIFFERENTIA_GRAFTED = "grafted"
+DIFFERENTIA_REVERTED = "reverted"
+
+# The numbers an Assay may read. These are `metrics()`' own keys -- the kernel already computes
+# every one of them -- and the point of naming them here is that the assay must not become a second
+# place where fitness is defined. `ASSAY_HIGHER_IS_BETTER` is the direction, without which
+# "improved" is undefined for a rate like `rework_rate`, where down is the win.
+ASSAY_METRICS = ("verify_pass_rate", "first_pass_rate", "rework_rate", "rejection_rate",
+                 "rubric_agreement")
+ASSAY_HIGHER_IS_BETTER = ("verify_pass_rate", "first_pass_rate", "rubric_agreement")
+ASSAY_LOWER_IS_BETTER = ("rework_rate", "rejection_rate")
+ASSAY_DEFAULT_METRIC = "verify_pass_rate"

@@ -264,6 +264,11 @@ DEFAULT_CONFIG = {
                 # the recurrence itself becomes work. 0 = off. Three, because two occurrences can be
                 # one job happening twice; three is a fact about the system rather than about a task.
                 "incident_repeat_threshold": 3,
+                # Item #5's second gate: how many INDEPENDENT successes (distinct experiment works
+                # with a complete, improving assay) a variation needs before it may be promoted past
+                # the skill rung. Three, for the same reason the recurrence threshold is three: two
+                # can be one job happening twice.
+                "promotion_successes": 3,
                 # G2: the rubric is a sensor, not a gate someone remembers to run. Same cadence as
                 # doctor, and 0 turns it off. Measured cost of leaving it manual, this session: a
                 # schema/vocabulary split, a ledger row naming a test that did not exist, and a
@@ -304,7 +309,28 @@ DEFAULT_CONFIG = {
                 # seven. It is rate-limited separately because a breach that persists would
                 # otherwise open a retro on every tick, and each retro is work with a body behind
                 # it: the loop would spend the very tokens the discipline exists to save.
-                "dept_retro_breach_days": 1},
+                "dept_retro_breach_days": 1,
+                # How often the Branch E intake reads its sources. Every source except the
+                # recurring-incident count costs a `metrics()` pass per department, and
+                # `_department_retros` already pays that on every tick: a second full pass doubled
+                # the heartbeat's most expensive loop. Measured before this key existed, the intake
+                # ran every two minutes; sixty is the same cadence shape as `doctor_every_min`, and
+                # 0 turns it off. The ledger it writes is still readable at any time
+                # (`holon variation list`), so the cadence costs freshness and nothing else.
+                # 0 = off, and the ONE default here that is not on. Everything else in this block
+                # is a reading or an incident, which costs nothing to leave running. This loop OPENS
+                # WORK: it buys bodies. Branch E is complete and tested either way -- the ledger
+                # records shortfalls, the Assay measures what closed, the three gates refuse what
+                # cannot be shown -- and arming it is a one-line change once an operator has read a
+                # few assays and decided the spend is worth it. Shipping an unrequested hourly spend
+                # is the kind of surprise the autonomous-operation ruling is not asking for.
+                "evolution_intake_every_min": 0,
+                # How long after a failed experiment the intake may open another against the same
+                # stated shortfall. 0 = off, and the machinery ships with it off: one experiment per
+                # shortfall by default, because a retry opens a body and the operator has not said
+                # this shortfall is worth three. Setting it is what makes the promotion gate's N
+                # reachable at all -- until then it refuses, honestly, for want of successes.
+                "evolution_retry_days": 0},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
@@ -392,6 +418,16 @@ OBJECTIVE_REVIEW = (
     "operations (`cron`, `lane`, `rubric`; an operation waits for its approver), or work to change an operation or its "
     "playbook. Retiring an operation is the Chair's (`holon schedule disable`): ask for it in an action. Set "
     "`objective_met` only when every key result is met by verified results.")
+def _since_days(days: float) -> str:
+    """An ISO timestamp `days` ago -- the window start for a cadence expressed in days.
+
+    Named because three places compare a stored timestamp against "N days ago" (`_experiment_due`,
+    `_objective_reviews`' window, and the assay's own), and a comparison written inline three times
+    is three chances for one of them to compare against the wrong side of now.
+    """
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _metric_brief(m: dict) -> str:
     """The metrics as a body reads them: the number, its sample size, and no number at all when
     there is none.
@@ -4360,6 +4396,7 @@ class Kernel:
                          ("invariants", self._invariant_triggers),
                          ("probation reviews", self._probation_reviews),
                          ("department retros", self._department_retros),
+                         ("evolution intake", self._evolution_intake),
                          ("doctor", self._doctor),
                          ("backup", self._backup),
                          ("expiry", self._memory_expiry),
@@ -4998,6 +5035,176 @@ class Kernel:
                         "dept": self.org.dept(dept)["slug"] if dept else None})
         return out
 
+    # ── the Branch E intake: stated shortfalls, and the experiments opened against them ──
+    def _evolution_intake(self) -> list[dict]:
+        """Item #5 of docs/design/2026-11-18-the-two-drives-in-tandem.md: Eros's intake.
+
+        `_recurring_findings` is the Agape -> Eros edge -- an integrity finding that keeps recurring
+        becomes work. This is the other drive's front door. It reads the shortfalls the organization
+        has ALREADY stated (a metric breach, a repeated manual workaround, a proposal a body routed
+        to its steward, an objective that has stopped moving), records them in the variation ledger
+        so that "stated, and nobody experimented against it" is a NUMBER rather than an impression,
+        and opens an experiment against the ones that have none.
+
+        THREE RULES, and each is a cost decision rather than a judgement call:
+
+          It does not open a second remediation. A department with a live `repair`, `retro` or
+          `incident` work already has somebody looking at its deficiencies; a second body is the
+          duplicate `_department_retros` was fixed for. Exploration happens where repair load is LOW
+          -- which is the arbiter's rule from §4.1 written as a predicate rather than as a budget.
+
+          It does not re-open on unchanged evidence. A shortfall is experimented against once. A
+          LATER experiment needs `[cadence] evolution_retry_days`, which is 0 (off) by default: the
+          machinery ships and the Chair names the number, the same convention every retention window
+          in this repo uses. Until it is set, a shortfall with one failed experiment stays
+          experimented, and the promotion gate keeps refusing for the honest reason -- not enough
+          independent successes -- rather than for a structural one.
+
+          It adopts, it does not invent. The dimension and the surface come from the steward's own
+          repair actions: `contract.py` gives a repair's action `dimension` and `surface` so that
+          "every proposal names the dimension it opens and the surface it will add" is a FIELD rather
+          than a hope. A repair that names neither produces no variation, which is a real outcome.
+
+        Then the terminal step: every variation whose experiment has closed and that nobody has
+        measured gets an Assay over `metrics()`' own numbers, in the windows either side of the
+        experiment. A variation whose after window has too few samples is recorded INCOMPLETE and
+        re-measured once its window fills; until then the first gate refuses to retain it and says
+        which side was short.
+        """
+        from holon.execution import variation
+
+        # A cadence, not a per-tick run, for the reason `_lint_health` gives: a loop whose whole
+        # twenty-pack rubric ran on every heartbeat cost 34s -> over ten minutes, and the suite is
+        # how that was found. The intake's sources cost a `metrics()` pass per department, which
+        # `_department_retros` already pays on every tick.
+        every = int(self.config["cadence"].get("evolution_intake_every_min", 60) or 0)
+        last = self._setting("intake_ts")
+        if not every or (last and last > (datetime.now(timezone.utc) - timedelta(minutes=every))
+                         .strftime("%Y-%m-%dT%H:%M:%S.%fZ")):
+            return []
+        got = variation.collect(self)
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('intake_ts', ?)", (now(),))
+        rows = [variation.record(self, s) for s in got["shortfalls"]]
+        adopted = [self._adopt_variations(r) for r in rows]
+        opened = [self._open_experiment(r) for r in rows if self._experiment_due(r)]
+        assayed = [variation.assay(self, t["id"]) for t in variation.trials(self)
+                   if variation.assay_due(self, t)]
+        if not (opened or assayed or any(adopted)):
+            return []
+        return [{"evolution_intake": {
+            "stated": len(rows), "opened": [w["id"] for w in opened if w],
+            "variations": [v["id"] for vs in adopted for v in vs],
+            "assayed": [a["id"] for a in assayed], "unmeasured": got["unmeasured"]}}]
+
+    def _repair_in_flight(self, row: dict) -> bool:
+        """Whether this shortfall's department already has somebody remediating it.
+
+        The predicate behind "exploration happens where repair load is low". One query, answered
+        from the queue the other loops write to, so the intake cannot become a second source of
+        duplicate repair work.
+        """
+        live = ("blocked", "open", "waiting", "needs_input")
+        dept = row.get("dept_id")
+        if not dept:
+            return False
+        marks = ",".join("?" * len(live))
+        return self.wconn.execute(
+            f"SELECT 1 FROM tasks WHERE dept_id=? AND status IN ({marks}) AND task_class IN "
+            f"('repair','retro','incident') LIMIT 1", [dept, *live]).fetchone() is not None
+
+    def _experiment_due(self, row: dict) -> bool:
+        """Whether an experiment should be opened against this shortfall now.
+
+        Four refusals, in order: it is retired; the department already has repair in flight; the
+        experiment already opened against it has not reported yet; or it has been experimented
+        against and `[cadence] evolution_retry_days` is 0 (the default), which is the honest answer
+        -- one experiment per shortfall until the operator says a shortfall is worth retrying.
+        """
+        from holon.execution import variation
+
+        if row["state"] == vocab.SHORTFALL_RETIRED or self._repair_in_flight(row):
+            return False
+        trials = variation.trials(self, row["key"])
+        live = row.get("work_id") and (self.work.get(row["work_id"]) or {}).get("status") \
+            not in vocab.TERMINAL
+        if not trials:
+            return not live
+        if any(t["state"] in (vocab.DIFFERENTIA_RETAINED, vocab.DIFFERENTIA_GRAFTED) for t in trials):
+            return False                           # it worked: nothing to retry
+        retry = int(self.config["cadence"].get("evolution_retry_days", 0) or 0)
+        if retry <= 0 or live:
+            return False
+        closed = [t["closed_at"] for t in trials if t["closed_at"]]
+        if not closed:
+            return False
+        cutoff = _since_days(retry)
+        return max(closed) < cutoff
+
+    def _open_experiment(self, row: dict) -> dict | None:
+        """Open the repair work that will try something against a stated shortfall.
+
+        The work's intent carries the shortfall's marker, so the intake can recognise the experiment
+        it opened when the body reports; the dimension and the surface are the body's to name, in
+        the actions the contract gives it for exactly that.
+        """
+        from holon.execution import variation
+
+        dept = row.get("dept_id")
+        if not dept:
+            return None                     # a shortfall with no department has no queue to open in
+        marker = f"{variation.MARKER}{row['key']}"
+        with write_txn(self.wconn):
+            w = self.work._add_work(
+                f"Experiment: {row['statement'][:120]}",
+                f"A stated shortfall has no experiment against it.\n{marker}\n{row['statement']}\n"
+                "Try ONE thing against it, and name in each action the dimension it opens and the "
+                "surface it will add: the ledger records what was tried, and the assay measures this "
+                "department's own numbers before and after.",
+                dept=dept, source="kernel", requested_by="kernel", task_class="repair", expand=False)
+            self.work._add_stage(w, "repair", [])
+        variation.link_experiment(self, row["key"], w["id"])
+        return self.work.get(w["id"])
+
+    def _adopt_variations(self, row: dict) -> list[dict]:
+        """Turn a closed experiment's actions into variations -- the Differentia's rows.
+
+        Each action that names a `dimension` and a `surface` becomes one variation, with the
+        experiment work it came from and what that work cost. An action that names neither is
+        ordinary remediation and produces no variation, which is the honest answer rather than a
+        guessed dimension.
+        """
+        from holon.execution import variation
+
+        work = self.work.get(row["work_id"]) if row.get("work_id") else None
+        if work is None or work["status"] not in vocab.TERMINAL:
+            return []
+        seen = {(t["work_id"], t["dimension"], t["surface"])
+                for t in variation.trials(self, row["key"])}
+        out = []
+        for action in self._repair_actions(work["id"]):
+            if not (action.get("dimension") and action.get("surface")):
+                continue
+            if (work["id"], action["dimension"], action["surface"]) in seen:
+                continue
+            seen.add((work["id"], action["dimension"], action["surface"]))
+            t = variation.open_trial(self, row["key"], dimension=action["dimension"],
+                                     surface=action["surface"], work_id=work["id"])
+            cost = variation.trial_cost(self, work["id"])
+            variation.close_trial(self, t["id"], runs=cost["runs"], tokens=cost["tokens"],
+                                  cost=cost["cost"])
+            out.append(variation.get_trial(self, t["id"]))
+        return out
+
+    def _repair_actions(self, work_id: str) -> list[dict]:
+        """The actions on a repair's finished stage, as the body wrote them."""
+        done = self.work.stages(work_id, "repair", "done")
+        if not done:
+            return []
+        out = self.work.output(done[-1]["id"])
+        body = (out or {}).get("body") or {}
+        return [a for a in (body.get("actions") or []) if isinstance(a, dict)]
+
     def _lint_health(self) -> list[dict]:
         """G2: run the rubric on the heartbeat and open one incident per failing RULE.
 
@@ -5358,20 +5565,30 @@ class Kernel:
         return out
 
     # ── sensors for the loops: what stewards, heads and the Chair steer by ──
-    def metrics(self, dept: str | None = None, days: int = 30, since: str | None = None) -> dict:
+    def metrics(self, dept: str | None = None, days: int = 30, since: str | None = None,
+                until: str | None = None) -> dict:
         """Each metric names the counter-metric that would show the cost of improving it, and a
         breach prints both — so the reader sees the number and the cost together. The pairing is
         a label, not a gate: nothing here stops a department trading one metric for another.
 
         `since` is the window's start, when the caller has one that is not "days ago" -- the
         retro loop asks for the evidence since the department's LAST review, which is a different
-        question from "the last thirty days"."""
+        question from "the last thirty days".
+
+        `until` is the window's END, and it exists for one caller: the Assay. Fitness BEFORE a
+        variation and fitness AFTER it are two windows, and without an end every "before" reading
+        silently included the experiment it was supposed to precede -- the change would have been
+        measured as its own baseline. The Assay is the only caller that passes it, and it passes
+        both ends, so nothing here decided a window on its behalf."""
         since = since or (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         dept_id = self.org.dept(dept)["id"] if dept else None
         where, args = "t.created_at>?", [since]
         if dept_id:
             where += " AND t.dept_id=?"
             args.append(dept_id)
+        if until:
+            where += " AND t.created_at<=?"
+            args.append(until)
         q = lambda sql, extra=(): self.wconn.execute(sql.format(where=where), [*args, *extra]).fetchone()  # noqa: E731
         verifies = q("SELECT count(*), sum(t.outcome='pass') FROM tasks t WHERE t.stage='verify' AND t.status='done' "
                      "AND {where}")
