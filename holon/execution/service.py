@@ -5011,10 +5011,12 @@ class Kernel:
                 continue
             if any(r["status"] in live for r in rows if "status" in r):
                 continue
-            open_row = self.wconn.execute(
-                "SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='incident' "
-                "AND status IN (?, ?, ?, ?)", live).fetchone()
-            if open_row and self._incident_open(rows[-1]["title"]):
+            # `_incident_open` already asks the live set whether THIS cause is open, matching on the
+            # normalised key. It used to be guarded by a query for "is ANY incident open", which can
+            # only be true when this one is -- so `open_row and X` was exactly `X`, and the extra
+            # query read like a second safety check while doing nothing. Removed 2026-11-18 (audit
+            # finding 5).
+            if self._incident_open(rows[-1]["title"]):
                 continue
             marker = f"recurring cause: {key}"
             pending = self.wconn.execute(

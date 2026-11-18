@@ -155,6 +155,28 @@ class Loops(KernelCase):
         self.assertTrue(repair, f"the pattern opened nothing: {out}")
         self.assertEqual(repair[0]["dept"], self.k.config["healing"]["incident_dept"] or repair[0]["dept"])
 
+    def test_a_live_incident_for_anOTHER_cause_does_not_suppress_the_repair(self):
+        """The case the removed guard LOOKED like it covered (audit finding 5).
+
+        `_recurring_findings` used to query "is ANY incident open" and AND it with "is THIS cause
+        open". `_incident_open` already answers the second on the normalised key, and the first is
+        implied by it -- so the pair was exactly the second, and the extra query only made the
+        conjunction false more often. This test pins the behaviour that matters: another cause's
+        open incident must not stop this cause's repair from opening.
+        """
+        self.k.config["healing"]["incident_repeat_threshold"] = 2
+        other = self.k._incident("Incident: the disk is nearly full", "another cause entirely")
+        self.assertIsNotNone(other, "the other cause's incident is still OPEN")
+        title = "Incident: the backup has not run in 4 days"
+        for i, note in enumerate(("first", "second", "third")):
+            inc = self.k._incident(title, note)
+            if inc:
+                self.k.work._set(inc["incident"], "done", f"patched {i}", "chair")
+        out = self.k.tick()["triggered"]
+        repair = [x for x in out if x.get("recurring_finding")]
+        self.assertTrue(repair,
+                        f"an unrelated open incident suppressed the repair: {out}")
+
     def test_the_rubric_is_a_sensor_and_a_broken_rubric_opens_an_incident(self):
         """G2 (docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md §8).
 
