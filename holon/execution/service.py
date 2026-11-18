@@ -245,7 +245,11 @@ DEFAULT_CONFIG = {
                   "expire_days": 0},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
-                "build_regression_samples": 10, "build_regression_drop": 0.25},
+                "build_regression_samples": 10, "build_regression_drop": 0.25,
+                # Item #4 of the tandem record: how many times ONE cause may open an incident before
+                # the recurrence itself becomes work. 0 = off. Three, because two occurrences can be
+                # one job happening twice; three is a fact about the system rather than about a task.
+                "incident_repeat_threshold": 3},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
@@ -4327,6 +4331,7 @@ class Kernel:
 
         for name, fn in (("incidents", lambda: self._incidents(swept or [])),
                          ("failure incidents", self._resolve_failure_incidents),
+                         ("recurring findings", self._recurring_findings),
                          ("build regression", self._build_regression),
                          ("guards", self._guard_triggers),
                          ("invariants", self._invariant_triggers),
@@ -4900,6 +4905,75 @@ class Kernel:
         w = self.work.add_work(title, intent, dept=dept, source="kernel", requested_by="kernel", priority=1,
                                task_class="incident", acceptance="the cause is fixed and the failing path works again")
         return {"incident": w["id"], "title": title}
+
+    @staticmethod
+    def _like_literal(text: str) -> str:
+        """`text` for a LIKE comparison, with its own wildcards escaped.
+
+        The recurring-finding marker is matched inside free text written by the kernel, and a cause
+        whose title contains `%` or `_` would otherwise match every repair ever opened.
+        """
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _recurring_findings(self) -> list[dict]:
+        """The Agape -> Eros edge (item #4 of docs/design/2026-11-18-the-two-drives-in-tandem.md).
+
+        An integrity finding opened an incident; the incident closed when the symptom went away; and
+        nothing structural was learned. So the same cause came back, opened another incident, and
+        closed again -- each cycle buying a body to say the same thing, which is the exact waste the
+        breach path was already fixed for, one level down.
+
+        When one CAUSE has opened `incident_repeat_threshold` incidents, the recurrence is no longer
+        news about a task: it is evidence that nothing in the system changes when this happens. That
+        is the evolution branch's trigger, and it already has a queue -- `repair`, landed with G0.
+        So the third occurrence opens repair work instead of a fourth incident.
+
+        Deduped on the cause itself: a repair whose intent carries this cause's marker is not opened
+        twice, and the marker is matched with its wildcards escaped so a `%` in a title cannot match
+        every repair in the department.
+        """
+        threshold = int(self.config["healing"].get("incident_repeat_threshold", 3) or 0)
+        if threshold <= 0:
+            return []
+        live = ("blocked", "open", "waiting", "needs_input")
+        by_cause: dict[str, list[dict]] = {}
+        for row in self.wconn.execute(
+                "SELECT id, title, dept_id, created_at, status FROM tasks WHERE stage IS NULL "
+                "AND task_class='incident' ORDER BY created_at"):
+            by_cause.setdefault(self.incident_key(row["title"]), []).append(dict(row))
+        out = []
+        for key, rows in by_cause.items():
+            if len(rows) < threshold:
+                continue
+            if any(r["status"] in live for r in rows if "status" in r):
+                continue
+            open_row = self.wconn.execute(
+                "SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='incident' "
+                "AND status IN (?, ?, ?, ?)", live).fetchone()
+            if open_row and self._incident_open(rows[-1]["title"]):
+                continue
+            marker = f"recurring cause: {key}"
+            pending = self.wconn.execute(
+                "SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='repair' "
+                "AND status IN (?, ?, ?, ?) AND intent LIKE ? ESCAPE '\\'",
+                [*live, f"%{self._like_literal(marker)}%"]).fetchone()
+            if pending:
+                continue
+            dept = rows[-1]["dept_id"] or EXECUTIVE
+            with write_txn(self.wconn):
+                w = self.work._add_work(
+                    f"Recurring finding: {rows[-1]['title'][:120]}",
+                    f"This cause has opened {len(rows)} incidents. Each one closed when the symptom "
+                    f"went away and nothing structural changed, so it came back.\n"
+                    f"{marker}\n"
+                    "Find what should change so it stops recurring: a rule, a check, a brief line, a "
+                    "guard -- something that makes the next occurrence impossible rather than "
+                    "explained again.",
+                    dept=dept, source="kernel", requested_by="kernel", task_class="repair", expand=False)
+                self.work._add_stage(w, "repair", [])
+            out.append({"recurring_finding": w["id"], "cause": key, "occurrences": len(rows),
+                        "dept": self.org.dept(dept)["slug"] if dept else None})
+        return out
 
     def _build_regression(self) -> list[dict]:
         """H10: the rubric judge's pass rate groups by harness build; when the latest build's is materially
