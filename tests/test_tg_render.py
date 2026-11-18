@@ -528,6 +528,36 @@ class TheSurfaceAgreesWithTheKernel(unittest.TestCase):
         from holon.core import vocab
         self.assertEqual(set(vocab.DIGEST_KINDS_OWED), set(R.OWED_KINDS))
 
+    def test_every_digest_kind_the_kernel_declares_renders_somewhere(self):
+        """A NEW KIND IN THE KERNEL MUST NOT RENDER AS SILENCE.
+
+        The renderer restates kernel enums as data (it cannot import `holon`), so a kind the
+        kernel adds and the renderer does not know is a kind the Chair is never shown. The inbox
+        renders only OWED kinds and the incidents screen renders the rest, so the check is
+        reachable-ness across both -- not a name comparison, which would pass for a kind that is
+        declared and then dropped. `tests/test_telegram_surface.py` drives the real
+        `digest_rows()` for the same reason from the other side.
+        """
+        from holon.core import vocab
+        for kind in vocab.DIGEST_KINDS:
+            row = {"text": f"{kind}: something happened (holon task show "
+                           f"tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+                   "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": kind}
+            inbox = R.screen("inbox", [row])[0]
+            incidents = R.screen("incidents", [row])[0]
+            # An OWED kind belongs on the inbox; anything else belongs on the incidents screen.
+            # Each must be reachable on the screen that owns it, and must NOT be silently empty
+            # there -- "Nothing needs you." with a row owed is the one unrecoverable output.
+            if kind in R.OWED_KINDS:
+                self.assertNotIn("Nothing needs you.", inbox,
+                                 f"a {kind!r} row is owed and the inbox said nothing was")
+                self.assertIn("something happened", inbox,
+                              f"kind {kind!r} is owed and rendered nowhere on the inbox")
+            else:
+                self.assertIn("something happened", incidents,
+                              f"kind {kind!r} is not owed and rendered nowhere on the incidents "
+                              "screen -- the Chair can never open it")
+
 
 def _subject_of(row: dict) -> str:
     import re as _re

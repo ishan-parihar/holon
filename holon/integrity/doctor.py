@@ -349,6 +349,125 @@ def _smoke_findings(k, add):
                 + (" — its agents wait until it passes" if r["critical"] else ""))
 
 
+def _telegram_surface(k, add) -> None:
+    """The Chair's dashboard surface: messages ARRIVE and buttons WORK, or this is an error.
+
+    WHY THIS IS A DOCTOR CHECK AND NOT A SMOKE PROBE. The instance already declares a
+    `telegram-surface` health probe, and it is not this surface: it runs
+    `capabilities/telegram/bin/surface-probe.sh` against `~/.config/holon/loo.env` and the
+    COMMUNITY bot (`ip_hermesvps_bot`, the LOO group), a different bot on a different code path.
+    Nothing anywhere checked the dashboard adapter -- the surface that actually carries the
+    digest to the Chair's phone and takes their approve/reject taps.
+
+    THAT SILENCE HAS A COST, and it is asymmetric. The kernel runs `[notify] command`, which is
+    `python3 <checkout>/adapters/telegram/holon_telegram.py deliver` -- a SEPARATE short-lived
+    process. The long-running `holon-telegram-dashboard.service` exists only to answer taps. So
+    if the unit dies, messages KEEP ARRIVING while every button silently stops working: the
+    Chair is shown work, taps Approve, and nothing happens, forever, with no signal anywhere.
+    Measured on the live host 2026-11-18: `grep -rn holon-telegram-dashboard` across the repo
+    returned nothing. The surface was undocumented in code and unchecked in health.
+
+    Three things are verified, and each maps to a real failure:
+
+    1. THE TOKEN ANSWERS. A revoked or rotated token makes every send fail while the adapter
+       exits 1 and the kernel records the failure -- correct, but the cause is one `getMe` away
+       and invisible on a phone.
+    2. THE BUTTONS HAVE A CONSUMER. The serve unit must be active. This is the asymmetric case
+       above and the reason the check is an error rather than a warning.
+    3. THE RENDERER STILL UNDERSTANDS THE KERNEL. The renderer restates kernel enums as data
+       (it cannot import `holon`) and the cross-seam test holds them together. It runs here,
+       against the live checkout: a kernel change that adds a digest kind and leaves the renderer
+       behind is a breaking change that DISABLES the upgraded functionality, and this is the hard
+       blocker that says so at the tick rather than at the next audit.
+    """
+    import subprocess
+    root = _distribution_root()
+    adapter = root / "adapters" / "telegram" / "holon_telegram.py"
+    if not adapter.exists():
+        return          # this checkout does not ship the surface; nothing to check
+
+    # 1. the token, read from the instance exactly as the adapter reads it. The Kernel
+    # exposes `.home` (a Home) and NOT `.root`, so this asks the instance where it lives
+    # rather than guessing — an AttributeError swallowed here would report a missing token
+    # for a token that is present, which is the same "silent empty" this check exists to end.
+    token = ""
+    try:
+        import json as _json
+        homes = []
+        for attr in ("root", "home"):
+            val = getattr(k, attr, None)
+            if val is None:
+                continue
+            homes.append(Path(getattr(val, "root", val)))
+        homes.append(Path(os.environ.get("HOLON_HOME") or Path.home() / "holon"))
+        homes.append(Path.home() / "holon")
+        for candidate in (h / "telegram.json" for h in homes):
+            try:
+                if candidate.exists():
+                    token = str(_json.loads(candidate.read_text()).get("bot_token") or "")
+                    if token:
+                        break
+            except (OSError, ValueError):
+                continue
+    except (OSError, ValueError):
+        token = ""
+    if not token:
+        add("error", "telegram.token",
+            "the Chair's dashboard has no bot token — nothing in $HOLON_HOME/telegram.json, so "
+            "every digest send fails and the Chair receives nothing")
+        return
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe", method="GET")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            import json as _json
+            me = _json.loads(resp.read().decode())
+        if not me.get("ok"):
+            add("error", "telegram.token",
+                f"Telegram rejected the dashboard's bot token: {str(me.get('description'))[:120]}")
+            return
+    except Exception as e:      # a network failure is not a credential failure, and says so
+        add("warning", "telegram.unreachable",
+            f"the dashboard's token could not be verified: {type(e).__name__}: {e}")
+        return
+
+    # 2. is anything answering the Chair's taps?
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active",
+                            "holon-telegram-dashboard.service"],
+                           capture_output=True, text=True, timeout=15)
+        state = (r.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        state = ""
+    if state != "active":
+        # An ERROR, not a warning: the digest still arrives, so from the phone the failure looks
+        # like nothing at all. Only the buttons are dead, and they are how the Chair approves work.
+        add("error", "telegram.buttons",
+            f"messages still reach the Chair but NOTHING answers their taps: "
+            f"holon-telegram-dashboard.service is '{state or 'not running'}'. [notify] is a separate "
+            "process, so the digest keeps arriving while every button silently does nothing. "
+            "Start it: `systemctl --user start holon-telegram-dashboard.service`")
+
+    # 3. the renderer still agrees with the kernel, run against the live checkout
+    if not (root / "tests" / "test_tg_render.py").exists():
+        add("error", "telegram.contract",
+            "the renderer's cross-seam test is missing (tests/test_tg_render.py), so a kernel "
+            "vocabulary change can leave the surface rendering stale words with no gate")
+        return
+    try:
+        r = subprocess.run(["python3", "-m", "unittest", "tests.test_tg_render"],
+                           cwd=str(root), capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if r.returncode:
+            tail = (r.stderr or r.stdout or "").strip().splitlines()
+            add("error", "telegram.contract",
+                "the renderer no longer agrees with the kernel — a digest kind, a status word or a "
+                "budget changed and the surface now renders stale or wrong text: "
+                + (tail[-1] if tail else "the cross-seam test failed"))
+    except (OSError, subprocess.SubprocessError):
+        pass            # the test runner being absent is not a surface finding
+
+
 def _notion_mirror(k, add) -> None:
     """The Chair's Notion mirror: is it running, and is it succeeding?
 
@@ -626,6 +745,7 @@ def run(k) -> list[dict]:
     _code_dirty(add)
     _smoke_findings(k, add)
     _notion_mirror(k, add)
+    _telegram_surface(k, add)
     # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
     # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
     # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are
