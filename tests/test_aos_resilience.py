@@ -609,6 +609,44 @@ class TheBackupIsACopyAndNotAnIntention(KernelCase):
         dest = self.home.root / "backups"
         return B.backup(self.k, str(dest))
 
+    def test_the_dashboard_token_rides_the_backup_and_comes_back(self):
+        """A backup that cannot restore the surface is not a backup of the instance.
+
+        The dashboard bot's token is `$HOLON_HOME/telegram.json` -- a top-level FILE, outside
+        git by design (AGENTS.md: keys live in the instance). `instance_trees` only carries
+        DIRECTORIES, so the token was silently outside every backup: a restore on a new machine
+        produced an instance whose digest had nowhere to go, every send failed, and the Chair
+        received nothing. Proven by round-trip on the live host 2026-11-18: the token was absent
+        from the backup and from the restored instance until this test's change.
+        """
+        from holon.integrity import backup as B
+        import json as _json
+        token = self.home.root / "telegram.json"
+        token.write_text(_json.dumps({"bot_token": "123:abc"}))
+        token.chmod(0o600)
+
+        self._backup()      # once; the copy is found on disk rather than read from a return shape
+        copies = sorted((self.home.root / "backups").glob("holon-backup-*"))
+        self.assertTrue(copies, "the backup wrote no copy")
+        newest = copies[-1]
+        carried = newest / "telegram.json"
+        self.assertTrue(carried.exists(),
+                        "the dashboard token was not carried -- a restored instance cannot reach "
+                        "the Chair and nothing in the copy says so")
+        self.assertEqual(_json.loads(carried.read_text())["bot_token"], "123:abc")
+
+        # and restore puts it back, at a credential's mode
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        fresh = self.home.root / "restored"
+        fresh.mkdir()
+        k2 = Kernel(Home(fresh))
+        B.restore(k2, newest)
+        back = fresh / "telegram.json"
+        self.assertTrue(back.exists(), "restore did not put the dashboard token back")
+        self.assertEqual(oct(back.stat().st_mode & 0o777), oct(0o600),
+                         "a restored credential must be 0600")
+
     def test_a_dangling_link_does_not_lose_the_backup(self):
         """A link that does not resolve here is a LINK, not a failure.
 

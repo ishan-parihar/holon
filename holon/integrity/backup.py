@@ -297,6 +297,14 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
         target.close()
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
+    # The dashboard bot's token. It is instance state -- `$HOLON_HOME/telegram.json`, outside
+    # git by design (AGENTS.md: keys live in the instance) -- and `instance_trees` only carries
+    # DIRECTORIES, so a top-level file was silently outside every backup. A restore on a new
+    # machine therefore produced an instance whose digest had nowhere to go: the adapter found no
+    # token, every send failed, and the Chair received nothing. `doctor`'s telegram.token check
+    # names it now, but a backup that cannot restore the surface is the defect, not the message.
+    if (k.home.root / "telegram.json").exists():
+        shutil.copy2(k.home.root / "telegram.json", out / "telegram.json")
     trees = _trees(k, with_runs)
     carried, failures = [], []
     for t in trees:
@@ -397,6 +405,14 @@ def restore(k, src: str) -> dict:
         source.close()
     if (src_p / "holon.toml").exists():
         shutil.copy2(src_p / "holon.toml", k.home.config_file)
+    # ...and the dashboard token beside it, so a restored instance can still reach the Chair.
+    # Written 0600: it is a credential, and the copy's own mode is preserved by copy2.
+    if (src_p / "telegram.json").exists():
+        shutil.copy2(src_p / "telegram.json", k.home.root / "telegram.json")
+        try:
+            (k.home.root / "telegram.json").chmod(0o600)
+        except OSError:
+            pass
     # The manifest says whether every tree was carried, and WHICH ones failed. A restore that
     # ignores it reports success for a copy that is missing a tree: the tree that failed keeps
     # its LIVE copy (it was never carried, so it was never replaced), so the instance is a mix
