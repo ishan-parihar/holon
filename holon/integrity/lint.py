@@ -1984,6 +1984,15 @@ _SURFACE_COLLIDES = frozenset({
     # coincides, which is the collision this list exists for. The alternative -- rewriting correct
     # adapter code to satisfy a heuristic -- would be corrupting the code to please the gate.
     "skill", "check", "playbook", "Playbook", "reverted",
+    # And the same finding on the other 22 rows, classified one by one rather than blanket-exempted.
+    # These six are COINCIDENCES: a CLI verb that happens to share a stage's name (`verify`, `apply`),
+    # a subcommand of an external tool (`agent`), a shell word in a generated allowlist (`sleep`), and
+    # two KEY NAMES read out of an imported record (`role`, `schedule`). None restates an enum. The
+    # other sixteen ARE restatements -- an employee status, a risk default, a stage status, a digest
+    # kind, a message kind, an actor class, a schedule kind, a stage, two role names, three
+    # interpreter names -- and they stay reported, because there the pack is right and an adapter is
+    # wrong. Exempting a whole prefix would have hidden those sixteen with these six.
+    "verify", "apply", "agent", "sleep", "role", "schedule",
 })
 
 
