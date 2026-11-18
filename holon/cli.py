@@ -2553,6 +2553,18 @@ def cmd_memory_retire(args, k):
     _out(args, it, f"{it['id']} retired")
 
 
+@command("memory restore", "chair", "lift an EXPIRY quarantine: the undo for the heartbeat sweep",
+         arg("item_id"))
+def cmd_memory_restore(args, k):
+    # Audit finding 4. `_memory_expiry` quarantines aged items unattended, and the design calls the
+    # sweep "reversible by construction" because `Memory.restore` clears the marker. But nothing in
+    # `holon memory` could call it, so the undo existed only for whoever can open a Python shell --
+    # which is not who gets paged. Chair-actor, like `retire`: the loop acts unattended, the undo is
+    # a deliberate act, and only an expiry is lifted (a retired or superseded item was decided).
+    it = k.memory.restore(args.item_id)
+    _out(args, it, f"{it['id']} restored" if it else "nothing to restore")
+
+
 @command("memory promote", "chair", "promote an item to a wider scope", arg("item_id"),
          arg("--to", required=True, help="dept:<slug> or org"))
 def cmd_memory_promote(args, k):
