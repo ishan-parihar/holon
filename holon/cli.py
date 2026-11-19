@@ -1724,6 +1724,11 @@ def cmd_dispatch_list(args, k):
          arg("--foreground", action="store_true"))
 def cmd_tick(args, k):
     out = k.tick(foreground=args.foreground)
+    if out.get("busy"):
+        # Another tick holds the lock: say so plainly. The next timer fires in two minutes and
+        # a skipped tick is normal — silence here would read as a tick that did nothing.
+        _out(args, out, "another tick is running; this one was skipped")
+        return
     _out(args, out, f"swept {len(out['swept'])} expired leases; {len(out['triggered'])} triggers; "
                     f"fired {len(out['fired'])} schedules"
                     + (f"; {len(out['trigger_failures'])} LOOP(S) RAISED: "
