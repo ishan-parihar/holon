@@ -49,7 +49,13 @@ agent is at the end.
 | `docs/decisions/` | immutable decision records (AD-NNN), minted when the Chair ratifies a direction change; superseded only by a newer AD |
 | `docs/archive/` | superseded docs, with a tombstone at the original path and a row in its `INDEX.md` |
 
-## Laws (enforced by `holon lint`, `holon doctor` and the tests)
+## Laws (enforced by `holon lint`, `holon doctor`, the tests, and -- for law 9 -- CI)
+
+Measured 2026-11-19 (`research/audits/context-pack-2026-11-19-round1/MEASURED-LAWS.md`): nine of the
+ten below have a *running* mechanism — a lint rule, a doctor check, or a test that carries them.
+**Law 9 has none, and cannot have one in the kernel**: it is a property of the commit, not the tree.
+It is enforced in CI by `tools/tests_first_gate.py`, which fails a change under `holon/`,
+`adapters/`, `install.py` or `tools/` that brings no change under `tests/`.
 
 1. **Stdlib only** under `holon/`.
 2. **No harness named under `holon/`.** Harness specifics live in `adapters/`.
