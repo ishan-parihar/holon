@@ -755,3 +755,118 @@ Chair's) / 105 warnings; affected suites 26/26.
 **This section is the successor to §1–§12.** Those rows are closed with their evidence above;
 §13 is what remains after them, and it is the one owner of the question -- a second file with
 the same title would trip `record.topic`, which is right: one plan per question.
+
+---
+
+## 14. The order, corrected — after the second review round
+
+**Status:** `proposed` · **Date:** 2026-11-19 (evening) · **Supersedes:** §13's ordering, not §13's rows.
+
+§13 sorted the work by how much agency anyone but the Chair has over it. That was the wrong first
+question. This section re-sorts by **what makes later work cheaper**, which is the question the second
+review round was asked and answered.
+
+### 14.1 What changed since §13 was written
+
+| change | evidence |
+|---|---|
+| A1, A2 and A4 are executed | `ddd8f22` (eight phantom rows closed), `dd02896` (NoDeadVocabulary reads `adapters/` and `install.py`), `6d144e5` (a done row's guard must still exist) |
+| **fragmentation is refuted** | `037e027`: 21 modules, 13 module-scope edges, **zero non-trivial SCCs** — the execution layer is a sparse acyclic hub around `service` (fan-out 5), and the co-change pairs are distinct concerns. The fragmentation the first review reported was in the prose, not the tree |
+| the register is reconciled | 22 done, **5 open** (H11, H19, H20, H22, H27), 3 blocked (H2, H3, H6) |
+| a second review answered the sequencing question | `research/audits/context-pack-2026-11-19-infrastructure-upgrade/` — 42,531-byte pack, Hydrogen at xhigh, 21,964-char reply |
+
+### 14.2 The measured position, corrected
+
+§13 said the gate was "1 error / 223 warnings" and D6 offered "clear the 223" as an option. Measured on
+a **pristine `git archive HEAD`**, the gate is:
+
+> **1 error, 105 warnings.**
+
+And the 105 are not distributed the way §13 implied:
+
+| family | count | whose content |
+|---|---|---|
+| `record.status` — 58 records with no frontmatter, 6 with an off-vocabulary status | 64 | the operator's own dated records, most predating `project-genome` |
+| `scrub.home` | 11 | the operator's own tooling paths |
+| `genome.W014` / `genome.W006` | 11 | asks left open 12 days; plan topics that rhyme |
+| `record.topic` | 7 | dated records that answer the same question |
+| **outside `docs/design/`** | **12** | `genome.W006` ×5 and `genome.W014` ×5, plus two plan-topic pairs |
+
+So **93 of the 105 warnings are about content `AGENTS.md` already assigns to the operator's overlay**,
+and the universal repo cannot clear them without rewriting the operator's history — which the overlay
+section forbids ("never edited past its status line"). That reframes D6: it is not "clear 223", it is
+**"decide what a warning about overlay content means on the universal repo."**
+
+### 14.3 The corrected order, and why
+
+The reviewer ranked six items; §13 had ranked the opposite. The reviewer's argument was arithmetic and
+it checks out: **14,366 of 26,070 authored lines (55.1%) sit in `holon/execution/`**, behind two
+runtime seams with no cross-seam test.
+
+| # | row | why here | what it unblocks |
+|---|---|---|---|
+| **R1** | **make the cross-seam tests real** — isolation runner, broker, remaining adapters | the largest authored surface sits behind two seams nothing exercises; `# SECTION F-ANALYSIS` F4 of the round names them | R3, R5, and any claim that the kernel works |
+| **R2** | **clear the gate**: B7 (AD-007) + B6 (`--strict` contract) together | the one error blocks every future "the gate is green" claim; deciding the general rule with AD-006 in front of you beats deciding it in the abstract | CI enforcement being truthful |
+| **R3** | **DB/supervisor safety**: B5 (explicit migrations) + B8 (`shell=True`) + B9 (`holon.toml` ownership) | a startup schema-outage class and a command-execution trap, both of which R5 would walk into | R5 being safe to build |
+| **R4** | **instrument the `[UNCONFIRMED]` baselines** — queue depth at the five chokepoints, per-unit outcomes, which of the ten laws has a running mechanism | every ranking after this one is guesswork without denominators | B1, B2, B4, and R1's own cost estimate |
+| **R5** | **chair-gated capabilities** — `holon onboard` (B10–B12), census (B4) | specified and waiting; not first because it builds on unproven seams | the two genuinely-open kernel rows |
+| **R6** | **the residue** — H11's operator half, H22's charter, the 93 overlay warnings | none is agent work, and none is blocking anything above | nothing; it is the tail |
+
+**The two orderings differ in one specific way that matters:** §13 put "reconcile the register" first
+on the grounds that phantom rows distort estimates. They did not — eight rows were built while the
+register said open, and the census shows the fragmentation finding they fed was itself wrong. The
+register's staleness cost bookkeeping; the unproven seams cost the ability to know whether the kernel
+works. The second cost is larger.
+
+### 14.4 What the census refuted, and what survives
+
+`037e027` measured the execution layer with the instrument the first review asked for. The result:
+**21 modules, 13 module-scope edges, zero non-trivial strongly-connected components.** The tree is a
+DAG. Fragmentation, as a property of the code, is not present.
+
+That does not clear the first review's finding — it relocates it. The review said "11 files against 13
+names" and built a fragmentation case on the gap; the real count is 21, and the gap was in the prose.
+**The defect was the map, and the map is now fixed** (`AGENTS.md` lists the eight added modules).
+
+What survives from that review: its rank-1 finding (no cross-seam test) and its "what is structurally
+invisible" section, both of which R1 and R4 now carry.
+
+### 14.5 The rows, with acceptance and falsifiers
+
+| id | work | acceptance | falsifier |
+|---|---|---|---|
+| **R1** | a test crosses `isolation.py` → the real runner, and the kernel → the real broker; the adapter conformance suite runs for a second adapter | a test whose far side is the real process, not a fixture that imitates it | the runner and broker tests pass with the far side stubbed out and nobody notices |
+| **R2** | AD-007 ratified, AD-006 archived with a tombstone, D6 answered for overlay content | `holon lint --strict` exits 0 on a pristine archive | a contributor keeps `--strict` non-blocking and the clean gate changes nothing |
+| **R3** | migrations require an explicit step; `--supervisor` drops `shell=True`; `holon.toml` ownership stated | no SQLite connect path can migrate; no supervisor path can shell | a cold start breaks in a way the suite does not cover |
+| **R4** | read-only instrumentation at the five chokepoints; a per-unit invocation/outcome count; a law→mechanism map for all ten laws | a number exists where the round found `[UNCONFIRMED]` | every queue sits at depth 0–1 and the instrumentation was unnecessary |
+| **R5** | `holon onboard` as specified in H27; census on the heartbeat if B4 says so | one command whose every step derives from live state | it touches no R1 seam and no R3 path, and is therefore not exercising what it claims |
+| **R6** | record the tail with its owner; do not implement it | each row names the stack or the instance it belongs to | — |
+
+### 14.6 The Chair's decisions, restated against the new measurement
+
+| id | question | what the new evidence changes |
+|---|---|---|
+| **D1** | where the Agape→Eros edge lands | unchanged; R4 gives it denominators for the first time |
+| **D2** | the arbiter's rule | unchanged; `balance.py` still gates nothing and its only caller prints |
+| **D3** | do `record.*` findings fail `--strict` on an overlay | **sharpened**: 58 of the 64 `record.status` warnings are records with no frontmatter, most predating the tool. The question is whether the universal repo is the right place to hold the operator's history at all |
+| **D4** | census and redundancy on the heartbeat | unchanged |
+| **D5** | explicit migration step | **unchanged, and now R3** — it is the same decision, and R3 cannot start without it |
+| **D6** | the `--strict` contract | **re-priced**: 105 warnings, not 223, and 93 of them are overlay content the repo is forbidden to rewrite |
+| **B7** | AD-007 superseding AD-006 | unchanged; still the one error |
+| **B8/B9** | supervisor shell; `holon.toml` ownership | now R3 |
+| **B10–B12** | `holon onboard` | now R5, and conditional on R1–R3 |
+
+### 14.7 What this plan does not do
+
+- It does not implement D1, D2, D5 or D6. The rule from §13 holds.
+- It does not re-open the Chair's four standing decisions (`docs/STATUS.md` §3).
+- It does not edit the 58 records that lack frontmatter. That is the operator's history, and the
+  overlay section forbids editing past a record's status line.
+- It does not treat the first review's fragmentation finding as live. The census refuted it as a
+  property of the code and relocated it to the prose, where it has been fixed.
+
+### 14.8 Progress
+
+Nothing in §14 is executed yet. Each row, when executed, is appended here with its commit, its
+guard's test name, and the `lint --strict` line.
+
