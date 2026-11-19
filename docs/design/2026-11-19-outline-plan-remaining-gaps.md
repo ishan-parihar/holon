@@ -870,3 +870,26 @@ invisible" section, both of which R1 and R4 now carry.
 Nothing in §14 is executed yet. Each row, when executed, is appended here with its commit, its
 guard's test name, and the `lint --strict` line.
 
+### 14.9 Progress — what has actually executed
+
+| row | state | evidence |
+|---|---|---|
+| **R1** | **first slice landed** | `c74941e`. The seam had no test at all (`grep -rn exec_argv tests/` was empty); writing one found a real defect: the runner handed an argv list to `Popen(shell=True)`, which on POSIX **disables** the shell, so `argv[0]` ran and the rest was dropped. `[python, script.py]` where the script exits 7 returned `(0, "", "")`. A department's entry point under `holon dept run` would exit 0 and do nothing. Fixed in `isolation.py`; `tests/test_runner_seam_contract.py` (7) pins both command shapes and the crossing; mutation-proved twice |
+| **R2** | not started | needs the Chair's AD-007 and D6 |
+| **R3** | not started | needs the Chair's D5 |
+| **R4** | **part landed** | `bc30f18` (the law→mechanism instrument; **9/10 laws have a mechanism**, law 9 has none) and `5a3a17f` (CI enforces law 9 via `tools/tests_first_gate.py`, 8 guard tests, mutation-proved twice). Still unmeasured: queue depth at the five chokepoints, per-unit outcome counts |
+| **R5** | not started | chair-gated |
+| **R6** | not started | the tail |
+
+**What R1's first slice cost, and what it bought.** The test file was the deliverable; the defect was
+the finding. `isolation.py` and `exec_argv` were individually correct and jointly wrong — the same
+shape as every other finding in this programme. That is the argument for R1 over R4 in §14.3, made
+concrete: the seam had been crossed in one direction (agent→broker, 56 tests) and not the other
+(kernel→runner, zero), and the direction nobody tested was the one that decides whether an agent's
+command runs as the agent.
+
+**What R4 found in passing.** Law 3 was the instrument's own false negative: it searched for the
+phrase "single writer" and read law 3 as unenforced while two capabilities were opening another's
+database read-only. Law 3's mechanism is `db.connect(path, readonly=True)` — measured, 4 of 4
+database opens can refuse a write. A law counted by its prose is a law whose mechanism is invisible.
+
