@@ -55,3 +55,26 @@ jobs:
         run: python -m unittest discover -s tests -t .
       - name: lint --strict
         run: python -m holon --home "$(mktemp -d)" lint --strict
+
+  # AGENTS.md law 9 -- tests first -- is the one law with no mechanism (measured
+  # 2026-11-19: research/audits/context-pack-2026-11-19-round1/MEASURED-LAWS.md). It cannot live in
+  # the kernel, because it is a property of the COMMIT and not the tree, so it lives here.
+  #
+  # It runs as its own job rather than as a step in `test` because the paths filter above is what
+  # keeps a docs-only edit from paying for a 2-version matrix, and this gate has the same property:
+  # it is a statement about what changed, so it needs one runner, not two.
+  #
+  # WHY IT IS NOT ON `test`: a code-only change is exactly the shape the matrix exists to catch at
+  # runtime, and law 9 is about catching it before the merge. Folding it in would make the two
+  # questions share one exit code, and a red run would stop saying which was wrong.
+  tests-first:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # the gate reads a commit's diff, which needs history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: a code change arrives with its tests
+        run: python3 tools/tests_first_gate.py --commit "${{ github.sha }}"
