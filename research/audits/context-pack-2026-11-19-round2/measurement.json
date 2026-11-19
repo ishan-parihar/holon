@@ -1,0 +1,108 @@
+{
+  "adapters": {
+    "files": 74,
+    "lines": 14312
+  },
+  "docs": {
+    "files": 174,
+    "lines": 38555
+  },
+  "holon": {
+    "files": 138,
+    "lines": 42253
+  },
+  "kernel_modules_over_400_lines": [
+    {
+      "lines": 8645,
+      "path": "holon/vendor/genome.py"
+    },
+    {
+      "lines": 5708,
+      "path": "holon/execution/service.py"
+    },
+    {
+      "lines": 4205,
+      "path": "holon/cli.py"
+    },
+    {
+      "lines": 2076,
+      "path": "holon/integrity/lint.py"
+    },
+    {
+      "lines": 1799,
+      "path": "holon/execution/work.py"
+    },
+    {
+      "lines": 1754,
+      "path": "holon/integrity/doctor.py"
+    },
+    {
+      "lines": 1426,
+      "path": "holon/execution/isolation.py"
+    },
+    {
+      "lines": 1184,
+      "path": "holon/bylaws/units.py"
+    },
+    {
+      "lines": 880,
+      "path": "holon/execution/variation.py"
+    },
+    {
+      "lines": 718,
+      "path": "holon/capabilities/memory.py"
+    },
+    {
+      "lines": 651,
+      "path": "holon/capabilities/context.py"
+    },
+    {
+      "lines": 581,
+      "path": "holon/integrity/balance.py"
+    },
+    {
+      "lines": 557,
+      "path": "holon/execution/ventures.py"
+    },
+    {
+      "lines": 539,
+      "path": "holon/core/contract.py"
+    },
+    {
+      "lines": 510,
+      "path": "holon/execution/org.py"
+    },
+    {
+      "lines": 442,
+      "path": "holon/migrations/work/0004_work_graph.py"
+    },
+    {
+      "lines": 433,
+      "path": "holon/execution/drivers.py"
+    },
+    {
+      "lines": 424,
+      "path": "holon/integrity/backup.py"
+    },
+    {
+      "lines": 403,
+      "path": "holon/execution/schedules.py"
+    },
+    {
+      "lines": 400,
+      "path": "holon/execution/automations.py"
+    }
+  ],
+  "schemas": {
+    "files": 8,
+    "lines": 2590
+  },
+  "scripts": {
+    "files": 7,
+    "lines": 9457
+  },
+  "tests": {
+    "files": 91,
+    "lines": 35832
+  }
+}

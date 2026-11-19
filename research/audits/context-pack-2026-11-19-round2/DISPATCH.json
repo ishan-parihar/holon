@@ -1,0 +1,18 @@
+{
+ "round": "context-pack-2026-11-19-round2",
+ "venue": "aistudio",
+ "url": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+ "page": 207,
+ "model": "gemini-4-hydrogen/xhigh",
+ "pack": "PACK-AS-SENT.md",
+ "pack_bytes": 85713,
+ "inline": true,
+ "prompt_bytes": 3669,
+ "body_bytes": 88964,
+ "response_chars": 29666,
+ "response_bytes": 29860,
+ "response_provenance": "DOM scrape (fetch archived from page 207)",
+ "account_slot": 0,
+ "sent_at": "2026-11-19T06:16:03",
+ "max_bytes": 90000
+}
