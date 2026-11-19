@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 import importlib
 import json
+import os
 import re
 import stat
 import sys
@@ -44,7 +45,7 @@ from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
-         "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables", "surface")
+         "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables", "surface", "ad")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -999,6 +1000,100 @@ def pack_record(k, f: Findings) -> None:
                 f.add("error", "record.archived", _rel(path),
                       "status: superseded but the record is not in docs/archive/ -- a superseded "
                       "record where readers treat it as current")
+
+
+def pack_ad(k, f: Findings) -> None:
+    """Every AD answers its own contract: a binding or an explicit meta-invariant (F3).
+
+    `docs/decisions/README.md` says an AD holds "a law an agent can apply without asking", and
+    AD-001..AD-005 each carry `binding:` (the `[checks.class]` name the heartbeat runs),
+    `subject:`, `waiver:` and `falsifier:`. AD-006 carries none of them — it is a ratified
+    direction change with no mechanism, in a corpus where the others are all mechanisms.
+
+    WHAT THE PACK REQUIRES. The shape is not uniform — AD-005 says so itself ("This record is a
+    meta-invariant: it is the *rule* that the other records must be bound") and its falsifier is
+    checked by doctor's `guards.empty`. So the pack accepts two honest states and refuses a
+    third:
+
+      * **bound** — a `binding:` naming a `[checks.class]` entry, with a `falsifier:` to test it.
+        Requires the class to exist in the live instance's `holon.toml`.
+      * **meta-invariant** — explicitly marked as such, whose falsifier another check already
+        runs (AD-005 names `guards.empty`).
+      * **neither** — the defect. It is what AD-006 is today, and what a reader cannot tell from
+        a ratified direction change.
+
+    A key rename is the same failure read from the other side: AD-006 frontmatter is `ID`/`Title`/
+    `Status` where the corpus is `id`/`status`/`title`, so a future corpus check reading one shape
+    would silently skip it entirely. Both shapes are accepted; neither is allowed to be partial.
+    """
+    import re as _re
+    decisions = _REPO / "docs" / "decisions"
+    if not decisions.is_dir():
+        return          # a distribution without the corpus: nothing to check against
+    # the [checks.class] names the live instance declares, so a binding is checked rather than
+    # trusted (the same treatment ref.guard gives a ledger's named test)
+    declared: set[str] = set()
+    for cfg in (os.environ.get("HOLON_HOME"), str(Path.home() / "holon")):
+        if not cfg:
+            continue
+        toml = Path(cfg) / "holon.toml"
+        if toml.exists():
+            declared |= set(_re.findall(r"^\[checks\.class\.([a-zA-Z0-9_.-]+)\]",
+                                        toml.read_text(errors="replace"), _re.M))
+            break
+    for path in sorted(decisions.glob("AD-*.md")):
+        head = path.read_text(errors="replace")[:3000]
+        fm = _re.search(r"^---\s*\n(.*?)\n---", head, _re.S)
+        body = head[fm.end():] if fm else head
+        # a key's value, case-insensitive in the key so ID/id both resolve
+        def field(name: str) -> str:
+            m = _re.search(rf"(?im)^{name}\s*:\s*(.+)$", head[:3000] if fm else head)
+            return (m.group(1).strip().strip('"\'') if m else "")
+        binding = field("binding")
+        falsifier = field("falsifier")
+        is_meta = bool(_re.search(r"(?im)^meta-invariant\s*:\s*true\s*$", fm.group(1) if fm else "")) \
+            or ("meta-invariant" in body[:600].lower() and "rule" in body[:600].lower())
+        if not binding and not falsifier and not is_meta:
+            f.add("error", "ad.bound", _rel(path),
+                  "no binding and no meta-invariant marker: an AD nothing executes decays into "
+                  "prose. Give it a [checks.class] binding + falsifier, or mark it meta-invariant "
+                  "and name the check that already runs its falsifier")
+            continue
+        if binding and not falsifier:
+            f.add("warning", "ad.falsifier", _rel(path),
+                  f"bound to '{binding}' with no falsifier: a check that cannot fail proves "
+                  "nothing")
+        elif is_meta and not falsifier:
+            f.add("warning", "ad.falsifier", _rel(path),
+                  "a meta-invariant with no falsifier is an opinion")
+        if binding and declared and binding not in declared:
+            f.add("warning", "ad.binding", _rel(path),
+                  f"binding '{binding}' is not a [checks.class] entry in the live instance's "
+                  f"holon.toml ({', '.join(sorted(declared)) or 'none declared'}) — this "
+                  "instance does not run the check the AD names")
+    """docs/COMMANDS.md is generated from the registry (`python3 -m holon.tools.commands`), and
+    every command it holds must appear there. A command added without regenerating the reference
+    is an error, not a reader's surprise: the reference is the one document a new agent reads to
+    learn the surface, and 119 commands is past what a person keeps current by hand."""
+    from holon import cli
+    from holon.tools import commands
+    doc = DIST / "docs" / "COMMANDS.md"
+    if not doc.exists():
+        f.add("error", "reference.missing", "docs/COMMANDS.md",
+              "the command reference does not exist; generate it: python3 -m holon.tools.commands > docs/COMMANDS.md")
+        return
+    text = doc.read_text()
+    stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
+    if stale:
+        f.add("error", "reference.stale", "docs/COMMANDS.md",
+              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}…); regenerate it "
+              "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
+    # every family a future agent adds is classified, so the reference stays ordered rather
+    # than growing an "unclassified" tail nobody reads
+    for family, _ in commands.by_family():
+        if family.startswith("unclassified:"):
+            f.add("warning", "reference.unclassified", "holon/tools/commands.py",
+                  f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
 
 
 def pack_reference(k, f: Findings) -> None:
