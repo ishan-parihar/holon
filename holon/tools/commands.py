@@ -56,7 +56,11 @@ FAMILY_ORDER = [
     ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
     ("the harness contract", "contract", "classify", "route"),
-    ("the instance", "init", "status", "tick", "events", "charter", "metrics", "config", "help"),
+    # `queues` sits with `status`/`metrics` because it is the same question at a different
+    # resolution: status says whether the instance is alive, queues says how deep the five
+    # chokepoints are. It is read-only and answers a question every ranking needs.
+    ("the instance", "init", "status", "tick", "events", "charter", "metrics", "queues", "config",
+     "help"),
 ]
 
 # Each family's one-line framing, so a reader knows why these commands are together.
