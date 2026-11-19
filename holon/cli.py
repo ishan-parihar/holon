@@ -2639,6 +2639,54 @@ def cmd_memory_state(args, k):
     _out(args, st)
 
 
+@command("dream run", "chair", "an offline hindsight pass over runs nobody re-read",
+         arg("--auto-commit", action="store_true",
+             help="commit the proposals without review (the default only proposes)"),
+         arg("--limit", type=int, default=200))
+def cmd_dream_run(args, k):
+    out = k.dream.run(auto_commit=args.auto_commit, limit=args.limit)
+    if args.json:
+        _out(args, out, "")
+        return
+    _out(args, out, "\n".join(
+        [f"dream {out['run_id']}: {out['status']}",
+         f"  read {out['records']} run(s), {out['clusters']} cluster(s), "
+         f"{out['mutations']} proposal(s), {out['committed']} committed",
+         f"  watermark {out['watermark_from'] or '-'} -> {out['watermark_to'] or '-'}"]
+        + [f"  [{m['state']}] {m['content']}" for m in out["proposals"]]) or "nothing to review")
+
+
+@command("dream report", "any", "one dream pass: what it read and what it proposed",
+         arg("run_id"))
+def cmd_dream_report(args, k):
+    out = k.dream.report(args.run_id)
+    _out(args, out, "\n".join(
+        [f"dream {out['run_id']}: {out['status']} ({out['proposed']} awaiting review)"]
+        + [f"  [{m['state']}] {m['operation']}: {m['content']}" for m in out["proposals"]])
+        or "no proposals")
+
+
+@command("dream approve", "chair", "commit one proposal, or every proposal in a pass",
+         arg("run_id"), arg("--mutation"))
+def cmd_dream_approve(args, k):
+    n = k.dream.approve(args.run_id, args.mutation)
+    _out(args, {"committed": n}, f"{n} proposal(s) committed")
+
+
+@command("dream reject", "chair", "refuse one proposal, or every proposal in a pass",
+         arg("run_id"), arg("--mutation"))
+def cmd_dream_reject(args, k):
+    n = k.dream.reject(args.run_id, args.mutation)
+    _out(args, {"rejected": n}, f"{n} proposal(s) rejected")
+
+
+@command("dream revert", "chair", "undo a committed pass: retire the items it created",
+         arg("run_id"))
+def cmd_dream_revert(args, k):
+    n = k.dream.revert(args.run_id)
+    _out(args, {"reverted": n}, f"{n} item(s) reverted")
+
+
 @command("memory history", "any", "every version of an item, oldest first: who changed it and why",
          arg("item_id"), mutates=False)
 def cmd_memory_history(args, k):

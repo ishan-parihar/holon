@@ -19,7 +19,9 @@ PREFIXES = {"task": "tsk", "plan": "pln", "run": "run", "item": "itm", "episode"
             "message": "msg", "employee": "emp", "dept": "dept", "schedule": "sch", "output": "out",
             "recall": "rec", "dispatch": "dsp", "automation": "auto",
             # memory_versions (0008): one row per write that changed an item
-            "ver": "ver"}
+            "ver": "ver",
+            # the dream pass (0009): one row per pass, and one per proposed change
+            "dream": "drg", "mut": "mut"}
 
 
 def _encode(value: int, length: int) -> str:
