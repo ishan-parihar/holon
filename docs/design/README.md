@@ -45,6 +45,10 @@ a `deprecated: true` line.
   Every page in this tree is linked from this README or from a record that names it
   (2026-10-27: this line was added because an unlinked `plans/` page arrived with the corpus and
   the doc-graph gate caught it — a page nobody links is a page nobody reads).
+- **The 2026-11-18 onboarding-surface audit** (install, adapters, genesis, schedules, and the
+  grounded `holon onboard` plan) is **overlay content** — it quotes a host path and names the
+  operator's other system. Its work list lives in the register (H24–H28), which is the part this
+  repo carries.
 - **`docs/STATUS.md`** — the live index (deployments, standing decisions, what is next).
 - **`PERSONAL.md`** — the overlay's runbooks (sync, publish gate).
 - **This repo carries the corpus since 2026-10-27** (the two-repo split was folded in: design

@@ -274,8 +274,9 @@ Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
 > findings ranked, two of them P1 (the runbook's first copy-paste fails on `@jd`
 > resolution; the advertised adapter set contradicts the adapter table), and the work
 > split into fix-now rows and the Chair's D1–D3. The record is
-> [`docs/design/2026-11-18-onboarding-surface-audit.md`](design/2026-11-18-onboarding-surface-audit.md);
-> the register carries H24–H28.
+> `docs/design/2026-11-18-onboarding-surface-audit.md` **in the operator's overlay** -- it quotes a
+> host path and names the operator's other system, so it is overlay content by AGENTS.md's rule and
+> is not carried here; the register rows H24–H28 carry its work.
 
 > **2026-11-12, the credibility engine's foundation is declared and proven; the
 > organisation around it had three faults** — the `oss-growth` department now exists on
