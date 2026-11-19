@@ -617,13 +617,30 @@ def _human_task_detail(t: dict, w, data: dict) -> str:
 
 
 def _read(path: str) -> str:
-    """A file a command was given. Under the broker only what the client sent: the broker runs as the
-    kernel's user and must never read a path an agent names."""
+    """A file a command was given.
+
+    Resolution is cwd-first, then `$HOLON_HOME`, then a refusal that names both. The runbook's first
+    cold-start command is `hr hire --jd @jd/ceo.md`, and on a fresh machine that path exists under the
+    instance root and nowhere near the cwd -- so cwd-only resolution made the documented first step
+    fail with FileNotFoundError. Measured 2026-11-18 (audit A1/A3).
+
+    Under the broker only what the client sent: the broker runs as the kernel's user and must never
+    read a path an agent names.
+    """
     if _FILES is not None:
         if path not in _FILES:
             raise PermissionError(f"{path} was not sent with the request (unreadable by the caller?)")
         return _FILES[path]
-    return Path(path).expanduser().read_text()
+    p = Path(path).expanduser()
+    if p.is_file():
+        return p.read_text()
+    home = os.environ.get("HOLON_HOME")
+    if home:
+        alt = Path(home).expanduser() / path
+        if alt.is_file():
+            return alt.read_text()
+        raise FileNotFoundError(f"{path}: not in the working directory and not under $HOLON_HOME ({home})")
+    raise FileNotFoundError(f"{path}: no such file (and $HOLON_HOME is not set)")
 
 
 def _text_arg(v: str | None) -> str | None:
@@ -1057,14 +1074,17 @@ def cmd_dept_run(args, k):
          arg("--driver", required=True, help="harness driver name (see `holon drivers`)"),
          arg("--reason", required=True), arg("--head", action="store_true", help="make this employee the head"),
          arg("--reports-to"), arg("--task-classes"), arg("--skills"), arg("--max-concurrency", type=int, default=1),
-         arg("--status", default="probation", choices=["probation", "active"]))
+         arg("--status", default="probation", choices=["probation", "active"]),
+         arg("--if-not-exists", action="store_true",
+             help="if this slot is already filled by a live employee, return that employee instead of "
+                  "hiring a second one (makes a replayed genesis idempotent; needs --slot)"))
 def cmd_hr_hire(args, k):
     e = k.org.hire(name=args.name, title=args.title, dept=args.dept, job_description=_text_arg(args.jd) or "",
                    roles=args.roles.split(",") if args.roles else None, slot=args.slot, driver=args.driver,
                    reason=args.reason, head=args.head, reports_to=args.reports_to,
                    task_classes=args.task_classes.split(",") if args.task_classes else None,
                    skills=args.skills.split(",") if args.skills else None, max_concurrency=args.max_concurrency,
-                   status=args.status)
+                   status=args.status, if_not_exists=args.if_not_exists)
     _out(args, e, f"hired {e['id']}  {e['name']}, {e['title']} in {e['dept']}" + (" (HOD)" if e["is_head"] else ""))
 
 

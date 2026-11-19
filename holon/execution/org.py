@@ -195,9 +195,15 @@ class Org:
              roles: list[str] | None = None, slot: str | None = None,
              head: bool = False, reports_to: str | None = None, task_classes: list[str] | None = None,
              skills: list[str] | None = None, max_concurrency: int = 1, employee_id: str | None = None,
-             status: str = "probation", restore: bool = False) -> dict:
+             status: str = "probation", restore: bool = False,
+             if_not_exists: bool = False) -> dict:
         """Hire into a slot of the department's profile (`slot`) or into explicit `roles`. The stages an
-        employee may claim follow from its roles; a slot or role list containing 'head' makes the hire the head."""
+        employee may claim follow from its roles; a slot or role list containing 'head' makes the hire the head.
+
+        `if_not_exists` makes the call idempotent on `(dept, slot)`: a genesis applied twice is the
+        same department twice, not two departments. It requires `slot` -- a roles-only hire occupies
+        no slot and has no natural key to match on.
+        """
         roles = sorted(set(roles or []) | set(self.slot_roles(dept, slot) if slot else []))
         try:
             bylaws.stages_for(roles)
@@ -246,15 +252,25 @@ class Org:
                 reports_to = d["head_id"]
         eid = employee_id or new_id("employee")
         with write_txn(self.conn):
+            # An idempotent hire: the same slot in the same department, asked for twice, is ONE
+            # employee. A replayed genesis used to create a second body for every non-head slot, and
+            # nothing could ask whether a slot was filled -- the slot was derived into roles and then
+            # discarded (0036 stores it now).
+            if if_not_exists and slot:
+                have = self.conn.execute(
+                    "SELECT id FROM employees WHERE dept_id=? AND slot=? AND status<>'retired' "
+                    "ORDER BY hired_at LIMIT 1", (d["id"], slot)).fetchone()
+                if have is not None:
+                    return self.employee(have["id"])
             if head and d["head_id"]:
                 raise OrgError(f"department {d['slug']} already has a head ({d['head_id']}); transfer or fire first")
             self.conn.execute(
                 "INSERT INTO employees (id, name, title, dept_id, reports_to, job_description, roles,"
-                " task_classes, skills, driver, max_concurrency, status, hired_at, hired_reason)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " task_classes, skills, driver, max_concurrency, status, hired_at, hired_reason, slot)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (eid, name, title, d["id"], reports_to, job_description.strip(), json.dumps(roles),
                  json.dumps(task_classes) if task_classes else None, json.dumps(skills) if skills else None,
-                 driver, max_concurrency, status, now(), reason))
+                 driver, max_concurrency, status, now(), reason, slot))
             if head:
                 self.conn.execute("UPDATE departments SET head_id=? WHERE id=?", (eid, d["id"]))
                 if d["slug"] == EXECUTIVE:
