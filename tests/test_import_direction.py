@@ -1,0 +1,214 @@
+"""The import-direction gate (H23's F1; `2026-11-19-outline-plan-remaining-gaps.md` W5.3).
+
+ARCHITECTURE.md draws a DAG and nothing checked it. The audit named two edges running against the
+declared direction; the pack's first run found sixteen and a five-layer cycle. That is the point of
+the row: a layer diagram nobody can falsify is decoration.
+
+These tests pin the PACK, not the graph -- the graph's reconciliation is a separate decision (which
+side is wrong), and a test that asserted "there are no reverse edges" would fail the moment someone
+fixed one honestly.
+
+Three things are load-bearing:
+
+  1. **The pack sees the real edges.** If the AST walk broke, the pack would report a clean tree and
+     every other assertion here would pass vacuously. So the first test counts real edges.
+  2. **A planted bad import fails.** A pack that cannot fail is not a gate.
+  3. **Relative imports resolve.** A pack that skipped `from ..core import db` would miss the edges
+     that matter most, since half the kernel uses them.
+"""
+
+import ast
+import unittest
+from pathlib import Path
+
+from holon.integrity import imports
+
+
+class ThePackSeesTheTree(unittest.TestCase):
+    def test_it_finds_a_substantial_number_of_real_edges(self):
+        """The vacuity guard. A broken AST walk or a wrong root reports zero and passes everything."""
+        es = imports.edges()
+        self.assertGreater(len(es), 100, f"only {len(es)} edges found; the walk is broken")
+
+    def test_every_reported_edge_names_a_real_file(self):
+        for where, _, _, _, _ in imports.reverse_edges():
+            self.assertTrue((imports.PKG.parent / where).is_file(),
+                            f"{where} is not a file the pack should be naming")
+
+    def test_the_audit_s_two_named_edges_are_both_reported(self):
+        """The two the Hydrogen round named. If either disappears, the reconciliation happened --
+        which is good -- but this test is the record that the pack saw them first."""
+        rev = {(w, m) for w, _, m, _, _ in imports.reverse_edges()}
+        self.assertIn(("holon/capabilities/context.py", "holon.execution.work"), rev,
+                      "the audit's second edge: capabilities reaching into execution for Work")
+        self.assertTrue(any(w == "holon/integrity/doctor.py" and m.startswith("holon.execution")
+                            for w, m in rev),
+                        "the audit's first edge: integrity reaching into the kernel")
+
+    def test_a_layer_cycle_is_reported_because_the_diagram_claims_a_dag(self):
+        self.assertTrue(imports.cycles(), "the five layers mutually depend; a DAG claim is false")
+
+
+class TheRankingIsWhatTheDiagramSays(unittest.TestCase):
+    def test_core_and_bylaws_are_the_bottom_layer(self):
+        self.assertEqual(imports._RANK["core"], 0)
+        self.assertEqual(imports._RANK["bylaws"], 0,
+                         "bylaws is data every layer reads; ranking it above capabilities invented "
+                         "five false reverse edges in the first version of this pack")
+
+    def test_execution_sits_above_capabilities_and_integrity(self):
+        self.assertGreater(imports._RANK["execution"], imports._RANK["capabilities"])
+        self.assertGreater(imports._RANK["execution"], imports._RANK["integrity"])
+
+    def test_unranked_directories_produce_no_layer(self):
+        for name in ("tools", "migrations", "skills", "vendor"):
+            self.assertIsNone(imports._layer_of(f"holon.{name}.thing"),
+                              f"holon/{name} is not a layer in ARCHITECTURE.md")
+        self.assertIsNone(imports._layer_of("holon"),
+                          "the package root is not a layer")
+
+
+class TheAnalysisRules(unittest.TestCase):
+    """The pure functions, against synthetic edges -- a fixture, not the tree."""
+
+    # capabilities -> core is DOWNWARD (rank 1 to 0); the other two are UPWARD (1->2 and 1->2).
+    # The first version of this fixture labelled capabilities -> execution "downward" and the test
+    # failed for the right reason -- the rank model was right and the fixture was wrong.
+    E = [("a.py", "capabilities", "holon.core.db", "core", "module"),
+         ("b.py", "capabilities", "holon.execution.work", "execution", "module"),
+         ("c.py", "integrity", "holon.execution.service", "execution", "module")]
+
+    def test_a_downward_edge_is_not_reverse(self):
+        self.assertEqual(imports.reverse_edges(self.E[:1]), [],
+                         "capabilities -> core is the intended direction")
+
+    def test_an_upward_edge_is_reverse(self):
+        rev = imports.reverse_edges(self.E)
+        self.assertEqual(len(rev), 2, "capabilities->execution and integrity->execution are both up")
+
+    def test_a_same_layer_edge_is_not_reverse(self):
+        same = [("x.py", "integrity", "holon.integrity.doctor", "integrity", "module")]
+        self.assertEqual(imports.reverse_edges(same), [],
+                         "a layer importing its own module is the normal case")
+
+
+class RelativeImportsResolve(unittest.TestCase):
+    def test_a_relative_import_resolves_to_an_absolute_own_module(self):
+        import tempfile
+
+        root = Path(tempfile.mkdtemp(prefix="holon-imports-"))
+        pkg = root / "holon" / "capabilities"
+        pkg.mkdir(parents=True)
+        (root / "holon" / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        f = pkg / "mod.py"
+        f.write_text("from ..core import db\nfrom ...holon import x\n")
+        # point the module at the fixture root
+        original = imports.PKG
+        imports.PKG = root / "holon"
+        try:
+            got = imports.imports_of(f)
+        finally:
+            imports.PKG = original
+        self.assertIn(("holon.core", "module"), got,
+                      "from ..core import db in holon/capabilities/mod.py must resolve to holon.core")
+
+
+class ThePlantedBadImport(unittest.TestCase):
+    """The gate has to be able to fail. A pack that reports only what is already true is a mirror."""
+
+    def test_a_planted_reverse_edge_is_caught(self):
+        import tempfile
+
+        root = Path(tempfile.mkdtemp(prefix="holon-planted-"))
+        (root / "holon" / "core").mkdir(parents=True)
+        (root / "holon" / "capabilities").mkdir(parents=True)
+        (root / "holon" / "__init__.py").write_text("")
+        (root / "holon" / "core" / "__init__.py").write_text("")
+        (root / "holon" / "capabilities" / "__init__.py").write_text("")
+        (root / "holon" / "core" / "db.py").write_text("x = 1\n")
+        bad = root / "holon" / "core" / "sneaky.py"
+        bad.write_text("from holon.execution.service import Kernel\n")
+
+        original = imports.PKG
+        imports.PKG = root / "holon"
+        try:
+            rev = imports.reverse_edges()
+        finally:
+            imports.PKG = original
+        self.assertTrue(any(m == "holon.execution.service" for _, _, m, _, _ in rev),
+                        "a core module importing execution was not caught")
+
+    def test_the_pack_reports_it_through_the_registry(self):
+        """And the wiring, not just the analysis: `lint.run(packs=['imports'])` must surface it."""
+        from holon.integrity import lint
+
+        rows = lint.run(None, packs=["imports"])
+        rules = {r["rule"] for r in rows}
+        self.assertIn("import.reverse", rules,
+                      "the registry path drops the pack's findings")
+        self.assertIn("import.cycle", rules)
+
+class LazyImportsAreNotEdges(unittest.TestCase):
+    """The distinction the first version of the pack got wrong, and the architecture depends on.
+
+    Every `from holon.cli import ...` site in the kernel is inside a function, and that is
+    deliberate: a module-scope import of the interface layer would make "layer" a description rather
+    than a boundary. A pack that reported lazy imports as reverse edges called the pattern that keeps
+    the layers usable a defect -- five false findings, measured.
+    """
+
+    def test_the_kernels_cli_imports_are_all_lazy(self):
+        svc = imports.PKG / "execution" / "service.py"
+        got = imports.imports_of(svc)
+        cli = [sc for m, sc in got if m == "holon.cli"]
+        self.assertTrue(cli, "service.py does import cli -- if this fails, the site moved")
+        self.assertEqual(set(cli), {"lazy"},
+                         "a module-scope cli import in execution is exactly the error the pack names")
+
+    def test_a_lazy_upward_import_is_not_a_reverse_edge(self):
+        lazy = [("x.py", "capabilities", "holon.execution.work", "execution", "lazy")]
+        self.assertEqual(imports.reverse_edges(lazy), [],
+                         "a function-local import breaks a cycle; it does not declare a dependency")
+
+    def test_no_interface_errors_exist_in_the_tree(self):
+        """And when one appears, it is an error rather than a warning."""
+        self.assertEqual(imports.interface_errors(), [],
+                         "a module-scope cli/mcp import appeared: the interface layer is breached")
+
+
+class TheInterfaceRuleCanFire(unittest.TestCase):
+    """A rule that has never fired is not a rule. There are zero interface errors in the tree today,
+    so the only way to know the check works is to plant one -- the same discipline the other packs
+    follow, and the mutation check that killed this rule left the suite green until this existed.
+    """
+
+    def test_a_module_scope_cli_import_from_a_lower_layer_is_an_error(self):
+        import shutil
+        import tempfile
+
+        root = Path(tempfile.mkdtemp(prefix="holon-iface-"))
+        try:
+            for d in ("core", "capabilities", "execution", "integrity"):
+                (root / "holon" / d).mkdir(parents=True)
+                (root / "holon" / d / "__init__.py").write_text("")
+            (root / "holon" / "__init__.py").write_text("")
+            (root / "holon" / "cli.py").write_text("REGISTRY = []\n")
+            (root / "holon" / "integrity" / "sneaky.py").write_text(
+                "from holon.cli import REGISTRY\n")
+
+            original = imports.PKG
+            imports.PKG = root / "holon"
+            try:
+                bad = imports.interface_errors()
+                rows = imports.findings()
+            finally:
+                imports.PKG = original
+
+            self.assertTrue(any(e[2] == "holon.cli" for e in bad),
+                            "a module-scope cli import from integrity was not caught")
+            self.assertIn("import.interface", {r[1] for r in rows},
+                          "and the pack must report it as an error, not a warning")
+            self.assertEqual([r[0] for r in rows if r[1] == "import.interface"], ["error"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)

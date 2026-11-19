@@ -70,74 +70,117 @@ def _layer_of(mod: str) -> str | None:
     return layer if layer in _RANK else None
 
 
-def imports_of(path: Path) -> set[str]:
-    """The absolute own-module names this file imports.
+def imports_of(path: Path) -> list[tuple[str, str]]:
+    """(absolute own-module, scope) for every own-module import in this file.
 
-    Relative imports (`from ..core import db`) resolve against the file's own package, because a
-    pack that ignored them would report a clean tree while the graph runs through them.
+    SCOPE IS THE WHOLE POINT. `ast.walk` cannot tell a module-scope import from one inside a
+    function, and the difference is the architecture's actual rule: a function-local import is a
+    deliberate cycle-breaker (every `from holon.cli import ...` site in the kernel is lazy for
+    exactly that reason), while a module-scope import is a real dependency the layers must honour.
+    The first version of this pack reported both and called five lazy imports reverse edges --
+    measured against `docs/ARCHITECTURE.md`, which had already said so.
+
+    Relative imports (`from ..core import db`) resolve against the file's own package, because a pack
+    that ignored them would report a clean tree while the graph runs through them.
     """
     try:
         tree = ast.parse(path.read_text(errors="replace"))
     except SyntaxError:
-        return set()
+        return []
     rel = path.relative_to(PKG.parent).with_suffix("")
     pkg_parts = list(rel.parts[:-1])
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.name.split(".")[0] == "holon":
-                    out.add(a.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = pkg_parts[: len(pkg_parts) - (node.level - 1)] if node.level > 1 else pkg_parts
-                target = ".".join([*base, node.module]) if node.module else ".".join(base)
-                if target.split(".")[0] == "holon":
-                    out.add(target)
-            elif node.module and node.module.split(".")[0] == "holon":
-                out.add(node.module)
+    out: list[tuple[str, str]] = []
+
+    def add(name: str, scope: str) -> None:
+        if name.split(".")[0] == "holon":
+            out.append((name, scope))
+
+    def resolve(node: ast.ImportFrom) -> str | None:
+        if node.level:
+            base = pkg_parts[: len(pkg_parts) - (node.level - 1)] if node.level > 1 else pkg_parts
+            return ".".join([*base, node.module]) if node.module else ".".join(base)
+        return node.module
+
+    def walk(body, scope: str) -> None:
+        # A function body is a LAZY scope: an import there breaks a cycle rather than declaring a
+        # dependency. Class bodies keep the enclosing scope -- a class-level import is still
+        # module-scope for the purposes of "what does this file need at import time".
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(node.body, "lazy")
+            elif isinstance(node, ast.ClassDef):
+                walk(node.body, scope)
+            elif isinstance(node, (ast.If, ast.Try, ast.For, ast.While, ast.With)):
+                walk(node.body, scope)
+                walk(getattr(node, "orelse", []), scope)
+                walk(getattr(node, "finalbody", []), scope)
+                for h in getattr(node, "handlers", []):
+                    walk(h.body, scope)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    add(a.name, scope)
+            elif isinstance(node, ast.ImportFrom):
+                target = resolve(node)
+                if target:
+                    add(target, scope)
+
+    walk(tree.body, "module")
     return out
 
 
-def edges() -> list[tuple[str, str, str, str]]:
-    """(from_file, from_layer, to_module, to_layer) for every own-module import.
+def edges(scope: str | None = None) -> list[tuple[str, str, str, str, str]]:
+    """(from_file, from_layer, to_module, to_layer, scope) for every own-module import.
 
-    Sorted, and de-duplicated by (file, module) so a file that imports the same module three ways is
-    one edge -- the graph is about relationships, not import statements.
+    De-duplicated by (file, module, scope): a file that imports the same module at module scope and
+    again lazily has two different relationships with it, and collapsing them is how the pack ended
+    up calling a deliberate cycle-breaker a reverse edge.
     """
-    out: list[tuple[str, str, str, str]] = []
+    out: list[tuple[str, str, str, str, str]] = []
     for py in sorted(PKG.rglob("*.py")):
         if any(p in _SKIP_DIRS for p in py.parts):
             continue
         rel = str(py.relative_to(PKG.parent))
-        try:
-            mod = ".".join(py.relative_to(PKG.parent).with_suffix("").parts)
-        except ValueError:
-            continue
+        mod = ".".join(py.relative_to(PKG.parent).with_suffix("").parts)
         src_layer = _layer_of(mod)
         if src_layer is None:
             continue
-        for target in sorted(imports_of(py)):
-            dst_layer = _layer_of(target)
-            if dst_layer is None:
+        seen: set[tuple[str, str]] = set()
+        for target, sc in imports_of(py):
+            if scope is not None and sc != scope:
                 continue
-            out.append((rel, src_layer, target, dst_layer))
+            dst_layer = _layer_of(target)
+            if dst_layer is None or (target, sc) in seen:
+                continue
+            seen.add((target, sc))
+            out.append((rel, src_layer, target, dst_layer, sc))
     return out
 
 
-def reverse_edges(es: list[tuple[str, str, str, str]] | None = None) -> list[tuple[str, str, str, str]]:
-    """Edges whose target layer is ABOVE the source layer in the declared direction.
+def reverse_edges(es: list | None = None) -> list[tuple[str, str, str, str, str]]:
+    """Module-scope edges whose target layer is ABOVE the source in the declared direction.
 
-    A layer importing itself is fine. A layer importing a layer it is allowed to use is fine. What
-    remains is a reverse edge: `integrity` reaching into `execution`, or `capabilities` reaching into
-    `execution` -- the two the audit named.
+    Lazy edges are excluded by construction, and that is the design rather than a convenience: a
+    function-local import is how this codebase breaks a cycle on purpose, and reporting it would make
+    the pack cry wolf on the exact pattern that keeps the layers usable.
     """
-    es = edges() if es is None else es
-    out = []
-    for f, src, mod, dst in es:
-        if _RANK[dst] > _RANK[src]:
-            out.append((f, src, mod, dst))
-    return out
+    es = edges("module") if es is None else es
+    # Scope is checked here rather than trusted from the caller: a caller who passes a mixed list
+    # (a test, a future tool) must not be able to smuggle a lazy edge into a report that means
+    # "a real dependency runs the wrong way".
+    return [e for e in es if e[4] == "module" and _RANK[e[3]] > _RANK[e[1]]]
+
+
+def interface_errors(es: list | None = None) -> list[tuple[str, str, str, str]]:
+    """Module-scope imports of the interface layer (`cli`, `mcp`) from outside it.
+
+    This is the one edge that would make the layers mean nothing: if any module may reach the command
+    registry at import time, "the interface layer" is a description rather than a boundary. Every
+    such edge in the tree today is lazy, which is why this reports empty -- and why it is an error
+    rather than a warning when it does not.
+    """
+    es = edges("module") if es is None else es
+    return [e for e in es
+            if e[4] == "module" and e[3] in ("cli", "mcp") and e[1] not in ("cli", "mcp")]
 
 
 def cycles() -> list[list[str]]:
@@ -147,7 +190,7 @@ def cycles() -> list[list[str]]:
     reader has is "which layers are mutually dependent", not "how many paths close the loop".
     """
     graph: dict[str, set[str]] = {}
-    for _, src, _, dst in edges():
+    for _, src, _, dst, _sc in edges("module"):
         if src != dst and src in _RANK and dst in _RANK:
             graph.setdefault(src, set()).add(dst)
     index: dict[str, int] = {}
@@ -185,48 +228,40 @@ def cycles() -> list[list[str]]:
     return found
 
 
-def pack_imports(k, f) -> None:
-    """The import-direction pack.
+# The registry entry is `lint.pack_imports`, which calls `findings()` below. There was a second
+# copy of this loop here; a backup restore brought it back after I had removed it once, and it was
+# dead code with a latent bug -- it unpacked the old 4-tuple shape and would have raised the moment
+# anything called it. The tests never noticed, because nothing calls it. One definition.
 
-    BOTH findings are warnings on landing, and that is deliberate rather than timid. The pack's job
-    on its first run is to produce evidence: 16 reverse edges and one five-layer cycle are not a
-    lint fix, they are a question about which side is wrong. Making either an error today would put
-    the gate red for a reason no single commit can clear, and an allowlist long enough to silence it
-    would stop meaning anything.
-
-    What promotes them to errors is the reconciliation, and it is one of two one-line decisions:
-
-      * if `integrity` is CROSS-CUTTING -- a reader that may look at anything, like a debugger --
-        then ARCHITECTURE.md is wrong and the diagram gains that sentence; or
-      * if it is not, then the 12 `integrity -> execution` edges are the defect and those modules
-        take their dependencies injected instead of importing the kernel.
-
-    The same choice applies to `capabilities/context.py -> execution.work`, which is one type
-    annotation and could be a `TYPE_CHECKING` import.
-    """
-    es = edges()
-    for comp in cycles():
-        f.add("warning", "import.cycle", "holon/",
-              f"layer cycle: {' -> '.join(comp)} mutually depend (a change in one cannot be "
-              f"reasoned about without the others); ARCHITECTURE.md draws a DAG")
-    for where, src, mod, dst in reverse_edges(es):
-        f.add("warning", "import.reverse", where,
-              f"{src} imports {mod} ({dst}), which is above it in ARCHITECTURE.md's direction")
 
 def findings() -> list[tuple[str, str, str, str]]:
     """(severity, rule, where, message) for the registry to hand to `Findings.add`.
+
+    Three rules, two strengths, and the split is the architecture's own:
+
+      * `import.interface` -- an ERROR. A module-scope import of `cli`/`mcp` from outside it would
+        make the interface layer a description rather than a boundary.
+      * `import.reverse` -- a WARNING. Doctor opening the Kernel is on purpose; whether the diagram
+        or the import is wrong is a design call, not a lint fix.
+      * `import.cycle` -- a WARNING, for the same reason: five layers that mutually depend are a
+        fact about the code, and the diagram that claims a DAG is the thing that has to give.
 
     A plain function rather than a generator so a caller can measure the pack without a Kernel --
     the tests do exactly that, and a pack that needs a live instance to be understood is a pack
     nobody can reason about.
     """
     out: list[tuple[str, str, str, str]] = []
-    es = edges()
+    es = edges("module")
     for comp in cycles():
         out.append(("warning", "import.cycle", "holon/",
                     f"layer cycle: {' -> '.join(comp)} mutually depend (a change in one cannot be "
                     f"reasoned about without the others); ARCHITECTURE.md draws a DAG"))
-    for where, src, mod, dst in reverse_edges(es):
+    for where, src, mod, dst, _ in reverse_edges(es):
         out.append(("warning", "import.reverse", where,
-                    f"{src} imports {mod} ({dst}), which is above it in ARCHITECTURE.md's direction"))
+                    f"{src} imports {mod} ({dst}) at module scope, which is above it in "
+                    f"ARCHITECTURE.md's direction"))
+    for where, src, mod, dst, _ in interface_errors(es):
+        out.append(("error", "import.interface", where,
+                    f"{src} imports {mod} ({dst}) at module scope; the interface layer must be "
+                    f"reached lazily or the layers mean nothing"))
     return out
