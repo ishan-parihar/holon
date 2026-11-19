@@ -537,6 +537,16 @@ line at the same rung under two drives. Reporting "not-fired" would be a fabrica
 evidence: a stage per line, a recorded **action** per reading (the journal records states and
 intentions, not what was done), a blind label, and paired readings.
 
+> **UPDATED 2026-11-20 — from "unanswerable" to "supported but not proven".** Nine lines now show a
+> **line-independent** drive attribution: A2's five lines carry an identical multiset (eros-agency 11
+> cells, agape-agency 11, eros-communion 3, agape-communion 4) *at the same rungs*, and A4's four
+> lines are one paragraph with the nouns swapped, naming **eros-agency** as "the rung's dark side"
+> at every rung 3–15. The paired-evidence test is still unanswerable — but the templating is now
+> measured on nine lines, and **the open question is whether the templating is the authors' or the
+> layer's.** That is a question about the authoring protocol, not about the drives. A blind second
+> attribution on two lines is the test. One cell in eighty-five (`emotion/11` = agape-agency where
+> four others say eros-agency) is as consistent with authorial variation as with a real difference.
+
 **F14 — 16 of 81 real entries carry BOTH drive poles.** §1.1's rule (multi-select across axes,
 never within) forces a choice between `mixed` and one pole when the truth is mixed. The
 implementation works within it (unset `Drive` + `mixed` counted separately) but the rule should
@@ -854,7 +864,61 @@ which the author had been flagging while a worse pair sat higher. Convergence is
 
 **The rungs get less distinct as they go up.** That is the measure-loss seen from the other side.
 
-### The three-way rule HOLDS, with no fourth case
+### F26 — `craft/07` and `operations/07` are the same text, so `operations` is NOT independent evidence
+
+**The A4 author flagged this against its own report and it is confirmed — more strongly than stated.**
+Whole-body unigram Jaccard between `craft/07` and `operations/07`:
+
+| measure | Jaccard |
+|---|---|
+| raw, whole body | **0.87** |
+| line nouns normalised (`making`/`running`/`process`/`artefact` → X) | **0.88** |
+| control: `craft/07` vs `earning/07`, same normalisation | 0.66 |
+
+**Near-identity.** The two cells share every sentence — "the holon can state what the rule is for,
+can doubt it, and keeps making/running to it anyway"; "the pledge substitutes for the standard";
+"fidelity to a method whose rationale has been lost".
+
+**Consequence:** `operations` came out `complete` at rungs 14–17 and I recorded that as the
+independent test of the three-way rule. **It is not independent** — it is the same text as `craft`
+accepted a second time. The rule still holds, but on **`stewardship` being `partial`** (a different
+line, a different mechanism) and **A3's twelve `partial` cells** — not on `operations`. A fresh
+author writing `stewardship` 14–17 blind to the expected verdict is the honest test, and it has not
+been run.
+
+**Where the separation genuinely fails, in severity order:**
+1. **Rung 7 — lexical, not structural.** Normalising the line nouns *raises* `craft`/`operations`
+   from 0.43 to 0.56 while leaving `craft`/`earning` at 0.07. The distinction lives in the nouns.
+2. **Rungs 14–17 — the collapse spreads, in Pathology not Expression.**
+3. **Continuous work** — where the thing *is* its own running (household, codebase, land) —
+   artefact and process are the same object. Distinct only where making is episodic.
+
+**Where it genuinely separates:** craft's unit is the **artefact** ("does this work?"), operations'
+the **process** ("does this keep running?"). Two observable cases diverge — *a good artefact from a
+broken process*, and *a well-run process that ships nothing*. F2's test passes at the concept level
+and fails at rung 7 in the prose.
+
+### F20's retraction HOLDS on A4 — the challenge was not confirmed
+
+The A4 author argued F20's retraction was axis-specific, claiming A4's **Expression** section
+converges at the top so the retraction should hold "only where Expression stays flat". **Measured: it
+does not converge.**
+
+| rung | Expression (raw) | Expression (nouns normalised) | Pathology |
+|---|---|---|---|
+| 7 | — | 0.36 | 0.44 |
+| 13 | 0.20 | 0.22 | 0.34 |
+| 14 | 0.09 | 0.18 | 0.47 |
+| 15 | 0.15 | 0.17 | 0.64 |
+| 16 | 0.17 | 0.19 | 0.63 |
+| 17 | **0.19** | **0.20** | 0.52 |
+
+**Expression stays flat at 0.09–0.20 raw (0.17–0.36 normalised) with no ceiling convergence;
+Pathology converges 0.34 → 0.64.** That is what the retraction said. The author's figure of
+0.33–0.42 at rung 17 is not reproducible under either tokenisation I tried; 0.20 is what the cells
+contain. **F20 stands as retracted.**
+
+### The three-way rule — CORRECTED 2026-11-20: A1 needs a fourth class
 
 `operations` came out **complete** against the prediction — it measures running projects and
 processes, an activity, so it patterns with `craft`/`earning`. At rungs 14–17:
@@ -864,8 +928,21 @@ processes, an activity, so it patterns with `craft`/`earning`. At rungs 14–17:
 | dyadic | `bond`, `community`, `audience` | 12 `partial` |
 | relation between frame-dependent terms | `stewardship` | 4 `partial` |
 | activity / flow | `craft`, `earning`, `operations` | 12 **`complete`** |
+| **substrate** (a level, an arrangement) | `vitality`, `form` | `partial` at 15–17 — **a fourth class** |
 
-**A3 has zero complete cells at rungs 14–17; A4 has twelve.** §8.4.1 is confirmed.
+**A3 has zero complete cells at rungs 14–17; A4 has twelve.** §8.4.1 is confirmed **for A3/A4**.
+
+**But the rule as I stated it was false once A1 was in scope.** `vitality` measures a *level* and
+`form` an *arrangement*; neither is an activity/flow measure in §8.4.1's sense, and neither is
+dyadic or frame-dependent. They are **substrate** measures: what the holon *is made of and how much
+of it there is*. A level is partly constituted by what the holon can be brought to do, so it keeps
+14 and loses 15+; an arrangement is constituted by nothing but itself, so it also stops at 14.
+
+**Honest caveat, recorded rather than hidden:** a level-and-a-rate may *be* an activity/flow measure
+in §8.4.1's sense, in which case `vitality`'s ceiling of 14 is an **authoring artefact**, not a fact
+about the measure. The two readings are distinguishable — if the object is constituted by accounts,
+no better authoring will fill 15–17; if not, a second author should be able to. **That test has not
+been run, and it is the falsifier for the fourth-class claim.**
 
 ## 8.8 · The line registry — the layer the KosmOS discipline has and the LifeOS lacked
 
