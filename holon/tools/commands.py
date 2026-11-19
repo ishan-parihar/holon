@@ -29,7 +29,9 @@ FAMILY_ORDER = [
     # here beside `capability`, and a command group with no family is the reader's surprise the
     # reference pack exists to prevent.
     ("capabilities", "capability", "cap"),
-    ("knowledge", "kb", "memory", "recall", "law", "ad", "playbook"),
+    # `dream` belongs beside `memory`: it is the offline pass over the same store, and its proposals
+    # become memory items. A separate family would tell a reader it is a different subsystem.
+    ("knowledge", "kb", "memory", "dream", "recall", "law", "ad", "playbook"),
     ("skills", "skill"),
     # the automations that are work (`schedule`, `operation`) and the one registry that sees the
     # other estate too (`automation`: the systemd timers and crontab entries this instance records

@@ -69,7 +69,11 @@ class TheVersionTrail(KernelCase):
         row = self.k.mconn.execute("SELECT superseded_by FROM items WHERE id=?", (it["id"],)).fetchone()
         self.assertIsNone(row[0], "revert must lift the retirement")
         ops = [v["operation"] for v in self._versions(it["id"])]
-        self.assertEqual(ops[-1], "revert", ops)
+        # The undo of a RETIREMENT is recorded as 'restore' (the item is live again), not 'revert':
+        # revert names "the text went back", and here the text never changed. Measured while writing
+        # the dream pass, whose revert of a CREATE retires -- one generic 'revert' row for all four
+        # directions would have made the trail unreadable.
+        self.assertEqual(ops[-1], "restore", ops)
 
     def test_revert_restores_content_not_only_the_pointer(self):
         """The case a pointer-only undo cannot serve: the TEXT changed, and the old text must return."""

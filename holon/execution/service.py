@@ -257,6 +257,10 @@ DEFAULT_CONFIG = {
                   # F4: a window for the items themselves, not only for the logs. 0 = keep, the same
                   # convention every other retention window uses.
                   "expire_days": 0},
+    # The dream pass (0009). `enabled` is the only key that decides whether the loop runs it at all;
+    # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
+    # reader is exactly the unattended write this whole subsystem exists to avoid.
+    "dream": {"enabled": False, "auto_commit": False, "limit": 200},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25,
@@ -776,6 +780,12 @@ class Kernel:
         self.memory.steering_slots = int(self.config["memory"].get("steering_slots", mem.DEFAULT_STEERING_SLOTS) or 0)
         self.memory.novelty_slots = int(self.config["memory"].get("novelty_slots", mem.DEFAULT_NOVELTY_SLOTS) or 0)
         self.memory.steering_chars = int(self.config["memory"].get("steering_chars", mem.DEFAULT_STEERING_CHARS) or 0)
+        # The dream pass (0009). Constructed here so the CLI and the loop reach it the same way, and
+        # so it shares the memory connection -- the analyzer reads items through it and the organizer
+        # writes through Memory, one writer.
+        from holon.capabilities import dream as _dream
+
+        self.dream = _dream.Dream(self.mconn, self.home)
         self.org = Org(self.wconn, actor, self.config, self.home)
         self.work.appliers["authority"] = lambda a: self.org.write_authority(
             a["approver"], a["task_class"], a["max_grade"], a["reason"])

@@ -154,6 +154,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory show` <item_id> | any | an item: its content, weight, and its provenance graph |
 | `holon memory state` `--summary` `--focus` `--next` <scope> | chair | read or set a project's checkpoint |
 | `holon memory unpin` <item_id> | chair | unpin an item |
+| `holon dream approve` `--mutation` <run_id> | chair | commit one proposal, or every proposal in a pass |
+| `holon dream reject` `--mutation` <run_id> | chair | refuse one proposal, or every proposal in a pass |
+| `holon dream report` <run_id> | any | one dream pass: what it read and what it proposed |
+| `holon dream revert` <run_id> | chair | undo a committed pass: retire the items it created |
+| `holon dream run` `--auto-commit` `--limit` | chair | an offline hindsight pass over runs nobody re-read |
 | `holon recall` `--limit` `--dept` <question> | any | one joined answer from the organization's knowledge: memory, episodes, skills, playbooks. Answers a markdown STRING -- a `markdown` key holding the whole answer as prose, not rows -- the one command whose payload is prose, because the answer is prose; every other --json command returns an object or an array of rows |
 | `holon law show` <doc> | any | the distribution's law docs (read-only): intent, bylaws, contract |
 | `holon ad find` <query> | any | search the organization's findings, decisions and design records by topic |
