@@ -33,13 +33,14 @@ Kernel modules ≥400 lines (authored, not `__init__.py`):
 | 718 | `holon/capabilities/memory.py` — the only writer of memory.db |
 | 581 | `holon/integrity/balance.py` — the four readings |
 
-## The test specification [PRIOR 2026-11-18, full run]
-`python3 -m unittest discover -s tests -t .` → **1,847 tests, 9 failures**, all attributed to
-concurrent sessions (`test_token_economy`, `test_playbooks`, `test_isolation_redteam`,
-`test_integrity.Lint` — none in this kernel's graph/contract/security paths). Modules touched by
-this round's fixes: 33/33 `test_telegram_surface`, 50/50 `test_tg_render`.
-
-The full suite is being re-measured now; this row says PRIOR until it lands.
+## The test specification [LIVE 2026-11-19, full run]
+`python3 -m unittest discover -s tests -t .` → **1,902 tests, 4 failures + 1 error, 14 skipped**
+(4,909 s). The five are pre-existing or peer work, none in the paths this round touched:
+`test_core.MemoryExpiresAndCanBeRestored` (peer `3a17690`, proven by stashing this round's docs
+and re-running), `test_integrity.Doctor.test_a_stamp_younger_than_the_threshold_is_not_stale`
+(the pre-existing `heartbeat.stale` boundary), two `test_deepseek_harness` installer tests, and
+`NoTwoLiveRecordsAnswerOneQuestion` (genome record uniqueness). Modules touched by this round's
+fixes: 33/33 `test_telegram_surface`, 50/50 `test_tg_render`.
 
 ## The integrity gates [LIVE 2026-11-19]
 - `holon lint --strict` on a scratch home: **0 errors** (215 warnings as of 2026-11-18 post-
