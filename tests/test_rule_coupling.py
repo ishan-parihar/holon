@@ -19,22 +19,22 @@ from holon.core.paths import Home
 from holon.execution.service import Kernel
 from holon.integrity import integrity, rules
 
-# The operator's live instance. This suite reads the real corpus, so it cannot use a fixture -- but
-# it must never WRITE to it. `Kernel(...)` defaults to read-write and `connect` runs `migrate`, which
-# executes DDL and stamps the database. Twice in one session an agent ran the full suite and
-# migrated production to a schema its checkout did not have; the heartbeat then refused to open its
-# own database and exited 1 every two minutes (07:59-08:12 on 2026-11-18, and again earlier the same
-# day). `readonly=True` opens `mode=ro` and skips migration, which is all a reader needs.
-INSTANCE = Path(os.environ.get("HOLON_TEST_INSTANCE", "/home/ishanp/holon"))
+# Two of the four tests read the REAL corpus and need a live instance; two are pure parser tests and
+# need nothing. The instance comes from the environment, never from a default: a tracked file that
+# names this host's home directory is instance specifics in the distribution (AGENTS.md), and a
+# default path also means the class silently "passes" by skipping on anyone else's machine.
+#
+# It must never WRITE to the instance it is pointed at. `Kernel(...)` defaults to read-write and
+# `connect` runs `migrate`, which executes DDL and stamps the database. Twice in one session an agent
+# ran the full suite and migrated production to a schema its checkout did not have; the heartbeat then
+# refused to open its own database and exited 1 every two minutes (07:59-08:12 on 2026-11-18, and
+# again earlier the same day). `readonly=True` opens `mode=ro` and skips migration, which is all a
+# reader needs.
+INSTANCE = Path(os.environ["HOLON_TEST_INSTANCE"]) if os.environ.get("HOLON_TEST_INSTANCE") else None
 
 
-@unittest.skipUnless(INSTANCE.exists(), "no live instance on this machine")
 class Coupling(unittest.TestCase):
-    def setUp(self):
-        self.k = Kernel(Home(INSTANCE), readonly=True)
-
-    def tearDown(self):
-        self.k.close()
+    """The parser half. Hermetic: no instance, no kernel, no skip."""
 
     def test_the_parser_strips_the_quotes_the_corpus_uses(self):
         r = rules.parse_record(
@@ -45,6 +45,19 @@ class Coupling(unittest.TestCase):
     def test_a_record_with_no_check_field_parses_as_undeclared(self):
         r = rules.parse_record('---\nID: X-AD-2\nTitle: "t"\n---\n', "p")
         self.assertIsNone(r.check, "no Check: field, so the caller reports UNDECLARED")
+
+
+
+@unittest.skipUnless(INSTANCE is not None and INSTANCE.exists(),
+                     "set HOLON_TEST_INSTANCE to a Holon home to run the two corpus tests")
+class CorpusCoupling(unittest.TestCase):
+    """The half that reads the real corpus. It declares that dependency instead of hiding it."""
+
+    def setUp(self):
+        self.k = Kernel(Home(INSTANCE), readonly=True)
+
+    def tearDown(self):
+        self.k.close()
 
     def test_a_violated_row_names_its_violations(self):
         rows = [{"state": r.state, "violations": r.violations} for r in integrity.run(self.k)]
@@ -87,7 +100,7 @@ class Coupling(unittest.TestCase):
         """
         k = self.k
         rec = rules.Record(id="X-AD-1", title="t", check="crm.some_rule", falsified_by="",
-                           path="/home/ishanp/holon/capabilities/crm/decisions/x.md", kind="AD")
+                           path="/repo/capabilities/crm/decisions/x.md", kind="AD")
         plain = integrity._run_one(rec, k)
         self.assertIn("no module registers", plain.detail)
 
