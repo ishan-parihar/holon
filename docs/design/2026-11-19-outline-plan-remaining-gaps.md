@@ -210,6 +210,31 @@ Two things the batch taught, both recorded in the tests:
 **Deliberately not done:** the scrub does not touch email addresses. That is PII rather than a
 credential and a lesson may legitimately name one; extending it is a policy decision, not a pattern.
 
+**W3.2 complete (2026-11-19)** — HOLON-MEM v2 Batch 2 (M2 / G3), commit `958eb24`:
+
+- `holon/migrations/memory/0008_memory_versions.py` — `items.content_sha256` (backfilled) +
+  `memory_versions` (version_id, node_id, operation, actor, dream_run_id, prev/next sha256,
+  snapshot_json holding the PRIOR content, rationale, created_at), plus a baseline `create` row for
+  everything that predates the trail.
+- Written at every door that changes an item: create, supersede, retire, restore, revert — inside
+  the caller's transaction, so a version cannot claim a change that did not happen.
+- `Memory.revert` restores the CONTENT, not only the pointer; `memory history` and `memory revert`
+  are the doors (history fenced like `show`, revert chair-actor and itself recorded).
+
+Migration verified four ways: fresh store; a simulated pre-0008 store (hashes backfilled, 2 baseline
+rows, `{"content": null}` snapshots); re-run after removing its stamp; run twice (idempotent).
+Mutation-verified: a pointer-only revert fails a test.
+
+**A pre-existing test was repaired, not deleted:**
+`tests.test_core.test_restore_does_not_un_retire_a_human_decision` asserted a silent no-op, but
+`restore` has REFUSED a retired item since `3a17690` -- so the test had been erroring and nobody had
+run `test_core` since. It now asserts the refusal and the item staying retired.
+
+**Found, not fixed:** if `items.content_sha256` is missing while `schema_migrations` still records
+0008 (a column dropped, or a partial restore), nothing detects the mismatch -- the store reads
+broken and no door says why. A `doctor` check for "every stamped migration's columns exist" would
+close it; it is a new check, not a repair.
+
 ## 12. Resume here
 
 - **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
