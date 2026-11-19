@@ -1055,8 +1055,12 @@ class NoDeadVocabulary(unittest.TestCase):
         # on where it was run, not on what the code says.
         root = pathlib.Path(__file__).resolve().parents[1]
         src = ""
-        for tree in ("holon", "tests"):
+        # holon/, tests/, the adapters (a surface that keeps its own copy of a vocab member is
+        # the exact entropy this guard exists to catch -- pack_surface catches the copy on the
+        # lint side, this counts the reader), and install.py (the cold-start path).
+        for tree in ("holon", "tests", "adapters"):
             src += "".join(p.read_text() for p in (root / tree).rglob("*.py"))
+        src += (root / "install.py").read_text()
         vocab_src = pathlib.Path(vocab.__file__).read_text()
         for name, value in vars(vocab).items():
             if name.startswith("_") or not name.isupper():
