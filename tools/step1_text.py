@@ -22,7 +22,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 from notion_client import get, patch, NotionError  # noqa: E402
 from lifeos_client import write_body  # noqa: E402
 
@@ -46,7 +46,7 @@ DS = {
     "Cadence": "3f5d06e3-5f2b-42df-91c5-7c77ccff3cb9",
     "Skills": "934915f2-3d88-4dce-b83c-9d3a57a7e62a",
 }
-SKILL_PKG = "/home/ishanp/.agents/skills/life-os-notion"
+SKILL_PKG = os.path.expanduser("~/.agents/skills/life-os-notion")
 REPORT = []
 
 

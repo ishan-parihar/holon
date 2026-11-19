@@ -118,7 +118,7 @@ class TheDenominatorIsTheCorpus(unittest.TestCase):
             self.assertEqual(len(rules.UNPARSED), 1)
 
     def test_the_live_corpus_reports_the_files_it_could_not_read(self):
-        home = Path("/home/ishanp/holon")
+        home = Path(os.environ.get("HOLON_TEST_INSTANCE", "/tmp/holon-test-instance"))
         if not (home / "capabilities").is_dir():
             self.skipTest("no instance on this machine")
         parsed = rules.records(home)

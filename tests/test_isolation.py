@@ -1221,8 +1221,8 @@ class Setup(KernelCase):
                           "and so does its parent: the fence works on siblings, and the tree's "
                           "root is a sibling of everything else in the home")
             # (on the live instance the home sits UNDER the kernel user's home, so the whole
-            # chain up to it is named too -- measured there: /home/ishanp/.jcode and
-            # /home/ishanp/.jcode/builds are both in the plan's chains)
+            # chain up to it is named too -- measured there: ~/.jcode and ~/.jcode/builds
+            # are both in the plan's chains)
         finally:
             k2.close()
 

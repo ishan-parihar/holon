@@ -48,7 +48,7 @@ import os
 import sys
 from collections import Counter, defaultdict
 
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lifeos_client as L  # noqa: E402

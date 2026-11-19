@@ -15,7 +15,7 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 from notion_client import get, plain_text, query_data_source  # noqa: E402
 
 DS = {

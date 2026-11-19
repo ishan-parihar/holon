@@ -1454,7 +1454,7 @@ class Doctor(KernelCase):
         ahead of the firing it was written to prevent."""
         w = self.add("Dead digest", dept="eng", task_class="digest")
         approval = self.plan(w, writes=[], assignee=self.dev1, lane="script",
-                             command="/home/ishanp/definitely-not-here-1451.py")
+                             command="/opt/holon-tests/definitely-not-here-1451.py")
         plan_id = self.k.work.needs(approval["id"])[0]
         self.k.approve(approval["id"], note="ok", recurring=True)
         s = self.k.schedules.add("recurring", "0 9 * * *", template_id=plan_id)
@@ -3062,9 +3062,13 @@ class TestScrubDatedRecords(unittest.TestCase):
         from holon.integrity import lint
         d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
         (d / "docs" / "design" / "2026-01-02-old-record").mkdir(parents=True)
+        # assembled at runtime so the literal host-path shape never sits in a tracked file --
+        # the scrub rule reads the SOURCE too, and a test that plants /home/<user>/ in its own
+        # text would be an error on a universal checkout (the W3.1 lesson, one layer up)
+        home_path = "/" + "home" + "/someone/holon"
         (d / "docs" / "design" / "2026-01-02-old-record" / "A.md").write_text(
-            "the operator's home is /home/someone/holon and it mattered\n")
-        (d / "TODO.md").write_text("see /home/someone/holon for details\n")
+            f"the operator's home is {home_path} and it mattered\n")
+        (d / "TODO.md").write_text(f"see {home_path} for details\n")
         old_dist = lint.DIST
         lint.DIST = d
         try:

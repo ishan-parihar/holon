@@ -15,12 +15,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 from notion_client import get, query_data_source, plain_text  # noqa: E402
 from lifeos_client import write_body  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-PKG = "/home/ishanp/.agents/skills/life-os-notion"
+PKG = os.path.expanduser("~/.agents/skills/life-os-notion")
 SKILLS_DS = "934915f2-3d88-4dce-b83c-9d3a57a7e62a"
 AGENT_SPEC = "410c18ce-5aab-81fc-af85-ddc79be70419"
 ARCH_REF = "411c18ce-5aab-8154-bcef-e9707f2773a5"
