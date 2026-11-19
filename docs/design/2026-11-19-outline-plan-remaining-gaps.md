@@ -262,6 +262,44 @@ Mutation-verified twice: disabling the exit-code rule fails 8 tests; making `col
 fails 9. 145 tests across dream and the memory/core suites pass; `lint --strict` exits 0; pristine
 archive lints clean; 0009 applies on a fresh home.
 
+**W3.4 complete (2026-11-19)** — HOLON-MEM v2 Batch 4 (M4), two commits:
+
+*`cb9bef4` — the doctor/metrics split (G7).* `doctor` gains five STRUCTURAL memory checks (search-blind
+items, supersede cycles, dangling `mem:` links, plaintext credential shapes, bundle over its byte
+ceiling). The statistical half — borges ratio, tentative backlog age, dream precision — lives in
+`holon/integrity/metrics.py` and reports through the **existing** `holon metrics` door, which already
+carried the loop sensors. A second command of the same name would have been the duplication this
+programme exists to remove.
+
+- **The search probe is the part worth reading.** After an insert that BYPASSED the FTS triggers,
+  `count(*)`, `SELECT rowid` and FTS5's own `'integrity-check'` all still agree, and MATCH finds
+  nothing. An external-content FTS table answers structural questions with the content table's shape,
+  so the one question that matters has to be asked as a query.
+- Mutation-verified in both directions: disabling the probe fails the drift test; putting the ratio
+  INTO doctor fails the large-wiki test, which is the exact G7 violation.
+
+*`a65875b` — scope-conditional rules (G5).* `0010` adds `memory_rules_scoped`; the globs are evaluated
+by the kernel so every harness gets the same answer. Doors: `memory rule`, `memory rules`. Off by
+default (`[memory] rules_enabled`).
+
+**Three defects, all the same shape — a scope that did not actually scope:**
+
+1. a scoped rule was also picked up by the ordinary steering portfolio, because it is a live
+   `constraint` in the employee's scope, and reached a brief its globs excluded;
+2. then it leaked through RECALL ("Relevant memory"), a relevance search that finds any constraint in
+   scope;
+3. and the matcher read `task.get("stage")` — the task row is the WORK and carries no stage, so it
+   matched nothing while the table filled.
+
+A scoped rule now travels through the matcher and nothing else. Mutation-verified twice: disabling the
+matcher fails 3 tests; removing the steering filter fails 2.
+
+**W3 is now complete: Batches 1–4 all landed.**
+
+**`dream report` JSON was already satisfied** by `d212473` (the global `--json` on `dream report`
+emits `{**run, "proposals": [...]}`); the 6-tab HTML and Notion surfaces stay deferred as the record
+says.
+
 ## 12. Resume here
 
 - **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
