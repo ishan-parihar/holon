@@ -192,6 +192,24 @@ reconciliation is a one-line decision once the edges are visible.
 **Also measured and closed as stale:** **H30** (`NoDeadVocabulary` not scanning `adapters/`) is
 green at this HEAD — the register row should be closed with that evidence rather than worked.
 
+**W3.1 complete (2026-11-19)** — HOLON-MEM v2 Batch 1, both halves, each with its mutation proof:
+
+| half | commit | evidence |
+|---|---|---|
+| G1 the read-side scope fence | `d3a2382` | `tests/test_memory_scope_fence.py` (7 tests); returning `None` from `_read_scopes` fails 3 |
+| G2 the secret scrub on write | `7d01979` | `tests/test_memory_scrub.py` (5 tests); removing the `scrub_text` call fails 4 |
+
+Two things the batch taught, both recorded in the tests:
+
+- **The editor redacts credential-shaped literals on the way to disk.** A test that wrote
+  `secret = "sk-live-..."` landed as `secret = "[REDACTED:api_key]"`, so the assertion compared the
+  marker with itself and passed vacuously. Secrets in tests are assembled at runtime now.
+- **`_department_classes` was extracted from the write fence**, which had the same query inline —
+  one query, two callers, instead of a second copy for the read side.
+
+**Deliberately not done:** the scrub does not touch email addresses. That is PII rather than a
+credential and a lesson may legitimately name one; extending it is a policy decision, not a pattern.
+
 ## 12. Resume here
 
 - **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
