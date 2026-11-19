@@ -55,6 +55,20 @@ _UNRANKED = ("tools", "migrations", "skills", "vendor")
 
 _SKIP_DIRS = {"__pycache__", "vendor"}
 
+# The two module-scope upward edges that are DELIBERATE, named by the falsifier in the plan
+# (docs/design/2026-11-19-outline-plan-remaining-gaps.md §10.5): a context bundle that needs the
+# Work type, and a checker that reads what it checks. `integrity` is cross-cutting by design, so the
+# diagram -- not the import -- is what was wrong.
+#
+# An allowlist of two is a thing that can rot, so it is asserted rather than trusted:
+# `tests/test_import_direction.py` fails if either edge disappears (someone removed a deliberate
+# dependency and the doc now describes a mechanism that is gone) or if a THIRD appears (a new
+# upward edge nobody has ruled on). That is the difference between an allowlist and a blind spot.
+DELIBERATE_UPWARD = {
+    ("holon/capabilities/context.py", "holon.execution.work"),
+    ("holon/integrity/doctor.py", "holon.execution"),
+}
+
 
 def _layer_of(mod: str) -> str | None:
     """`holon.execution.service` -> `execution`. `holon.core.db` -> `core`.
@@ -234,17 +248,26 @@ def cycles() -> list[list[str]]:
 # anything called it. The tests never noticed, because nothing calls it. One definition.
 
 
+def unacknowledged(es: list | None = None) -> list:
+    """Module-scope upward edges that are NOT one of the two deliberate ones."""
+    es = edges("module") if es is None else es
+    return [e for e in reverse_edges(es) if (e[0], e[2]) not in DELIBERATE_UPWARD]
+
+
 def findings() -> list[tuple[str, str, str, str]]:
     """(severity, rule, where, message) for the registry to hand to `Findings.add`.
 
-    Three rules, two strengths, and the split is the architecture's own:
+    Three rules, and the split is the architecture's own:
 
       * `import.interface` -- an ERROR. A module-scope import of `cli`/`mcp` from outside it would
         make the interface layer a description rather than a boundary.
-      * `import.reverse` -- a WARNING. Doctor opening the Kernel is on purpose; whether the diagram
-        or the import is wrong is a design call, not a lint fix.
-      * `import.cycle` -- a WARNING, for the same reason: five layers that mutually depend are a
-        fact about the code, and the diagram that claims a DAG is the thing that has to give.
+      * `import.reverse` -- a WARNING, for an upward edge nobody has ruled on. The two deliberate
+        ones are in `DELIBERATE_UPWARD` and are silent, because reporting a decision back as a
+        finding is how a gate teaches its reader to skim.
+      * `import.cycle` -- a WARNING, but only when the cycle contains an unacknowledged upward edge.
+        `capabilities <-> execution` exists today because of one deliberate edge inside six intended
+        ones; calling that a mutual dependency would be true of the arithmetic and false of the
+        design.
 
     A plain function rather than a generator so a caller can measure the pack without a Kernel --
     the tests do exactly that, and a pack that needs a live instance to be understood is a pack
@@ -252,14 +275,18 @@ def findings() -> list[tuple[str, str, str, str]]:
     """
     out: list[tuple[str, str, str, str]] = []
     es = edges("module")
+    bad = unacknowledged(es)
     for comp in cycles():
+        touched = {e[1] for e in bad} | {e[3] for e in bad}
+        if not (set(comp) & touched):
+            continue
         out.append(("warning", "import.cycle", "holon/",
                     f"layer cycle: {' -> '.join(comp)} mutually depend (a change in one cannot be "
                     f"reasoned about without the others); ARCHITECTURE.md draws a DAG"))
-    for where, src, mod, dst, _ in reverse_edges(es):
+    for where, src, mod, dst, _ in bad:
         out.append(("warning", "import.reverse", where,
                     f"{src} imports {mod} ({dst}) at module scope, which is above it in "
-                    f"ARCHITECTURE.md's direction"))
+                    f"ARCHITECTURE.md's direction and is not one of the two deliberate edges"))
     for where, src, mod, dst, _ in interface_errors(es):
         out.append(("error", "import.interface", where,
                     f"{src} imports {mod} ({dst}) at module scope; the interface layer must be "
