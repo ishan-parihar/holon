@@ -296,6 +296,39 @@ matcher fails 3 tests; removing the steering filter fails 2.
 
 **W3 is now complete: Batches 1–4 all landed.**
 
+### W4 progress (2026-11-19, round 4)
+
+**H25 complete** — `7525a66`. Two cold-start failures, both mutation-verified:
+
+- `_read` resolved `@path` cwd-relative, so the runbook's FIRST command (`hr hire --jd @jd/ceo.md`)
+  raised `FileNotFoundError` on a machine that had never run Holon. Now cwd-first, then
+  `$HOLON_HOME`, then a refusal that **names both places it looked**.
+- `hire(slot=...)` derived the roles from the slot and discarded the slot, so a replayed genesis
+  created a second employee for every non-head slot. `0036` stores `employees.slot` (NULL = a roles
+  hire or a pre-0036 row), and `--if-not-exists` makes the hire idempotent on `(dept, slot)`. A
+  retired holder has vacated the slot. The flag is opt-in and a test asserts ordinary hiring still
+  creates a second employee.
+
+**H23 verified as landed, not re-implemented.** Both named halves were already in the tree:
+
+- the retro brief carries the department's numbers, and the intent no longer names a command an
+  observe-stage fence forbids — guarded by `tests/test_token_economy.py::ARetroGetsItsNumbers`
+  (both directions: the intent names no `holon metrics`, and the brief carries `first_pass_rate`,
+  `agent_share`, `repeat_count`);
+- AGENTS.md is 14.5 KB (was 294 KB) and the ledger is `docs/REGRESSION.md` (395 KB), read by both
+  consumers (`capabilities/ad.py`, `integrity/lint.py`).
+
+The remaining H23 sub-items ("the kernel's own retros count as the department's repetition", the
+`roles:` frontmatter vs `holon-<role>` convention, the retro-brief hint about naming a repeated
+decision as a command) are described only in `_kernel/redteam-2026-11-13/CLOSURE-AUDIT.md`, which
+is operator-side. **Not guessed at:** the kernel-routed proposal path (`_route_proposals`) does send
+under the kernel actor, but whether that is the "repetition" the audit meant is exactly the kind of
+inference this programme is supposed to refuse.
+
+**H22 is Chair-gated**, and correctly so: the register says the ruling "was deliberately not made by
+a maintainer", and the charter is a law. Left exactly as written.
+
+
 **`dream report` JSON was already satisfied** by `d212473` (the global `--json` on `dream report`
 emits `{**run, "proposals": [...]}`); the 6-tab HTML and Notion surfaces stay deferred as the record
 says.
