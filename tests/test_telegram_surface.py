@@ -158,12 +158,12 @@ class TheTelegramSurface(unittest.TestCase):
         """The digest arrives as a message with a keyboard, not as prose."""
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
-        k.json = lambda *a: {"channels": ["telegram:5297486612"]}
+        k.json = lambda *a: {"channels": ["telegram:123456789"]}
         bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
         bot.deliver("Holon needs you:", json.dumps(ROWS))
         sends = [p for m, p in api.sent if m == "sendMessage"]
         self.assertEqual(len(sends), 1)
-        self.assertEqual(sends[0]["chat_id"], "5297486612")
+        self.assertEqual(sends[0]["chat_id"], "123456789")
         self.assertIn("reply_markup", sends[0], "the message carries a keyboard")
         self.assertIn("Inbox", sends[0]["text"])
         self.assertIn("Holon needs you:", sends[0]["text"])
@@ -450,7 +450,7 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
     def _tap(self, bot, data):
         bot._callback(1, {"id": "cb", "data": data,
                           "message": {"message_id": 7, "chat": {"id": 1}},
-                          "from": {"id": 5297486612}})
+                          "from": {"id": 1000000001}})
 
     def _texts(self, api):
         out = []
@@ -614,7 +614,7 @@ class TestTheHealthScreenTellsTheTruth(unittest.TestCase):
         bot, api = self._bot()
         bot._callback(1, {"id": "c", "data": "nav:health",
                           "message": {"message_id": 1, "chat": {"id": 1}},
-                          "from": {"id": 5297486612}})
+                          "from": {"id": 1000000001}})
         body = self._body(api)
         self.assertNotIn("No findings right now", body,
                          "the doctor reported findings; the screen must not claim there are none")
@@ -630,7 +630,7 @@ class TestTheHealthScreenTellsTheTruth(unittest.TestCase):
         bot, api = self._bot()
         bot._callback(1, {"id": "c", "data": "nav:health",
                           "message": {"message_id": 1, "chat": {"id": 1}},
-                          "from": {"id": 5297486612}})
+                          "from": {"id": 1000000001}})
         body = self._body(api)
         self.assertNotIn("an unnamed finding", body,
                          "the doctor names its findings under `check`; the screen must read it")
@@ -641,7 +641,7 @@ class TestTheHealthScreenTellsTheTruth(unittest.TestCase):
         bot, api = self._bot()
         bot._callback(1, {"id": "c", "data": "nav:home",
                           "message": {"message_id": 1, "chat": {"id": 1}},
-                          "from": {"id": 5297486612}})
+                          "from": {"id": 1000000001}})
         body = self._body(api)
         self.assertIn("Teams · 1", body,
                       "the home screen counted departments from digest rows, which carry none")
@@ -707,7 +707,7 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
     def _tap(self, bot, data):
         bot._callback(1, {"id": "cb", "data": data,
                           "message": {"message_id": 7, "chat": {"id": 1}},
-                          "from": {"id": 5297486612}})
+                          "from": {"id": 1000000001}})
 
     def test_the_offset_does_not_advance_past_an_update_that_was_not_handled(self):
         """A crash inside the handler must replay the update, not lose it.
@@ -729,7 +729,7 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
                         {"update_id": 900, "callback_query": {
                             "id": "cb", "data": "act:approve:x",
                             "message": {"message_id": 1, "chat": {"id": 1}},
-                            "from": {"id": 5297486612}}}]}
+                            "from": {"id": 1000000001}}}]}
                 return {"ok": True}
 
         bot.api = Boom()
@@ -757,7 +757,7 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
         self.assertIn(1, again.pending, "a restart lost the armed confirmation")
         again._callback(1, {"id": "cb2", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
                             "message": {"message_id": 9, "chat": {"id": 1}},
-                            "from": {"id": 5297486612}})
+                            "from": {"id": 1000000001}})
         self.assertNotIn(1, again.pending, "the second press did not resolve the confirmation")
         calls = " ".join(" ".join(c) for c in again.k.calls)
         self.assertIn("approve", calls, "the second press did not perform the approval")

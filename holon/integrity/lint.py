@@ -45,7 +45,8 @@ from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
-         "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables", "surface", "ad")
+         "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
+         "surface", "ad", "imports")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -1002,6 +1003,134 @@ def pack_record(k, f: Findings) -> None:
                       "record where readers treat it as current")
 
 
+def pack_imports(k, f: Findings) -> None:
+    """The import-direction pack: a thin registry entry.
+
+    The reasoning lives in `holon/integrity/imports.py` -- AST parsing, relative-import resolution,
+    a rank over the layers the architecture names, Tarjan for cycles. A lint pack is the wrong home
+    for that, the same split `pack_adapters` makes with the conformance runner.
+    """
+    from holon.integrity import imports
+
+    for severity, rule, where, message in imports.findings():
+        f.add(severity, rule, where, message)
+
+
+# ── DEPTH ─────────────────────────────────────────────────────────────────────────────────
+def _words(text: str) -> int:
+    return len(re.findall(r"[A-Za-z][\w'-]*", _strip_code(re.sub(r"^---.*?---", "", text, flags=re.S))))
+
+
+def pack_depth(k, f: Findings) -> None:
+    for name in k.skills.names():
+        m = k.skills.meta(name)
+        text = Path(m["path"]).read_text()
+        where = f"skill {name}"
+        if "use when" not in (m.get("description") or "").lower():
+            f.add("error", "depth.trigger", where, "description must say when to use it ('Use when …')")
+        for section in SKILL_SECTIONS.get(m.get("kind"), ()):
+            if section not in text:
+                f.add("error", "depth.section", where, f"a {m.get('kind')} skill needs '{section}'")
+        n = _words(text)
+        if not SKILL_WORDS[0] <= n <= SKILL_WORDS[1]:
+            f.add("error" if n < SKILL_WORDS[0] else "warning", "depth.size", where,
+                  f"{n} words (rubric: {SKILL_WORDS[0]}–{SKILL_WORDS[1]})")
+        bodies = text + "".join(k.skills.read(name, x) for x in m["files"])
+        if not re.search(r"\$holon\s+[a-z]", bodies):
+            f.add("error", "depth.runnable", where, "names no runnable `$holon …` command")
+        acts = any(vocab.POSTURE[s] == "act" for r in m.get("roles") or [] if m.get("kind") == "role"
+                   for s in vocab.ROLE_STAGES.get(r, ()))
+        if acts and "never" not in bodies.lower() and "deviate only" not in bodies.lower():
+            f.add("error", "depth.limits", where, "a role that changes the world must state its limits")
+        for file in m["files"]:
+            if file.startswith("briefs/") and "## Output" not in k.skills.read(name, file):
+                f.add("error", "depth.section", f"{where}/{file}", "a brief needs '## Output'")
+    for doc in _docs():
+        text = doc.read_text()
+        if text.startswith("---"):   # YAML frontmatter (the corpus convention): the title follows
+            text = re.sub(r"^---.*?---\s*", "", text, count=1, flags=re.S)   # the closing fence
+        if not text.startswith("# "):
+            f.add("error", "depth.doc", _rel(doc), "starts without a '# Title'")
+        first = next((p for p in text.split("\n\n")[1:] if p.strip() and not p.startswith(("#", "|", "```", "-"))),
+                     "")
+        if len(first.split()) < 10:
+            f.add("error", "depth.doc", _rel(doc), "needs a purpose paragraph after the title")
+        if _words(text) < DOC_WORDS_MIN:
+            f.add("error", "depth.doc", _rel(doc), f"under {DOC_WORDS_MIN} words")
+
+
+# ── DRY ───────────────────────────────────────────────────────────────────
+def _paragraphs(text: str) -> list[str]:
+    out = []
+    for p in _strip_code(re.sub(r"^---.*?---", "", text, flags=re.S)).split("\n\n"):
+        p = p.strip()
+        if not p or p.startswith(("#", "|")) or len(p.split()) < 25:
+            continue
+        out.append(p)
+    return out
+
+
+def _shingles(text: str, n: int = 5) -> set:
+    w = re.findall(r"[a-z0-9]+", text.lower())
+    return {tuple(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
+
+
+def pack_dry(k, f: Findings) -> None:
+    corpus = []
+    for name, file, path in _skill_files(k):
+        corpus += [(f"skill {name}/{file}", p) for p in _paragraphs(path.read_text())]
+    for doc in _docs():
+        corpus += [(_rel(doc), p) for p in _paragraphs(doc.read_text())]
+    sh = [(w, p, _shingles(p)) for w, p in corpus]
+    for i in range(len(sh)):
+        for j in range(i + 1, len(sh)):
+            a, b = sh[i][2], sh[j][2]
+            if not a or not b:
+                continue
+            sim = len(a & b) / len(a | b)
+            if sim >= SIMILAR_WARN:
+                f.add("error" if sim >= SIMILAR_ERROR else "warning", "dry.paragraph", sh[i][0],
+                      f"{sim:.0%} the same as a paragraph in {sh[j][0]}: \"{sh[i][1][:70]}…\"")
+    enums = {name: set(v) for name, v in vars(vocab).items()
+             if isinstance(v, tuple) and len(v) >= 3 and all(isinstance(x, str) for x in v)}
+    for py in PKG.rglob("*.py"):
+        if py.name == "vocab.py" or "migrations" in py.parts:
+            continue
+        for node in ast.walk(ast.parse(py.read_text())):
+            if isinstance(node, (ast.Tuple, ast.List, ast.Set)) and len(node.elts) >= 3 and \
+                    all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+                values = {e.value for e in node.elts}
+                for name, enum in enums.items():
+                    if values == enum:
+                        f.add("error", "dry.vocab", f"{_rel(py)}:{node.lineno}", f"a copy of holon.core.vocab.{name}")
+
+
+def pack_reference(k, f: Findings) -> None:
+    """docs/COMMANDS.md is generated from the registry (`python3 -m holon.tools.commands`), and
+    every command it holds must appear there. A command added without regenerating the reference
+    is an error, not a reader's surprise: the reference is the one document a new agent reads to
+    learn the surface, and 119 commands is past what a person keeps current by hand."""
+    from holon import cli
+    from holon.tools import commands
+    doc = DIST / "docs" / "COMMANDS.md"
+    if not doc.exists():
+        f.add("error", "reference.missing", "docs/COMMANDS.md",
+              "the command reference does not exist; generate it: python3 -m holon.tools.commands > docs/COMMANDS.md")
+        return
+    text = doc.read_text()
+    stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
+    if stale:
+        f.add("error", "reference.stale", "docs/COMMANDS.md",
+              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}…); regenerate it "
+              "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
+    # every family a future agent adds is classified, so the reference stays ordered rather
+    # than growing an "unclassified" tail nobody reads
+    for family, _ in commands.by_family():
+        if family.startswith("unclassified:"):
+            f.add("warning", "reference.unclassified", "holon/tools/commands.py",
+                  f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
+
+
 def pack_ad(k, f: Findings) -> None:
     """Every AD answers its own contract: a binding or an explicit meta-invariant (F3).
 
@@ -1096,122 +1225,6 @@ def pack_ad(k, f: Findings) -> None:
                   f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
 
 
-def pack_reference(k, f: Findings) -> None:
-    """docs/COMMANDS.md is generated from the registry (`python3 -m holon.tools.commands`), and
-    every command it holds must appear there. A command added without regenerating the reference
-    is an error, not a reader's surprise: the reference is the one document a new agent reads to
-    learn the surface, and 119 commands is past what a person keeps current by hand."""
-    from holon import cli
-    from holon.tools import commands
-    doc = DIST / "docs" / "COMMANDS.md"
-    if not doc.exists():
-        f.add("error", "reference.missing", "docs/COMMANDS.md",
-              "the command reference does not exist; generate it: python3 -m holon.tools.commands > docs/COMMANDS.md")
-        return
-    text = doc.read_text()
-    stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
-    if stale:
-        f.add("error", "reference.stale", "docs/COMMANDS.md",
-              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}…); regenerate it "
-              "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
-    # every family a future agent adds is classified, so the reference stays ordered rather
-    # than growing an "unclassified" tail nobody reads
-    for family, _ in commands.by_family():
-        if family.startswith("unclassified:"):
-            f.add("warning", "reference.unclassified", "holon/tools/commands.py",
-                  f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
-
-
-# ── DEPTH ─────────────────────────────────────────────────────────────────────────────────
-def _words(text: str) -> int:
-    return len(re.findall(r"[A-Za-z][\w'-]*", _strip_code(re.sub(r"^---.*?---", "", text, flags=re.S))))
-
-
-def pack_depth(k, f: Findings) -> None:
-    for name in k.skills.names():
-        m = k.skills.meta(name)
-        text = Path(m["path"]).read_text()
-        where = f"skill {name}"
-        if "use when" not in (m.get("description") or "").lower():
-            f.add("error", "depth.trigger", where, "description must say when to use it ('Use when …')")
-        for section in SKILL_SECTIONS.get(m.get("kind"), ()):
-            if section not in text:
-                f.add("error", "depth.section", where, f"a {m.get('kind')} skill needs '{section}'")
-        n = _words(text)
-        if not SKILL_WORDS[0] <= n <= SKILL_WORDS[1]:
-            f.add("error" if n < SKILL_WORDS[0] else "warning", "depth.size", where,
-                  f"{n} words (rubric: {SKILL_WORDS[0]}–{SKILL_WORDS[1]})")
-        bodies = text + "".join(k.skills.read(name, x) for x in m["files"])
-        if not re.search(r"\$holon\s+[a-z]", bodies):
-            f.add("error", "depth.runnable", where, "names no runnable `$holon …` command")
-        acts = any(vocab.POSTURE[s] == "act" for r in m.get("roles") or [] if m.get("kind") == "role"
-                   for s in vocab.ROLE_STAGES.get(r, ()))
-        if acts and "never" not in bodies.lower() and "deviate only" not in bodies.lower():
-            f.add("error", "depth.limits", where, "a role that changes the world must state its limits")
-        for file in m["files"]:
-            if file.startswith("briefs/") and "## Output" not in k.skills.read(name, file):
-                f.add("error", "depth.section", f"{where}/{file}", "a brief needs '## Output'")
-    for doc in _docs():
-        text = doc.read_text()
-        if text.startswith("---"):   # YAML frontmatter (the corpus convention): the title follows
-            text = re.sub(r"^---.*?---\s*", "", text, count=1, flags=re.S)   # the closing fence
-        if not text.startswith("# "):
-            f.add("error", "depth.doc", _rel(doc), "starts without a '# Title'")
-        first = next((p for p in text.split("\n\n")[1:] if p.strip() and not p.startswith(("#", "|", "```", "-"))),
-                     "")
-        if len(first.split()) < 10:
-            f.add("error", "depth.doc", _rel(doc), "needs a purpose paragraph after the title")
-        if _words(text) < DOC_WORDS_MIN:
-            f.add("error", "depth.doc", _rel(doc), f"under {DOC_WORDS_MIN} words")
-
-
-# ── DRY ───────────────────────────────────────────────────────────────────
-def _paragraphs(text: str) -> list[str]:
-    out = []
-    for p in _strip_code(re.sub(r"^---.*?---", "", text, flags=re.S)).split("\n\n"):
-        p = p.strip()
-        if not p or p.startswith(("#", "|")) or len(p.split()) < 25:
-            continue
-        out.append(p)
-    return out
-
-
-def _shingles(text: str, n: int = 5) -> set:
-    w = re.findall(r"[a-z0-9]+", text.lower())
-    return {tuple(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
-
-
-def pack_dry(k, f: Findings) -> None:
-    corpus = []
-    for name, file, path in _skill_files(k):
-        corpus += [(f"skill {name}/{file}", p) for p in _paragraphs(path.read_text())]
-    for doc in _docs():
-        corpus += [(_rel(doc), p) for p in _paragraphs(doc.read_text())]
-    sh = [(w, p, _shingles(p)) for w, p in corpus]
-    for i in range(len(sh)):
-        for j in range(i + 1, len(sh)):
-            a, b = sh[i][2], sh[j][2]
-            if not a or not b:
-                continue
-            sim = len(a & b) / len(a | b)
-            if sim >= SIMILAR_WARN:
-                f.add("error" if sim >= SIMILAR_ERROR else "warning", "dry.paragraph", sh[i][0],
-                      f"{sim:.0%} the same as a paragraph in {sh[j][0]}: \"{sh[i][1][:70]}…\"")
-    enums = {name: set(v) for name, v in vars(vocab).items()
-             if isinstance(v, tuple) and len(v) >= 3 and all(isinstance(x, str) for x in v)}
-    for py in PKG.rglob("*.py"):
-        if py.name == "vocab.py" or "migrations" in py.parts:
-            continue
-        for node in ast.walk(ast.parse(py.read_text())):
-            if isinstance(node, (ast.Tuple, ast.List, ast.Set)) and len(node.elts) >= 3 and \
-                    all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
-                values = {e.value for e in node.elts}
-                for name, enum in enums.items():
-                    if values == enum:
-                        f.add("error", "dry.vocab", f"{_rel(py)}:{node.lineno}", f"a copy of holon.core.vocab.{name}")
-
-
-# ── AGNOSTIC ──────────────────────────────────────────────────────────────
 def pack_adapters(k, f: Findings) -> None:
     """Every adapter that could report usage must either report it or say why it cannot.
 
@@ -1773,6 +1786,25 @@ def strict_exempts(rule: str, overlay: bool | None = None) -> bool:
                         or rule in OPERATOR_CONTENT_RULES)
 
 
+# A dated design record: `docs/design/YYYY-MM-DD-<slug>.md`, or a file inside one of those
+# directories. The pack downgrades these from error to warning (see pack_scrub) because
+# AGENTS.md forbids editing a record past its status line, so scrubbing one rewrites the
+# evidence it was written to hold.
+def _is_dated_design_record(p: Path) -> bool:
+    try:
+        rel = p.relative_to(DIST)
+    except ValueError:
+        return False
+    parts = rel.parts
+    if len(parts) < 3 or parts[0] != "docs" or parts[1] != "design":
+        return False
+    # the dated-record pattern: a YYYY-MM-DD-slug directory, or a dated .md directly under docs/design/
+    if re.match(r"^\d{4}-\d{2}-\d{2}-", parts[2]):
+        return True
+    if len(parts) == 3 and re.match(r"^\d{4}-\d{2}-\d{2}-.+\.md$", parts[2]):
+        return True
+    return False
+
 def pack_scrub(k, f: Findings) -> None:
     """Instance specifics stay out of the universal repo (AGENTS.md, the overlay section).
 
@@ -1840,6 +1872,18 @@ def pack_scrub(k, f: Findings) -> None:
     for p in files:
         if not p.is_file() or p.suffix not in (".md", ".py", ".toml", ".cfg"):
             continue
+        # DATED DESIGN RECORDS ARE A DIFFERENT CLASS (W5.5 / F5). AGENTS.md: "a design record
+        # superseded by a later one is moved to docs/archive/ with a tombstone -- never edited
+        # past its status line." A dated record's prose is its evidence, and scrubbing a host
+        # path out of it rewrites the observation it recorded; the overlay section is where
+        # operator context belongs, and the record is a snapshot of what was seen. So dated
+        # records under docs/design/ keep their text and are reported as warnings, not errors:
+        # the census crew can move them to the overlay wholesale if the Chair wants them out,
+        # which is a decision about the record, not a substitution inside it.
+        if _is_dated_design_record(p):
+            rec_severity = "warning" if severity == "error" else severity
+        else:
+            rec_severity = severity
         if not carries(_rel(p)):
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -1847,15 +1891,15 @@ def pack_scrub(k, f: Findings) -> None:
         for i, line in enumerate(text.splitlines(), 1):
             m = HOME_PATH.search(line)
             if m:
-                f.add(severity, "scrub.home", rel,
+                f.add(rec_severity, "scrub.home", rel,
                       f"names a host's home directory ({m.group(1)}): instance specifics belong "
                       f"in the operator's overlay, not this repo")
             if TOKEN.search(line):
-                f.add(severity, "scrub.token", rel,
+                f.add(rec_severity, "scrub.token", rel,
                       "carries a bot-token shape; a token belongs in the instance's config, never "
                       "in a published file")
             elif CHAT_ANCHOR.search(line) and CHAT_ID.search(line) and not SYNTHETIC.search(line):
-                f.add(severity, "scrub.chat_id", rel,
+                f.add(rec_severity, "scrub.chat_id", rel,
                       "names a chat id (line %d): the Chair's channel is instance state, not a "
                       "documented value" % i)
 
