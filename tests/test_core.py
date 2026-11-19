@@ -1736,7 +1736,12 @@ class MemoryExpiresAndCanBeRestored(unittest.TestCase):
             m = case.k.memory
             item = m.add_item("dept:eng", "fact", "A fact the Chair retired on purpose", "agent")
             m.retire(item["id"])
-            m.restore(item["id"])
+            # `restore` REFUSES a retired item rather than silently doing nothing. A silent no-op
+            # still left it retired, so the old assertion passed while the caller was told nothing:
+            # measured 2026-11-19, when this test began erroring on the refusal added in 3a17690 and
+            # nobody had run test_core since. The refusal is the stronger behaviour -- it says why.
+            with self.assertRaises(ValueError):
+                m.restore(item["id"])
             self.assertEqual(m.get_item(item["id"])["superseded_by"], "retired",
                              "restore undid a human retirement")
         finally:

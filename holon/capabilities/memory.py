@@ -110,6 +110,45 @@ def fts_query(text: str, max_terms: int = 12) -> str:
     return " OR ".join(words)
 
 
+# ── the write-side scrub (HOLON-MEM v2 G2) ────────────────────────────────────────────────
+# The store consolidated whatever it was handed, so a lesson that quoted a key stored the key, and
+# `memory search` returned it to whoever asked. Redact to `[REDACTED:<kind>]` -- never drop the row:
+# that a secret was mishandled is itself worth remembering.
+#
+# Deterministic and pattern-based on purpose. An entropy pass over prose cries wolf (base64 blobs,
+# hashes, ids) and a model-based scrub is neither deterministic nor stdlib (law 1).
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key", re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
+    # a credential inside a URL: keep the scheme and host, lose the password
+    ("url_password", re.compile(r"(?P<head>[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@/]+:)(?P<pw>[^/\s@]+)(?=@)")),
+    ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),
+    ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b")),
+    ("api_key", re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}\b")),
+    # `api_key = value`, `password: value` -- the shape a config file and a lesson both use
+    ("assigned_secret", re.compile(
+        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)\S{6,}")),
+)
+
+
+def scrub_text(text: str) -> str:
+    """Redact credential-shaped substrings. Never raises, never drops content."""
+    out = text
+    for kind, pattern in _SECRET_PATTERNS:
+        if kind == "url_password":
+            out = pattern.sub(lambda m: f"{m.group('head')}[REDACTED:password]", out)
+        elif kind == "assigned_secret":
+            out = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED:secret]", out)
+        else:
+            out = pattern.sub(f"[REDACTED:{kind}]", out)
+    return out
+
+
+# "read prev from the row" -- distinct from an explicit None, which means "nothing preceded this".
+_AUTO = object()
+
+
 class Memory:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -169,12 +208,79 @@ class Memory:
                                           e.get("review_by")))
         return out
 
+    @staticmethod
+    def _sha(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def record_version(self, node_id: str, operation: str, snapshot: dict | None, *,
+                       actor: str | None = None, rationale: str | None = None,
+                       dream_run_id: str | None = None, prev: str | None = _AUTO) -> str:
+        """Append one immutable row to the trail. `snapshot_json` holds the PRIOR content.
+
+        Called by every write that changes an item, inside the caller's transaction, so a version can
+        never claim a change that did not happen. `prev_sha256`/`next_sha256` are read from the row
+        where it exists, so a caller cannot name a hash the store does not hold.
+        """
+        if prev is _AUTO:
+            row = self.conn.execute("SELECT content_sha256 FROM items WHERE id=?", (node_id,)).fetchone()
+            prev = row["content_sha256"] if row else None
+        row = self.conn.execute("SELECT content_sha256 FROM items WHERE id=?", (node_id,)).fetchone()
+        nxt = row["content_sha256"] if row else None
+        vid = new_id("ver")
+        self.conn.execute(
+            "INSERT INTO memory_versions (version_id, node_id, operation, actor, dream_run_id,"
+            " prev_sha256, next_sha256, snapshot_json, rationale, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (vid, node_id, operation, actor, dream_run_id, prev, nxt,
+             json.dumps(snapshot or {}), rationale, now()))
+        return vid
+
+    def history(self, node_id: str) -> list[dict]:
+        """Every version of one item, oldest first, with the actor and the reason."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM memory_versions WHERE node_id=? ORDER BY created_at, version_id",
+            (node_id,))]
+
+    def revert(self, version_id: str) -> dict:
+        """Undo the change a version row describes, and record the undo as a new version.
+
+        Restores the CONTENT, not only the `superseded_by` pointer: the case a pointer-only undo
+        cannot serve is the one where the text itself was rewritten. The FTS row follows because the
+        `items_fts_*` triggers fire on the UPDATE.
+        """
+        v = self.conn.execute("SELECT * FROM memory_versions WHERE version_id=?",
+                              (version_id,)).fetchone()
+        if v is None:
+            raise KeyError(f"no memory version {version_id}")
+        snap = json.loads(v["snapshot_json"])
+        node = self.conn.execute("SELECT * FROM items WHERE id=?", (v["node_id"],)).fetchone()
+        if node is None:
+            raise KeyError(f"item {v['node_id']} no longer exists")
+        content = snap.get("content")
+        with write_txn(self.conn):
+            if content is None:
+                # A pre-0008 baseline row carries no text: the undo it can offer is the status, not
+                # the content, and pretending otherwise would restore an empty item.
+                self.conn.execute(
+                    "UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by IS NOT NULL",
+                    (v["node_id"],))
+            else:
+                self.conn.execute(
+                    "UPDATE items SET content=?, content_sha256=?, superseded_by=NULL WHERE id=?",
+                    (content, self._sha(content), v["node_id"]))
+            self.record_version(v["node_id"], "revert",
+                                {"content": node["content"]}, rationale=f"reverts {version_id}")
+        return self.get_item(v["node_id"])
+
     def _add_item(self, scope: str, kind: str, content: str, provenance: str, confidence: str = "medium",
                   pinned: bool = False, review_by: str | None = None) -> dict:
         """`add_item` without the transaction: the caller holds the write lock."""
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
-        content = content.strip()
+        # BEFORE the strip-check and the fingerprint: a row is redacted once, at the door every
+        # writer uses (add_item, add_items and therefore consolidate), and two items differing only
+        # in a secret then dedupe to one.
+        content = scrub_text(content.strip())
         if not content:
             raise ValueError("content is empty")
         f = fp(content)
@@ -188,12 +294,20 @@ class Memory:
         iid = new_id("item")
         self.conn.execute(
             "INSERT INTO items (id, scope, kind, content, provenance, confidence, fingerprint, pinned, valid_from,"
-            " review_by) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " review_by, content_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (iid, scope, kind, content, provenance, confidence, f, 1 if pinned else 0, now(),
-             self._review_by(kind, review_by)))
+             self._review_by(kind, review_by), self._sha(content)))
+        self.record_version(iid, "create", None, actor=provenance or None, prev=None)
         action = "created"
         if near is not None:
             self.conn.execute("UPDATE items SET superseded_by=? WHERE id=?", (iid, near["id"]))
+            # The version row is written AFTER the pointer moves, so prev_sha256 is the hash of the
+            # content being replaced -- which is exactly what a revert needs to restore.
+            prior = self.conn.execute("SELECT content FROM items WHERE id=?",
+                                      (near["id"],)).fetchone()
+            self.record_version(near["id"], "supersede",
+                                {"content": prior["content"] if prior else None, "by": iid},
+                                rationale=f"superseded by {iid}")
             self.conn.execute("INSERT OR IGNORE INTO links VALUES (?,?,?)", (f"mem:{iid}", f"mem:{near['id']}",
                                                                             "supersedes"))
             if near["pinned"]:
@@ -222,8 +336,13 @@ class Memory:
         return self.get_item(item_id)
 
     def retire(self, item_id: str) -> dict:
+        """Retire an item, recording what it said so the retirement can be undone (G3)."""
         with write_txn(self.conn):
+            row = self.conn.execute("SELECT content FROM items WHERE id=?", (item_id,)).fetchone()
             self.conn.execute("UPDATE items SET superseded_by='retired' WHERE id=? AND superseded_by IS NULL", (item_id,))
+            if row is not None and row["content"] is not None:
+                self.record_version(item_id, "retire", {"content": row["content"]},
+                                    rationale="retired; revert restores the content")
         return self.get_item(item_id)
 
     def retire_artifacts(self, run_id: str) -> int:
@@ -301,8 +420,12 @@ class Memory:
                 f"item {item_id} is {row[0] or 'live'}, not expired: only an expiry is lifted. A "
                 f"retired or superseded item was a deliberate decision and is undone differently")
         with write_txn(self.conn):
+            row = self.conn.execute("SELECT content FROM items WHERE id=?", (item_id,)).fetchone()
             self.conn.execute("UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by=?",
                               (item_id, self.EXPIRED))
+            if row is not None and row["content"] is not None:
+                self.record_version(item_id, "restore", {"content": row["content"]},
+                                    rationale="an expiry quarantine was lifted")
         return self.get_item(item_id)
 
     def live_items(self, scopes: Iterable[str], kinds: Iterable[str] | None = None, pinned_only: bool = False,
