@@ -387,8 +387,38 @@ Until then `holon lint --strict` exits 1 on that one row. That is the gate telli
 ratified record with no mechanism, and it belongs with **D6** (the `--strict` contract) rather than
 being papered over.
 
-**Still mine and untouched by the collision:** W5.3 (the import-direction gate -- highest value),
-W5.4 (the genome.py layer-table row), W5.5 (the scrub.home pass).
+**W5.3 complete** — `3b5f6ef`, `7109123`, in three commits, because a peer landed the pack at
+`d996468` while I was building it and both halves were wrong in the same two ways:
+
+- **it walked the AST without tracking scope**, so it reported 15 reverse edges -- including the three
+  lazy `from holon.cli import …` sites that the SAME commit's ARCHITECTURE.md calls acceptable. The
+  distinction is the whole rule: a function-local import is a cycle-breaker, a module-scope import is
+  a dependency. Measured after the fix: **2** upward edges, both deliberate.
+- **it had no `import.interface` rule at all**, though the doc said the pack enforces one. Now an
+  error, firing zero times today -- which is why a test plants one. A rule that has never fired is
+  not a rule.
+
+Closing it used the plan's own falsifier 5 (§10.5): the two upward edges are deliberate
+(`capabilities/context.py -> execution.work` needs the Work type; `integrity/doctor.py -> execution`
+is a checker that reads what it checks), so the **doc** was the defect. ARCHITECTURE.md now records
+`integrity` as cross-cutting, and the pack holds those two in `DELIBERATE_UPWARD` and is silent on
+them. Silence is asserted in both directions: the tests fail if either deliberate edge disappears or
+if a third appears. A healthy tree now produces **zero** findings from this pack, so it is a real gate
+rather than a permanent yellow.
+
+Mutation-proved seven ways (rank, scope, interface rule, cycle, function-scope, allowlist, doc/code
+agreement). Two of those mutations were **uncaught until this row was finished**: the cycle rule
+could not fire on a reconciled tree, and the registry test asserted `import.reverse` was present --
+a premise only true while the tree was defective.
+
+**W5.4 complete** — the `holon/vendor/genome.py` row is in the ARCHITECTURE.md layer table (line 103):
+what vendors it, what pins it, that `scripts/genome` is a symlink to it.
+
+**W5.5 complete** — `scrub.*` findings are exempt from `--strict` on an overlay via
+`OVERLAY_OPERATOR_PREFIX`, with the convention recorded where the scrub rule lives (lint.py ~1706).
+The pack still NAMES all 96 on every run, so the migration is a list rather than a rumour.
+
+**W5.6 is the Chair's** (D6, the `--strict` contract) and is untouched.
 
 **The gate this goal ends on:** pristine `git archive HEAD` -> `lint --strict` **0 errors**, and
 **230 tests OK** across the ten suites the goal touched (cold start, scoped rules, metrics, dream,
