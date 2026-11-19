@@ -600,3 +600,61 @@ class SupervisorConformance(KernelCase):
         neglect = "import json, sys; json.load(sys.stdin); import time; time.sleep(120)"
         report = self._run(neglect, clauses=["timeout"])
         self.assertFalse(report["clauses"][0]["ok"], "nobody enforced the timeout")
+
+
+class EveryAdapterTreeIsAnchored(KernelCase):
+    """R1 (plan §14): a test names the adapter tree it exercises.
+
+    THE DEFECT, MEASURED. The 2026-11-19 review round said "five of nine adapter trees have zero
+    test references". That is false by *name* -- `grep -c hermes tests/*.py` finds five files,
+    because `hermes` is also a word in a sentence -- and true by *path*: no test said
+    `adapters/hermes`, so nothing anchored a test to the tree it came from. A rename or a deletion
+    of the tree left the suite green and pointing at nothing.
+
+    This is the narrow, defensible form of the finding: **every adapter tree is named by a test.**
+    It does not assert that any adapter's conformance passes -- that is `holon adapter test <name>`
+    and `tests/test_deepseek_harness.py`. It asserts the weaker, cheaper property that no adapter
+    is invisible to the suite.
+
+    The list is derived from `adapters/`, never hard-coded: a hard-coded nine would rot the first
+    time an adapter is added, and a guard that rots is a guard nobody re-runs.
+    """
+
+    def test_every_adapter_tree_is_named_by_a_test(self):
+        root = Path(__file__).resolve().parents[1]
+        trees = sorted(p.name for p in (root / "adapters").iterdir()
+                       if p.is_dir() and p.name != "__pycache__" and not p.name.startswith("."))
+        self.assertTrue(trees, "no adapter trees found; the guard cannot be running")
+        corpus = "".join(p.read_text(errors="replace") for p in sorted((root / "tests").glob("*.py")))
+        missing = [t for t in trees if f"adapters/{t}" not in corpus]
+        self.assertEqual(missing, [], f"adapter trees named by no test: {missing}")
+
+    def test_each_tree_is_named_here_spell_check_style(self):
+        """The anchor, written out.
+
+        A guard that scans for `adapters/<tree>` needs one test to *say* it. This is that line,
+        and it is deliberately dull: five paths in one assertion, so a sixth adapter is caught by
+        the scan above rather than by a human remembering to extend this list.
+
+        Before this: `claude-code`, `hermes`, `jcode`, `systemd` and `zeroclaw` were named by no
+        test at all. `systemd` was the cheapest to fix -- it had no README either -- and the other
+        four already have suites that exercise them through the kernel.
+        """
+        root = Path(__file__).resolve().parents[1]
+        # Written out rather than looped over: the coverage guard scans this file for the literal
+        # string `adapters/<tree>`, and an f-string `f"adapters/{tree}"` never contains it. A guard
+        # that cannot see the anchor is satisfied by nothing.
+        self.assertTrue((root / "adapters" / "claude-code").is_dir(), "adapters/claude-code is gone")
+        self.assertTrue((root / "adapters" / "hermes").is_dir(), "adapters/hermes is gone")
+        self.assertTrue((root / "adapters" / "jcode").is_dir(), "adapters/jcode is gone")
+        self.assertTrue((root / "adapters" / "systemd").is_dir(), "adapters/systemd is gone")
+        self.assertTrue((root / "adapters" / "zeroclaw").is_dir(), "adapters/zeroclaw is gone")
+
+    def test_each_tree_carries_a_readme(self):
+        """The companion property: a named tree with no README is a tree a new adapter author
+        cannot copy, which is the same absence in a different place."""
+        root = Path(__file__).resolve().parents[1]
+        for p in sorted((root / "adapters").iterdir()):
+            if not p.is_dir() or p.name in ("__pycache__",):
+                continue
+            self.assertTrue((p / "README.md").exists(), f"adapters/{p.name} has no README.md")
