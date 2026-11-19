@@ -1,0 +1,170 @@
+{
+  "audit_findings": [
+    {
+      "finding": "exploration rate double-counted",
+      "n": "1",
+      "state": "closed"
+    },
+    {
+      "finding": "graft undo recorded after the files",
+      "n": "2",
+      "state": "closed"
+    },
+    {
+      "finding": "two shortfalls slug to one playbook",
+      "n": "3",
+      "state": "closed"
+    },
+    {
+      "finding": "expiry reversible only from Python",
+      "n": "4",
+      "state": "closed"
+    },
+    {
+      "finding": "redundant open_row query",
+      "n": "5",
+      "state": "closed"
+    },
+    {
+      "finding": "manifest.census uncalled; census.brief duplicated",
+      "n": "6",
+      "state": "closed"
+    },
+    {
+      "finding": "docstring said eleven loops, fifteen registered",
+      "n": "7",
+      "state": "closed"
+    },
+    {
+      "finding": "Branch E armed but never run in production",
+      "n": "8",
+      "state": "open"
+    },
+    {
+      "finding": "graft reset the playbook version",
+      "n": "9",
+      "state": "closed"
+    },
+    {
+      "finding": "census cost 1.33s vs 0.18s",
+      "n": "10",
+      "state": "closed-by-guard"
+    }
+  ],
+  "audit_findings_closed": 9,
+  "audit_findings_total": 10,
+  "authored_surface": {
+    "adapters": {
+      "files": 74,
+      "python": 11,
+      "python_lines": 4254
+    },
+    "kernel": {
+      "files": 138,
+      "python": 61,
+      "python_lines": 39699
+    },
+    "tests": {
+      "files": 91,
+      "python": 91,
+      "python_lines": 35832
+    }
+  },
+  "drive_modules": {
+    "holon/execution/manifest.py": {
+      "lines": 272,
+      "role": "the Record Manifest: the declaration side"
+    },
+    "holon/execution/variation.py": {
+      "lines": 880,
+      "role": "Branch E: the Differentia, the Assay, the three gates"
+    },
+    "holon/integrity/balance.py": {
+      "lines": 581,
+      "role": "the reading: four measures, none of them a gate"
+    },
+    "holon/integrity/census.py": {
+      "lines": 217,
+      "role": "the census: the fact side, repo and instance"
+    }
+  },
+  "exclusions": [
+    "generated: __pycache__, *.pyc, docs/RECORDS.md, docs/COMMANDS.md",
+    "the instance home ($HOLON_HOME): databases, runs, backups",
+    "session transcripts and scratch under /tmp"
+  ],
+  "heartbeat_loops": {
+    "count": 15,
+    "names": [
+      "incidents",
+      "failure incidents",
+      "recurring findings",
+      "rubric",
+      "build regression",
+      "guards",
+      "invariants",
+      "probation reviews",
+      "department retros",
+      "evolution intake",
+      "doctor",
+      "backup",
+      "expiry",
+      "playbook refinements",
+      "objective reviews"
+    ]
+  },
+  "lint_packs": {
+    "count": 22
+  },
+  "migrations": {
+    "count": 35,
+    "newest": "0035_graft_bytes.sql",
+    "python": [
+      "0004_work_graph.py"
+    ]
+  },
+  "reversibility_probes": {
+    "a graft's version follows the one it replaces": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_variation.ThePlaybookVersionFollowsTheOneBeforeIt",
+      "test_output_chars": 0,
+      "tests_run": 1
+    },
+    "a path held by a live graft raises rather than overwrites": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_variation.TheGraftSurvivesItsOwnCrash",
+      "test_output_chars": 0,
+      "tests_run": 3
+    },
+    "an expiry can be lifted from the command line": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_core.AnExpiredItemCanBeRestoredFromTheCommandLine",
+      "test_output_chars": 40,
+      "tests_run": 3
+    },
+    "manifest.census() has a reader": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_manifest.TheCensusIsReadableFromTheDoor",
+      "test_output_chars": 0,
+      "tests_run": 2
+    },
+    "the exploration rate has one part per source": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_balance.TheExplorationRateCountsEachVariationOnce",
+      "test_output_chars": 0,
+      "tests_run": 2
+    },
+    "the undo row is written before the files it describes": {
+      "failures": 0,
+      "ok": true,
+      "proved_by": "tests.test_variation.TheGraftSurvivesItsOwnCrash",
+      "test_output_chars": 0,
+      "tests_run": 3
+    }
+  }
+}
