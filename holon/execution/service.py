@@ -3240,7 +3240,43 @@ class Kernel:
         return self.run_driver(claimed, emp["driver"])
 
     def tick(self, foreground: bool = False) -> dict:
-        """Idempotent heartbeat; call it from any timer (systemd, cron, a harness scheduler)."""
+        """Idempotent heartbeat; call it from any timer (systemd, cron, a harness scheduler).
+
+        Serialized across processes. CONTRACT.md §5 names two invokers (the systemd timer and a
+        gateway's clock organ) and the liveness stamp is explicitly best-effort, so
+        two overlapping ticks could both sweep leases and fire schedules — duplicate side
+        effects on a live instance, exactly what the single-writer rule exists to prevent. A
+        tick that finds the lock held returns `{"busy": True}` without raising: the next timer
+        fires in two minutes and a skipped tick is normal, not an error. A home that cannot
+        create the lock file (read-only) still ticks — best-effort by contract, like the
+        stamp itself.
+        """
+        import fcntl
+        lock_path = self.home.root / ".tick.lock"
+        try:
+            lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            lock_fd = None
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(lock_fd)
+                return {"busy": True, "swept": [], "orphaned": 0, "triggered": 0, "fired": [],
+                        "notified": 0, "delivered": 0, "salvaged": 0, "trigger_failures": []}
+        try:
+            return self._tick_locked(foreground)
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                os.close(lock_fd)
+
+    def _tick_locked(self, foreground: bool = False) -> dict:
+        # The body, under the lock. `_tick_locked` exists so `tick` reads as one policy (lock,
+        # run, release) and the heartbeat's work stays a plain method the tests call directly.
         salvaged = self._salvage()
         # The adopted estate, observed on the same heartbeat that observes everything else. It had no
         # automatic caller at all — `reconcile` was a manual command — so every adopted row went stale
