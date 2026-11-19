@@ -1044,9 +1044,13 @@ ceiling below 17 has no failure class, or if a line reaches 17 while naming one.
 Profile · Synthesis · Trajectory · Logbook · Cadence · Atlas · Areas · Skills. The workspace holds
 **more than one hundred databases**, and the rest are content, prototypes, or duplicates.
 
-**The authority is `docs/design/2026-11-20-notion-lifeos-integration-contract.md`.** It names the
-eight with their ids and row counts, names the decoys explicitly (so finding one is recognisably a
-dead end), gives the property contracts agents get wrong, and states how the three systems join.
+> **Superseded by `docs/design/2026-11-20-the-notion-boundary.md`** — same ruling, fuller
+> decoy list. The workspace holds **155 databases**, not "100+"; the boundary file names all
+> twenty-eight near-misses with their ids and row counts.
+
+**The authority is `docs/design/2026-11-20-the-notion-boundary.md`.** It names the eight with their
+ids and row counts, names every decoy explicitly (so finding one is recognisably a dead end), gives
+the property contracts agents get wrong, and states how the three systems join.
 
 **`Lines of Development` is deferred by decision.** The 51-row database is out of scope: not to be
 read, extended, or migrated. The line taxonomy question is parked, not answered.
