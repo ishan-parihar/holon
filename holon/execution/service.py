@@ -256,7 +256,9 @@ DEFAULT_CONFIG = {
                   "steering_chars": mem.DEFAULT_STEERING_CHARS,
                   # F4: a window for the items themselves, not only for the logs. 0 = keep, the same
                   # convention every other retention window uses.
-                  "expire_days": 0},
+                  "expire_days": 0,
+                  # G5: whether stage/path/playbook-scoped rules reach a brief. Off by default.
+                  "rules_enabled": False},
     # The dream pass (0009). `enabled` is the only key that decides whether the loop runs it at all;
     # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
     # reader is exactly the unattended write this whole subsystem exists to avoid.
@@ -786,6 +788,9 @@ class Kernel:
         from holon.capabilities import dream as _dream
 
         self.dream = _dream.Dream(self.mconn, self.home)
+        # G5: scoped rules are off unless armed. A mechanism that changes what every brief says is
+        # deliberate, not an upgrade side effect.
+        self.memory.rules_enabled = bool(self.config["memory"].get("rules_enabled", False))
         self.org = Org(self.wconn, actor, self.config, self.home)
         self.work.appliers["authority"] = lambda a: self.org.write_authority(
             a["approver"], a["task_class"], a["max_grade"], a["reason"])

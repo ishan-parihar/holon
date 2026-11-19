@@ -2687,6 +2687,26 @@ def cmd_dream_revert(args, k):
     _out(args, {"reverted": n}, f"{n} item(s) reverted")
 
 
+@command("memory rules", "any", "scoped rules: which briefs each one reaches", mutates=False)
+def cmd_memory_rules(args, k):
+    rows = k.memory.scoped_rules()
+    _out(args, rows, "\n".join(
+        f"{r['node_id']}  p{r['priority']}  stages={r['stage_globs'] or 'any'}"
+        f"  paths={r['path_globs'] or 'any'}  playbooks={r['playbook_globs'] or 'any'}"
+        f"\n    {r['content']}" for r in rows) or "no scoped rules")
+
+
+@command("memory rule", "chair", "scope an item to some briefs: --stage/--path/--playbook, repeatable",
+         arg("item_id"), arg("--stage", action="append", default=[]),
+         arg("--path", action="append", default=[]), arg("--playbook", action="append", default=[]),
+         arg("--priority", type=int, default=0))
+def cmd_memory_rule(args, k):
+    it = k.memory.add_scoped_rule(args.item_id, stage_globs=args.stage, path_globs=args.path,
+                                  playbook_globs=args.playbook, priority=args.priority)
+    _out(args, it, f"{it['id']} is now scoped (stages={args.stage or 'any'}, "
+                    f"paths={args.path or 'any'}, playbooks={args.playbook or 'any'})")
+
+
 @command("memory history", "any", "every version of an item, oldest first: who changed it and why",
          arg("item_id"), mutates=False)
 def cmd_memory_history(args, k):

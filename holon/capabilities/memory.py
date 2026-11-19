@@ -16,6 +16,7 @@ departments is lifted to the organization.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -148,6 +149,34 @@ def scrub_text(text: str) -> str:
 # "read prev from the row" -- distinct from an explicit None, which means "nothing preceded this".
 _AUTO = object()
 
+# The rationale 0008 wrote on the baseline row it created for every item that predated the trail.
+# Spelled here so `revert` can refuse to undo it rather than deleting history.
+_BASELINE_RATIONALE = "pre-0008 baseline"
+
+
+def _matches(globs_json: str, values: list[str]) -> bool:
+    """True when an empty glob list means "always", or when any glob matches any value.
+
+    Both sides are matched with `fnmatch`, and a glob is tried against the whole value AND against
+    every path segment, because `holon/execution/**` should reach `execution/service.py` as readily as
+    it reaches the full relative path -- a matcher that only tried the full string would make the
+    natural spelling silently match nothing.
+    """
+    try:
+        globs = json.loads(globs_json or "[]")
+    except ValueError:
+        return True      # a corrupt row is not a reason to hide a rule from every brief
+    if not globs:
+        return True
+    for v in values:
+        if not v:
+            continue
+        candidates = [v, *v.split("/")]
+        for g in globs:
+            if any(fnmatch.fnmatch(c, g) or fnmatch.fnmatch(c, g.replace("**", "*")) for c in candidates):
+                return True
+    return False
+
 
 class Memory:
     def __init__(self, conn: sqlite3.Connection):
@@ -244,32 +273,59 @@ class Memory:
     def revert(self, version_id: str) -> dict:
         """Undo the change a version row describes, and record the undo as a new version.
 
-        Restores the CONTENT, not only the `superseded_by` pointer: the case a pointer-only undo
-        cannot serve is the one where the text itself was rewritten. The FTS row follows because the
-        `items_fts_*` triggers fire on the UPDATE.
+        The undo depends on what the version DID, and that is the whole subtlety:
+
+            create      the item should not exist          -> retire it
+            supersede   the prior text should return       -> restore it, clear the pointer
+            retire      the retirement was wrong           -> un-retire
+            restore     the expiry lift was wrong          -> re-expire
+
+        A pointer-only undo cannot serve the `supersede` case, which is the common one: the text
+        changed, and restoring the pointer alone leaves the new text in place. The FTS row follows
+        because the `items_fts_*` triggers fire on the UPDATE.
         """
         v = self.conn.execute("SELECT * FROM memory_versions WHERE version_id=?",
                               (version_id,)).fetchone()
         if v is None:
             raise KeyError(f"no memory version {version_id}")
-        snap = json.loads(v["snapshot_json"])
         node = self.conn.execute("SELECT * FROM items WHERE id=?", (v["node_id"],)).fetchone()
         if node is None:
             raise KeyError(f"item {v['node_id']} no longer exists")
-        content = snap.get("content")
+        op = v["operation"]
         with write_txn(self.conn):
-            if content is None:
-                # A pre-0008 baseline row carries no text: the undo it can offer is the status, not
-                # the content, and pretending otherwise would restore an empty item.
+            if op == "create":
+                # 0008 wrote a 'create' row for everything that predated the trail. Undoing THAT
+                # would delete history, so it refuses rather than pretending there is a before.
+                if (v["rationale"] or "") == _BASELINE_RATIONALE:
+                    raise ValueError(
+                        f"{version_id} is the pre-0008 baseline: the trail begins there, so there is "
+                        f"nothing before it to restore")
+                self.conn.execute("UPDATE items SET superseded_by='retired' WHERE id=?", (v["node_id"],))
+                self.record_version(v["node_id"], "retire", {"content": node["content"]},
+                                    rationale=f"reverts the creation {version_id}")
+            elif op == "retire":
                 self.conn.execute(
-                    "UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by IS NOT NULL",
+                    "UPDATE items SET superseded_by=NULL WHERE id=? AND superseded_by='retired'",
                     (v["node_id"],))
+                self.record_version(v["node_id"], "restore", {"content": node["content"]},
+                                    rationale=f"reverts the retirement {version_id}")
+            elif op == "restore":
+                self.conn.execute(
+                    "UPDATE items SET superseded_by=? WHERE id=? AND superseded_by IS NULL",
+                    (self.EXPIRED, v["node_id"]))
+                self.record_version(v["node_id"], "expire", {"content": node["content"]},
+                                    rationale=f"reverts the expiry lift {version_id}")
             else:
+                snap = json.loads(v["snapshot_json"])
+                content = snap.get("content")
+                if content is None:
+                    raise ValueError(
+                        f"{version_id} carries no prior content, so there is nothing to restore")
                 self.conn.execute(
                     "UPDATE items SET content=?, content_sha256=?, superseded_by=NULL WHERE id=?",
                     (content, self._sha(content), v["node_id"]))
-            self.record_version(v["node_id"], "revert",
-                                {"content": node["content"]}, rationale=f"reverts {version_id}")
+                self.record_version(v["node_id"], "revert", {"content": node["content"]},
+                                    rationale=f"reverts {version_id}")
         return self.get_item(v["node_id"])
 
     def _add_item(self, scope: str, kind: str, content: str, provenance: str, confidence: str = "medium",
@@ -314,6 +370,53 @@ class Memory:
                 self.conn.execute("UPDATE items SET pinned=1 WHERE id=?", (iid,))
             action = "superseded"
         return {**self.get_item(iid), "action": action, "superseded": near["id"] if near is not None else None}
+
+    # ── scoped rules (0010) ──────────────────────────────────────────────────────────
+    def add_scoped_rule(self, node_id: str, *, stage_globs: list[str] | None = None,
+                        path_globs: list[str] | None = None,
+                        playbook_globs: list[str] | None = None, priority: int = 0) -> dict:
+        """Scope an existing item so it reaches only the briefs it applies to.
+
+        The item stays an ordinary `constraint`/`preference` row: the scope is a property of the rule,
+        not a different kind of thing, so `memory show` and the version trail read the same either way.
+        """
+        item = self.get_item(node_id)
+        with write_txn(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO memory_rules_scoped (node_id, stage_globs, path_globs,"
+                " playbook_globs, priority, created_at) VALUES (?,?,?,?,?,?)",
+                (node_id, json.dumps(stage_globs or []), json.dumps(path_globs or []),
+                 json.dumps(playbook_globs or []), priority, now()))
+        return {**item, "stage_globs": stage_globs or [], "path_globs": path_globs or [],
+                "playbook_globs": playbook_globs or [], "priority": priority}
+
+    def scoped_rules(self) -> list[dict]:
+        """Every scoped rule that is still live, with its item."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT s.*, i.content, i.kind, i.scope FROM memory_rules_scoped s "
+            "JOIN items i ON i.id = s.node_id WHERE i.superseded_by IS NULL "
+            "ORDER BY s.priority DESC")]
+
+    def matching_rules(self, stage: str | None = None, paths: list[str] | None = None,
+                       playbook: str | None = None) -> list[dict]:
+        """The rules whose globs match this brief.
+
+        An empty list means "always" for that axis, so a rule with no globs is a rule for every brief
+        -- the same as today's steering, and a deliberate answer rather than an oversight. Globs are
+        `fnmatch` patterns matched anywhere in the value, so `*/migrations/*` and `migrations/**`
+        both reach a path that contains it; `**` is not special in fnmatch, which is why both spellings
+        work rather than only one.
+        """
+        out = []
+        for r in self.scoped_rules():
+            if not _matches(r["stage_globs"], [stage] if stage else []):
+                continue
+            if not _matches(r["path_globs"], paths or []):
+                continue
+            if not _matches(r["playbook_globs"], [playbook] if playbook else []):
+                continue
+            out.append(r)
+        return out
 
     def _nearest(self, scope: str, kind: str, content: str) -> sqlite3.Row | None:
         candidates = self.search(content, scopes=[scope], kinds=[kind], limit=8, raw=True)

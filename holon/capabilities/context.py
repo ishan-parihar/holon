@@ -8,6 +8,7 @@ filled in priority order; each has a cap and the whole bundle has a budget.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -32,6 +33,28 @@ PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", 
 # M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
 # one department's binding law and stay behind the write-side fence; the rest is context.
 TRANSFERABLE_KINDS = tuple(k for k in vocab.MEMORY_KINDS if k not in STEERING_KINDS)
+
+
+# The path-like tokens a task names. A task has no `paths` column, so "the brief names a file under
+# that path" can only mean the text it carries -- title, intent and acceptance. The regex is
+# deliberately narrow: something with at least one slash and no spaces, which is what a repo path
+# looks like and what prose does not.
+_PATH_TOKEN = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+
+
+def _paths_named_by(task: dict) -> list[str]:
+    text = " ".join(str(task.get(k) or "") for k in ("title", "intent", "acceptance"))
+    return _PATH_TOKEN.findall(text)
+
+
+def _rules_enabled(memory: Memory) -> bool:
+    """Whether scoped rules reach the brief, as an attribute the Kernel sets.
+
+    The same pattern the other memory policy uses (`review_window_days`, `steering_slots`): the
+    capability carries the value, the Kernel decides it. A parameter instead would have to be
+    threaded through every caller of `compile_context` to serve one optional feature.
+    """
+    return bool(getattr(memory, "rules_enabled", False))
 
 
 def _steering_portfolio(memory: Memory, scopes: list[str], text: str,
@@ -509,9 +532,37 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                                                           DEFAULT_STEERING_SLOTS) or 0), 25))
     steering = _steering_portfolio(memory, scopes, text, pinned_rows)
     pinned = [i for i in pinned_rows if i["kind"] not in STEERING_KINDS]
+    # A SCOPED RULE TRAVELS ONLY THROUGH THE MATCHER. Without this, a `constraint` scoped to
+    # `execute` was also picked up by the ordinary steering portfolio -- because it is a live
+    # constraint in the employee's scope -- and reached a researcher's brief anyway, making the
+    # scope decorative. Measured while writing the tests: the rule appeared in the "Constraints"
+    # section of a brief its globs excluded.
+    scoped_ids = {r["node_id"] for r in memory.scoped_rules()}
+    if scoped_ids:
+        steering = [i for i in steering if i["id"] not in scoped_ids]
+        pinned = [i for i in pinned if i["id"] not in scoped_ids]
+    # G5: rules whose SCOPE matches this brief. A rule that says "never modify migrations/" is a hard
+    # constraint, and a hard constraint in a skill's prose is weighed probabilistically by whichever
+    # harness reads it. Scoped rules are appended here, kernel-evaluated, so every harness gets the
+    # same answer with zero adapter-specific syntax (the v2 red-team's F7 repair).
+    #
+    # Off by default: this changes what a brief says, and a mechanism that alters every brief is armed
+    # deliberately rather than by an upgrade.
+    scoped: list[dict] = []
+    if _rules_enabled(memory):
+        paths = _paths_named_by(task)
+        # `stage` is the local the brief's own heading uses (line ~339: node["stage"] or "work"),
+        # not task.get("stage") -- the task row is the WORK and carries no stage, so reading it there
+        # silently matched nothing and the whole feature looked broken while the table filled.
+        scoped = memory.matching_rules(stage=stage, paths=paths,
+                                       playbook=task.get("playbook") or task.get("task_class"))
     if steering or pinned:
         b.add("Constraints, decisions, preferences (follow these)", _fmt_items(pinned + steering))
         b.used_items += [i["id"] for i in pinned + steering]
+    if scoped:
+        b.add("Scoped rules for this task (they apply here and nowhere else)",
+              "\n".join(f"- {r['content']}" for r in scoped))
+        b.used_items += [r["node_id"] for r in scoped]
 
     # 5. why: goal lineage + the work's place in the holarchy
     _lineage(home, task.get("project_ref"), b)
@@ -528,6 +579,11 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
 
     # 6. recall: relevant memory and episodes, then logbook
     seen = set(b.used_items)
+    # A scoped rule is delivered by the matcher above and by nothing else -- not by steering, and not
+    # by recall either. Recall is a relevance search: it would find a `constraint` in scope and put it
+    # under "Relevant memory", which is how a rule scoped to execute reached a brief that excluded it.
+    if scoped_ids:
+        seen |= scoped_ids
     recall = [i for i in memory.search(text, scopes=scopes, limit=10) if i["id"] not in seen]
     # M-6: the read side of the scope fence. The write side is fenced precisely — an employee
     # writes their own emp:, their department's dept:, a class their department performs — but this
