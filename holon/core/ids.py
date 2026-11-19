@@ -17,7 +17,9 @@ _last_rand = 0
 
 PREFIXES = {"task": "tsk", "plan": "pln", "run": "run", "item": "itm", "episode": "eps",
             "message": "msg", "employee": "emp", "dept": "dept", "schedule": "sch", "output": "out",
-            "recall": "rec", "dispatch": "dsp", "automation": "auto"}
+            "recall": "rec", "dispatch": "dsp", "automation": "auto",
+            # memory_versions (0008): one row per write that changed an item
+            "ver": "ver"}
 
 
 def _encode(value: int, length: int) -> str:

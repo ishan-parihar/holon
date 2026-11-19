@@ -2333,10 +2333,53 @@ def cmd_memory_add(args, k):
     _out(args, it, f"{it['id']} {it['action']}")
 
 
+def _department_classes(k, dept_slug: str) -> set[str]:
+    """The task classes a department performs. One query, two callers -- it was inline in the write
+    fence and would otherwise have been restated here for the read fence."""
+    return {r[0] for r in k.wconn.execute(
+        "SELECT DISTINCT task_class FROM tasks WHERE dept_id=(SELECT id FROM departments WHERE slug=?)"
+        " AND task_class IS NOT NULL", (dept_slug,))}
+
+
+def _read_scopes(k, args) -> list[str] | None:
+    """The scopes this caller may READ, or None for an unfenced principal (the Chair).
+
+    The write side has been fenced since R-0; the read side was not, so `memory search` with no
+    `--scope` returned another department's `constraint` rows -- its binding law -- to anyone who
+    asked. An employee reads its own `emp:`, its department's `dept:`, the whole org's `org`, and
+    the `class:` scopes its department performs.
+    """
+    p = args.principal
+    if p.kind != "employee":
+        return None
+    me = k.org.employee(p.employee_id)
+    return ([f"emp:{me['id']}", f"dept:{me['dept']}", "org"]
+            + [f"class:{c}" for c in sorted(_department_classes(k, me["dept"]))])
+
+
+def _fenced(items: list[dict], scopes: list[str] | None) -> list[dict]:
+    """The read rule, and it is the BUNDLE's rule imported rather than restated (M-6).
+
+    Readable = your scopes, OR a transferable kind. Steering kinds (constraint/decision/preference)
+    are one department's binding law and stay behind the fence; a `fact` is context and crosses.
+    """
+    if scopes is None:
+        return items
+    from holon.capabilities.context import TRANSFERABLE_KINDS
+
+    return [i for i in items if i["scope"] in scopes or i["kind"] in TRANSFERABLE_KINDS]
+
+
 @command("memory search", "any", "search institutional memory", arg("query"), arg("--scope"),
          arg("--limit", type=int, default=10), mutates=False)
 def cmd_memory_search(args, k):
-    items = k.memory.search(args.query, scopes=[args.scope] if args.scope else None, limit=args.limit)
+    scopes = _read_scopes(k, args)
+    if args.scope and scopes is not None and args.scope not in scopes:
+        raise PermissionError(
+            f"scope {args.scope!r} is not one you may read; yours are {', '.join(scopes)}")
+    items = _fenced(
+        k.memory.search(args.query, scopes=[args.scope] if args.scope else None, limit=args.limit),
+        scopes)
     _out(args, items, "\n".join(
         f"{i['id']}  [{i['scope']}/{i['kind']}] {i['content']} (confidence: {i['confidence']}"
         + (f"; provenance: {i['provenance']}" if i.get("provenance") else "") + ")"
@@ -2346,7 +2389,13 @@ def cmd_memory_search(args, k):
 @command("memory episodes", "any", "search past run digests for problems like this", arg("query"),
           arg("--scope"), arg("--limit", type=int, default=10), mutates=False)
 def cmd_memory_episodes(args, k):
+    scopes = _read_scopes(k, args)
+    if args.scope and scopes is not None and args.scope not in scopes:
+        raise PermissionError(
+            f"scope {args.scope!r} is not one you may read; yours are {', '.join(scopes)}")
     eps = k.memory.search_episodes(args.query, scopes=[args.scope] if args.scope else None, limit=args.limit)
+    if scopes is not None:
+        eps = [e for e in eps if e["scope"] in scopes]
     _out(args, eps, "\n".join(
         f"{e['ts'][:16]}  [{e['scope']}] {e['outcome'] or e['scope']} — {e['digest']}"
         + (f" (task:{e['task_id']})" if e.get("task_id") else "") for e in eps) or "no matches")
@@ -2590,10 +2639,51 @@ def cmd_memory_state(args, k):
     _out(args, st)
 
 
+@command("memory history", "any", "every version of an item, oldest first: who changed it and why",
+         arg("item_id"), mutates=False)
+def cmd_memory_history(args, k):
+    # Fenced like `show`: a version's snapshot holds what the item SAID, and a prior wording can be
+    # steering the caller may not read now.
+    item = k.memory.get_item(args.item_id)
+    scopes = _read_scopes(k, args)
+    if scopes is not None and item["scope"] not in scopes:
+        from holon.capabilities.context import TRANSFERABLE_KINDS
+
+        if item["kind"] not in TRANSFERABLE_KINDS:
+            raise PermissionError(
+                f"item {item['id']} is {item['scope']}/{item['kind']}: its history is another "
+                f"department's steering")
+    vs = k.memory.history(args.item_id)
+    _out(args, vs, "\n".join(
+        f"{v['created_at'][:16]}  {v['operation']:<9s} {v['version_id']}"
+        + (f"  by {v['actor']}" if v.get("actor") else "")
+        + (f"  -- {v['rationale']}" if v.get("rationale") else "") for v in vs)
+        or "no versions recorded")
+
+
+@command("memory revert", "chair", "undo one recorded change: restores the content that version replaced",
+         arg("version_id"), arg("--reason"))
+def cmd_memory_revert(args, k):
+    # Chair-actor: a revert rewrites what the organization believes. `record_version` inside revert
+    # means the undo is itself recorded, so the trail has no gaps in either direction.
+    it = k.memory.revert(args.version_id)
+    _out(args, it, f"{it['id']} reverted to its pre-{args.version_id} content")
+
+
 @command("memory show", "any", "an item: its content, weight, and its provenance graph", arg("item_id"),
          mutates=False)
 def cmd_memory_show(args, k):
     it = k.memory.get_item(args.item_id)
+    # A REFUSAL, not a silent empty: `show` is how a person checks whether a row exists, and an
+    # employee asking for another department's constraint must be told the fence is why.
+    scopes = _read_scopes(k, args)
+    if scopes is not None and it["scope"] not in scopes:
+        from holon.capabilities.context import TRANSFERABLE_KINDS
+
+        if it["kind"] not in TRANSFERABLE_KINDS:
+            raise PermissionError(
+                f"item {it['id']} is {it['scope']}/{it['kind']}: another department's steering is "
+                f"not yours to read (yours: {', '.join(scopes)})")
     links = {r["rel"]: [] for r in k.mconn.execute(
         "SELECT rel FROM links WHERE from_ref=? OR to_ref=?", (f"mem:{it['id']}",) * 2)}
     for r in k.mconn.execute(
@@ -2628,12 +2718,15 @@ def cmd_recall(args, k):
     dept = args.dept
     if dept is None and args.principal.kind == "employee":
         dept = k.org.employee(args.principal.employee_id)["dept"]
-    items = k.memory.search(q, limit=args.limit)
+    items = _fenced(k.memory.search(q, limit=args.limit), _read_scopes(k, args))
     if items:
         out.append("## Memory\n\n" + "\n".join(
             f"- [{i['scope']}/{i['kind']}] {i['content']} (mem:{i['id']}; confidence: {i['confidence']}"
             + (f"; provenance: {i['provenance']}" if i.get("provenance") else "") + ")" for i in items))
     eps = k.memory.search_episodes(q, limit=max(3, args.limit // 2))
+    _scopes = _read_scopes(k, args)
+    if _scopes is not None:
+        eps = [e for e in eps if e["scope"] in _scopes]
     if eps:
         out.append("## Past work\n\n" + "\n".join(
             f"- {e['ts'][:10]} [{e['scope']}] {e['digest']}" + (f" (task:{e['task_id']})" if e.get("task_id") else "")
