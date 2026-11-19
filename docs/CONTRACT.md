@@ -50,7 +50,7 @@ Environment in push mode:
 | `HOLON` | the kernel command to run from any shell (also `holon` on PATH) |
 | `PYTHONPATH` | lets `python -m holon` find the kernel |
 | `HOLON_RUN_ID`, `HOLON_TASK_ID` | the run and its stage node |
-| `HOLON_STAGE`, `HOLON_ROLE` | research, shape, plan, approve, execute, verify or retro; the role that performs it |
+| `HOLON_STAGE`, `HOLON_ROLE` | research, shape, plan, approve, execute, verify, retro or repair; the role that performs it |
 | `HOLON_POSTURE` | `observe` (change nothing) or `act` (execute only) |
 | `HOLON_EMPLOYEE_ID` | who is working |
 | `HOLON_RUN_DIR`, `HOLON_RESULT_PATH` | this run's directory (where `policy.json`, `trajectory.json`, `usage.json` and refusals live) and where the result goes; `HOLON_BRIEF_DIR` is an alias of `HOLON_RUN_DIR` |
@@ -84,6 +84,7 @@ the fix verifies, run on every heartbeat; a failure reopens the incident).
 | execute | `{"outcome": success \| partial \| failure \| noop, "summary", "documentation", "artifacts"?, "blockers"?, "next_intent"?, "writes"?, "external_effects"?}` |
 | verify | `{"verdict": pass \| fail, "note"}` |
 | retro | `{"summary", "cause", "actions"?: [work items]}` |
+| repair | `{"summary", "cause"?, "actions": [work items]}` — the steward's remediation stage, opened when a reviewed artefact needs fixing rather than re-analysis |
 
 **Handing in an execute result yourself** (`holon submit`, `holon_submit`, the broker) only records it.
 The kernel then runs the machine checks and the rubric judge in its own process (the dispatcher that

@@ -21,15 +21,10 @@ graph TB
 
   subgraph kernel["the kernel (holon/ — no state, no harness named)"]
     CORE["core/<br/>vocab · contract · db · ids · paths"]
-    EXEC["execution/<br/>work · org · bylaws · service"]
+    EXEC["execution/<br/>work · org · bylaws · service<br/>drivers · isolation"]
     CAP["capabilities/<br/>memory · kb · context · skills<br/>playbooks · decisions"]
     INT["integrity/<br/>lint · doctor · conformance<br/>backup · gc · keys"]
     CLI["cli.py + mcp.py<br/>the two interfaces"]
-  end
-
-  subgraph agents["the bodies (adapters/ — harness-specific)"]
-    DRV["drivers/<br/>jcode · operant · ..."]
-    ISO["isolation.py<br/>runner · broker"]
   end
 
   CLI --> EXEC
@@ -40,9 +35,8 @@ graph TB
   EXEC --> WDB
   CAP --> MDB
   CAP --> KB
-  EXEC --> DRV
-  DRV --> ISO
-  ISO --> WDB
+  EXEC -->|"spawns, as the agent user"| ISO["isolation.py<br/>runner · broker<br/>(never writes work.db)"]
+  ISO -.->|"relays claim/submit"| EXEC
 ```
 
 ## The one rule that shapes everything
@@ -113,7 +107,9 @@ stateDiagram-v2
 ```
 
 A stage's pipeline is fixed by the bylaws (`research → shape → plan → approve → execute → verify`,
-with `retro` appended by the kernel when a run fails), so an agent never invents the order: it
+with `retro` appended by the kernel when a run fails, and `repair` — the steward's remediation
+stage, opened when a reviewed artefact needs fixing rather than re-analysis), so an agent never
+invents the order: it
 claims the next ready stage its roles may perform.
 
 **Every status change goes through `Work._set`** (law 4), which appends a hash-chained row to
