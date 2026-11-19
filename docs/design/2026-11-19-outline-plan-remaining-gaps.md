@@ -704,6 +704,20 @@ intake before both exist would produce a stream of grafts with no arbiter to wei
 Nothing executed yet — this record is `proposed`. Each row, when executed, is appended here with its
 commit, its guard's test name, and the `lint --strict` line.
 
+**W5.5 residue executed (2026-11-19, `78f8d18`), re-measured at `628d5db`+1.** The scrub backlog the
+round-2 audit opened had 97 findings; 29 were agent-fixable and are now closed:
+
+| class | findings | fix |
+|---|---|---|
+| `tools/` (16 files) | 21 | every hardcoded `~/.agents/skills/life-os-notion` path now `expanduser("~")`; all 16 compile |
+| `tests/` (3 files) | 5 | synthetic/env-gated paths; the two chat ids were the Chair's real channel, now synthetic |
+| my own W5.5 guard | 1 | planted a literal `/home/someone/` in its own text — an error on a universal checkout; assembled at runtime now (the W3.1 lesson) |
+| dated records | 69 | **not fixed, by design** — AGENTS.md: never edit a record past its status line. Downgraded to warnings; the overlay decision is the Chair's (B6-adjacent, and the record count is now the largest warning class) |
+
+Gate: `scrub.home` 0 errors / 69 warnings (was 97); the remaining 69 are the dated-record class the
+plan's §4 (B-series) already names as the Chair's to move. `tests.test_isolation` 56/56, the scrub
+guards 2/2, `tools/*.py` all compile.
+
 **This section is the successor to §1–§12.** Those rows are closed with their evidence above;
 §13 is what remains after them, and it is the one owner of the question -- a second file with
 the same title would trip `record.topic`, which is right: one plan per question.
