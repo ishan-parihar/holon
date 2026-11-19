@@ -85,3 +85,58 @@ notify cursors safe under the double tick (one `write_txn`); all four tap send p
    the same" perception).
 3. The Notion 404's root cause (which data source is gone) — read the traceback only.
 4. Operant was read-only throughout (peer's dirty WIP branch): no build, no tests, no restart.
+---
+
+## Addendum — live-architecture audits (2026-11-20, second round)
+
+Two fresh read-only audits targeted the **live bots** (not the plan) with the operator's
+actual messages as primary evidence. Both verified against the running code.
+
+### The operator's two messages, root-caused (both audits agree)
+
+1. **The `\-` `\(` soup (dashboard):** `deliver()` escapes the MarkdownV2 set
+   (`holon_telegram.py:264`) and sends legacy `parse_mode: "Markdown"` (`:446`), which
+   consumes only `` ` `` and `*` — every other backslash prints literally. Verified by both
+   audits with a recording fake transport. NOT double-escaping, NOT missing parse_mode.
+2. **The digest on the conversational bot:** TWO tickers race on one cursor. The gateway's
+   clock organ (`clock = true`) fires `holon tick` inheriting `TELEGRAM_BOT_TOKEN` from
+   `~/.operant/.env` (verified present); `deliver()` resolves env-first
+   (`holon_telegram.py:796-840`), so the gateway-clock tick sends via @ip_holon_bot and
+   the systemd tick (clean env) via @ip_holonc_bot. Proof: `notify_ts` exactly matches the
+   gateway's `.clock/last_tick`. Nondeterministic surface. Dead buttons on B ride along
+   (its router handles only `approval:`/`choice:`/`skill:`).
+3. **The dispatch.crashed incident:** REAL — the ledger shows my shape dispatch to Juno
+   (TransitionError: no shape role) recorded as a *crashed dispatch*; the doctor is correct
+   that the schedule counter never saw it (direct claim, not schedule-fired). The kernel
+   question: a role-mismatch refusal is recorded as a crash instead of a clean refusal.
+
+### Where the audits disagree — the escaping fix
+
+- **Red-team:** one line — `"Markdown"` → `"MarkdownV2"` (the escaper already emits the V2 set).
+- **Ponytail:** delete the escaper and the parse_mode entirely (-19 lines, plain text).
+  Their argument: legacy Markdown V1 has no intra-word `_` rule, the escaper and Telegram's
+  parser are two implementations that must agree forever, and the file's own docstring
+  records this already fired in production. A single new metacharacter or one kernel
+  backslash defeats the escape and the digest retries forever.
+- **Recommendation:** MarkdownV2 is the one-line fix that keeps the digest's bold headings;
+  plain text is the delete-the-class fix that loses them. Either closes the operator's
+  complaint. The plan stage should pick one and record why.
+
+### New findings from the ponytail audit (not in round one)
+
+| # | finding | fix |
+|---|---|---|
+| P1 | **The same item renders twice** — deliver prepends unfiltered prose to the filtered render (`body = f"{message}\n\n{text}"`, `:442`); the operator reads the item in two formats, the escaped one and the clean one | `body = text if rows else message` — one line |
+| P2 | **B's `no_markdown()` is a lie on Telegram** — `telegram.rs` never reads `parse_markdown` (zero matches; every other gateway honours it); B unconditionally sends HTML, so a kernel digest with `<`/`>`/`&` arrives HTML-escaped | honour the flag in `send_telegram_inner` (~4 lines) or delete the flag |
+| P3 | **Parse-rejection indistinguishable from network error** — `deliver` counts both as failed; the kernel retries a permanently-unparseable digest every 2 minutes forever | plain text (or #1) removes the 400 class; else classify on "can't parse entities" |
+| P4 | **No test asserts the wire format** — the escaper tests assert the escaping HAPPENS, so they pass on the operator's bug and would fail under the fix | one fake-transport test: parse_mode absent, no `\` in text |
+| P5 | **Two button builders, two vocabularies, zero shared code** (A `nav:`/`act:` vs B `approval:`/`choice:`/`skill:`) — by design across repos (law 10); the "similar infrastructure" is a coincidence of both using reply_markup | none — record it so nobody hunts for a shared module |
+| P6 | **`_fit`'s row-to-bullet map is a heuristic** — one button row per item vs one per group on the incidents screen means leftover buttons attach to the last bullet; the code's own comment records 6 lines carrying 12 buttons | renderer returns `(line_no, buttons)` — real change |
+
+### Verdict of the second round
+
+The transport/auth/tap paths remain sound; the **rendering seam** is the defect, now with
+live evidence: one parse_mode/escaper mismatch, one dual-ticker token leak, one
+double-render. The two one-line fixes (MarkdownV2 or plain text; `clock = false`) plus
+P1's one-liner close the operator's complaint. All of it feeds the plan stage of
+`tsk_01M7TYR`; none of it was applied mid-plan (one-writer rule).
