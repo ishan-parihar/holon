@@ -52,15 +52,24 @@ another capability's.
 
 **The import direction, measured rather than assumed.** The diagram above draws
 `cli → execution → {core, capabilities, integrity}`, and the code is not a strict chain: `holon
-lint`'s `import.reverse` / `import.cycle` pack (`holon/integrity/imports.py`, AST + Tarjan over
-`holon/**/*.py`) reports the real edges. Measured 2026-11-19: `integrity → execution` ×22 —
-doctor, conformance and census open the Kernel on purpose, because a checker that reads what it
-checks is the point; `capabilities → execution` ×1 (`context.py` imports `Work` for its type);
-and the only upward reaches that mattered were **lazy** (`execution/service.py:4779`,
-`execution/ventures.py:467`). The rule the pack enforces is narrower and truer than a chain:
-**a module-scope import of the interface layer (`cli`/`mcp`) from outside it is an error** —
-that is the one edge that would make the layers mean nothing. The rest are warnings the census
-crew names, not gates.
+lint`'s `import.reverse` / `import.cycle` / `import.interface` pack
+(`holon/integrity/imports.py`, AST + Tarjan over `holon/**/*.py`) reports the real edges.
+
+**SCOPE IS THE DISTINCTION THE PACK IS BUILT ON.** A function-local import is a deliberate
+cycle-breaker — every `from holon.cli import …` site in the kernel is lazy for exactly that reason —
+and a module-scope import is a real dependency the layers must honour. A first version of the pack
+walked the AST without tracking scope, so it reported 15 reverse edges including three lazy `cli`
+imports this document calls acceptable. Measured after the fix, 2026-11-19:
+`capabilities → execution` ×1 (`context.py` imports `Work` for its type) and `integrity → execution`
+×1 (`doctor.py` opens the Kernel, because a checker that reads what it checks is the point). The
+remaining `integrity → execution` sites are function-local and are not edges.
+
+The rule the pack enforces is narrower and truer than a chain:
+**a module-scope import of the interface layer (`cli`/`mcp`) from outside it is an error** — that is
+the one edge that would make the layers mean nothing. Today it fires zero times, and
+`tests/test_import_direction.py` plants one to prove it can. The rest are warnings the census crew
+names, not gates: whether `integrity` is cross-cutting (and the diagram should say so) or the imports
+should be injected is a design call, and the pack reports rather than decides it.
 
 ## Where things live
 
