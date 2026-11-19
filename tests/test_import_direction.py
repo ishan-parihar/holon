@@ -139,15 +139,25 @@ class ThePlantedBadImport(unittest.TestCase):
         self.assertTrue(any(m == "holon.execution.service" for _, _, m, _, _ in rev),
                         "a core module importing execution was not caught")
 
-    def test_the_pack_reports_it_through_the_registry(self):
-        """And the wiring, not just the analysis: `lint.run(packs=['imports'])` must surface it."""
-        from holon.integrity import lint
+    def test_the_registry_entry_is_a_faithful_pipe(self):
+        """The wiring, not just the analysis.
 
-        rows = lint.run(None, packs=["imports"])
-        rules = {r["rule"] for r in rows}
-        self.assertIn("import.reverse", rules,
-                      "the registry path drops the pack's findings")
-        self.assertIn("import.cycle", rules)
+        This test used to assert that `lint.run(packs=['imports'])` surfaces `import.reverse` --
+        true when the pack still reported the two deliberate edges, and false now that the tree is
+        reconciled. A test whose premise is "the tree is still defective" has to be replaced rather
+        than deleted when the defect is fixed, so this one checks the pipe instead: whatever
+        `findings()` says, `lint.pack_imports` must hand the same rows to `Findings` unchanged.
+        """
+        from holon.integrity import lint
+        from holon.integrity.lint import Findings
+
+        self.assertIn("imports", lint.PACKS, "the pack is not registered; nothing runs it")
+
+        f = Findings()
+        lint.pack_imports(None, f)
+        self.assertEqual([(r["severity"], r["rule"], r["where"], r["message"]) for r in f],
+                         imports.findings(),
+                         "lint.pack_imports drops or rewrites what the analysis found")
 
 class LazyImportsAreNotEdges(unittest.TestCase):
     """The distinction the first version of the pack got wrong, and the architecture depends on.
@@ -193,7 +203,11 @@ class TheInterfaceRuleCanFire(unittest.TestCase):
                 (root / "holon" / d).mkdir(parents=True)
                 (root / "holon" / d / "__init__.py").write_text("")
             (root / "holon" / "__init__.py").write_text("")
-            (root / "holon" / "cli.py").write_text("REGISTRY = []\n")
+            # cli imports integrity back (a legal downward edge), so the planted upward edge also
+            # closes a cycle. Without this the cycle rule can never fire and a mutation that deletes
+            # it goes unnoticed -- measured: that mutation left the suite green.
+            (root / "holon" / "cli.py").write_text(
+                "import holon.integrity.sneaky\nREGISTRY = []\n")
             (root / "holon" / "integrity" / "sneaky.py").write_text(
                 "from holon.cli import REGISTRY\n")
 
@@ -210,5 +224,46 @@ class TheInterfaceRuleCanFire(unittest.TestCase):
             self.assertIn("import.interface", {r[1] for r in rows},
                           "and the pack must report it as an error, not a warning")
             self.assertEqual([r[0] for r in rows if r[1] == "import.interface"], ["error"])
+            self.assertIn("import.cycle", {r[1] for r in rows},
+                          "the planted upward edge closes a cycle; an unreported cycle is a dead rule")
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+class TheReconciledShapeIsAsserted(unittest.TestCase):
+    """Falsifier 5 in the plan: the two edges are deliberate, so the DOC is what was wrong.
+
+    ARCHITECTURE.md now records `integrity` as cross-cutting and `capabilities -> execution` as the
+    Work type. The pack asserts that shape instead of reporting it back as a finding -- and asserts
+    it in both directions, because an allowlist that only ever shrinks is how a deliberate
+    dependency quietly disappears while the document still describes it.
+    """
+
+    def test_both_deliberate_edges_still_exist(self):
+        up = {(w, m) for w, _, m, _, _ in imports.reverse_edges()}
+        for pair in imports.DELIBERATE_UPWARD:
+            self.assertIn(pair, up,
+                          f"{pair} is documented as deliberate but is gone from the code")
+
+    def test_there_are_no_upward_edges_beyond_the_two(self):
+        self.assertEqual(imports.unacknowledged(), [],
+                         "a third module-scope upward edge appeared and nobody has ruled on it")
+
+    def test_a_new_upward_edge_is_reported(self):
+        extra = list(imports.edges("module")) + [
+            ("holon/integrity/newthing.py", "integrity", "holon.cli", "cli", "module")]
+        self.assertEqual(len(imports.unacknowledged(extra)), 1,
+                         "an unacknowledged upward edge must be a finding")
+
+    def test_a_healthy_tree_produces_no_findings_from_this_pack(self):
+        """The gate is green on the shape the architecture actually has."""
+        self.assertEqual(imports.findings(), [],
+                         "the pack still reports the two deliberate edges as findings")
+
+    def test_the_documents_rule_and_the_code_agree(self):
+        doc = (imports.PKG.parent / "docs" / "ARCHITECTURE.md").read_text()
+        self.assertIn("cross-cutting", doc,
+                      "the doc must record integrity as cross-cutting, which is the falsifier's "
+                      "resolution of the two upward edges")
+        self.assertIn("module-scope", doc,
+                      "and it must state the scope rule the pack implements")
