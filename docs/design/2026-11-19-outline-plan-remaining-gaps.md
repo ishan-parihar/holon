@@ -328,6 +328,33 @@ inference this programme is supposed to refuse.
 **H22 is Chair-gated**, and correctly so: the register says the ruling "was deliberately not made by
 a maintainer", and the charter is a law. Left exactly as written.
 
+**H24 complete** — `9e0c08d`. Three statements that had drifted from the tree, all on the cold-start
+path: the README's "any of the four below works the same way" above a six-row table (five adapters
+ship an installer, `claude-code` is driver-only), `install.py`'s "all four are public" with
+`adapters/deepseek-harness/install.py` missing from its own command list, and the system-design
+skill's `--jd @jd.md` beside a runbook that writes `jd/<slot>.md`. Guarded by
+`tests/test_adapter_docs.py`, which parses the counts out of both documents' sentences and checks
+them against the installer files on disk -- mutation-verified by reverting the README to "four" and
+by dropping an installer from the runbook.
+
+### W4 residue, and who owns it
+
+The six W4 rows are closed as far as THIS repository can close them. What remains is not kernel work,
+and naming that is the point rather than a shortfall:
+
+| row | state | why it stops here |
+|---|---|---|
+| H22 | **Chair-gated** | the charter is a law; the register says the ruling was deliberately not a maintainer's |
+| H23 | landed + operator-side residue | both named halves are in the tree with guards; the three remaining sub-items are described only in `_kernel/redteam-2026-11-13/CLOSURE-AUDIT.md`, which is not in this repo |
+| H19 | kernel half landed; console half is elsewhere | the kernel publishes the typed manifest and `offerable` the console derives from; the finding->remedy buttons, adapter-status resource and the hard-coded pill live in the DSH Command Center, not here |
+| H11 | kernel half landed; the rest is operational | the run-token and env-claim defects are fixed and guarded; what remains is that no employee is bound to jcode, which is an operator act, not a code change |
+| H24 | **complete** | `9e0c08d` |
+| H25 | **complete** | `7525a66` |
+
+**The gate this goal ends on:** pristine `git archive HEAD` -> `lint --strict` **0 errors**, and
+**230 tests OK** across the ten suites the goal touched (cold start, scoped rules, metrics, dream,
+memory versions, scrub, scope fence, adapter docs, token economy, loops).
+
 
 **`dream report` JSON was already satisfied** by `d212473` (the global `--json` on `dream report`
 emits `{**run, "proposals": [...]}`); the 6-tab HTML and Notion surfaces stay deferred as the record
