@@ -5,7 +5,7 @@ A lens earns nothing by being named. Each one forces a move, and the move is the
 **L1 — Cost of being wrong × difficulty of undo.** Rank every ruling in `# SECTION B-RULINGS` by the
 product. A decision that is cheap to reverse can be deferred indefinitely; one that is expensive to
 reverse cannot, and pretending otherwise is how a reversible choice becomes irreversible by drift.
-Name the ranking explicitly — a reply that treats ten rulings as equal has not advised anyone.
+Name the ranking explicitly — a reply that treats nine rulings as equal has not advised anyone.
 
 **L2 — The irreversible-first test.** For each ruling, name what makes it hard to undo, and whether
 that difficulty is *structural* (an immutable record, a shipped schema) or *conventional* (nobody has
