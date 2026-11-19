@@ -1038,6 +1038,34 @@ above a line's ceiling, and `selfcheck` fails if the registry and `LINES` drift 
 ceiling below 17 has no failure class, or if a line reaches 17 while naming one. 132 tests,
 4/4 mutations caught.
 
+## 8.9 · Notion surface: the closed list of eight (2026-11-20)
+
+**Ruled by the operator, 2026-11-20:** the Notion side of Life-OS is **eight databases** —
+Profile · Synthesis · Trajectory · Logbook · Cadence · Atlas · Areas · Skills. The workspace holds
+**more than one hundred databases**, and the rest are content, prototypes, or duplicates.
+
+**The authority is `docs/design/2026-11-20-notion-lifeos-integration-contract.md`.** It names the
+eight with their ids and row counts, names the decoys explicitly (so finding one is recognisably a
+dead end), gives the property contracts agents get wrong, and states how the three systems join.
+
+**`Lines of Development` is deferred by decision.** The 51-row database is out of scope: not to be
+read, extended, or migrated. The line taxonomy question is parked, not answered.
+
+**Two corrections to my own earlier figures, both from measuring instead of recalling:**
+
+| I said | it is |
+|---|---|
+| Trajectory = 22 rows | **Profile** = 22. Trajectory = **1,076**. |
+| Databases "100+" | **100 with `has_more: true`** — more than 100, uncounted beyond the first page. |
+
+My earlier id map had `38dc18ce-…a897` as Trajectory; it is **Profile**. Trajectory is
+`38dc18ce-5aab-8079-b805-ec3c476260b6`. Exact counts: Profile 22 · Synthesis 377 · Trajectory
+1,076 · Logbook 7,984 · Cadence 79 · Atlas 78 · Areas 13 · Skills 23.
+
+**The two non-core relation targets, load-bearing:** `487313f6` (Axes) and `8c87cf6a` (Streams).
+Trajectory's `Axis` relation and Logbook's `Stream` relation resolve there, so neither can be
+deleted — but neither is one of the eight.
+
 ## 9 · Open items
 
 | item | status |
