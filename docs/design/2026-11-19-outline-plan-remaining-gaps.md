@@ -1,3 +1,10 @@
+---
+status: proposed
+date: 2026-11-19
+description: "The outline plan for the remaining implementation gaps: W1-W5 with their measurements and closure evidence, then §13 as the successor -- what is actually left, separated into unblocked engineering, the Chair's decisions, and what is not this repository's."
+tags: [plan, outline, register, w1, w3, w4, w5, two-drives, decisions]
+---
+
 # Outline plan — the remaining implementation gaps
 
 **Status:** `proposed` · **Date:** 2026-11-19 · **Owner:** the operator (the Chair), with agent-executable
@@ -456,3 +463,247 @@ says.
   touched suites. The pristine-tree failures that opened W1 are closed; do not re-open them.
 - **Evidence to cite when a row closes:** the guard's test name, the `lint --strict` line, and the
   commit — appended to `TODO.md`, never overwriting the row's history.
+
+## 13. After W5 — the remaining gaps, measured
+
+**Status:** `proposed` · **Date:** 2026-11-19 · **Owner:** the operator (the Chair), with
+agent-executable work named per row.
+
+This plan supersedes nothing. `2026-11-19-outline-plan-remaining-gaps.md` keeps its record: its W1
+(five measured defects), W3 (HOLON-MEM v2, four batches), W4 (four rows, two Chair-gated) and W5
+(five rows, one Chair-gated) are closed there with their evidence. What follows is what remains
+**after** those, measured at `628d5db`.
+
+---
+
+## 1. What this plan is
+
+Three lists, in decreasing order of how much agency anyone but the Chair has over them:
+
+| class | who acts | how many rows |
+|---|---|---|
+| **A** — unblocked engineering | an agent, now | 4 |
+| **B** — the Chair's decisions | the Chair | 12 |
+| **C** — not this repository's | nobody here | 3 |
+
+The reason for the split is the finding in §2: **most of the register's open rows are already done**,
+and planning new engineering on top of a stale register is how a programme ends up rebuilding what it
+already has.
+
+---
+
+## 2. Measured position — the register is stale
+
+`TODO.md` shows **12 open** and **3 blocked** rows out of 30. Measured against the tree at `628d5db`,
+**eight of the twelve "open" rows are closed**, each by a named mechanism with a passing test:
+
+| row | register says | measured | evidence |
+|---|---|---|---|
+| **H23** | open — the loop's synthesis is blind; AGENTS.md unreadable | **done** | the retro brief carries the department's numbers and the intent names no command an observe fence forbids (`tests/test_token_economy.py::ARetroGetsItsNumbers`, both directions); AGENTS.md is 14.5 KB and the ledger is its own 395 KB file read by both consumers |
+| **H24** | open — the adapter offer | **done** | `9e0c08d` + `tests/test_adapter_docs.py`; the prose, the table and the installer files are compared by a test that parses each document's stated count |
+| **H25** | open — `@file` and genesis idempotency | **done** | `7525a66` + `tests/test_cold_start.py`; `@path` resolves cwd-then-`$HOLON_HOME` and refuses naming both, and `hire` is idempotent on `(dept, slot)` via `0036` |
+| **H26** | open — the baseline `ref.guard` error | **done** | `holon lint --strict` reports **zero** `ref.guard` findings on a pristine archive |
+| **H28** | open — pin the idle-wake property | **done** | `tests/test_aos_resilience.py::ADueWakeWithNothingToClaimRunsNoDriver` |
+| **H29** | open — `test_rule_coupling.py` not hermetic | **done** | `a6fefea`; `INSTANCE` reads `HOLON_TEST_INSTANCE` and the corpus tests are env-gated, so no live instance is opened read-write |
+| **H30** | open — the vocabulary guard misses `adapters/` | **done by another mechanism** | `NoDeadVocabulary` still scans `holon/`+`tests/` only, and passes, because `DIGEST_DECISION` now has in-kernel readers (`vocab.py:219`, `lint.py:2177`); the non-kernel surface is covered by `pack_surface`, which is the right mechanism for it |
+| **H19** | open — the Command Center's gap list | **kernel half done** | the manifest carries typed `args` and `offerable`, and the console derives its catalogue from it; the finding→remedy buttons and the adapter-status resource are the DSH Command Center's (§6) |
+
+Two more rows turn out to be **mis-scoped rather than open**, and the plan says so instead of
+sending an agent to edit the kernel for them:
+
+- **H11** (the jcode seam). The kernel half is fixed and guarded — the run-token claim was re-proved
+  false, the README's env claim was corrected, and `test_the_run_token_reaches_a_stdio_mcp_server`
+  plus `test_an_unknown_run_token_is_refused_rather_than_falling_back` carry it. What the row calls
+  "remaining" is that **no employee is bound to jcode**, which is an operator act, not a code change.
+  Law 10 forbids attributing a runtime observation to the distribution, so the row is re-scoped, not
+  closed by an agent.
+- **H22** (the browser charter). The charter lives in **`$HOLON_HOME/bylaws/units/browser.toml`** — an
+  instance file, and a law (`category = "surface"`, `tier = "core"`). The register itself says the
+  ruling "was deliberately not made by a maintainer". This is not kernel work at all, and a plan that
+  put it in a kernel stream would be inventing work.
+
+**The residue that is genuinely open:** H20 (two of the Command Center's four decisions), H27
+(`holon onboard`, Chair's D1–D3), H2/H3/H6 (blocked on runtime halves), and the Class A rows below.
+
+---
+
+## 3. Class A — unblocked engineering
+
+Four rows, no decision required. Ordered by value per hour.
+
+### A1 — reconcile the register with the tree
+
+Close H23, H24, H25, H26, H28, H29, H30 and H19's kernel half, each with the evidence in §2 cited in
+the row. Re-scope H11 and H22 to name their real owner.
+
+*Why first.* Every plan that reads the register inherits eight phantom rows. This is the cheapest
+thing in the document and it makes every later row trustworthy.
+
+*Acceptance.* `TODO.md`'s open count drops from 12 to 4, each closure naming a commit and a test, and
+H11/H22 each naming the stack or the instance they belong to.
+
+*Coordination.* `TODO.md` is a shared file and was dirty from concurrent writers in every round of
+the previous plan. `scripts/genome status` is the supervised transition and rewrites the file; do
+this in one pass on a quiet tree, not piecemeal.
+
+### A2 — `NoDeadVocabulary` does not scan `adapters/`
+
+The row is functionally closed (§2), but by lint rather than by a test, and law 9 says tests first for
+a change to the contract. `tests/test_core.py::NoDeadVocabulary` reads `holon/` and `tests/`; the
+adapter tree is read by `pack_surface` and by no test.
+
+*Acceptance.* the guard scans `adapters/` and `install.py`, and fails if a `vocab` member loses its
+last reader there; `pack_surface` stays the lint-side backstop rather than becoming the only check.
+
+*Falsifier.* if widening the guard produces findings that are not real (constants whose only reader is
+a doc), the guard is the wrong mechanism and `pack_surface` should stay the sole one — record that
+and close the row instead of forcing the test.
+
+### A3 — the dream engine's report has no reader
+
+`holon dream report <id>` emits JSON and the six-tab HTML / Notion surface is deferred by design.
+W3.3 left the engine proposing rows nobody has looked at. That is fine for one instance and wrong as
+a permanent state: a pass that runs and is never read is the unattended write the module exists to
+avoid.
+
+*Acceptance.* a first real `dream run` on an instance, its proposals reviewed by a human, and the
+outcome recorded — accepted, rejected, or "the pass is not worth running", each with the reason.
+
+*This row needs an instance, not a code change.* It is the one Class A row that is really a request
+for a decision about cadence.
+
+### A4 — a stale register is itself a defect class
+
+The eight phantom rows are not a one-off. Nothing in the system notices that a row's acceptance has
+been met: `ref.guard` checks that a ledger row names a test that exists, not that the test still
+asserts what the row claims.
+
+*Acceptance.* either a check that a `done` row's guard still exists and passes, or an explicit
+statement in `AGENTS.md` that the register is hand-maintained and a stale row is expected. Do not
+build the first without measuring how many rows it would fire on.
+
+---
+
+## 4. Class B — the Chair's
+
+Twelve decisions. Each is stated as the question, what it unblocks, and what leaving it costs. None
+is agent work, and the previous plan's discipline holds: **a row here is not a row an agent may
+implement to make a gate go green.**
+
+### B1–B6 — the carried-over gates
+
+| id | decision | unblocks | cost of leaving it |
+|---|---|---|---|
+| **D1** | where the Agape→Eros edge lands: `repair` (Agape, current) or `variation` (Eros) | W2.1, W2.2 | the mechanism keeps its name and its verb disagree; the self-healing drive cannot hand work to the self-evolving one at all |
+| **D2** | the arbiter's rule: proportional with per-drive floors, plus an integrity-debt freeze | W2.2, W2.3 | `balance.py` computes four readings and gates nothing, so the plasticity cap stays withdrawn and unreplaced |
+| **D3** | whether `record.*` findings fail `--strict` on an overlay | the manifest's bite on the operator's own tree | a false red on the operator's content, which is the gate nobody reads |
+| **D4** | whether census and redundancy belong on the heartbeat | periodic detection of orphaned and unconsumed classes | census stays deliberate and manual |
+| **D5** | whether a migration should require an explicit step rather than riding on DB open | the outage class, permanently | any writable key can run a schema change as a side effect of starting |
+| **D6** | **the `--strict` contract:** fail on warnings, clear the 223, or amend AGENTS.md to "zero errors" | W5.6, and the gate's honesty | the gate's meaning stays ambiguous, and AD-006 has no ruling to sit under |
+
+### B7 — ratify AD-007, superseding AD-006
+
+The concrete blocker on the gate. `holon lint --strict` exits 1 on `ad.bound` for AD-006, and every
+repair path is closed (§5 of the previous plan's W5.2 row; re-verified this round: `genome rec amend`
+is refused because `records.mode is immutable`, `rec supersede --by AD-007` is refused because AD-007
+does not exist, and `genome ad` mints with `Status: Active`, so minting is ratification).
+
+*To unblock:* mint **AD-007** superseding AD-006, with the falsifier *"a fifth axis appears in the
+ratified model, or the core stops being three processes"* and a note that the four axes live
+operator-side rather than in the kernel. Then `genome rec supersede AD-006 --by AD-007` and archive
+AD-006 with a tombstone.
+
+### B8–B9 — H20's remaining two
+
+The Command Center red-team reserved four; two are already made by the code. The two open:
+
+- **B8** whether the kernel's `--supervisor` keeps a shell. It does today (`shell=True` in the
+  supervisor conformance) — the trap the dashboard-side fix closed but the kernel-side root left open.
+  A remote-command path is a contract the Chair owns.
+- **B9** whether `holon.toml` governance is the instance's or the kernel's.
+
+### B10–B12 — `holon onboard` (H27's D1–D3)
+
+One kernel command whose every step derives from live state. The row's three decisions are the
+Chair's; the engineering is specified and waiting on them.
+
+### Also Chair-side, recorded not planned
+
+H2, H3 and H6 stay `blocked`: each waits on a client or runtime half outside this repository (the
+deferred-tool index, holarchic config inheritance, the Notion surfaces). The previous plan's
+measurement stands — the kernel halves have shipped and been consumed.
+
+---
+
+## 5. Class C — not this repository's
+
+| row | why it stops here |
+|---|---|
+| **H19's console half** — finding→remedy buttons, the adapter-status resource, the hard-coded `seeded` pill, driver detail | the console is the DSH Command Center. This repo publishes the typed manifest and `offerable` it derives from; the panels are not here |
+| **H11's operational half** | "no employee is bound to jcode" is a statement about a runtime. Law 10: a finding about one stack is never evidence about the other |
+| **H22's charter text** | `$HOLON_HOME/bylaws/units/browser.toml` is instance law, and the register says the ruling was deliberately not a maintainer's |
+
+---
+
+## 6. Sequencing, and why
+
+```
+A1 (reconcile)  ──┬──> A2 (widen the vocab guard)
+                  ├──> A4 (a stale row is a defect class)
+                  └──> then: the register's 4 real open rows are all Chair-gated
+B7 (AD-007)     ──> the gate reaches 0 errors
+B1/B2 (D1/D2)   ──> W2.1 ──> W2.2 ──> W2.3 (Branch E arming)
+B6 (D6)         ──> W5.6, and what `--strict` means while a true finding stands
+```
+
+**A1 before everything**, because eight phantom rows distort every later estimate.
+
+**B7 before B6**: D6 is the general question, AD-006 is its first instance. Deciding the general rule
+with a concrete case in front of you is a better decision than deciding it in the abstract.
+
+**D1 before D2 before Branch E, in that order and no other.** The edge's routing decides which drive
+receives the recurring finding; the arbiter decides how the two drives share the ceilings; arming the
+intake before both exist would produce a stream of grafts with no arbiter to weigh them.
+
+---
+
+## 7. Falsifiers — what would make this plan wrong
+
+1. **The register is not stale; it is a work queue that was never meant to be closed.** If the
+   convention is that rows stay open until the operator signs them off, then A1 is wrong and the
+   register is behaving as designed. *Test:* ask whether any row has ever been closed by an agent
+   without the operator's sign-off. If none has, A1 becomes a request to change the convention.
+
+2. **H30's "done by another mechanism" is wrong because `pack_surface` does not cover the same
+   ground.** If a `vocab` member can lose its last adapter reader with no finding from any pack,
+   A2 is not optional. *Test:* delete an adapter's use of a vocab member and run the gate.
+
+3. **A4 would fire on most rows.** If a "the named guard still passes" check fires on rows whose
+   acceptance is prose rather than a test, it is noise and should not be built. *Test:* measure
+   before building, as the row says.
+
+4. **A3 is not needed because the dream engine is not meant to run unattended at all.** If the
+   operator's intent is that a dream is always a deliberate act, then the row is already satisfied by
+   the default (`enabled = false`, `auto_commit = false`) and should be closed, not worked.
+
+---
+
+## 8. What this plan deliberately does not do
+
+- **It does not implement D1, D2 or D6.** The previous plan's rule holds: a Chair-gated row is not a
+  row an agent may implement to make a gate go green.
+- **It does not re-open any of the Chair's four standing decisions** (`docs/STATUS.md` §3).
+- **It does not touch the operator's other system.** Law 10 again: no finding here is evidence about
+  the venture runtime, and no row in this plan asks for one.
+- **It does not rebuild what §2 shows is already built.**
+
+---
+
+## 9. Progress
+
+Nothing executed yet — this record is `proposed`. Each row, when executed, is appended here with its
+commit, its guard's test name, and the `lint --strict` line.
+
+**This section is the successor to §1–§12.** Those rows are closed with their evidence above;
+§13 is what remains after them, and it is the one owner of the question -- a second file with
+the same title would trip `record.topic`, which is right: one plan per question.
