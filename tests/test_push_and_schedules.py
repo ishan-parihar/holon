@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import multiprocessing as mp
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -347,6 +348,33 @@ class Schedules(KernelCase):
         after = self.k.schedules.get(s["id"])
         self.assertGreater(after["next_run_at"], after["last_run_at"])
         self.assertEqual(self.k.tick(foreground=True)["fired"], [])
+
+    def test_a_second_tick_is_refused_while_one_runs(self):
+        """CONTRACT.md §5 names two invokers (the systemd timer and the gateway's clock organ);
+        the stamp is best-effort. Two overlapping ticks could both sweep leases and fire
+        schedules -- duplicate side effects on a live instance. The lock makes the second tick a
+        normal skip: `{"busy": True}`, no raise, and the next timer fires in two minutes.
+        """
+        import fcntl
+        lock_path = self.home.root / ".tick.lock"
+        # hold the lock the way another process would, then tick: must refuse without raising
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        out = self.k.tick()
+        self.assertTrue(out.get("busy"), "a tick that finds the lock held must report busy")
+        self.assertEqual(out.get("fired"), [])
+        # release: the same tick now runs, proving the refusal was the lock and not a broken tick
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        out = self.k.tick()
+        self.assertFalse(out.get("busy"))
+        self.assertIn("swept", out)
+
+    def test_the_lock_file_is_private_to_the_instance(self):
+        """A 0644 lock is a shared write surface; the file lives beside the databases."""
+        self.k.tick()
+        mode = oct((self.home.root / ".tick.lock").stat().st_mode & 0o777)
+        self.assertEqual(mode, oct(0o600))
 
     def test_wake_schedule_requires_the_role(self):
         with self.assertRaises(ValueError):
