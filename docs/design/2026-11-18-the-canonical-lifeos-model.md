@@ -246,6 +246,13 @@ would put an assumption inside the reading.
 
 **The corpus contributes the ladder and no rung of stage science for these lines.** Measured: **14 of the 15** canonical lines have no cells at all, and `meaning` — the one name match — belongs to the corpus's `spiritual` axis and is 2/17 articulated. Anything that reads a stage for A1–A4 today is reading an empty set.
 
+> **AMENDED 2026-11-20 (F17). The flat rule below is superseded.** Each line declares its own
+> `terminal_rung` in its registry file; rungs above it are **`unreadable`**, not empty. The
+> measured ceilings are per *line*, not per axis: `vitality` 14 · `form` 14 · `rest` 16 ·
+> `bond`/`community`/`audience` 13 · `stewardship` 13 · `craft`/`earning`/`operations` 17.
+> A flat rule forced empty cells on lines that do have upper rungs and invented content on lines
+> that do not. The original wording is kept below as the derivation record.
+
 **Personal evidence currently lives in rungs 1–12.** Rungs 13–17 stay on the scale but **no line
 claims them unless the evidence reaches there** — a ladder with rungs nobody can reach is a
 sermon, not a diagnostic.
@@ -473,9 +480,23 @@ conditions. A global "no line claims 13–17 without evidence" forces empty cell
 have upper rungs and invents content on lines that do not. **The matrix needs a per-line terminal
 rung, not a global one.**
 
-**F18 — §6.1's "every cell names a different action" fails at rung 14 on A1.** All three cells
-converge (0.37/0.30/0.24) on the same second-order stance. The 4×4 table is presented as 16
-distinct actions; at rung 14 on A1 it is closer to 1.
+**F18 — §6.1's "every cell names a different action" fails at rung 14 on A1. CORRECTED 2026-11-20:
+it is a `vitality`/`form` collapse, not an A1-wide one.**
+I recorded that all three A1 cells converge at rung 14 on figures of 0.37/0.30/0.24. **Those figures
+were wrong and so was the claim.** Re-measured across all A1 pairs:
+
+| rung | `vitality`/`form` | `vitality`/`rest` | `form`/`rest` |
+|---|---|---|---|
+| 9 | 0.14 | 0.07 | 0.07 |
+| 14 | **0.28** | **0.16** | **0.20** |
+| 17 | 0.26 | 0.08 | 0.12 |
+
+**`rest` stays differentiated against both others at 0.06–0.16 through rungs 9–17.** The collapse
+is `vitality`/`form` alone — they are one capacity at 14 and two below it.
+
+**This matters because F18 was the strongest argument that A1 has one line rather than three.** It
+is the opposite: **`rest` is the line that keeps the axis from collapsing at the top.** The 4×4
+table still has a rung-14 problem, but it is a two-line problem, not a three-line one.
 
 **F19 — the drive layer fails between HEALTH and PATHOLOGY, which is worse than F3.** At `rest`
 rung 11, eros-agency's pathology and the rung's healthy operation are the *same behaviour*:
@@ -696,6 +717,14 @@ is unfalsifiable by its own structure. Two specific failure modes:
 means *no evidence exists* (a build task). For `rest` it means *this is not a line* (a cut). Two
 facts, two fields — the same conflation as §8.2.
 
+> **STRUCK 2026-11-20.** The second half of that sentence — "for `rest` it means *this is not a
+> line*" — was an **assertion, not a measurement**, and it reproduced exactly the conflation §8.2
+> was written to fix. Reading a code constant as evidence about ontology is the same category error
+> as F21, one layer down. Whether `rest` is a line is a **live dispute** (A1: keep, with A2's case
+> strongest at rungs 8–10 and 14; A2: demote, eight cells). The registry carries
+> `instrumented: false` for `rest` **without prejudice** to that question — "no rows yet" and "may
+> not be a line" stay separate fields until the operator adjudicates.
+
 **The `relapse` antecedent field is rung-dependent, not a schema constant.** A holon below rung 11
 **cannot supply an antecedent** — it cannot see the pattern — so empty antecedent fields look like
 missing data but are missing *capacity*. At rungs 4–8 the antecedent is **outside the holon** (mood,
@@ -757,18 +786,51 @@ proposing a mechanism and then treating a lexical statistic as its test.
 is **authorial convergence** — a different quantity, and the one that matters for whether cells are
 readable as distinct.
 
-### F23 — the drive-cell requirement is vacuous above rung 3
+### F23 — the drive-cell requirement is vacuous above rung 3 — but that is an A2/A3/A4 finding
+
+**CORRECTED 2026-11-20: on A1 it is worse than vacuous, it is unsatisfiable.**
 
 The brief requires every cell to name which drive cell the distortion belongs to. **From rung 3 to
-17, every cell names all four**, so the requirement selects nothing. The discriminating signal is
-the **dominant** drive ("dark side"), which the frontmatter does not record — it had to be
-extracted from prose. **Record `dominant_drive`, not `drive_cells`.**
+17, every A2/A3/A4 cell names all four**, so the requirement selects nothing there. The
+discriminating signal is the **dominant** drive ("dark side"), which the frontmatter does not
+record — it had to be extracted from prose. **Record `dominant_drive`, not `drive_cells`.**
 
-### F24 — the four drives converge at the ceiling
+**A1 breaks the generalisation.** All three A1 lines carry `drive_centre: null` at rungs 1–3 and
+`agape-agency (pre-form)` at 4–5; a full drive cell is nameable only **from rung 6**. So on A1 the
+requirement is not vacuous, it is **unsatisfiable at rungs 1–3** — there is no self to move. The
+honest declaration is `nameable_from: 6` with `pre_form_from: 4`, not the `nameable_from: 3` the
+brief assumed.
 
-All seven lines mark **eros-communion** dominant at rungs 16–17. Combined with A2's identical
-11/11/3/4 attribution across five lines, this is accumulating support for **F3**: the drives may
-be four *lower-rung* distortions whose orthogonality breaks at the top.
+### F24 — the four drives converge at the ceiling. CORRECTED 2026-11-20: overstated
+
+I recorded that all seven lines mark **eros-communion** dominant at rungs 16–17. **A2 breaks that.**
+
+On A2 the dominance path is **non-monotone**:
+
+| rungs | dominant |
+|---|---|
+| 4–9 | `agape-agency` |
+| 10 | `agape-communion` |
+| 11–12 | `eros-agency` |
+| 13 | `eros-communion` |
+| **14–15** | **`eros-agency`** |
+| 16 | *no dominant* — `drive_cells: [eros-communion]`, an **only-nameable** cell; the other three are explicitly declined because there is not enough content to say what their negation would be |
+| 17 | *none* — `drive_cells: []` |
+
+**So a ceiling convergence cannot be claimed from a rung with one nameable cell and a next with
+none.** Restated defensibly: *the drive layer thins to a single nameable cell at 16 and to nothing
+at 17* — a different claim.
+
+**And rung 17's null is the OPPOSITE of rung 1's.** At rung 1 there is no agent to move; at rung 17
+the rung's own claim withdraws the agent the drive layer describes. Collapsing the two nulls loses
+the finding.
+
+**What survives, and it is the stronger result:** the drive attribution is **identical across all
+five A2 lines at the same rungs** (eros-agency 11 cells, agape-agency 11, eros-communion 3,
+agape-communion 4). The single divergence in 85 cells is `emotion/11` = `agape-agency`
+(rumination-as-analysis) where the other four say `eros-agency` — and one cell in eighty-five is as
+consistent with authorial variation as with a real difference. **It needs a blind second
+attribution, not more prose.** The drive layer tracks **rungs** well and **lines** not at all.
 
 ### F25 — A4 has the WORSE internal disjointness, and convergence is monotone with rung
 
