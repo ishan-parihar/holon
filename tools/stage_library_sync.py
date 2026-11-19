@@ -1,6 +1,6 @@
 """The canonical stage library: KosmOS corpus → the Life-OS (Notion).
 
-The corpus at /home/ishanp/Documents/knowledge-base/KosmOS is the owner of the stage
+The corpus at $HOLON_HOME/Documents/knowledge-base/KosmOS is the owner of the stage
 model. This tool reads it at a pinned commit and upserts a queryable projection into
 Notion: the 17-stage ladder, the 48 lines, the 816 stage×line cells and the five axes.
 It never edits the corpus, and a commit that moved is reported rather than applied.
@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from notion_client import get, post, patch, query_data_source, plain_text, NotionError  # noqa: E402
 
-CORPUS = Path("/home/ishanp/Documents/knowledge-base/KosmOS")
+CORPUS = Path(os.path.expanduser("~/\1"))
 ONT = CORPUS / "_Ontology"
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 MANIFEST = os.path.join(ROOT, "_kernel", "stage_library_manifest.json")

@@ -18,7 +18,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 from notion_client import get, patch, query_data_source, NotionError  # noqa: E402
 from lifeos_client import write_body  # noqa: E402
 

@@ -21,7 +21,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from notion_client import get, patch, post, query_data_source, plain_text, NotionError  # noqa: E402
-sys.path.insert(0, "/home/ishanp/.agents/skills/life-os-notion/scripts")
+sys.path.insert(0, os.path.expanduser("~/.agents/skills/life-os-notion/scripts"))
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TRAJ_DS = "38dc18ce-5aab-80a9-8913-000b1ef8286a"

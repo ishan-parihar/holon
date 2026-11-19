@@ -1791,18 +1791,24 @@ def strict_exempts(rule: str, overlay: bool | None = None) -> bool:
 # AGENTS.md forbids editing a record past its status line, so scrubbing one rewrites the
 # evidence it was written to hold.
 def _is_dated_design_record(p: Path) -> bool:
+    """A dated record: a YYYY-MM-DD-slug path under docs/design/, or any dated .md whose
+    frontmatter declares a `status:` -- a snapshot, not a living document. AGENTS.md: a record
+    is never edited past its status line, so scrubbing one rewrites the evidence it holds."""
     try:
         rel = p.relative_to(DIST)
     except ValueError:
         return False
     parts = rel.parts
-    if len(parts) < 3 or parts[0] != "docs" or parts[1] != "design":
-        return False
-    # the dated-record pattern: a YYYY-MM-DD-slug directory, or a dated .md directly under docs/design/
-    if re.match(r"^\d{4}-\d{2}-\d{2}-", parts[2]):
+    if len(parts) >= 3 and parts[0] == "docs" and parts[1] == "design" and re.match(r"^\d{4}-\d{2}-\d{2}-", parts[2]):
         return True
-    if len(parts) == 3 and re.match(r"^\d{4}-\d{2}-\d{2}-.+\.md$", parts[2]):
-        return True
+    # a dated .md anywhere in docs/ whose head declares a status is a record too (docs/plans/
+    # 2026-11-16-open-gaps-grounded.md is the case that taught this)
+    if p.suffix == ".md" and re.match(r"^\d{4}-\d{2}-\d{2}-", p.name):
+        try:
+            head = p.read_text(errors="replace")[:1200]
+        except OSError:
+            return False
+        return bool(re.search(r"^---\s*\n(?:.*\n)*?status\s*:", head))
     return False
 
 def pack_scrub(k, f: Findings) -> None:
