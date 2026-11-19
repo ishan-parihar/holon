@@ -32,6 +32,9 @@ FAMILY_ORDER = [
     # `dream` belongs beside `memory`: it is the offline pass over the same store, and its proposals
     # become memory items. A separate family would tell a reader it is a different subsystem.
     ("knowledge", "kb", "memory", "dream", "recall", "law", "ad", "playbook"),
+    # `memory rule`/`memory rules` are set by the Chair and read by everyone, so they sit with the
+    # rules the Chair writes rather than with the memory store's own readers
+    ("rules", "memory rule", "memory rules"),
     ("skills", "skill"),
     # the automations that are work (`schedule`, `operation`) and the one registry that sees the
     # other estate too (`automation`: the systemd timers and crontab entries this instance records
