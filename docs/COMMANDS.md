@@ -36,7 +36,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon hr activate` `--reason` <employee> | chair | activate an employee |
 | `holon hr authority` `--reason` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
 | `holon hr fire` `--reason` `--successor` <employee> | chair | retire an employee; memory passes to the successor |
-| `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` | chair | hire an employee into a slot (or roles) of a department |
+| `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` `--if-not-exists` | chair | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
 | `holon hr pause` `--reason` <employee> | chair | pause an employee |
 | `holon hr reassign` `--slot` `--roles` `--reason` <employee> | chair | change an employee's roles: the slots it now fills, or explicit roles |
