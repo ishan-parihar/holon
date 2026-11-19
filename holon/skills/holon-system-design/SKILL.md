@@ -27,7 +27,7 @@ names the skill or doc that owns it — read the authority, not a summary of it.
    (`references/profiles.md`). List them with `$holon dept profiles`.
 3. **Create** (Chair): `$holon dept create <slug> --name "<name>" --mission @mission.md --profile <profile>`.
 4. **Tailor each slot's job description** to the requirements: `references/job-descriptions.md`.
-5. **Hire** (Chair), the head first: `$holon hr hire --dept <slug> --slot <slot> --name … --title … --jd @jd.md --driver <driver> --reason "…"`.
+5. **Hire** (Chair), the head first: `$holon hr hire --dept <slug> --slot <slot> --name … --title … --jd @jd/<slot>.md --driver <driver> --reason "…"`. An `@path` resolves against the working directory first and then `$HOLON_HOME`, so write the descriptions under the instance root and the same command works on a machine that has never run Holon.
 6. **Check**: `$holon dept roles <slug>` shows every slot filled and no separation warnings.
 7. **Tailor skills** where the department's work differs from the standard playbooks
    (Chair: `$holon skill fork <skill> --dept <slug>`).
