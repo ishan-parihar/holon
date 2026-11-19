@@ -1,3 +1,10 @@
+---
+status: proposed
+date: 2026-11-20
+description: "Measured operational state of notion-lifeos, goal-pipeline and stage-diagnostics, and the three gates to operationalising them -- decisions (operator), bounded work (agent), authoring (uncompressible) -- with a refusal to give a date."
+tags: [lifeos, operations, state, gates, notion, genome, stage-diagnostics]
+---
+
 # Operational state and the road to it — 2026-11-20
 
 **Measured, not recalled.** Every figure below was re-derived this turn from the live systems.

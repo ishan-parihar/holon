@@ -1,3 +1,10 @@
+---
+status: proposed
+date: 2026-11-20
+description: "Normative: the Notion side of Life-OS is eight databases -- Profile, Synthesis, Trajectory, Logbook, Cadence, Atlas, Areas, Skills -- with their ids, row counts, the decoys named so an agent recognises a dead end, the property contracts agents get wrong, and how the three systems join."
+tags: [notion, lifeos, integration, contract, canonical, databases, agent-safety]
+---
+
 # Notion-LifeOS: the canonical integration contract
 
 **Status:** normative · **Date:** 2026-11-20 · **Supersedes:** every earlier description of the
