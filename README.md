@@ -58,8 +58,9 @@ adapter to install, whom to hire, how to run and approve your first task. `--sys
 
 ## Usage
 
-Give the employees a body — any OpenAI-compatible model endpoint — then hire. With the jcode
-adapter (any of the four below works the same way):
+Give the employees a body — any OpenAI-compatible model endpoint — then hire. Five adapters ship an
+installer and they all take the same shape; a sixth (`claude-code`) is driver-only. Here is jcode;
+the table below says which is which:
 
 ```sh
 python3 adapters/jcode/install.py --holon-home ~/holon \
@@ -69,6 +70,8 @@ holon adapter test jcode          # conformance: a few real runs in a scratch or
 export HOLON_HOME=~/holon
 holon hr hire --dept executive --slot ceo --name Ada --title CEO \
      --driver jcode --jd @jd/ceo.md --reason "founding CEO" --status active
+# @jd/ceo.md resolves against the working directory first, then $HOLON_HOME -- so a runbook written
+# for the instance root works on a machine that has never run Holon
 holon dept create it --name "IT" --mission "Keep hosts, tools and credentials healthy" --profile light
 holon hr hire --dept it --slot lead --name Bo --title "Head of IT" \
      --driver jcode --jd @jd/head-of-it.md --reason "founding head"
@@ -98,6 +101,11 @@ A plan may split work into child work in any department; rework appends `execute
 failures and repeated rejections queue a retro whose actions become new work.
 
 ## Harnesses (the employees' bodies)
+
+Five of the six ship an installer (`zeroclaw`, `hermes`, `jcode`, `operant`, `deepseek-harness`);
+`claude-code` is a driver only, with no installer and not yet through conformance. Each installer
+takes `--holon-home` and the same model flags, so the runbook above works with any of them by
+changing the path and `--driver`.
 
 | Adapter | Harness | Notes |
 |---|---|---|

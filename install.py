@@ -265,12 +265,13 @@ WantedBy=default.target
     print(f"""
 Onboarding runbook — instance ready at {home} (export HOLON_HOME={home}).
 
-1. A body: install one harness adapter (all four are public; docs/CONTRACT.md §7 for any other)
+1. A body: install one harness adapter (five ship an installer; docs/CONTRACT.md §7 for any other)
      python3 {ROOT}/adapters/zeroclaw/install.py --holon-home {home} --allow <a work directory>
      python3 {ROOT}/adapters/jcode/install.py --holon-home {home} \\
          --base-url <model gateway>/v1 --model <model> --api-key-file <key file>
      python3 {ROOT}/adapters/hermes/install.py --holon-home {home} …    # same flags as jcode
      python3 {ROOT}/adapters/operant/install.py --holon-home {home} …   # same flags as jcode
+     python3 {ROOT}/adapters/deepseek-harness/install.py --holon-home {home} …  # same flags as jcode
      holon adapter test <name>          # conformance: a few real runs in a scratch organization
    Any OpenAI-compatible endpoint works as the model gateway; keys go in files, never arguments.
 2. The organization (docs/BYLAWS.md has the full command reference):
