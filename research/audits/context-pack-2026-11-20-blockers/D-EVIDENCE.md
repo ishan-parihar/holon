@@ -12,11 +12,12 @@ measurement exists.
 | warnings inside `docs/design/` | 93 | `[LIVE]` | same | `grep -v` on the rule column | this round |
 | warnings outside `docs/design/` | 12 | `[LIVE]` | same | same | this round |
 | design records with no frontmatter | 58 | `[LIVE]` | `docs/design/*.md` | `grep -L '^status:'` | this round |
+| design records whose `status:` is not in frontmatter position | 76 | `[UNCONFIRMED]` | `docs/design/*.md` | not re-derivable from 58 and 130 | **2026-11-20 review** |
 | design records total | 130 | `[LIVE]` | same | `ls` | this round |
 | working tree | 1 error, 200 warnings | `[LIVE]` | the checkout | one run | this round |
 | the one error | `ad.bound` on `docs/decisions/AD-006` | `[LIVE]` | same | same | this round |
 
-The 105 are `record.status` 76, `scrub.home` 11, `genome.*` 11, `record.topic` 7 on a pristine HEAD.
+The 105 are `record.status` 76, `scrub.home` 11, `genome.*` 11, `record.topic` 7 on a pristine HEAD. **The 76 is `[UNCONFIRMED]` and the pack cannot re-derive it** (2026-11-20 review): 76 record.status warnings are all placed inside `docs/design/`, but only 58 of 130 design records have no `^status:` line, and 51 carry a capital `^Status:`. The arithmetic of the 105 holds across every split; the 76 does not follow from 58 and 130. Two candidate mechanisms — 18 files whose `status:` is present but not in frontmatter position, or design files outside `docs/design/*.md` — are not separated by anything in this pack.
 
 ## D2 — the laws
 

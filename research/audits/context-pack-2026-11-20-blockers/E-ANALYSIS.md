@@ -107,5 +107,5 @@ Every gap in E4 is a place where **two sides can disagree and nothing fails**. T
 as E4.2, and the same shape as the prior rounds' findings. The programme's recurring lesson is not
 "bigger" or "smaller" — it is that **a seam nobody crosses is a seam nobody has**.
 
-That is the argument for R1 over everything else in the sheet: it is the only row whose cost is
+That is the argument for R1 over everything else **in the analysis** — noting that R1 is deliberately absent from `# SECTION B-RULINGS` as agent work, so this is context for the reader rather than a ruling the reviewer is asked to make: it is the only row whose cost is
 measured in *unknown unknowns* rather than in work.
