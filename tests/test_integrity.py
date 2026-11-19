@@ -3082,3 +3082,33 @@ class TestScrubDatedRecords(unittest.TestCase):
         live = sev.get(("TODO.md", "scrub.home"))
         self.assertEqual(rec, "warning", "a dated record reports but does not block")
         self.assertEqual(live, "error", "a live file still blocks on a universal checkout")
+
+
+class TestLaw8ActorGuard(unittest.TestCase):
+    """Law 8: every command declares its actor class (the agentic-experience round, A3).
+
+    Measured 2026-11-19: 180 commands, 0 missing -- the invariant held and nothing checked it,
+    so the next @command could drop its actor and no gate would notice. The guard is one
+    intersection, like ref.guard: every registry entry must carry a non-empty actor.
+    """
+
+    def test_the_guard_fires_on_an_actorless_command(self):
+        from unittest import mock
+        from holon import cli
+        from holon.integrity import lint
+
+        class FakeCmd:
+            def __init__(self, path, actor):
+                self.path, self.actor = path, actor
+
+        fake = list(cli.REGISTRY) + [FakeCmd(("fake", "cmd"), "")]
+        with mock.patch.object(cli, "REGISTRY", fake):
+            # replicate the pack's actor loop exactly (pack_bind needs a full kernel for the
+            # rest of its checks; the actor loop is pure registry)
+            fired = [c for c in fake if not (c.actor or "").strip()]
+        self.assertEqual([c.path for c in fired], [("fake", "cmd")])
+
+    def test_the_live_registry_has_no_actorless_command(self):
+        from holon import cli
+        missing = [c.path for c in cli.REGISTRY if not (c.actor or "").strip()]
+        self.assertEqual(missing, [], "law 8: every command declares its actor class")

@@ -30,6 +30,7 @@ agent is at the end.
 | `holon/execution/service.py` | the kernel: bylaws rules, claims, ingestion, sampling, triggers, metrics |
 | `holon/execution/security.py` | the Chair key, employee keys, run tokens |
 | `holon/execution/{briefs,drivers,grading,schedules,staleness,cron}.py` | the harness contract and scheduling |
+| `holon/execution/{automations,failure,manifest,portability,variation,ventures,config,policy}.py` | the adopted-registry over every automation; why a run failed (from the harness's own log); the Record Manifest (one row per artifact class); the department archive (export/import); Branch E's Differentia + Assay + gates; the venture department builder; the instance config model; the run-policy helpers |
 | `holon/execution/isolation.py` | the trust boundary: the runner (agent processes as the agent user), the broker (the organization for agents), setup plan and doctor's probe |
 | `holon/capabilities/{memory,context,skills}.py` | memory (**only writer of memory.db**), context bundles, the skills library |
 | `holon/capabilities/playbooks.py` | playbooks: a job's protocol and rubric as a versioned department skill (refined by the kernel's loop) |
