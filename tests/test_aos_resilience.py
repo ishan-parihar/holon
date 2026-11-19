@@ -1137,3 +1137,37 @@ class TheDoctorGatesOnWhatIsBrokenNotOnTheBacklog(KernelCase):
                         f"a doctor backlog id is not a lint id: {_DOCTOR_BACKLOG - lint_ids}")
         # and the doctor must not claim a backlog id for a finding lint treats as broken now
         self.assertFalse(_DOCTOR_BACKLOG & {"bylaws.command", "coupling.unavailable"})
+
+
+class ADueWakeWithNothingToClaimRunsNoDriver(KernelCase):
+    """B4 (H28): the claim-first order, pinned. Audit V3, 2026-11-18.
+
+    The property: a wake that fires with nothing to claim records a REFUSED dispatch and runs **no**
+    driver. `_dispatch` claims first and returns on `claimed is None`; the row is the evidence, the
+    skipped body is the saving. The sibling test in `ADispatchOutcomeIsARow` pins the row; this one
+    pins the *other* half, because a refactor that moved `run_driver` above the claim would still
+    produce a row and would still look healthy -- while paying for a body on every empty tick.
+
+    Mutation-verified: moving the `run_driver` call above the claim fails this test.
+    """
+
+    def test_an_empty_queue_costs_a_row_and_not_a_body(self):
+        emp = next(e for e in self.k.org.employees() if e["stages"])
+        stage = sorted(emp["stages"])[0]
+
+        calls: list[tuple] = []
+        real = self.k.run_driver
+        self.k.run_driver = lambda *a, **kw: calls.append(a)      # spy: any body is a failure
+        try:
+            out = self.k.dispatch(emp["id"], stage)
+        finally:
+            self.k.run_driver = real
+
+        self.assertIsNotNone(out, "a dispatch returns a refusal, not None")
+        self.assertFalse(out.get("dispatched"))
+        self.assertEqual(calls, [], "a body ran with nothing to claim")
+
+        row = self.k.wconn.execute(
+            "SELECT * FROM dispatches ORDER BY spawned_at DESC LIMIT 1").fetchone()
+        self.assertEqual(row["outcome"], "refused", "the empty tick must leave a row saying so")
+        self.assertTrue(row["why"], "and the row says why")
