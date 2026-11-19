@@ -3180,6 +3180,83 @@ def cmd_lint(args, k):
     return 1 if errors or (args.strict and lint.strict_fails(warns)) else 0
 
 
+@command("queues", "any", "read-only depth at the five chokepoints, plus outcomes by department: the "
+         "denominators every other ranking needs. It COUNTS and never writes -- an empty instance "
+         "reads zero, not an error, because a chokepoint that cannot be measured is the finding",
+         mutates=False)
+def cmd_queues(args, k):
+    """R4: the instrumentation the audits kept finding [UNCONFIRMED].
+
+    Every ranking this programme has produced -- which ruling first, which drive is starved, whether
+    the arbiter is needed -- rested on queue depth nobody had counted. This is the counter. It is
+    deliberately narrow: five chokepoints, one outcome table, and an explicit statement of what it
+    CANNOT see (the broker's request path is not persisted, and no table links work to a unit).
+    """
+    import time
+    conn = k.wconn
+    one = lambda sql, *a: conn.execute(sql, a).fetchone()[0]
+    now = int(time.time())
+
+    # A staged task's live statuses are ready/claimed (the schema's CHECK forbids 'open' on a
+    # staged row); an unstaged one is open. Measured on the live instance while writing the guard:
+    # approve work reads 'ready', so a query counting ('open','claimed') reported 0 with two
+    # approvals actually waiting on the Chair.
+    approve = one("SELECT COUNT(*) FROM tasks WHERE stage = 'approve' "
+                  "AND status IN ('ready', 'claimed')")
+    incidents = one("SELECT COUNT(*) FROM tasks WHERE task_class = 'incident' AND status = 'open'")
+    inc_by_class = list(conn.execute(
+        "SELECT COALESCE(task_class, '(none)'), COUNT(*) FROM tasks "
+        "WHERE task_class = 'incident' AND status = 'open' GROUP BY 1 ORDER BY 2 DESC"))
+    leases = one("SELECT COUNT(*) FROM runs WHERE status = 'running' AND lease_until > ?", now)
+    outbox = one("SELECT COUNT(*) FROM messages WHERE ack_required = 1 AND acked_at IS NULL")
+    open_by_stage = list(conn.execute(
+        "SELECT COALESCE(stage, '(work)'), COUNT(*) FROM tasks "
+        "WHERE status IN ('open', 'ready', 'claimed') GROUP BY 1 ORDER BY 2 DESC"))
+    outcomes = list(conn.execute(
+        "SELECT COALESCE(t.dept_id, '(none)'), r.status, COUNT(*) FROM runs r "
+        "LEFT JOIN tasks t ON t.id = r.task_id GROUP BY 1, 2 ORDER BY 3 DESC"))
+    depts = {d: n for d, n in conn.execute("SELECT id, name FROM departments")}
+
+    def dept(d):
+        return f"{depts.get(d, d)}"
+
+    data = {
+        "chokepoints": {
+            "chair_approve": approve,
+            "incidents_open": incidents,
+            "claim_leases_live": leases,
+            "notify_unacked": outbox,
+            "broker_requests": None,  # not persisted: served and forgotten by design
+        },
+        "incidents_by_class": {k: v for k, v in inc_by_class},
+        "open_work_by_stage": {k: v for k, v in open_by_stage},
+        "outcomes_by_department": [
+            {"department": dept(d), "status": st, "runs": n} for d, st, n in outcomes],
+        "not_visible": [
+            "broker_requests: the broker serves over a socket and persists nothing",
+            "per-unit outcomes: no table links a run to a unit (runs reach tasks, tasks reach "
+            "departments); the 32 declared units have 64 services and no invocation counter",
+        ],
+    }
+    lines = ["queues (read-only)", "",
+             f"  chair approve            {approve} waiting on the Chair",
+             f"  incidents open           {incidents}"]
+    for cls, n in inc_by_class[:6]:
+        lines.append(f"      {n:>4}  {cls}")
+    lines += [
+        f"  claim leases live        {leases} running against a live lease",
+        f"  notify unacked           {outbox} requiring an ack",
+        "  broker requests          not persisted (served and forgotten)",
+        "",
+        "open work by stage       " + (", ".join(f"{s}={n}" for s, n in open_by_stage) or "-"),
+        "outcomes by department   (runs; a department with failures and no successes is the "
+        "starvation signal)",
+    ]
+    for d, st, n in outcomes[:12]:
+        lines.append(f"      {n:>4}  {st:<10} {dept(d)}")
+    _out(args, data, "\n".join(lines))
+
+
 @command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the "
          "operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). "
          "It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; "
