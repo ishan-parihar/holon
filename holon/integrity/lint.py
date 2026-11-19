@@ -675,6 +675,24 @@ def _guards(f: Findings) -> None:
         if not (named & defined):
             f.add("error", "ref.guard", "docs/REGRESSION.md",
                   f"ledger row names no test that exists ({', '.join(sorted(named))}): {r[:80]}")
+    # The register (TODO.md): a DONE row that names a guard must name one that exists (A4).
+    # Measured 2026-11-19 before building: 22 done rows, 4 name a guard, exactly 1 pointed at a
+    # test that does not exist -- H26, the row whose own subject was its missing guard. The
+    # check is the same intersection the ledger rows get; a done row is a claim that the work
+    # happened, and a guard that no longer exists means the claim cannot be re-checked.
+    register = DIST / "TODO.md"
+    if register.exists():
+        for r in register.read_text().splitlines():
+            if not r.startswith("|"):
+                continue
+            cells = [c.strip() for c in r.strip().strip("|").split("|")]
+            if len(cells) < 3 or cells[1] != "done":
+                continue
+            for name in sorted(set(re.findall(r"`(test_\w+)`", r))):
+                if name not in defined:
+                    f.add("error", "ref.guard", "TODO.md",
+                          f"done row {cells[0]} names guard {name}, which does not exist: a "
+                          "done row's guard must still exist or the claim cannot be re-checked")
     # AGENTS.md is read by every agent that starts work on this kernel, and the workspace
     # truncates it at 65,536 bytes: a file over that budget loses its tail without a word. The
     # ledger used to live there -- at 310 KB the oldest 261 rows were cut, so an agent could not
