@@ -105,3 +105,21 @@ class Home:
             self.logbook_db.parent,
         ):
             d.mkdir(parents=True, exist_ok=True)
+
+def distribution_root() -> Path:
+    """The distribution this code runs from: the checkout holding docs/, adapters/ and holon/.
+
+    The root is decided by structure, not by a magic index: walk up from this file until the
+    directory that holds both `holon/` and `docs/`. Counting parents was how this went wrong --
+    `holon/cli.py` needs one hop, `holon/integrity/doctor.py` needs two, and the writer
+    (`holon init`) and the reader (`doctor`) each picked their own, so every healthy cold start
+    compared two different paths and warned about a stale checkout that did not exist.
+
+    It lives HERE rather than in the interface layer because the reader is integrity, not cli:
+    a pure path rule in `cli.py` is what made `doctor` reach into the interface layer at
+    module scope (W5.3, `layers.interface`). The root is decided by structure; so is its home.
+    """
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "holon").is_dir() and (parent / "docs").is_dir():
+            return parent
+    return Path(__file__).resolve().parents[1]   # a harness that ships the package alone

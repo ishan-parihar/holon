@@ -3028,3 +3028,105 @@ class TheVocabPackSaysOnlyWhatACallerCanDo(unittest.TestCase):
     def test_a_collision_word_is_still_skipped(self):
         self.assertEqual([], self._pack('cmd = "verify"\n'),
                          "`verify` is a CLI verb that happens to share a stage's name")
+
+
+class TestLayersPack(unittest.TestCase):
+    """The layer graph is checked, not asserted (W5.3 / F1).
+
+    The declared DAG in ARCHITECTURE.md (`execution -> capabilities -> integrity`) was contradicted
+    by the code on the first measurement: `integrity -> execution` x22 (doctor opens the Kernel
+    on purpose -- a checker that reads what it checks), `capabilities -> execution` x1 (context
+    imports `Work` for its type), and `execution -> cli` x2 / `integrity -> cli` x3 that were all
+    LAZY. The pack pins the one edge that was a genuine risk: a MODULE-SCOPE import of the
+    interface layer from outside it. `doctor.py` carried exactly one and it now imports the pure
+    path rule from `core/paths.py` like the rest of the codebase.
+    """
+
+    def test_pack_layers_runs_and_is_clean_on_this_tree(self):
+        from holon.integrity import lint
+        f = lint.Findings()
+        lint.pack_layers(None, f)
+        self.assertEqual([x for x in f if x["rule"] == "layers.interface"], [],
+                         "a module-scope import of cli/mcp from outside the interface layer")
+
+    def test_a_planted_module_scope_cli_import_is_caught(self):
+        """The mutation: plant the exact defect the pack exists to catch."""
+        import tempfile
+        from holon.integrity import lint
+        # the pack derives the SOURCE layer from the first path part, so the planted file must
+        # live in a layer directory -- exactly where the real defect was (integrity/)
+        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
+        (d / "holon" / "integrity" / "docs").mkdir(parents=True)
+        (d / "holon" / "integrity" / "__init__.py").write_text("")
+        (d / "holon" / "integrity" / "bad.py").write_text(
+            "import os\n\nfrom holon.cli import REGISTRY\n\nx = REGISTRY\n")
+        f = lint.Findings()
+        old = lint.PKG
+        lint.PKG = d / "holon"
+        try:
+            lint.pack_layers(None, f)
+        finally:
+            lint.PKG = old
+        self.assertTrue(any(x["rule"] == "layers.interface" for x in f),
+                        "a planted module-scope cli import must be flagged")
+        # and the lazy shape is NOT flagged -- the deliberate examples in the tree prove it
+        (d / "holon" / "integrity" / "bad.py").write_text(
+            "import os\n\ndef go():\n    from holon.cli import REGISTRY\n    return REGISTRY\n")
+        f = lint.Findings()
+        lint.PKG = d / "holon"
+        try:
+            lint.pack_layers(None, f)
+        finally:
+            lint.PKG = old
+        self.assertEqual([x for x in f if x["rule"] == "layers.interface"], [],
+                         "a lazy import is the deliberate shape and must not be flagged")
+
+
+class TestScrubDatedRecords(unittest.TestCase):
+    """Dated design records report scrub findings without blocking (W5.5 / F5).
+
+    AGENTS.md: a design record is never edited past its status line, so scrubbing a host path
+    out of one rewrites the observation it recorded. The pack downgrades those files from
+    error to warning: the census crew sees them, a push is not blocked, and moving a record to
+    the overlay wholesale stays a decision about the record rather than a substitution inside
+    it. A live file (TODO.md, a test, a tool) keeps its error severity.
+    """
+
+    def test_dated_records_downgrade_and_live_files_do_not(self):
+        from holon.integrity.lint import _is_dated_design_record, DIST
+        self.assertTrue(_is_dated_design_record(DIST / "docs/design/2026-11-14-the-capability-dag.md"))
+        self.assertTrue(_is_dated_design_record(DIST / "docs/design/2026-11-16-job-outreach/AUDIT-SEAMS.md"))
+        self.assertFalse(_is_dated_design_record(DIST / "docs/design/README.md"),
+                         "the design index is not a dated record")
+        self.assertFalse(_is_dated_design_record(DIST / "TODO.md"))
+        self.assertFalse(_is_dated_design_record(DIST / "tests/test_x.py"))
+
+    def test_the_exemption_downgrades_even_on_a_universal_checkout(self):
+        """The exemption must hold where it matters: a fork WITHOUT PERSONAL.md.
+
+        This checkout is an overlay (PERSONAL.md exists), so pack_scrub already downgrades every
+        finding to warning and the exemption is invisible here -- a test that only runs on an
+        overlay passes vacuously. Force the universal branch (is_overlay -> False) and prove a
+        dated record's host path is a WARNING while a live file's is an ERROR.
+        """
+        import tempfile
+        from unittest import mock
+        from holon.integrity import lint
+        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
+        (d / "docs" / "design" / "2026-01-02-old-record").mkdir(parents=True)
+        (d / "docs" / "design" / "2026-01-02-old-record" / "A.md").write_text(
+            "the operator's home is /home/someone/holon and it mattered\n")
+        (d / "TODO.md").write_text("see /home/someone/holon for details\n")
+        old_dist = lint.DIST
+        lint.DIST = d
+        try:
+            with mock.patch.object(lint, "is_overlay", return_value=False):
+                f = lint.Findings()
+                lint.pack_scrub(None, f)
+        finally:
+            lint.DIST = old_dist
+        sev = {(x["where"], x["rule"]): x["severity"] for x in f}
+        rec = sev.get(("docs/design/2026-01-02-old-record/A.md", "scrub.home"))
+        live = sev.get(("TODO.md", "scrub.home"))
+        self.assertEqual(rec, "warning", "a dated record reports but does not block")
+        self.assertEqual(live, "error", "a live file still blocks on a universal checkout")

@@ -50,6 +50,18 @@ change, a lesson or a knowledge entry can come from, and it logs a hash-chained 
 Corollary: a new capability that needs its own store opens its own file. It never reaches into
 another capability's.
 
+**The import direction, measured rather than assumed.** The diagram above draws
+`cli → execution → {core, capabilities, integrity}`, and the code is not a strict chain: `holon
+lint`'s `import.reverse` / `import.cycle` pack (`holon/integrity/imports.py`, AST + Tarjan over
+`holon/**/*.py`) reports the real edges. Measured 2026-11-19: `integrity → execution` ×22 —
+doctor, conformance and census open the Kernel on purpose, because a checker that reads what it
+checks is the point; `capabilities → execution` ×1 (`context.py` imports `Work` for its type);
+and the only upward reaches that mattered were **lazy** (`execution/service.py:4779`,
+`execution/ventures.py:467`). The rule the pack enforces is narrower and truer than a chain:
+**a module-scope import of the interface layer (`cli`/`mcp`) from outside it is an error** —
+that is the one edge that would make the layers mean nothing. The rest are warnings the census
+crew names, not gates.
+
 ## Where things live
 
 | Package | Owns | Never does |
@@ -79,6 +91,7 @@ another capability's.
 | `holon/integrity/conformance.py` | whether a harness speaks the contract | — |
 | `holon/mcp.py` | the organization as MCP tools (stdio) | — |
 | `holon/cli.py` | the command registry and its actor classes | — |
+| `holon/vendor/genome.py` | the **vendored** project-genome CLI (8,645 lines) that `holon/capabilities/kb.py` drives; pinned, and `scripts/genome` is a symlink to it | be edited in-tree — it is a separate distribution with its own pin |
 
 ## The work graph
 

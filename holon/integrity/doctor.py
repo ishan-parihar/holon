@@ -13,7 +13,7 @@ import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from holon.cli import _distribution_root   # the same rule `holon init` records, so the two agree
+from holon.core.paths import distribution_root as _distribution_root
 from holon.core import vocab
 from holon.core.db import connect, now
 from holon.execution import autonomy

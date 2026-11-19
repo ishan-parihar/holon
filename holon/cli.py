@@ -70,18 +70,12 @@ EXIT_CODES = (
 
 
 def _distribution_root() -> Path:
-    """The distribution this code runs from: the checkout holding docs/, adapters/ and holon/.
+    """The distribution this code runs from -- now `holon.core.paths.distribution_root`.
 
-    The root is decided by structure, not by a magic index: walk up from this file until the
-    directory that holds both `holon/` and `docs/`. Counting parents was how this went wrong —
-    `holon/cli.py` needs one hop, `holon/integrity/doctor.py` needs two, and the writer
-    (`holon init`) and the reader (`doctor`) each picked their own, so every healthy cold start
-    compared two different paths and warned about a stale checkout that did not exist.
-    """
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "holon").is_dir() and (parent / "docs").is_dir():
-            return parent
-    return Path(__file__).resolve().parents[1]   # a harness that ships the package alone
+    The rule lives in core/paths.py because the reader is integrity, not the interface layer
+    (W5.3, `layers.interface`). This wrapper keeps the historical name for cli's own callers."""
+    from holon.core.paths import distribution_root
+    return distribution_root()
 
 
 # An agent's reach through the broker is `mcp.agent_commands()`, nothing more. This used to
