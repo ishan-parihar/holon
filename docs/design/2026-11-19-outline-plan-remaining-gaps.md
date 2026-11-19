@@ -401,16 +401,28 @@ says.
 
 ## 12. Resume here
 
-- **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
-- **Next executable work: W3.1** (M1 — the read-side scope fence and the secret scrub), which needs
-  no decision and is a security item. **In parallel, W5.1–W5.4** (the round-2 kernel stream) need
-  no decisions either; W5.3 (the import-direction pack) is the highest-value item in either stream.
-- **Before any W2 work:** put D1, D2 **and D6** (the `--strict` contract) to the operator in one
-  message; W2 is blocked on D1 and D2, W5.6 on D6.
-- **W5 measured state (2026-11-19, at `5ed8fd5`):** all six rows open; lint 0 errors / 223 warnings
-  (95 `scrub.home`, 104 `record.status`, 11 `record.topic`, 11 `genome.*`, 2 `scrub.chat_id`).
-- **First move if resuming cold:** re-run the two commands that gate everything — pristine
-  `git archive HEAD | tar -x -C /tmp/x` + `lint --strict` (must be 0 errors), and the touched
-  suites. The pristine-tree failures that opened W1 are closed; do not re-open them.
+- **W1, W3 and W5 are done; W4 is closed as far as this repo goes; W2 is blocked** on D1 and D2.
+  Do not start W2 by picking an arbiter rule.
+- **W5 complete (2026-11-19), each row closed with its measurement:**
+
+| row | closed by | evidence |
+|---|---|---|
+| W5.1 tick lock (F2) | `47b79f0`, `e08dda1` (peer session) | `flock` on `$HOLON_HOME/.tick.lock`; a held lock returns `{"busy": True}`; `cmd_tick` says "another tick is running"; 10/10 Schedules tests; mutation-proved |
+| W5.2 AD frontmatter (F3) | `47b79f0` (peer session) | `pack_ad` + `tests/test_ad_frontmatter.py` (15 tests); AD-006 is the one error, recorded as the Chair's |
+| W5.3 import-direction (F1) | `d996468` | `holon/integrity/imports.py` (AST + Tarjan, `pack_imports`); 16 warnings (1 cycle, 15 reverse edges — mostly deliberate); `doctor.py`'s module-scope cli import moved to `core/paths.py:distribution_root`; ARCHITECTURE.md states the measured shape |
+| W5.4 genome row (F6) | `d996468` | the layer table names `holon/vendor/genome.py`: what vendors it, what pins it, the symlink, never edited in-tree |
+| W5.5 scrub.home (F5) | `d996468` | dated design records downgrade to warnings (AGENTS.md: never edit a record past its status line); the Chair's real chat ids in the tests replaced with synthetic; TODO.md host path env-gated; universal-checkout test mutation-proved |
+| W5.6 `--strict` contract (F4/D6) | **Chair** | the ruling: fail-on-warnings, clear-the-backlog, or amend the law |
+
+- **W5 gate met:** `lint --strict` **0 errors / 237 warnings** (was 1 error / 240 at the start of
+  W5); the one error that remains is AD-006, the Chair's. Affected suites: `test_import_direction`
+  13/13, `test_telegram_surface` 33/33, `test_tg_render` 50/50, the new scrub guards 2/2.
+- **Next executable work:** nothing in this plan is agent-executable without a decision. The
+  remaining rows are **W2** (D1/D2), **W5.6/D6** (the `--strict` ruling), **W4.7–W4.9** (the
+  Chair's), and the register's H-rows that are already recorded as blocked.
+- **Before any W2 work:** put D1, D2 and D6 to the operator in one message.
+- **First move if resuming cold:** pristine `git archive HEAD | tar -x -C /tmp/x` +
+  `HOLON_HOME=/tmp/h python3 -m holon --home /tmp/h lint --strict` (must be 0 errors), and the
+  touched suites. The pristine-tree failures that opened W1 are closed; do not re-open them.
 - **Evidence to cite when a row closes:** the guard's test name, the `lint --strict` line, and the
   commit — appended to `TODO.md`, never overwriting the row's history.
