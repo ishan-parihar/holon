@@ -50,6 +50,15 @@ change, a lesson or a knowledge entry can come from, and it logs a hash-chained 
 Corollary: a new capability that needs its own store opens its own file. It never reaches into
 another capability's.
 
+**The hash chain serializes by design — know the scale.** Every status change through `Work._set`
+(work.py:154) appends an event whose hash covers the previous event's (db.py:217-220, `ORDER BY seq
+DESC LIMIT 1`), so all writes serialize on SQLite's single writer *and* strictly on the chain. That
+is the tamper-evidence property, not an accident: the chain is the reason an audit can be trusted.
+The tradeoff is a throughput ceiling — at one operator, batch stages and a 2-minute heartbeat, the
+chain is never the constraint; at high write concurrency it becomes one, and the answer at that
+scale is a sharded chain or an append-only log, not a second writer. (Verified by the
+agentic-experience round, 2026-11-19: the serialization is real; its load is unmeasured.)
+
 **The import direction, measured rather than assumed.** The diagram above draws
 `cli → execution → {core, capabilities, integrity}`, and the code is not a strict chain: `holon
 lint`'s `import.reverse` / `import.cycle` / `import.interface` pack

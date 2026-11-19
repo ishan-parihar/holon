@@ -707,6 +707,15 @@ def _resolves(symbol: str) -> bool:
 
 def pack_bind(k, f: Findings) -> None:
     from holon.execution.briefs import BRIEF_OF_STAGE
+    # Law 8: every command declares its actor class. Measured 2026-11-19 (the agentic-experience
+    # round): 180 commands, 0 missing -- the invariant held and nothing checked it, so the next
+    # @command could drop its actor and no gate would notice. One intersection, like ref.guard.
+    from holon.cli import REGISTRY as _REG
+    for c in _REG:
+        if not (c.actor or "").strip():
+            f.add("error", "bind.actor", " ".join(c.path),
+                  "command declares no actor class (law 8): an actorless command is a hole in the "
+                  "authority model -- it runs as whatever invoked it")
     for role in vocab.ROLES:
         if not vocab.ROLE_STAGES[role]:
             f.add("error", "bind.role", role, "role performs no stage")
