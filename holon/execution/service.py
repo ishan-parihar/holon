@@ -4988,9 +4988,21 @@ class Kernel:
         breach path was already fixed for, one level down.
 
         When one CAUSE has opened `incident_repeat_threshold` incidents, the recurrence is no longer
-        news about a task: it is evidence that nothing in the system changes when this happens. That
-        is the evolution branch's trigger, and it already has a queue -- `repair`, landed with G0.
-        So the third occurrence opens repair work instead of a fourth incident.
+        news about a task: it is evidence that nothing in the system changes when this happens. So the
+        third occurrence opens repair work instead of a fourth incident.
+
+        **WHAT THIS IS NOT.** It was labelled "the Agape -> Eros edge" (item #4 of
+        `docs/design/2026-11-18-the-two-drives-in-tandem.md`), and the label was wrong. That record's
+        own verb table (line 62) puts `repair` under **Agape** -- audit, quarantine, supersede, expire,
+        prune, repair -- while Eros owns vary, assay, graft, promote, rollback. This loop opens
+        `task_class='repair'` on the `repair` stage, so it stays inside Agape: it is a recurrence
+        breaker, and a good one, but no act of creation happens here and nothing is added to Eros's
+        ledger. Measured by a fresh-context review, 2026-11-19, which read the table rather than the
+        label; see `research/audits/context-pack-2026-11-19-round2-aos/ROUND-REVIEW.md` V4.
+
+        Whether the edge should instead open a `variation` (a Differentia row with an Assay) is a
+        design decision, not a comment fix, and it is filed for the operator rather than taken here:
+        re-pointing the queue changes what the loop creates and what the ledger measures.
 
         Deduped on the cause itself: a repair whose intent carries this cause's marker is not opened
         twice, and the marker is matched with its wildcards escaped so a `%` in a title cannot match
