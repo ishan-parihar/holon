@@ -864,6 +864,47 @@ which the author had been flagging while a worse pair sat higher. Convergence is
 
 **The rungs get less distinct as they go up.** That is the measure-loss seen from the other side.
 
+### F27 — the A3/A4 boundary gives way at rungs 12–13, and there is a test for it
+
+A3's author found the relational/material boundary fails **earlier than rung 14** and from the A3
+side first:
+
+- `community/12` is almost entirely institution *design*, and its own open question concedes it may
+  be a borrowed rung.
+- At rung 13 all three LR integrity markers call the rung's real artifact *"the arrangement rather
+  than any tie/group/readership in it"* — visible to a third party, i.e. an exterior.
+
+**The load-bearing test, written into all three A3 files:**
+
+> *Could a third party who is not in the relation produce the same description without asking a
+> participant anything? If yes, it is A4.*
+
+That is a usable discriminator — it does not depend on the author's judgement about interiority,
+only on whether the description survives being made from outside. It is the first proposed test for
+the A3/A4 boundary that is not itself an appeal to interiority.
+
+### F28 — the drive attribution OSCILLATES on A3 and A2, and is STABLE on A4
+
+A3's author reported an identical dominant sequence across all three A3 lines, alternating poles at
+nearly every rung, and claimed this distinguishes A3 from axes that "run one cell for a long
+stretch". **I measured alternation per axis (dark-side attribution, consecutive cells):**
+
+| axis | cells | switches | rate | reading |
+|---|---|---|---|---|
+| A1 | 2 | 0 | 0.00 | unmeasured — A1 phrases the attribution differently |
+| A2 | 65 | 58 | **0.91** | oscillates most |
+| A3 | 48 | 24 | **0.51** | oscillates |
+| A4 | 64 | 10 | 0.16 | comparatively stable |
+
+**The claim is half right.** A3 does oscillate, and A4 genuinely runs one cell for long stretches —
+but **A2 oscillates more than A3**, so "every other axis runs one cell for a long stretch" is false
+as stated. The defensible version: *A3 and A2 oscillate; A4 does not.*
+
+**Caveat that limits all four numbers:** the extraction is a proximity heuristic over the phrase
+"dark side", and the four axes phrase their attributions differently (A1 yielded only 2 cells). The
+ordering A2 > A3 > A4 is robust to that; the absolute rates are not. A real measurement needs the
+dominant recorded as a **field** (F23) rather than mined from prose.
+
 ### F26 — `craft/07` and `operations/07` are the same text, so `operations` is NOT independent evidence
 
 **The A4 author flagged this against its own report and it is confirmed — more strongly than stated.**
