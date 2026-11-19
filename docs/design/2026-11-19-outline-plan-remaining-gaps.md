@@ -913,3 +913,29 @@ phrase "single writer" and read law 3 as unenforced while two capabilities were 
 database read-only. Law 3's mechanism is `db.connect(path, readonly=True)` — measured, 4 of 4
 database opens can refuse a write. A law counted by its prose is a law whose mechanism is invisible.
 
+### 14.10 Progress — the full executable set, executed
+
+Everything in §14 that needs no ruling is now done. Each row names its commit and its guard.
+
+| row | state | evidence |
+|---|---|---|
+| **R1** | **closed** | three commits. `c74941e` the kernel→runner direction (the runner dropped an argv's arguments and exited 0); `f0aee26` every adapter tree named by a test, and `adapters/systemd/` given the README it lacked; `47de974` the MCP tool surface asserted as derived, with `submit`'s result schema pinned to the contract; `282e16b` the broker as its own process. **Five seams now have a real crossing where one had none.** |
+| **R4** | **part closed, and the rest is answered rather than deferred** | `bc30f18` the law census (9/10 mechanisms; law 9 has none); `5a3a17f` CI enforces law 9; `c8e2542` the loop census. **Five scheduled loops, not fifteen** — `doctor_every_min` 30, `lint_every_min` 30, `backup_every_h` 24, `dept_retro_days` 7, `review_every_days` 7, plus two disarmed. Two pairs share a cadence (30 min and 7 days), which is the overlap the number was standing in for. |
+| **R2, R3, R5** | unchanged, still the Chair's | AD-007, D6, D5, D1/D2/D3, `holon onboard` |
+| **R6** | unchanged, the tail | H11's operator half, H22's charter, the 93 overlay warnings |
+
+**The finding that changes R-D2.** The loop census set out to measure queue depth at the five
+chokepoints and could not: the A-side instance home's `work.db` is 8 KB with **zero tables**, so
+there is no A-side runtime to read, and a figure borrowed from the venture runtime would violate
+law 10. That is not a gap in the effort — it is the answer to what the arbiter waits on. **The
+denominator cannot be produced from this repository**, so any arbiter ruling made now is a
+preference, and R4's remaining work is to say that wherever the arbiter is discussed rather than to
+keep promising a measurement with nowhere to come from.
+
+**Two of my own claims were corrected by measuring them.** The review round's "five of nine adapter
+trees have zero test references" is false by *name* and true by *path* — every adapter has tests
+that mention it, none named the tree. And the same round's "hand-declared MCP schemas" is
+overstated: the stage schemas are generated, the tool list is derived, and the two literals are
+overrides of registry commands rather than additions. In both cases the narrow form of the finding
+was the true one, and the narrow form is what got fixed.
+
