@@ -660,6 +660,98 @@ def _unit_command_text(r: dict) -> str | None:
     return None
 
 
+def _fts_blind(c, limit: int = 40) -> list[str]:
+    """Item ids a MATCH cannot find, sampled.
+
+    For each sampled item, take its longest word and look for it in the index; a hit that does not
+    include this item's rowid means the index has no entry for it. Sampling rather than scanning:
+    the check runs on every heartbeat, and a full scan of a large store is a cost the gate cannot
+    carry -- but a blind row found in the sample is still a real finding, and the message names it.
+    """
+    import re as _re
+    import sqlite3
+
+    rows = c.execute(
+        "SELECT rowid, id, content FROM items WHERE superseded_by IS NULL "
+        "AND content IS NOT NULL ORDER BY rowid LIMIT ?", (limit,)).fetchall()
+    blind: list[str] = []
+    for r in rows:
+        words = _re.findall(r"[A-Za-z0-9]{5,}", r["content"] or "")
+        if not words:
+            continue
+        token = max(set(words), key=len)
+        try:
+            hits = {h[0] for h in c.execute(
+                "SELECT rowid FROM items_fts WHERE items_fts MATCH ? LIMIT 200", (token,))}
+        except sqlite3.OperationalError:
+            return []      # a query error is not evidence that anything is blind
+        if r["rowid"] not in hits:
+            blind.append(r["id"])
+    return blind
+
+
+def _memory_structural(k, add) -> None:
+    """The five structural memory checks. Every one has a single right answer."""
+    c = k.mconn
+
+    # 1. search is not blind to anything. This is a SEARCH probe, not a count: measured while
+    #    writing it, `SELECT count(*) FROM items_fts` and `SELECT rowid FROM items_fts` both still
+    #    report the row after an insert that BYPASSED the triggers, and FTS5's own 'integrity-check'
+    #    passes too -- only a MATCH proves whether the index can actually find the row. An external-
+    #    content FTS table answers structural questions with the content table's shape, so the one
+    #    question that matters has to be asked as a query.
+    blind = _fts_blind(c)
+    if blind:
+        add("error", "memory.fts_parity",
+            f"memory.db: {len(blind)} item(s) are not findable by search ({', '.join(blind[:5])}) "
+            f"-- the index is out of step with the table; rebuild with "
+            f"INSERT INTO items_fts(items_fts) VALUES('rebuild')")
+
+    # 2. nothing may supersede itself, and no two items may supersede each other. A cycle makes
+    #    `live_items` empty for that pair and every reader treats both as dead.
+    for r in c.execute("SELECT id FROM items WHERE superseded_by = id"):
+        add("error", "memory.supersede_cycle", f"{r[0]} supersedes itself")
+    for r in c.execute("SELECT a.id, b.id FROM items a JOIN items b ON b.superseded_by = a.id "
+                       "WHERE a.superseded_by = b.id"):
+        add("error", "memory.supersede_cycle", f"{r[0]} and {r[1]} supersede each other")
+
+    # 3. no dangling links. A link is (from_ref, to_ref, rel) with refs like `mem:<id>`;
+    #    a ref that resolves to nothing is a claim in the graph with no object.
+    for r in c.execute("SELECT from_ref, to_ref, rel FROM links").fetchall()[:200]:
+        for ref in (r["from_ref"], r["to_ref"]):
+            if not ref.startswith("mem:"):
+                continue
+            exists = c.execute("SELECT 1 FROM items WHERE id=?", (ref[4:],)).fetchone()
+            if not exists:
+                add("error", "memory.dangling_link",
+                    f"link {r['rel']} names {ref}, which is not an item")
+                break
+
+    # 4. plaintext secrets. The write-side scrub runs at the door every writer uses; this check
+    #    exists for what got in before it, and for a row written by a path that skipped it.
+    from holon.integrity.metrics import plaintext_secrets
+
+    for s in plaintext_secrets(c)[:20]:
+        add("error", "memory.plaintext_secret",
+            f"{s['item_id']} ({s['scope']}) still holds a credential shape ({s['shape']})")
+
+    # 5. the rendered bundle within its budget. A bundle over budget is a truncation waiting to
+    #    happen, and the truncation is silent: the reader gets a brief that is quietly short.
+    try:
+        from pathlib import Path
+
+        cm = Path(k.home.root) / "execution" / "context.md"
+        if cm.exists():
+            size = cm.stat().st_size
+            budget = int(k.config["memory"].get("steering_chars", 6000) or 0)
+            cap = max(budget * 4, 40_000)  # a byte ceiling, not a character one: UTF-8 costs more
+            if size > cap:
+                add("warning", "memory.context_oversize",
+                    f"context.md is {size} bytes against a {cap}-byte ceiling")
+    except (OSError, ValueError):
+        pass
+
+
 def run(k) -> list[dict]:
     out: list[dict] = []
 
@@ -902,6 +994,16 @@ def run(k) -> list[dict]:
             add("error", "db.integrity", f"{name}: {r}")
         for row in conn.execute("PRAGMA foreign_key_check").fetchall()[:20]:
             add("error", "db.foreign_keys", f"{name}: {tuple(row)}")
+
+    # ── memory.db, STRUCTURAL only ────────────────────────────────────────────────────────────
+    # G7's split: a structural check belongs here because it can only be one answer ("the FTS index
+    # is out of step with the table" is true or false), while a statistical one moves as the corpus
+    # grows and would make a healthy instance read red. The statistical measures live in
+    # `holon/integrity/metrics.py` and are reported by `holon metrics`, which never changes an exit
+    # code. Measured while writing this: the distribution had NO memory checks at all, so a store
+    # whose index had drifted read the same as an intact one.
+    if k.mconn is not None:
+        _memory_structural(k, add)
 
     # graph invariants
     for r in q("SELECT t.id FROM tasks t WHERE t.status='claimed' AND (SELECT count(*) FROM runs r "

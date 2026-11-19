@@ -3081,6 +3081,25 @@ def cmd_route(args, k):
 def cmd_metrics(args, k):
     m = k.metrics(args.dept, args.days)
     lines = [f"{m['dept']} — last {m['days']} days"]
+    # G7's split: the memory telemetry is STATISTICAL, so it reports here and never gates. `doctor`
+    # carries the structural half (FTS parity, cycles, dangling links, plaintext secrets) because
+    # those have one right answer; a ratio moves as the corpus grows and would make a healthy
+    # instance with a large wiki read red.
+    from holon.integrity import metrics as _mem
+
+    mm = _mem.run(k.mconn, args.dept)
+    b, t, d = mm["borges"], mm["tentative"], mm["dream"]
+    lines += [
+        "",
+        f"memory ({mm['dept']})",
+        f"  items                    {b['items']} live, {b['total_bytes']} bytes, "
+        f"{b['distinct_items']} distinct",
+        f"  borges ratio             {b['ratio']} (1.0 = the map is exactly the territory)",
+        f"  tentative age            {t['mean_age_days']}d mean, {t['oldest_days']}d oldest "
+        f"({t['items']} open question(s))",
+        f"  dream precision          {d['precision'] if d['precision'] is not None else '-'} "
+        f"({d['committed']}/{d['proposed']} over {d['runs']} run(s))",
+    ]
     for key, v in m.items():
         if isinstance(v, dict) and "value" in v:
             lines.append(f"  {key:<26} {v['value'] if v['value'] is not None else '-':<10} (counter: {v['counter']})")
