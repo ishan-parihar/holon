@@ -104,7 +104,7 @@ should be injected is a design call, and the pack reports rather than decides it
 | `holon/capabilities/skills.py` | the skills library (three layers) | — |
 | `holon/capabilities/playbooks.py` | a job's protocol and rubric, versioned | — |
 | `holon/capabilities/decisions.py` | the decision-model client; **every caller has a safe default** | block a run |
-| `holon/integrity/lint.py` | the artifact rubric (twelve packs) | read live state |
+| `holon/integrity/lint.py` | the artifact rubric (24 packs; `lint.PACKS` is the count, so it cannot drift) | read live state |
 | `holon/integrity/doctor.py` | live-state checks | check artifacts |
 | `holon/integrity/conformance.py` | whether a harness speaks the contract | — |
 | `holon/mcp.py` | the organization as MCP tools (stdio) | — |

@@ -36,10 +36,15 @@ re-runnable), output beside it.
 
 ## E3 — the layer graph, as the code imports [LIVE]
 
-`holon/integrity/imports.py` (`pack_imports`) reports **16 findings, all warnings**: one layer cycle
-(`capabilities -> cli -> execution -> integrity -> mcp`) and 15 reverse edges against the declared
-`ARCHITECTURE.md` direction. The pack gates exactly one thing — a module-scope import of the
-interface layer (`cli`/`mcp`) from outside it — and that is clean today.
+`holon/integrity/imports.py` (`pack_imports`) reports **0 findings** at HEAD: 2 module-scope
+reverse edges exist and **both** are acknowledged in `DELIBERATE_UPWARD`
+(`capabilities/context.py -> execution.work`, `integrity/doctor.py -> execution`), so the
+acknowledged-cycle and unacknowledged-edge rules stay silent. The pack still gates exactly one
+thing — a module-scope import of the interface layer (`cli`/`mcp`) from outside it — and that is
+clean. **Correction (this round's reviewer caught it):** an earlier revision of this row said '16
+findings, all warnings' — measured before the peer's W5.3 closure landed at 15:11 (`7109123`,
+'close W5.3 the way the plan's falsifier says'). The tree moved under the pack between the two
+measurements.
 
 ## E4 — the tests [PRIOR 2026-11-19, full run]
 
@@ -66,8 +71,9 @@ each ruling actually needs.
   department]). The other 31 units have no outcome measure.
 - **A law→mechanism map for all ten laws.** Partially measured this session: law 8 (actor classes) is
   now guarded by `bind.actor` with 180/180 commands carrying an actor; law 9 (tests first) has no
-  automated check and cannot have one (it is temporal); law 10 (two stacks) is `pack_boundary`; laws
-  1–7 and 11 have packs (`agnostic`, `schema`, `bind`, `ref`, `boundary`, `scrub`). A one-page table
+  kernel-side check (it is temporal -- CI enforces it via `tools/tests_first_gate.py`); law 10 (two
+  stacks) is `pack_boundary`; laws 1–7 and 10 have packs (`agnostic`, `schema`, `bind`, `ref`,
+  `boundary`, `scrub`). There are **ten** laws; an earlier revision of this row said '11'. A one-page table
   binding each law to the pack that enforces it does not exist.
 - **Loop redundancy** — 15 feedback loops registered in `service.py::triggers`; whether any two do the
   same work is unmeasured.
