@@ -718,6 +718,25 @@ Gate: `scrub.home` 0 errors / 69 warnings (was 97); the remaining 69 are the dat
 plan's §4 (B-series) already names as the Chair's to move. `tests.test_isolation` 56/56, the scrub
 guards 2/2, `tools/*.py` all compile.
 
+**Agentic-experience round (2026-11-19, Hydrogen `gemini-4-hydrogen` xhigh) — verified and adopted
+(`611c552`).** A fresh-context review of the kernel's agentic experience (bottlenecks,
+redundancies, fragmentations, integration gaps) returned 33,182 chars; the reply was subject-checked
+(37 `holon` hits vs the pack's 38). The pack's own figures were wrong (11 execution modules vs the
+tree's **21**; 11 laws vs **10**), which the review inherited — and its sharpest finding is
+stronger for it: the hand-maintained module map had drifted 13-vs-21. Four adoptions:
+
+| id | adoption | commit |
+|---|---|---|
+| A1 | AGENTS.md's map: the 8 missing execution modules now have a row | `611c552` |
+| A2 | ARCHITECTURE.md: the hash chain serializes by design — the tamper-evidence tradeoff and the scale at which it becomes a ceiling, stated | `611c552` |
+| A3 | lint `bind.actor` (law 8): every command declares its actor class; 180/180, now guarded (`TestLaw8ActorGuard`, mutation-proved) | `611c552` |
+| A4 | the round record: `VERIFICATION.md` (7 confirmed, 2 refuted, rest unknowable) | `611c552` |
+
+Filed, not fixed: the **no-merge/split/delete signal for units** (the review's exact instrument
+list — import DAG/SCCs, co-change census — is the right next measurement; it is the largest
+remaining agent-executable item and belongs beside A2 in this plan); the census backlogs
+(`record.status` 105, `scrub.home` 69 dated records) stay the census crew's / the Chair's.
+
 **This section is the successor to §1–§12.** Those rows are closed with their evidence above;
 §13 is what remains after them, and it is the one owner of the question -- a second file with
 the same title would trip `record.topic`, which is right: one plan per question.
