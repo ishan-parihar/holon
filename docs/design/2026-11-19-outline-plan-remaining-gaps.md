@@ -737,6 +737,21 @@ list — import DAG/SCCs, co-change census — is the right next measurement; it
 remaining agent-executable item and belongs beside A2 in this plan); the census backlogs
 (`record.status` 105, `scrub.home` 69 dated records) stay the census crew's / the Chair's.
 
+**A1, A2, A4 and the unit census executed (2026-11-19, at 6d144e5):**
+
+| row | closed by | evidence |
+|---|---|---|
+| A1 reconcile the register | `ddd8f22` + the E010 reference fix | H23–H30 closed via `genome status`, each naming its guard; H19/H11/H22 re-scoped to their real owner; open count 12 → 5, every remaining row Chair-gated or owner-rescoped |
+| the unit census (review §3 L7) | `037e027` | `census_execution.py` kept in the round: 21 modules, 13 edges, **0 SCCs** — a sparse acyclic hub (service, fan-out 5; co-change service~work 14, isolation~service 11). The fragmentation hypothesis is refuted; the co-change pairs are already distinct concerns |
+| A2 widen NoDeadVocabulary | `dd02896` | reads holon/ + tests/ + **adapters/** + install.py; mutation-proved (a vocab constant read only from an adapter passes; the narrow count reads zero) |
+| A4 done-row guard | `6d144e5` | measured first: 22 done rows, 1 pointed at a nonexistent test (H26's own placeholder); ref.guard now scans TODO.md done rows the way it scans the ledger; H26's reference fixed; mutation-proved |
+
+A3 (the dream engine's unread report) is **not code**: it needs a real `dream run` on an instance
+and a human review of its proposals — filed as a cadence decision, not executed.
+
+Gate after execution: pristine `git archive HEAD` → `lint --strict` **1 error** (AD-006, the
+Chair's) / 105 warnings; affected suites 26/26.
+
 **This section is the successor to §1–§12.** Those rows are closed with their evidence above;
 §13 is what remains after them, and it is the one owner of the question -- a second file with
 the same title would trip `record.topic`, which is right: one plan per question.
