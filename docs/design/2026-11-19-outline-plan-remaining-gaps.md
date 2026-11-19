@@ -235,6 +235,33 @@ run `test_core` since. It now asserts the refusal and the item staying retired.
 broken and no door says why. A `doctor` check for "every stamped migration's columns exist" would
 close it; it is a new check, not a repair.
 
+**W3.3 complete (2026-11-19)** — HOLON-MEM v2 Batch 3 (M3 / G4), commit `d212473`:
+
+- `holon/migrations/memory/0009_dream.sql` — `dream_runs` (watermark, counts, status) and
+  `dream_mutations` (proposals as ROWS, so a cancelled or disapproved pass loses nothing).
+- `holon/capabilities/dream.py` — four stages, the first two pure Python so a pass is reproducible
+  without a model. **The load-bearing rule: the exit code beats the summary.** The analyzer is
+  read-only on memory.db; only the organizer commits, through `Memory.add_item` (law 3), so every
+  committed mutation also gets its `memory_versions` row from 0008 — a dream is itself undoable.
+- Doors: `dream run` (proposes by default), `dream report`, `dream approve`, `dream reject`,
+  `dream revert`. Filed under the `knowledge` family in the command reference.
+- `[dream]` config: `enabled=false`, `auto_commit=false`, `limit=200` — disarmed, and committing
+  without a reader is a separate decision from running at all.
+
+Two defects the tests forced out, both worth recording:
+
+- **`Memory.revert` had one behaviour for every version shape.** It now undoes per operation:
+  create → retire, supersede → restore the text, retire → un-retire, restore → re-expire. The dream
+  pass is what exposed it — reverting a committed creation was clearing the pointer instead of
+  retiring the item.
+- **A dead property beside the live rule.** `Record.contradicts` was written, then `analyze` grew its
+  own copy of the same regexes, so mutating `contradicts` changed nothing and the suite stayed green.
+  The rule now lives only on `Record` (`contradiction`) and `analyze` reads it.
+
+Mutation-verified twice: disabling the exit-code rule fails 8 tests; making `collect` read nothing
+fails 9. 145 tests across dream and the memory/core suites pass; `lint --strict` exits 0; pristine
+archive lints clean; 0009 applies on a fresh home.
+
 ## 12. Resume here
 
 - **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
