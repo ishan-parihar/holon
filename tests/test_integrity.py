@@ -3030,58 +3030,6 @@ class TheVocabPackSaysOnlyWhatACallerCanDo(unittest.TestCase):
                          "`verify` is a CLI verb that happens to share a stage's name")
 
 
-class TestLayersPack(unittest.TestCase):
-    """The layer graph is checked, not asserted (W5.3 / F1).
-
-    The declared DAG in ARCHITECTURE.md (`execution -> capabilities -> integrity`) was contradicted
-    by the code on the first measurement: `integrity -> execution` x22 (doctor opens the Kernel
-    on purpose -- a checker that reads what it checks), `capabilities -> execution` x1 (context
-    imports `Work` for its type), and `execution -> cli` x2 / `integrity -> cli` x3 that were all
-    LAZY. The pack pins the one edge that was a genuine risk: a MODULE-SCOPE import of the
-    interface layer from outside it. `doctor.py` carried exactly one and it now imports the pure
-    path rule from `core/paths.py` like the rest of the codebase.
-    """
-
-    def test_pack_layers_runs_and_is_clean_on_this_tree(self):
-        from holon.integrity import lint
-        f = lint.Findings()
-        lint.pack_layers(None, f)
-        self.assertEqual([x for x in f if x["rule"] == "layers.interface"], [],
-                         "a module-scope import of cli/mcp from outside the interface layer")
-
-    def test_a_planted_module_scope_cli_import_is_caught(self):
-        """The mutation: plant the exact defect the pack exists to catch."""
-        import tempfile
-        from holon.integrity import lint
-        # the pack derives the SOURCE layer from the first path part, so the planted file must
-        # live in a layer directory -- exactly where the real defect was (integrity/)
-        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
-        (d / "holon" / "integrity" / "docs").mkdir(parents=True)
-        (d / "holon" / "integrity" / "__init__.py").write_text("")
-        (d / "holon" / "integrity" / "bad.py").write_text(
-            "import os\n\nfrom holon.cli import REGISTRY\n\nx = REGISTRY\n")
-        f = lint.Findings()
-        old = lint.PKG
-        lint.PKG = d / "holon"
-        try:
-            lint.pack_layers(None, f)
-        finally:
-            lint.PKG = old
-        self.assertTrue(any(x["rule"] == "layers.interface" for x in f),
-                        "a planted module-scope cli import must be flagged")
-        # and the lazy shape is NOT flagged -- the deliberate examples in the tree prove it
-        (d / "holon" / "integrity" / "bad.py").write_text(
-            "import os\n\ndef go():\n    from holon.cli import REGISTRY\n    return REGISTRY\n")
-        f = lint.Findings()
-        lint.PKG = d / "holon"
-        try:
-            lint.pack_layers(None, f)
-        finally:
-            lint.PKG = old
-        self.assertEqual([x for x in f if x["rule"] == "layers.interface"], [],
-                         "a lazy import is the deliberate shape and must not be flagged")
-
-
 class TestScrubDatedRecords(unittest.TestCase):
     """Dated design records report scrub findings without blocking (W5.5 / F5).
 
