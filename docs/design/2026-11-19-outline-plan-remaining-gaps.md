@@ -351,6 +351,45 @@ and naming that is the point rather than a shortfall:
 | H24 | **complete** | `9e0c08d` |
 | H25 | **complete** | `7525a66` |
 
+### W5 progress (2026-11-19)
+
+**W5.1 complete** — `4a94357` + `e08dda1`. The mechanism arrived in the tree uncommitted (a peer's
+`Kernel.tick` flock); the CLI half and the guard were missing. A second tick now returns
+`{"busy": True}` and `cmd_tick` says so, instead of printing "swept 0 … fired 0" -- the shape of a
+tick that ran and found nothing, on a timer that fires every two minutes.
+
+The guard is the part worth keeping: a test that only checks "a held lock refuses a tick" also passes
+for a lock released BEFORE the body. Measured -- that mutation passed the obvious four tests. So the
+body asks at entry whether it can take the lock from a second file description; if it is already held,
+the body is provably inside the critical section. Mutation-verified twice: never locking fails 3,
+releasing before the body fails 1.
+
+**W5.2 — the mechanism is complete; the corpus needs the Chair.** `47b79f0`. `pack_ad` arrived in
+the tree **dead**: it referenced `os.environ` without importing `os`, so it raised NameError and the
+AD corpus read clean. Fixed, and guarded by `tests/test_ad_frontmatter.py` (9 tests), which calls the
+pack directly first so a pack that cannot run is a red test rather than a silent pass.
+
+**One error stands, and it is the pack working: `ad.bound` on AD-006.** Measured before concluding:
+the four axis names (`axis-physical`, `axis-immaterial-subjective`, `axis-material-systemic`,
+`axis-social`) appear in this repository **only** in design records and in AD-006 itself -- never in
+code, config, the blueprint seed or a test. So no honest `[checks.class]` binding exists, and the
+record carries no meta-invariant marker.
+
+The repair is a Chair act, and every shortcut is closed:
+
+- editing AD-006's frontmatter -- forbidden; `docs/decisions/README.md`: "immutable once numbered …
+  never an edit";
+- `genome rec amend` -- refused: `records.mode is immutable`;
+- `genome rec supersede` -- the sanctioned path, and it means minting **AD-007** and archiving
+  AD-006. Minting an AD is a ratification, not a maintainer's edit.
+
+Until then `holon lint --strict` exits 1 on that one row. That is the gate telling the truth about a
+ratified record with no mechanism, and it belongs with **D6** (the `--strict` contract) rather than
+being papered over.
+
+**Still mine and untouched by the collision:** W5.3 (the import-direction gate -- highest value),
+W5.4 (the genome.py layer-table row), W5.5 (the scrub.home pass).
+
 **The gate this goal ends on:** pristine `git archive HEAD` -> `lint --strict` **0 errors**, and
 **230 tests OK** across the ten suites the goal touched (cold start, scoped rules, metrics, dream,
 memory versions, scrub, scope fence, adapter docs, token economy, loops).
