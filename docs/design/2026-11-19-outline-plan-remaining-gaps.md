@@ -134,9 +134,30 @@ finds none.
 4. **W3's order is wrong because W3.3 (`dream`) needs W3.4's rules.** If the dream engine's selection
    step reads scoped rules, swap W3.3 and W3.4; the dependency is asserted in the batch, not assumed.
 
-## 10. Resume here
+## 10. Progress
 
-- **Nothing in this plan is started.** The register's open rows are the same ones this plan sequences.
+**W1 complete (2026-11-19).** Each row closed with its measurement, not its intention:
+
+| row | closed by | evidence |
+|---|---|---|
+| W1.1 pristine `ref.guard` | `8b3f3f6` | the guard the ledger row already named, committed; `git archive HEAD` went from 1 ref.guard error to 0 |
+| W1.2 pristine `ref.link` | the STATUS/PAGE-INDEX/README commit | three tracked docs now name the audit as overlay-resident instead of linking an untracked file; pristine exit 0 |
+| W1.3 host path in a test | `a6fefea` | `tests/test_rule_coupling.py` carries no host path; the corpus half is env-gated and the parser half runs always |
+| W1.4 idle-wake guard | `5155c42` | `ADueWakeWithNothingToClaimRunsNoDriver`, mutation-verified inside `_dispatch` |
+| W1.5 orphan file | this change | `lf-comp.html` (a Cloudflare 301 body, never tracked) removed; `genome lint --code E306` clean |
+
+**W1 gate met:** pristine `git archive HEAD` → `lint --strict` **0 errors, exit 0** (was 3 errors);
+`tests.test_command_catalogue`, `tests.test_rule_coupling`, the new idle-wake guard and
+`NoDeadVocabulary` → 30 tests, OK (5 skipped by design without `HOLON_TEST_INSTANCE`).
+
+**Also measured and closed as stale:** **H30** (`NoDeadVocabulary` not scanning `adapters/`) is
+green at this HEAD — the register row should be closed with that evidence rather than worked.
+
+## 11. Resume here
+
+- **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
+- **Next executable work: W3.1** (M1 — the read-side scope fence and the secret scrub), which needs
+  no decision and is a security item.
 - **First move:** W1.1 — the pristine-tree `ref.guard` / `ref.link` failures. Highest measured
   severity, no decision needed, and it is the distribution failing its own gate from a cold start.
   The read-write hazard behind the 2026-11-18 outages is already closed (`readonly=True`); what
