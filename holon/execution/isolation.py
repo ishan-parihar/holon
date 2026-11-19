@@ -280,7 +280,23 @@ def handle_runner(conn: socket.socket, allowed_uids: set[int]) -> None:
         # the ACLs deny it.
         env = dict(req.get("env") or {})
         try:
-            proc = subprocess.Popen(req["cmd"], shell=True, cwd=req["cwd"], env=env,
+            # A LIST IS AN ARGV, NOT A COMMAND LINE. The runner used to hand `cmd` to
+            # `shell=True` unconditionally, and on POSIX a list with a shell *disables* the shell:
+            # `argv[0]` becomes the command and the rest of the list is dropped silently.
+            # `Kernel.exec_argv` passes a list on purpose -- it resolved a real path and must not
+            # re-render it into a shell string, because quoting a path back into a command line is
+            # where an injection lives. Measured before this fix: `[python, script.py]` ran the
+            # interpreter with no program, exited 0, and did nothing. One command contract, both
+            # shapes honoured: a string goes through the shell, a list is executed directly, which
+            # is the same distinction `subprocess.run` makes and the same one the kernel's own
+            # `subprocess` branch already relies on.
+            argv = req["cmd"]
+            if isinstance(argv, list):
+                argv = [str(a) for a in argv]
+                shell = False
+            else:
+                shell = True
+            proc = subprocess.Popen(argv, shell=shell, cwd=req["cwd"], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         except OSError as e:
             _send(conn, {"exit_code": 127, "stdout": "", "stderr": f"runner: {e}"})
