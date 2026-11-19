@@ -752,6 +752,24 @@ and a human review of its proposals — filed as a cadence decision, not execute
 Gate after execution: pristine `git archive HEAD` → `lint --strict` **1 error** (AD-006, the
 Chair's) / 105 warnings; affected suites 26/26.
 
+**The rulings round (2026-11-19 evening, Hydrogen `gemini-4-hydrogen` xhigh) — verified (`c77a848`).**
+The fourth round asked for *recommendations* on the sixteen pending rulings, with the reasoning
+gaps named. Reply 36,789 chars, subject-checked, every claim verified against the tree. The
+verified sheet is `research/audits/context-pack-2026-11-19-rulings/RULINGS.md`.
+
+Three corrections it produced, all landed:
+
+| correction | evidence |
+|---|---|
+| the plan's **R1 premise is wrong for isolation.py** — `tests/test_isolation.py` runs the real broker and runner over real sockets; the residue is the **adapter** half (5 of 9 adapter trees have zero test references) | `c77a848` |
+| `docs/ARCHITECTURE.md` said "twelve packs"; it is 24, now pointing at `lint.PACKS` so it cannot drift | `c77a848` |
+| my round evidence carried two stale numbers (law 11; 16 import findings) — corrected; the peer's W5.3 closure at 15:11 is why | `c77a848` |
+
+The top three rulings, verified: **R7 explicit migrations now** (with a newer-than-kernel fail-fast
+and a pre-migration snapshot), **R4 scoped zero-tolerance on `--strict`** (93 of 105 warnings are
+overlay content a repo forbidden to rewrite cannot clear), **R3 conditional AD-007**. R1's adapter
+half is now the cheapest real engineering item; R2 stays blocked on E6's denominators.
+
 **This section is the successor to §1–§12.** Those rows are closed with their evidence above;
 §13 is what remains after them, and it is the one owner of the question -- a second file with
 the same title would trip `record.topic`, which is right: one plan per question.
