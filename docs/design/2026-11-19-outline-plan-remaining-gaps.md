@@ -10,6 +10,9 @@ Every work item still open at `0c89587`, consolidated into one sequence:
 - the register's 20 open or blocked rows (`TODO.md`, ids H11–H30 and M1–M5),
 - the five decisions a fresh-context review of the two-drives architecture produced
   (`research/audits/context-pack-2026-11-19-round2-aos/ROUND-REVIEW.md`, D1–D5),
+- **the six verified findings of the kernel-architecture review**
+  (`research/audits/context-pack-2026-11-19-round2/VERIFICATION.md` F1–F6, Hydrogen venue) —
+  added as W5 below,
 - the residues of the two-drives programme itself (the arbiter, the Agape→Eros edge, Branch E's
   arming, the `record.*` carve-out, census/redundancy scheduling).
 
@@ -17,7 +20,7 @@ It does **not** re-open anything ratified: the Chair's standing decisions in `do
 the two-drives design's accepted shape (`docs/design/2026-11-18-the-two-drives-in-tandem.md`) are
 inputs, not questions.
 
-## 2. The shape: four workstreams and one discipline
+## 2. The shape: five workstreams and one discipline
 
 | stream | what it is | who can move it |
 |---|---|---|
@@ -25,6 +28,7 @@ inputs, not questions.
 | **W2** | finishing the two drives — the arbiter, the edge's routing, Branch E's arming | agent for the code; **Chair for arming** |
 | **W3** | HOLON-MEM v2, Batches 1–4 | agent, in order; Batch 5 is Chair-gated |
 | **W4** | harness seams, onboarding and the browser charter | mixed; three items are Chair-gated |
+| **W5** | the round-2 kernel findings: tick lock, AD schema, import-direction gate, genome row, scrub, the `--strict` ruling | agent for W5.1–W5.5; **Chair for W5.6 (D6)** |
 | **V** | the verification discipline every stream runs under | continuous |
 
 ## 3. W1 — correctness at HEAD, no decisions (do first)
@@ -106,7 +110,33 @@ finds none.
    error count is the signal.
 6. **One writer per file on a shared tree.** Stage only your own paths; never `git commit -a`.
 
-## 8. Decision gates — the Chair's, collected in one place
+## 8. W5 — the round-2 kernel findings (Hydrogen audit, verified)
+
+A fresh-context audit of the kernel architecture (`research/audits/context-pack-2026-11-19-round2/`,
+Hydrogen venue, `gemini-4-hydrogen` at `xhigh`) returned 14 findings. Verification kept 6, refuted
+6 against the code, and binned 4 as unknowable from the pack. The six that survived are this
+stream; each was re-measured at `5ed8fd5` before being sequenced (2026-11-19):
+
+| id | work | measured state | acceptance |
+|---|---|---|---|
+| **W5.1** | **F2 — the tick has no exclusive lock.** CONTRACT.md §5 names two invokers (the systemd timer and the operant gateway's clock organ) and the `last_tick` write is explicitly best-effort; no `flock` exists anywhere on the tick path (`grep tick.lock\|flock.*tick` → 0) | open | a test shows a second concurrent `holon tick` is refused or serialized, and the `last_tick` write sits inside the lock |
+| **W5.2** | **F3 — AD-006 carries no binding/falsifier.** AD-001..AD-005 each carry a `binding:`/`falsifier:` pair (AD-005 an explicit meta-invariant); AD-006 carries neither, and nothing checks the AD frontmatter (`grep binding AD-006` → 0) | open | an AD missing the fields fails lint, or is explicitly marked `meta-invariant`; AD-006 is one of the two |
+| **W5.3** | **F1 — no import-direction gate, and the declared DAG is already contradicted.** `lint.py` has no import pack (grep → 0), and two real edges run against the declared direction: `holon/integrity/doctor.py:19` imports `holon.execution.autonomy`, and `holon/capabilities/context.py:21` imports `holon.execution.work.Work` — both reverse of the diagram's `execution → {capabilities, integrity}` | open | an AST pack over `holon/**/*.py` reports the true edges; the DAG in ARCHITECTURE.md and the code are then made to agree (correcting the doc if integrity is cross-cutting, the imports if not), and a planted bad import fails the pack |
+| **W5.4** | **F6 — `holon/vendor/genome.py` is undocumented in the layer table.** 8,645 lines (20.5% of the kernel), driven by `kb.py`, pinned, with `scripts/genome` a symlink to it — and zero rows about it in ARCHITECTURE.md (`grep genome` → 0) | open | the "Where things live" table names what vendors it and what pins it |
+| **W5.5** | **F5 — 95 `scrub.home` paths in tracked files.** TODO.md and dated `docs/design/*.md` carry `/home/<user>/` (measured: 95 findings, down from 97 — two already cleaned). The dated records are the tension: AGENTS.md forbids editing a record past its status line, so the fix is a scrub of TODO.md plus an explicit allowlist for dated records, not a history rewrite | open | `scrub.home` drops to the allowlisted set; the allowlist convention is recorded where the scrub rule lives |
+| **W5.6** | **F4 — the `--strict` contract vs. behavior (Chair).** `lint --strict` exits 0 on **223 warnings** (104 `record.status`, 95 `scrub.home`, 11 `record.topic`, 11 `genome.*`, 2 `scrub.chat_id`) while AGENTS.md promises "zero errors and zero warnings" | open | the chosen policy (fail-on-warnings, clear-the-backlog, or amend the law) is written into AGENTS.md and the gate behaves accordingly |
+
+**Sequencing.** W5.1, W5.2, W5.3 and W5.4 are agent-executable now, no decision needed, and are
+independent of W2/W3. Suggested order: **W5.1** (smallest, correctness), **W5.2** (integrity
+schema), **W5.3** (the gate that makes the layer claim enforceable — highest value), **W5.4**
+(doc), **W5.5** (hygiene, last because it touches many files), **W5.6** (Chair, with D1–D2).
+
+**Why W5.3 outranks its size.** The audit's thesis was "architected or accumulated", and the
+import graph was the one claim nobody could check. The pack does not need to resolve the DAG
+first: its first run *produces* the evidence (two reverse edges today), and the doc/code
+reconciliation is a one-line decision once the edges are visible.
+
+## 9. Decision gates — the Chair's, collected in one place
 
 | id | decision | what it unblocks | cost of leaving it |
 |---|---|---|---|
@@ -115,9 +145,10 @@ finds none.
 | **D3** | whether `record.*` findings should fail `lint --strict` on an overlay | the manifest's bite on the operator's own tree | a false `[record]` declaration passes with exit 0 |
 | **D4** | whether census and redundancy belong on the heartbeat | periodic detection of orphaned and unconsumed classes | census is deliberately off (1.33 s walk); redundancy has no scheduled reader at all |
 | **D5** | whether migration should require an explicit step rather than riding on DB open | the outage class, permanently | any writable kernel over a live home can still upgrade production |
+| **D6** | **F4 — the `--strict` contract:** fail on warnings, clear the 223, or amend AGENTS.md to "zero errors" | W5.6, and the gate's honesty | the gate keeps passing on 223 warnings while its own doc promises zero |
 | — | H20's four, H3, H6, H27's D1–D3, M5, and **Branch E's arming** | their streams | recorded in `TODO.md` and `docs/STATUS.md` §5 |
 
-## 9. Falsifiers — what would make this plan wrong
+## 10. Falsifiers — what would make this plan wrong
 
 1. **The pristine-tree failures turn out to be the register's own drift rather than a code defect.**
    If the missing test is committed by its owner and `STATUS.md`'s link is repaired, W1.1 and W1.2 are
@@ -133,8 +164,16 @@ finds none.
    the Assay needs work first. *Test:* the canary in W2.3 is also the calibration run.
 4. **W3's order is wrong because W3.3 (`dream`) needs W3.4's rules.** If the dream engine's selection
    step reads scoped rules, swap W3.3 and W3.4; the dependency is asserted in the batch, not assumed.
+5. **W5.3's "correct the code" half is wrong because integrity is cross-cutting by design.** The
+   first pack run will show `integrity → execution` (doctor.py) and `capabilities → execution`
+   (context.py) against a declared `execution → {capabilities, integrity}`. If those edges are
+   deliberate — a checker that reads what it checks, a context bundle that needs the Work type —
+   then the DAG in ARCHITECTURE.md is the defect, not the imports: W5.3 closes by correcting the
+   doc and recording integrity as a cross-cutting layer, and the pack asserts *that* shape. *Test:*
+   the pack's first run names the edges; the doc and the code are reconciled to one of them, and
+   the choice is written into the plan's progress row with its evidence.
 
-## 10. Progress
+## 11. Progress
 
 **W1 complete (2026-11-19).** Each row closed with its measurement, not its intention:
 
@@ -153,15 +192,18 @@ finds none.
 **Also measured and closed as stale:** **H30** (`NoDeadVocabulary` not scanning `adapters/`) is
 green at this HEAD — the register row should be closed with that evidence rather than worked.
 
-## 11. Resume here
+## 12. Resume here
 
 - **W1 is done; W2 is blocked** on D1 and D2. Do not start W2 by picking an arbiter rule.
 - **Next executable work: W3.1** (M1 — the read-side scope fence and the secret scrub), which needs
-  no decision and is a security item.
-- **First move:** W1.1 — the pristine-tree `ref.guard` / `ref.link` failures. Highest measured
-  severity, no decision needed, and it is the distribution failing its own gate from a cold start.
-  The read-write hazard behind the 2026-11-18 outages is already closed (`readonly=True`); what
-  remains there is W1.3's hard-coded path.
-- **Before any W2 work:** put D1–D5 to the operator in one message; W2 is blocked on D1 and D2.
+  no decision and is a security item. **In parallel, W5.1–W5.4** (the round-2 kernel stream) need
+  no decisions either; W5.3 (the import-direction pack) is the highest-value item in either stream.
+- **Before any W2 work:** put D1, D2 **and D6** (the `--strict` contract) to the operator in one
+  message; W2 is blocked on D1 and D2, W5.6 on D6.
+- **W5 measured state (2026-11-19, at `5ed8fd5`):** all six rows open; lint 0 errors / 223 warnings
+  (95 `scrub.home`, 104 `record.status`, 11 `record.topic`, 11 `genome.*`, 2 `scrub.chat_id`).
+- **First move if resuming cold:** re-run the two commands that gate everything — pristine
+  `git archive HEAD | tar -x -C /tmp/x` + `lint --strict` (must be 0 errors), and the touched
+  suites. The pristine-tree failures that opened W1 are closed; do not re-open them.
 - **Evidence to cite when a row closes:** the guard's test name, the `lint --strict` line, and the
   commit — appended to `TODO.md`, never overwriting the row's history.
