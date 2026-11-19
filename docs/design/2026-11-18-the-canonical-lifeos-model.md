@@ -805,6 +805,59 @@ processes, an activity, so it patterns with `craft`/`earning`. At rungs 14–17:
 
 **A3 has zero complete cells at rungs 14–17; A4 has twelve.** §8.4.1 is confirmed.
 
+## 8.8 · The line registry — the layer the KosmOS discipline has and the LifeOS lacked
+
+**2026-11-20.** The LifeOS had **255 stage cells and zero line definitions.** In the KosmOS
+discipline a line is not its cells: `KosmOS/_Ontology/lines/<slug>.md` is a *registry file* saying
+what the capacity **is**, what it **measures**, which quadrant it sits in, what it looks like at
+each identity band, and what would **evidence** it. Without that file nothing declares a line's
+measure — so nothing can check whether a reading is meaningful.
+
+**The gap is being closed** by four parallel authors (`LifeOS/stage-science/lines/<slug>.md`),
+under `LifeOS/stage-science/BRIEF-LINES.md`.
+
+### The LifeOS addition to the KosmOS schema
+
+Two fields the KosmOS line file does not carry, both discovered by the stage science:
+
+| field | meaning |
+|---|---|
+| `terminal_rung` | the highest rung this line can actually be read at. **Per line, not per axis** — `form` and `rest` share an axis and stop at 14 and 16 respectively |
+| `partial_failure_class` | *why* a cell is partial, from `referent-lost` · `denominator-lost` · `unit-lost` · `unfalsifiable` · `evidence-thin` |
+| `instrumented` | whether any evidence source exists **today** — deliberately not `not in UNINSTRUMENTED`, because that set conflated "no rows yet" with "may not be a line" |
+| `drive_profile` | which drive cells are nameable at which bands, and which single cell is **dominant** where one is (`null` where none is — a finding, not a gap) |
+
+### The authority constraint
+
+**The Notion corpus is not a reference for the lines.** The operator's instruction:
+
+> *"Do not take the notion corpus as the reference, because it might not be fully de-pathologized,
+> and might have addiction/allergies to certain lines. This is the reason I wanted a full spectrum
+> line system that ensures that the missing component can be tracked and operationalized."*
+
+The corpus may over-represent some capacities and be blind to others. Deriving the line system from
+it would reproduce that distortion. **The KosmOS ontology is the discipline; this document is the
+content; Notion is where it is eventually written, not what it is derived from.**
+
+### The gap register
+
+`LifeOS/stage-science/lines/_coverage.md` tracks every line's `terminal_rung`,
+`partial_failure_class` and `instrumented`, **plus a register of missing components**. Recording a
+gap does not require ratification; adding a line does. The first entry is the A1 author's:
+
+> **M1 — the body as a binding constraint on a portfolio.** A *limit shared across several
+> demands*, not a capacity of the substrate. Required by the operational stack (it is what a
+> synthesis acts on when two demands collide) and mapping to no existing line. Either declare
+> `vitality`'s evidence **relational** at rungs 11+, or add a line.
+
+### Machine-readable projection
+
+`stage-diagnostics/src/lens_model.py` now carries `REGISTRY` — the projection of these files —
+plus `terminal_rung()`, `failure_class()`, `instrumented()`. `read_line` returns `unreadable`
+above a line's ceiling, and `selfcheck` fails if the registry and `LINES` drift apart, if a
+ceiling below 17 has no failure class, or if a line reaches 17 while naming one. 132 tests,
+4/4 mutations caught.
+
 ## 9 · Open items
 
 | item | status |
