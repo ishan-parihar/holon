@@ -711,7 +711,7 @@ round-2 audit opened had 97 findings; 29 were agent-fixable and are now closed:
 |---|---|---|
 | `tools/` (16 files) | 21 | every hardcoded `~/.agents/skills/life-os-notion` path now `expanduser("~")`; all 16 compile |
 | `tests/` (3 files) | 5 | synthetic/env-gated paths; the two chat ids were the Chair's real channel, now synthetic |
-| my own W5.5 guard | 1 | planted a literal `/home/someone/` in its own text — an error on a universal checkout; assembled at runtime now (the W3.1 lesson) |
+| my own W5.5 guard | 1 | planted a literal host-home path in its own text — an error on a universal checkout; assembled at runtime now (the W3.1 lesson) |
 | dated records | 69 | **not fixed, by design** — AGENTS.md: never edit a record past its status line. Downgraded to warnings; the overlay decision is the Chair's (B6-adjacent, and the record count is now the largest warning class) |
 
 Gate: `scrub.home` 0 errors / 69 warnings (was 97); the remaining 69 are the dated-record class the
