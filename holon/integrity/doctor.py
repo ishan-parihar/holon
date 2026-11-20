@@ -1674,8 +1674,13 @@ def run(k) -> list[dict]:
     # kernel owns it (its own vocabulary), when a work names it as its workdir, or when a
     # declared [scope] root covers it; anything else is a stray, and the fix is to declare
     # it or remove it — never to let it keep growing unnamed.
+    # `.git` is in the vocabulary because `install.py` creates it: a cold-installed instance
+    # versions its own declared surface (scripts/instance-autocommit.sh), so the repository is a
+    # structural part of an instance rather than a stray directory. Without this row every
+    # instance with a repo carried a permanent `scope.stray` warning for a directory the kernel
+    # itself made.
     _vocab = {"config", "execution", "capabilities", "bylaws", "skills", "kb", "genome",
-              "adapters", "backups", "ventures", "governance", ".clock", "ad", "isolation"}
+              "adapters", "backups", "ventures", "governance", ".clock", "ad", "isolation", ".git"}
     # A work's workdir may sit *inside* a root directory no work names directly — the recurring
     # plans point at `<root>/operations/<plan>`, and `operations/` is declared by that use. So every
     # ancestor from the workdir up to the instance root is declared, not only the leaf.
