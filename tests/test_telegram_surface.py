@@ -86,7 +86,8 @@ class TheTelegramSurface(unittest.TestCase):
         """A mis-tap on a phone destroys work and there is no undo (R4)."""
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
-        k.run = lambda *a: "ok"          # the kernel is not what this guard is about
+        ran = []
+        k.run = lambda *a: (ran.append(a), "ok")[1]   # the kernel is not what this is about
         k.actor = lambda i: "chair"
         bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
         chat = 42
@@ -96,15 +97,16 @@ class TheTelegramSurface(unittest.TestCase):
         bot.poll_once()
         calls = [m for m, _ in api.sent]
         self.assertIn("answerCallbackQuery", calls)
-        self.assertNotIn("editMessageText", calls,
-                         "the FIRST press must not do the thing")
+        # THE FIRST PRESS MUST NOT DO THE THING. It may EDIT the tapped message -- that is the
+        # confirmation prompt, and it is what makes the press visible on a phone -- but it must
+        # not reach the kernel. Assert on the kernel call, not on the edit.
+        self.assertEqual(ran, [], "the FIRST press must not do the thing")
         # the second press does it
         api.updates = [{"update_id": 2, "callback_query": {
             "id": "cb2", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
             "from": {"id": 7}, "message": {"message_id": 9, "chat": {"id": chat}}}}]
         bot.poll_once()
-        self.assertIn("editMessageText", [m for m, _ in api.sent],
-                      "the SECOND press does it")
+        self.assertEqual(len(ran), 1, "the SECOND press does it exactly once")
 
     def test_a_sender_who_is_not_the_chair_is_told_nothing_else(self):
         """The kernel decides who the Chair is; the adapter asks it."""
@@ -962,6 +964,27 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
         self.assertNotIn(1, again.pending, "the second press did not resolve the confirmation")
         calls = " ".join(" ".join(c) for c in again.k.calls)
         self.assertIn("approve", calls, "the second press did not perform the approval")
+
+    def test_the_first_tap_changes_the_message_that_was_tapped(self):
+        """THE TAP MUST LOOK LIKE IT DID SOMETHING, on the message the finger touched.
+
+        The first press only sent a NEW message ("Confirm: ... Press the same button again"),
+        which on a phone scrolls past unread: the button still reads Approve, the screen shows
+        no state change, and the reader taps again -- and again -- into the void. Measured
+        2026-11-20: the Chair pressed Approve and reported "nothing changed or worked". The
+        tapped message itself must change, because an edit is the one signal that cannot be
+        scrolled past. It falls back to a new message only when the edit is refused (too old,
+        already edited), never to silence."""
+        tmp = Path(tempfile.mkdtemp(prefix="holon-tg-pending-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bot, api = self._bot(tmp / "offset")
+        self._tap(bot, "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y")
+        edits = [p for m, p in api.sent if m == "editMessageText"]
+        self.assertTrue(edits, "the first tap edited nothing: the press looks dead")
+        self.assertEqual(edits[0].get("message_id"), 7,
+                         "the edit must hit the message the Chair tapped, not a new one")
+        self.assertIn("Confirm", str(edits[0].get("text") or ""))
+        self.assertIn("approve", str(edits[0].get("text") or ""))
 
     def test_a_corrupt_pending_file_means_nothing_is_armed(self):
         """A cache is an optimisation; losing it must degrade, never crash."""

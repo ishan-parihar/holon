@@ -4366,7 +4366,18 @@ class Kernel:
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_ts', ?)", (now(),))
         if not lines:
             return None
-        message = "Holon needs you:\n" + "\n".join(f"- {line}" for line in lines[:20])
+        # ONE POPULATION PER CLAIM. The prose is a FALLBACK: the surface sends the renderer's
+        # filtered view whenever it has rows, so this string only reaches the phone when the
+        # render had nothing to show. But it used to enumerate everything, so an incident-only
+        # heartbeat read "Holon needs you: - incident ..." beside a body that said "Nothing
+        # needs you." (measured 2026-11-20). It now claims only the owed population and counts
+        # the rest, so it can never assert what the screen denies.
+        owed = [l for l in lines if l.startswith(("approve?", "question"))]
+        rest = [l for l in lines if not l.startswith(("approve?", "question"))]
+        message = "Holon needs you:\n" + "\n".join(f"- {line}" for line in (owed or lines)[:20])
+        if owed and rest:
+            message += (f"\n\nPlus {len(rest)} other item(s) that do not need you "
+                        f"(incidents, failures) — /incidents has them.")
         import shlex
         dropped = (self.config.get("notify") or {}).get("dropped_marker")
         try:

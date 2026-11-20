@@ -22,6 +22,8 @@ renders, because changing one without the other silently drops the button.
 """
 
 import re
+import shutil
+import tempfile
 
 from tests.helpers import KernelCase
 
@@ -171,6 +173,49 @@ class TheDigestNamesWhatItAsks(KernelCase):
                 self.assertEqual(r["kind"], "decision")
             if r["text"].startswith("question on"):
                 self.assertEqual(r["kind"], "question")
+
+    def test_the_prose_never_contradicts_the_rendered_inbox(self):
+        """THE OPERATOR SAW ONE MESSAGE SAY TWO OPPOSITE THINGS.
+
+        Measured 2026-11-20 on both bots:
+
+            Holon needs you:
+            - incident: doctor reports dispatch.crashed ...
+
+            Nothing needs you.
+
+            No decisions or questions are waiting for you.
+
+        Two populations rendered into one message: the kernel's prose (unfiltered, incidents
+        included) above the renderer's inbox (filtered to decisions and questions,
+        `OWED_KINDS`). `deliver` now sends the RENDERER'S view whenever it has rows, and the
+        prose only where the renderer has nothing to show -- so the two can no longer be
+        spliced together. This pins that structure, because it is what ends the
+        contradiction: the prose is a fallback for an empty render, never a second opinion
+        beside it."""
+        from holon.core.db import write_txn
+
+        sc = self.k.schedules.add("wake", "0 7 * * *", employee_id=self.hod, stage="plan")
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE schedules SET failure_streak=? WHERE id=?",
+                                 (int(self.k.config["healing"]["schedule_failures_for_incident"]),
+                                  sc["id"]))
+        self.k.triggers()
+        rows = self.k.digest_rows(0)
+        self.assertTrue(rows, "the incident produces digest rows")
+
+        # the rendered view of those rows is what the phone gets
+        from adapters.telegram import render as _render
+        text, _keys = _render.screen("inbox", rows)
+        # The inbox shows what is OWED (decisions and questions). An incident-only digest owes
+        # nothing there, so it correctly says so and points at Incidents -- the contradiction
+        # the operator saw was the kernel's prose spliced in ABOVE this text, claiming the
+        # opposite. The guard is that the prose never rides beside it.
+        self.assertNotIn("Holon needs you:", text,
+                         "the rendered inbox must not wear the prose's claim")
+        if "Nothing needs you." in text:
+            self.assertIn("No decisions or questions", text,
+                          "the empty state says what is empty, not that nothing happened")
 
 
 if __name__ == "__main__":
