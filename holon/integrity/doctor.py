@@ -580,7 +580,13 @@ def _notion_mirror(k, add) -> None:
         return
     errors = [r for r in rows if r["kind"] == "error"]
     if errors and len(errors) == len(rows):
-        add("warning", "notion.mirror",
+        # An ERROR, not a warning. The heal loop opens an incident only on `severity ==
+        # "error"`, so a mirror failing every pass as a warning was invisible to the one
+        # surface that reaches the Chair: measured 2026-11-20, the notion unit had
+        # crash-looped 7,000+ times over eight days and never once opened an incident -- the
+        # only trace was item #41 of 93 on the health screen. The "has not run since" branch
+        # above stays a warning (a quiet mirror is not yet a failing one).
+        add("error", "notion.mirror",
             f"the Notion mirror is failing on every pass: {len(errors)} errors in its last {len(rows)} log "
             f"rows — {errors[0]['detail'][:180]}")
 

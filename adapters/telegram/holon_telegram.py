@@ -645,12 +645,23 @@ class Bot:
             self.api.send("sendMessage", {"chat_id": chat,
                                           "text": "What is your answer? Type it here (or /cancel)."})
             return
-        self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid}
+        self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
+                              "message_id": msg_id}
         self._save_pending()
         self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                               "text": "Press again to confirm — this changes work."})
-        self.api.send("sendMessage", {"chat_id": chat,
-                                      "text": f"Confirm: {data}. Press the same button again, or type /cancel."})
+        # THE FIRST TAP MUST CHANGE THE MESSAGE YOU TAPPED. This only sent a NEW text, so on
+        # a phone the tap looked dead: the screen scrolled on by one line and the button you
+        # pressed still read "Approve", inviting a third tap that did nothing. Measured
+        # 2026-11-20: the Chair pressed Approve and reported "nothing changed or worked".
+        # Editing the tapped message in place is the one signal that cannot be scrolled past.
+        confirm_text = (f"Confirm: {action} {rid}. Press the same button again, or type /cancel.")
+        res = self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id,
+                                                "text": confirm_text[:3900]})
+        if not (res or {}).get("ok", True):
+            # A message too old to edit, or already edited: say it as a new message rather
+            # than leaving the tap looking dead.
+            self.api.send("sendMessage", {"chat_id": chat, "text": confirm_text[:3900]})
 
     def _second_tap(self, chat: int, text: str) -> None:
         """A typed message either ANSWERS a pending question or CANCELS a pending tap.
@@ -714,6 +725,7 @@ class Bot:
             # invisible here while `plan queue` showed it: measured 2026-11-20, the screen
             # said "Nothing needs you" with two emp-routed approvals owed. The renderer's
             # rows are digest-shaped, so the queue rows are mapped: id/grade/title/approver.
+            # The kind is the renderer's own constant, never a restated literal (surface.vocab).
             q = self.k.json("plan", "queue", "--approver", "all")
             rows = []
             for a in (q if isinstance(q, list) else []):
@@ -722,7 +734,7 @@ class Bot:
                 rows.append({
                     "text": f"G{a.get('grade')} · {a.get('work_title') or a.get('id')} "
                             f"→ {a.get('approver')}",
-                    "id": a.get("id"), "kind": "decision", "action": None})
+                    "id": a.get("id"), "kind": _render.DECISION, "action": None})
             return _render.screen("approvals", rows, page=int(page or 0))
         if name == "people":
             # `holon --json org` returns departments with their employees nested. The renderer

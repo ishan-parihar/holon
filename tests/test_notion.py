@@ -491,6 +491,25 @@ class TheMirrorsHealthIsVisible(KernelCase):
         self.assertTrue(findings, "a mirror failing on every pass is reported")
         self.assertIn("failing on every pass", findings[0]["message"])
 
+    def test_a_mirror_failing_on_every_pass_is_an_error_not_a_warning(self):
+        """THE SEVERITY IS THE DELIVERY MECHANISM, so it is the contract.
+
+        The heal loop opens an incident only on `severity == "error"`. Measured 2026-11-20 on
+        the live instance: the notion unit crash-looped 7,000+ times over eight days and this
+        branch read "failing on every pass" on every one of them, and NOT ONE incident ever
+        opened — because it emitted a warning. The finding worked; the escalation did not.
+        Asserting only the message keeps passing while the incident stays unopened, which is
+        why the severity itself is pinned here."""
+        from holon.integrity import doctor
+        for _ in range(5):
+            self.sync.log("error", "Notion 404: Could not find data_source with ID: d588…")
+        self._stamp(0)
+        findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
+        self.assertTrue(findings, "a mirror failing on every pass is reported")
+        self.assertEqual(findings[0]["severity"], "error",
+                         "a warning here is a crash loop nobody is told about: the heal loop "
+                         "opens an incident only on severity == error")
+
     def test_a_healthy_mirror_is_not_reported(self):
         from holon.integrity import doctor
         self.sync.log("push", "created 1")
