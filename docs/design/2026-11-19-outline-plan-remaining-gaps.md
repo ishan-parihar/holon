@@ -1389,3 +1389,71 @@ records, bulk edit with their approval), **O1** (re-decide on 1.4 s / 15.5 s).
 **New, and the only genuinely new row:** declare a source owner for the kernel tree, so an approved
 plan's `execute` stage can edit it. Until then every kernel-touching plan dies at `execute` with
 `partial`, exactly as G3's did.
+
+---
+
+## 19. Final position, 2026-11-20 — what is left, and who owns every row
+
+Measured at `6a6733a`. The `owner=` label shipped in §90bfceb/§6a6733a is what makes this section
+short: for the first time the gate itself says who may close each finding, so "what is left" is a
+query rather than an argument.
+
+### 19.1 The partition, measured
+
+**213 findings: peer 128 (0 errors), operator 84 (4 errors), chair 1 (1 error), kernel 0.**
+
+That is the whole answer to "are there remaining implementation gaps": **not one finding in this tree
+is a kernel defect an agent may close.** The five errors are:
+
+| error | owner | what closes it |
+|---|---|---|
+| `ad.bound` on AD-006 | **the Chair** | ratify AD-007 |
+| `genome.E510` ×4 | **the operator** | `genome move IN-00N stale --evidence AX-00N`, a judgement about the operator's own goals |
+
+### 19.2 G4 is closed — by a peer, in a way my withdrawal did not anticipate
+
+`7621589` implements §16.2's G4. **I had withdrawn that row** (§16.9) on four measured grounds, the
+first being that a new top-level `holon/evolution/` is *unranked*, so `_layer_of` returns `None` and the
+modules would leave the import-direction guard.
+
+**That objection does not apply to what shipped, and it is worth recording why.** The peer did not
+create a new top-level package: `holon/execution/variation.py` (918 lines) became
+`holon/execution/variation/` — a **subpackage inside `execution`**, which `_RANK` already holds at 2.
+Verified: `_layer_of('holon.execution.variation.gates')` → `execution`, `tests.test_import_direction`
+24 tests green, `tests.test_variation` 57 green. The census DAG survived, and the split follows the
+file's own comment banners (`common`, `intake`, `differentia`, `assay`, `gates`, `readers`).
+
+**So the row was withdrawn as proposed and closed as built.** §16.9 stands as the record of why the
+*top-level* form was wrong; this is the record that a *subpackage* form is right. A later reader who
+finds only §16.9 would think the asymmetry is permanent.
+
+### 19.3 What remains, by owner
+
+| owner | rows | agent action |
+|---|---|---|
+| **kernel** | **none** | — |
+| **chair** | AD-007 | none; the draft is offered and the ratification is the Chair's |
+| **operator** | 4× `genome.E510`; 105 records with no `status:`; 27 `record.topic` + 6 `genome.W006` duplicate plans; 5 `genome.W014` asks open 13 days; 10 `scrub.home` hits on tracked records | none without authorisation — each is a governance or authoring act |
+| **peer** | 128 findings, **55 of them `scrub.home` on untracked files** | none; they clear when the owning agent commits or the files leave the tree |
+| **G1** | finding → artifact + recurrence | **the only design job left**, and it needs the operator's definition of a finding *class* |
+| **G2** | the reading on the 30-minute tick | needs one table; law 6 makes the migration a separate step, and D5 gates it |
+| **G5** | B8 part two, the launch site | release-gated; needs a driver-template parser |
+| **O2** | `--strict` usable as a local gate | **now possible**: `--owner=kernel` returns zero findings, so the gate is usable today without waiting on D6 |
+| **O3** | a measured suite runner | still unmeasured; the background timing has not returned |
+
+### 19.4 The one thing this section changes about the plan
+
+§15.4's O2 said `--strict` is unusable as a local gate, blocked on D6. **That is now false and this
+supersedes it.** With `owner=` on every finding, a kernel change can be gated on
+`owner == "kernel"` — which is empty — so the local gate works today and D6 is no longer a
+precondition for it. The remaining blocker for *whole-tree* `--strict` is the operator's records, not
+the lint's design.
+
+### 19.5 Recommendation
+
+**Close this session's plan.** The kernel-side set is empty; G1 is a design question that needs the
+operator; G2 needs a migration; G5 is release-gated; O1 is fixed; O2 is unblocked and needs no code;
+O3 is a measurement that can run unattended. There is no agent-executable row left that this session
+can lawfully take, and manufacturing one would mean editing the operator's records or the Chair's
+decision without authority — which is the thing the standing ruling reserves.
+
