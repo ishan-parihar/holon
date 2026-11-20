@@ -5,7 +5,7 @@ test is owed (no run, no defect in a mechanism — a projection was built and ve
 
 ## 1 · What the corpus actually is
 
-`/home/ishanp/Documents/knowledge-base/KosmOS` — a git-tracked project-genome knowledge
+`<the KosmOS knowledge base>` — a git-tracked project-genome knowledge
 base with its own `kosmos` CLI and its own CONSTITUTION (10 rules, amendable only by the
 user). Measured, not assumed:
 

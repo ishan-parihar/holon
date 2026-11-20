@@ -180,7 +180,7 @@ number that means nothing.
 ## 5 · The evidence: the corpus checked, not assumed
 
 The sub-axis design above is not speculation. It was measured on the journal corpus at
-`/home/ishanp/Documents/knowledge-base/LifeOS/Self/Logbook/journals/` (13 monthly files,
+`<the LifeOS knowledge base>/Self/Logbook/journals/` (13 monthly files,
 2025-06 → 2026-07):
 
 - **86 entries**, of which **11 are literal test stubs** (`Test`, `Final test` ×9,

@@ -414,8 +414,8 @@ The kernel's own databases are a separate case and already handled: `memory.db` 
 deny-by-name mechanism works; the write grant is what is missing.**
 
 **3. The bricks hard-code where they live, so they cannot be relocated.**
-Of 47 declared services, **24 carry an absolute or `~` path** — `/home/ishanp/holon/capabilities/…`
-(the instance), `/home/ishanp/organism/mcp-venv/bin/python` (the organism's shared venv), and in
+Of 47 declared services, **24 carry an absolute or `~` path** — `$HOLON_HOME/capabilities/…`
+(the instance), `<the organism venv>/bin/python` (the organism's shared venv), and in
 `crm/bin/rel-intel` still `~/organism/organism/foundations/relationship-crm` (the retired source).
 A brick that names its own absolute path cannot be published to the repo and run on another
 machine: the path is wrong, and the store it opens is the old one.
@@ -517,7 +517,7 @@ operator must choose, and the second is a sub-system migration inside a migratio
 
 **The third and fourth trees, and the defect the third one carried.** `research-kb` split the same
 way (`brick/` 39 files, `store/` 31 maintenance logs, 268 K; the two scripts resolved
-`Path.home() / "/home/ishanp/..."` -- `Path.home()` with an absolute path is a no-op, so the `~/` was
+`Path.home() / "<the operator home>/..."` -- `Path.home()` with an absolute path is a no-op, so the `~/` was
 decoration). `campaigns` split into `brick/` (120 files, 840 K) and `store/` (127 files, 628 K), and
 it carried a defect worth naming: the code resolved its data with
 `os.path.expanduser("${CAMPAIGNS_POOL:-...}/data/campaigns")`, and **`expanduser` does not expand

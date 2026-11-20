@@ -2676,6 +2676,27 @@ class TheConfigReferenceCoversBothRegistries(KernelCase):
         self.assertTrue(named,
                         "a key declared only in CONFIG_KEYS is reported when no doc names it")
 
+    def test_every_classifier_key_the_code_defaults_is_documented(self):
+        """`key_var` shipped in `decisions.DEFAULTS` and in the operator's `holon.toml` and was in
+        neither `docs/BYLAWS.md` nor `config.py`, so `bind.config` reported it while the doc-vs-code
+        law had no row to check. Documented 2026-11-20; this pins that it stays documented.
+
+        It reads the REAL doc rather than a fixture: the defect was an absence in the shipped
+        reference, and a test that only proves the checker works would pass with the row deleted.
+        """
+        from holon.capabilities import decisions
+        from holon.execution.service import CONFIG_KEYS, DEFAULT_CONFIG
+
+        documented = (pathlib.Path(__file__).resolve().parents[1] / "docs" / "BYLAWS.md").read_text()
+        # the union the rule itself walks: a key the code defaults, and a key CONFIG_KEYS declares
+        declared = set(CONFIG_KEYS.get("classifier", {}))
+        declared |= set(DEFAULT_CONFIG.get("classifier", {}) or {})
+        declared |= set(getattr(decisions, "DEFAULTS", {}) or {})
+
+        missing = sorted(k for k in declared if f"`{k}`" not in documented)
+        self.assertEqual([], missing,
+                         f"classifier keys the code knows and BYLAWS §6 does not: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()

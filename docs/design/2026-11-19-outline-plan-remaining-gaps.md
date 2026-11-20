@@ -48,7 +48,7 @@ measurements actually show:
 |---|---|---|---|
 | **W1.1** | **The distribution fails its own guard from a cold start.** `git archive HEAD` into an empty dir, then `holon lint --strict`: **3 errors**. (a) `ref.guard` — `docs/REGRESSION.md:26` names `test_the_legacy_authority_section_is_known_but_not_settable`, which exists in the **working-tree** `tests/test_command_catalogue.py` but **not in HEAD's version**; (b) `ref.guard` again, the same row read as naming no test that exists | `git archive HEAD \| tar -x -C /tmp/x` then `HOLON_HOME=/tmp/h python3 -m holon --home /tmp/h lint --strict` → **0 errors** | the guard is green from a pristine tree, and the row names a test that exists **in the commit** |
 | **W1.2** | **`ref.link` red for the same reason.** `docs/STATUS.md` links to `design/2026-11-18-onboarding-surface-audit.md`, which is **untracked** — so the archive omits it and the tracked doc dangles | the same pristine run's third error | the record is committed, or the link is removed |
-| **W1.3** | **H29's residue: `tests/test_rule_coupling.py` hard-codes the operator's instance path** (`/home/ishanp/holon`, with a `HOLON_TEST_INSTANCE` override) | the **read-write hazard is already closed** — `service.py:34` opens `Kernel(Home(INSTANCE), readonly=True)` and the file's own comment records the 2026-11-18 lesson. What remains is hermeticity on another machine | no operator path in a tracked test; the module runs from a pristine checkout |
+| **W1.3** | **H29's residue: `tests/test_rule_coupling.py` hard-codes the operator's instance path** (`$HOLON_HOME`, with a `HOLON_TEST_INSTANCE` override) | the **read-write hazard is already closed** — `service.py:34` opens `Kernel(Home(INSTANCE), readonly=True)` and the file's own comment records the 2026-11-18 lesson. What remains is hermeticity on another machine | no operator path in a tracked test; the module runs from a pristine checkout |
 | **W1.4** | **H28 — pin the idle-wake property with a guard** | not yet measured for an existing test; if one carries it, the row closes with a citation | a due `wake` schedule whose employee has nothing to do stays asleep, asserted by a test that fails if it breaks |
 | **W1.5** | **G6 — orphans.** `lf-comp.html` (167 B, untracked) is still in the tree; `genome lint --code E306` reports no finding on the working tree | the file exists; the orphan lint is clean, so this is a tree-hygiene item rather than a lint failure | the file removed or registered; the tree clean |
 
@@ -1375,7 +1375,7 @@ new mechanism.
    **repair is a human's**: re-share the data source in Notion. No agent can do it.
 2. **The G3 surface-declaration plan is approved and waiting at `execute`** (`tsk_01M7TYR54KVDZJARNHRZ8TSRXE`),
    and its first execute attempt returned `partial`: the run workspace is not a source checkout and
-   platform-ops's `[scope]` grants only `/home/ishanp/holon/bylaws`. `holon.toml`'s own scope comment
+   platform-ops's `[scope]` grants only `$HOLON_HOME/bylaws`. `holon.toml`'s own scope comment
    says platform-ops "does NOT own the surfaces it declares". **So the kernel-source edit needs a
    declared source owner, and there is none.** That is a real gap and it is not on the G-list.
 
