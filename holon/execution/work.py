@@ -165,6 +165,16 @@ class Work:
             raise NotFound(f"no department {ref}")
         return r["id"]
 
+    def dependents(self, work_id: str) -> list[dict]:
+        """What this work blocks: the tasks that name it in `task_needs` (plan 15 X3).
+
+        `cmd_plan_show` used to run this query itself, against `k.work.conn` -- a caller reaching into
+        the writer's connection to ask the writer's own question. The query is the same one `_set`
+        uses to unblock dependents, so it belongs beside it rather than in a command.
+        """
+        return [self.get(r[0]) for r in
+                self.conn.execute("SELECT task_id FROM task_needs WHERE needs_id=?", (work_id,))]
+
     # ── reads ─────────────────────────────────────────────────────────────
     def get(self, node_id: str) -> dict:
         t = _row(self.conn.execute("SELECT * FROM tasks WHERE id=?", (node_id,)).fetchone())
@@ -1106,8 +1116,9 @@ class Work:
         self._set(work["id"], status, note, actor, **cols)
         work = self.get(work["id"])
         self.rules.on_finished(work)
-        for r in self.conn.execute("SELECT task_id FROM task_needs WHERE needs_id=?", (work["id"],)).fetchall():
-            dep = self.get(r[0])
+        for dep in self.dependents(work["id"]):
+            if dep is None:
+                continue
             if dep["stage"] is not None or dep["status"] != "blocked":
                 continue
             # A conditional edge decides first: a step behind a branch runs when the branch is
@@ -1624,11 +1635,14 @@ class Work:
         return streak
 
     def verified_in_class(self, task_class: str | None) -> int:
-        if not task_class:
-            return 0
-        return self.conn.execute(
-            "SELECT count(DISTINCT t.parent_id) FROM outputs o JOIN tasks t ON t.id=o.task_id "
-            "WHERE o.kind='execute' AND o.verified=1 AND t.task_class=?", (task_class,)).fetchone()[0]
+        # plan 15 X3: the body was identical to `grading.verified_in_class`, which is the owner --
+        # grading decides what "verified in a class" means, and a second copy of the query is a
+        # second place for the definition to drift. Imported here rather than at module scope because
+        # `submit_plan` takes a parameter named `grading`, and a module-level import would be
+        # shadowed inside it.
+        from holon.execution import grading
+
+        return grading.verified_in_class(self.conn, task_class)
 
     # ── self-healing ──────────────────────────────────────────────────────
     def sweep_leases(self) -> list[dict]:

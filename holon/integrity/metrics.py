@@ -27,6 +27,8 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
+from holon.capabilities import dream
+
 # The scrub's own patterns, read from the module rather than restated here (the G1 lesson: one
 # definition, not two that can drift). A metric that used a second copy would report a clean store
 # while the scrub redacted rows the metric never looked at.
@@ -66,14 +68,11 @@ def dream_precision(conn) -> dict:
     runs = conn.execute("SELECT run_id FROM dream_runs").fetchall()
     proposed = committed = 0
     for r in runs:
-        for state, n in conn.execute(
-                "SELECT state, count(*) FROM dream_mutations WHERE run_id=? GROUP BY state", (r[0],)):
-            if state == "proposed":
-                proposed += n
-            elif state == "committed":
-                committed += n
-            elif state == "rejected":
-                proposed += n
+        # plan 15 X3: the per-run tally is the dream capability's, read through its own function
+        # rather than as a second copy of its query.
+        counts = dream.counts_for_run(conn, r[0])
+        proposed += counts["proposed"] + counts["rejected"]
+        committed += counts["committed"]
     return {"runs": len(runs), "proposed": proposed, "committed": committed,
             "precision": round(committed / proposed, 4) if proposed else None}
 
