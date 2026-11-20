@@ -1230,3 +1230,46 @@ already uses it. The directory shape was never the thing the arbiter needed.
 weakens a guard.** The row is withdrawn, not deferred — a deferred row invites the next session to
 repeat this measurement.
 
+### 16.10 O1 and O3 measured — the cost is five packs, not the rubric
+
+O1 said "get the lint off the heartbeat" on the strength of `doctor` 21.3 s + `lint` 15.6 s. Both
+numbers were taken on the **operator's instance**, and re-measuring on a fresh scratch instance tells
+a more useful story:
+
+| | empty instance | live instance |
+|---|---|---|
+| `doctor.run` | **2.9 s** | 21.3 s |
+| `lint.run` | **7.4 s** | 15.6 s |
+| combined worst-case tick | **~10 s** | ~37 s (2.1 % of a 30-minute cadence) |
+
+**The cost is data-dependent, not structural** — which means "make lint incremental" would be
+optimising the wrong thing. And a file-mtime short-circuit is actively unsafe here: `lint` reads
+database state (`record.status`, the Record Manifest, the register) that changes without any file's
+mtime moving. Skipping on an unchanged tree would silently stop checking the things that matter most.
+
+**So the real target is the five packs that cost 96 % of the run.** Timed individually on a fresh
+instance:
+
+| pack | seconds |
+|---|---|
+| `dry` | 2.3 |
+| `agnostic` | 1.8 |
+| `imports` | 1.3 |
+| `genome` | 1.1 |
+| `scrub` | 1.1 |
+| the other **19** packs | **~0.0 each** |
+
+The rubric is 24 packs and 58 rules; five of them are the entire cost and nineteen are free. That is
+the O1 row rewritten with evidence: the work is to look at `dry` and `agnostic` — together 55 % of
+the run — and not to re-architect the heartbeat.
+
+**Why `dry` is suspicious.** A pack named for dryness costing the most suggests it re-reads files the
+other packs already read. That is a hypothesis, not a finding, and it is the next thing to check.
+
+### 16.11 O3 status
+
+The per-module suite timing is running as a background measurement (110 test files, one temp instance
+each) rather than being asserted. It will show which modules dominate the iteration cost, which is the
+difference between "the suite is slow" and a list of files to look at. O1's own numbers above are the
+first fruit of measuring before optimising.
+
