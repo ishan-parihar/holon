@@ -844,7 +844,35 @@ def revert_graft(k, vid) -> dict:
                         (vocab.DIFFERENTIA_REVERTED, ts, ts, vid))
         log_event(k.wconn, ENTITY, str(vid), None, None, k.actor,
                   f"graft reverted: {t['revert']}; {note}")
+    # G3/J7 (plan §14.11, §16.2): the revert is EVIDENCE, and until now it went nowhere. Agape's
+    # reading could not see it -- `balance._integrity_debt` counts four parts and none of them is a
+    # reverted graft -- and no other reader did either, so a variation that was tried, retained and
+    # then withdrawn left exactly one row in one table and taught the system nothing.
+    #
+    # It becomes a `lesson`, which is what the design means by internalization: the next agent that
+    # reaches for this surface finds the row saying it was tried and withdrawn. It is deliberately
+    # NOT added to the integrity debt -- a revert restores the prior state, so nothing is owed -- and
+    # a debt that grew every time the system learned would punish learning.
+    _record_the_lesson(k, t, note, ts)
     return get_trial(k, vid)
+
+
+def _record_the_lesson(k, t: dict, note: str, ts: str) -> None:
+    """Write what was tried and withdrawn where a later reader will find it.
+
+    Never raises into `revert_graft`: the revert is the act the caller asked for, and a memory
+    failure must not leave a graft half-reverted. The lesson is a consequence of the revert, so if
+    it cannot be written the revert still stands and the row still says `reverted`.
+    """
+    try:
+        k.memory.add_item(
+            "org", "lesson",
+            f"variation {t['id']} on dimension {t['dimension']} was retained, grafted onto "
+            f"{t['surface'] or 'a surface'} and then REVERTED. What was undone: {t['revert']}. "
+            f"Substrate: {note}. Treat this surface as tried-and-withdrawn before trying it again.",
+            provenance=f"variation.revert_graft:{t['id']}", confidence="high")
+    except Exception:
+        pass
 
 
 # ── readers ───────────────────────────────────────────────────────────────────────────────

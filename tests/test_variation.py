@@ -806,3 +806,74 @@ class ThePlaybookVersionFollowsTheOneBeforeIt(LedgerCase):
 
         m = re.search(r"^version:\s*(\d+)", path.read_text(), flags=re.M)
         return int(m.group(1)) if m else 0
+
+
+class ARevertedGraftTeaches(LedgerCase):
+    """G3/J7 (plan §14.11, §16.2): the revert is evidence, and it used to go nowhere.
+
+    THE DEFECT, MEASURED. `variation.revert_graft` had exactly one caller (`cli.py`), and its result
+    fed nothing. `balance._integrity_debt` counts four parts -- items past review, unverified
+    results, artifact classes without expiry, capabilities without fitness -- and none of them is a
+    reverted graft. So a variation that was tried, retained, grafted and then withdrawn left one row
+    in one table and taught the system nothing.
+
+    WHAT THESE PIN
+      1. a reverted graft leaves a `lesson` naming what was undone, so a later reader finds it;
+      2. it is NOT added to the integrity debt -- a revert restores the prior state, so nothing is
+         owed, and a debt that grew every time the system learned would punish learning;
+      3. a memory failure does not break the revert: the revert is what the caller asked for, and a
+         half-reverted graft would be worse than a missing lesson.
+    """
+
+    def _graft(self):
+        """A variation carried all the way to a GRAFT, ready to be reverted.
+
+        The assay is built explicitly rather than through the intake: `close_trial`'s argument is
+        the assay's own payload, and passing it a bare dict named no runs -- so `assays()` was
+        empty and `retain` correctly refused. A fixture that reaches the gate without satisfying
+        the gate is the thing the gate exists to catch.
+        """
+        start, end = _ago(days=4), _ago(hours=1)
+        work = self.experiment(started=start, closed=end)
+        for i in range(2):
+            self.stage("verify", "pass", at=_ago(days=5, hours=i))
+        for i in range(2):
+            self.stage("verify", "pass", at=_ago(minutes=30 - i))
+        t = self.trial(work_id=work["id"], key="revert-me")
+        variation.close_trial(self.k, t["id"], runs=1, tokens=10, cost=None)
+        # `close_trial` records the experiment; the ASSAY is a separate act, and `retain` refuses a
+        # variation with none -- which is exactly the gate this test must not bypass.
+        variation.assay(self.k, t["id"])
+        variation.retain(self.k, t["id"], cls="c1", carrier="x", consumer="y")
+        return variation.promote(self.k, t["id"], vocab.SKILL_RUNG, revert="rm eng/run.sh")
+
+    def test_a_revert_leaves_a_lesson_naming_what_was_undone(self):
+        g = self._graft()
+        variation.revert_graft(self.k, g["id"])
+        hits = self.k.memory.search("REVERTED", limit=50)
+        self.assertTrue(hits, "the revert taught the system nothing")
+        text = " ".join(h.get("content", "") for h in hits)
+        self.assertIn("REVERTED", text, f"the lesson does not say it was withdrawn: {text[:200]}")
+        self.assertIn("rm eng/run.sh", text, "the lesson does not name what was undone")
+
+    def test_a_revert_does_not_leave_integrity_debt(self):
+        """The anti-punishment test. A revert restores the prior state; counting it as debt would
+        make the system pay integrity for having learned."""
+        from holon.integrity import balance
+
+        before = balance.reading(self.k)["measures"][vocab.BALANCE_MEASURES[1]]["value"]
+        g = self._graft()
+        variation.revert_graft(self.k, g["id"])
+        after = balance.reading(self.k)["measures"][vocab.BALANCE_MEASURES[1]]["value"]
+        self.assertEqual(before, after,
+                         f"a revert changed the integrity debt ({before} -> {after})")
+
+    def test_a_memory_failure_does_not_break_the_revert(self):
+        from unittest import mock
+
+        g = self._graft()
+        with mock.patch.object(type(self.k.memory), "add_item",
+                               side_effect=RuntimeError("memory is down")):
+            undone = variation.revert_graft(self.k, g["id"])
+        self.assertEqual(undone["state"], vocab.DIFFERENTIA_REVERTED,
+                         "a lesson that could not be written left the graft half-reverted")
