@@ -94,6 +94,25 @@ _render = _load_renderer()
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+# Telegram's API is IPv4-only FROM HOSTS LIKE THIS ONE. The Wi-Fi router advertises an
+# IPv6 default route (RA) the ISP does not carry: getaddrinfo returns the AAAA record
+# first, the SYN leaves and never comes back, and urlopen's connect sits in SYN-SENT until
+# its timeout. Measured 2026-11-20: the serve spent every poll cycle waiting out a 30 s
+# IPv6 connect, so its sends (including the two-tap confirmations) failed or arrived
+# minutes late while the process read "active" and the offset never moved -- taps went
+# unanswered with no trace anywhere. Filter to IPv4 here: this adapter's whole job is
+# speaking to one API, and the holon CLI subprocess it spawns makes no network calls of
+# its own.
+import socket as _socket
+_orig_getaddrinfo = _socket.getaddrinfo
+
+
+def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    return _orig_getaddrinfo(host, port, _socket.AF_INET, type, proto, flags)
+
+
+_socket.getaddrinfo = _ipv4_getaddrinfo
+
 # The distribution the adapter serves, resolved from where it was installed rather than
 # pinned: an adapter that named a checkout would die when the checkout moved, which is
 # the 2026-10-21 rule applied to a second place. `PYTHONPATH=<dist>` is how the kernel's
@@ -150,6 +169,13 @@ class Telegram:
             # owed. Measured live 2026-11-12: four sends failed in a row with "Network
             # error" and the kernel's own retry (OS-5) held the cursor — the adapter does
             # not have to.
+            #
+            # But a silent failure is its own defect: measured 2026-11-20, the serve could
+            # not reach the API (an IPv6 black hole) and every send returned ok:False with
+            # no trace, so the Chair's taps went unanswered and nothing anywhere said why.
+            # One stderr line -- the journal carries it, and `journalctl -u
+            # holon-telegram-dashboard` is where the next reader looks.
+            sys.stderr.write(f"holon-telegram: {method} failed: {e}\n")
             return {"ok": False, "description": str(e)}
 
     def call(self, method: str, payload: dict) -> dict:
