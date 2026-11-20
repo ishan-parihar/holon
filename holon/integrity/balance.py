@@ -49,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from holon.core import vocab
+from holon.core.db import iso as _iso
 
 # The live work statuses, derived rather than restated (law 5). `Kernel._incident_open` spells the
 # same four out by hand; this is the set a reader means by "still owed".
@@ -80,10 +81,6 @@ class _NoSource:
 
     def __init__(self, reason: str):
         self.reason = reason
-
-
-def _iso(when: datetime) -> str:
-    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _unmeasured(reason: str) -> dict:

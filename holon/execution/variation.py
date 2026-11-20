@@ -42,7 +42,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from holon.core import vocab
-from holon.core.db import log_event, now, write_txn
+from holon.core.db import iso as _iso, log_event, now, write_txn
 
 # The audit trail's entity name for a ledger event.
 ENTITY = "variation"
@@ -99,10 +99,6 @@ class NotPromoted(ValueError):
 
 def _text(value) -> str:
     return "" if value is None else str(value).strip()
-
-
-def _iso(when: datetime) -> str:
-    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def stamp(value: str) -> datetime | None:

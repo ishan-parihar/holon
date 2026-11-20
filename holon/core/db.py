@@ -44,6 +44,22 @@ def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def iso(moment: datetime) -> str:
+    """One datetime as the storage format. The single copy (plan §15 X1).
+
+    This was four identical one-line functions -- `schedules._iso`, `variation._iso`,
+    `balance._iso`, `gc._iso` -- and a fifth format statement in `now()` above. `gc.py` carried the
+    comment that proves the duplication had already cost something: it was "the one copy of three
+    that omitted" `astimezone`, so a local-aware datetime formatted without the conversion carried a
+    `Z` naming the wrong instant and a retention cutoff landed hours from the one the caller
+    computed. A fix had to be applied to one copy of three, which is how drift starts.
+
+    `astimezone` is therefore not optional here, whatever a future caller passes: `datetime.fromtimestamp`
+    returns LOCAL time, and that is exactly the input that produced the bug.
+    """
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def connect(path: Path, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000,

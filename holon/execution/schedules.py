@@ -11,7 +11,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from holon.core import vocab
-from holon.core.db import now, write_txn
+from holon.core.db import iso as _iso, now, write_txn
 from holon.core.ids import new_id
 from holon.execution.cron import Cron
 from holon.execution.work import NotFound, TransitionError, Work
@@ -187,10 +187,6 @@ KINDS = vocab.SCHEDULE_KINDS
 # How late a schedule may be claimed before the lateness is called a MISSED window rather than the
 # heartbeat's ordinary cadence. See `Schedules._missed`.
 _MISS_FLOOR = timedelta(minutes=10)
-
-
-def _iso(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _parse(s: str) -> datetime:

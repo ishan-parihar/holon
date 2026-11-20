@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.capabilities.memory import LOG_WINDOWS as MEMORY_LOG_WINDOWS
+from holon.core import db
 
 KEEP_ALWAYS = ("result.json", "trajectory.json")   # the gold standard and the judge read these
 
@@ -26,11 +27,10 @@ DISPATCH_LIVENESS_HOURS = 2
 
 
 def _iso(dt: datetime) -> str:
-    # `astimezone`, like `schedules._iso` and `db.now`. This was the one copy of three that omitted
-    # it: a local-aware datetime formatted without the conversion carries a `Z` that names the wrong
-    # instant, and the run-directory walk produces exactly that (`datetime.fromtimestamp` returns
-    # local time), so a retention cutoff lands hours from the one the caller computed.
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # plan §15 X1: one implementation, in `db.iso` -- which now carries the note about `astimezone`
+    # that used to live here. It belonged there: this module was the copy that got the fix, and the
+    # other three copies are why a comment had to explain a one-line function at all.
+    return db.iso(dt)
 
 
 def plan(k) -> dict:
