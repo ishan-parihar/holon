@@ -1,5 +1,5 @@
 ---
-status: ratified
+status: accepted
 date: 2026-11-17
 description: "The operator's ratified axis model — four axes, not five — and the three-process core thesis that moves every one of them, with the premises that produced both."
 tags: [life-os, goal-pipeline, axes, core-thesis, foundation]

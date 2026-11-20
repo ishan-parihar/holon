@@ -1,5 +1,5 @@
 ---
-status: canonical
+status: accepted
 date: 2026-11-18
 description: "The canonical Life-OS model: five axes (four quadrants plus a vertical), two orthogonal drive pairs, fifteen lines, four journal genres plus a lesson property, the seventeen-rung stage scale, and the operational stack that reads them. Everything else in this repository derives from this file; where another document disagrees, this one wins."
 tags: [life-os, canonical, axes, drives, lines, stage-diagnostics]

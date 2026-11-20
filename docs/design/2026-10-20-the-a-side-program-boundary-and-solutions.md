@@ -1,5 +1,5 @@
 ---
-status: active
+status: living
 date: 2026-10-20
 description: "The A-side program, restated: Project-Genome + Holon-Personal is a self-contained program with its own gaps, its own gate and its own register — it is NOT the Paperclip+Zeroclaw+Organism stack, and nothing in it depends on that stack. This record states the boundary as a law, lists the A-side gaps as solutions to execute with their gates, and supersedes every doc that let the two be read as one."
 tags: [boundary, scope, gaps, solutions, program, de-conflation]

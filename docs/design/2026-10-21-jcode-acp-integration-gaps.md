@@ -1,5 +1,5 @@
 ---
-status: active
+status: living
 date: 2026-10-21
 description: "The jcode ACP investigation, measured: what the Agent Client Protocol surface offers Holon, where the integration gaps are (both the kernel's and jcode's), what was fixed today, and what stands between jcode and 5/5 — so jcode can be the operational harness while operant is finished."
 tags: [jcode, acp, harness, conformance, integration, gaps]

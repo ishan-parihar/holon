@@ -1,5 +1,5 @@
 ---
-status: active
+status: living
 date: 2026-10-20
 description: "The identified implementation gaps, measured: why both harnesses score 1/5 (it is NOT the body exploring — the body submits correct work and the MCP client corrupts it), and what is left before the ventures' migration can start."
 tags: [gaps, conformance, harness, migration]
