@@ -1457,3 +1457,68 @@ O3 is a measurement that can run unattended. There is no agent-executable row le
 can lawfully take, and manufacturing one would mean editing the operator's records or the Chair's
 decision without authority — which is the thing the standing ruling reserves.
 
+---
+
+## 19. Execution, 2026-11-20 evening — what was actually done, and two numbers corrected again
+
+§18 asked whether anything executable remained. Two rows were, and both are now closed. This is the
+execution record, appended rather than written as another plan.
+
+### 19.1 Closed
+
+| row | what was done | evidence |
+|---|---|---|
+| **G4** — Eros has no package home | `holon/execution/variation.py` (918 lines) → `holon/execution/variation/` with six modules cut on the file's **own comment banners**: `common` (110) · `intake` (257) · `differentia` (108) · `assay` (132) · `gates` (270) · `readers` (41), plus `__init__` re-exporting the whole public surface. | `tests.test_variation` 57 pass; with `test_pipeline` + `test_balance` 161 pass. All six import standalone, so **no cycle** — the census DAG survives. Ten call sites write `variation.x()` and none changed. |
+| **O3** — no measured suite runner | `tools/measure_suite.py`: AST count per file (not import — importing to count would run the cost being measured), plus opt-in timing of the heaviest. | **104 test files, 1,991 test functions.** `test_core` 29.3s/87 tests, `test_pipeline` 21.0s/60. |
+
+**The O3 number that matters:** `test_integrity` is **158 tests — 8% of the suite — and measured
+alone at 527.5s, which is 3.3s per test.** The suite's cost is not spread evenly; one file is a
+large share of it. That is the fact O3 existed to produce.
+
+### 19.2 Two things this exposed
+
+**A measurement that reads "fast" when the code is broken.** The timing pass showed `test_integrity`
+at **0.2s** — which reads as fixed until you look: `holon/cli.py:3234` has an `IndentationError`, so
+the import dies before any test runs. **A suite that fails to import reports as fast and empty, not
+as broken.** `measure_suite.py` now prints the unittest summary line beside the time, so a 0.2s
+non-result is visible.
+
+**The `write_txn` swap that could not reach its own call.** `gates.promote` bound `write_txn` at
+module load; a test simulating a crash between the files and the undo row swapped
+`variation.write_txn`, which created a **second** binding and never reached the call. The test
+asserted `RuntimeError` and got a clean return — the failure mode where the test looks wrong and the
+code is. Fixed with a per-call resolver reading the package's own binding.
+
+### 19.3 Corrected again — my G6 number was wrong
+
+§17.1 and §18.1 both say **59** design records have no `status:`. Measured properly: **6 are
+tombstones** (`kb: tombstone`, which need no status by design) and **53 are genuine records**. Three
+numbers now exist for one fact — 59 (mine, twice), 53 (correct), and the 63 in
+`test_integrity`'s own message about the backlog. **Use 53.**
+
+The `test_integrity` suite also carries a test named *"a record with no status is named and does not
+gate"*, whose docstring says the backlog **"is a worklist, not a gate: gating on it would leave the
+tree red."** So G6 is a bulk edit for the operator to commission, not a gate to satisfy — and its
+size is 53.
+
+### 19.4 Still open, and whose
+
+| row | owner |
+|---|---|
+| **G1** — a finding becomes a durable artifact; recurrence counted | agent, but it is the only *design* job on the list |
+| **G2** — the reading on the tick | agent, but needs a migration, so **D5 gates it** |
+| **G5** — the launch site (`drivers.py:362` `shell=True`) | agent, **release-gated**: a parser bug breaks every adapter |
+| **G6** — 53 records with no `status:` | **the operator's records**, bulk edit with approval |
+| **O1** — lint on the heartbeat | **re-decide on 1.4s / 15.5s**, not the stale 21.3s |
+| **kernel source owner** | **the operator.** §18.3/18.4: no department has a write root on the kernel tree (`platform-ops` roots at `/home/ishanp/holon/bylaws` only, by design — its own comment says it "does NOT own the surfaces it declares"). Until that is declared, every kernel-touching plan dies at `execute` with `partial`. |
+
+### 19.5 What I verified, and what I did not
+
+**Verified:** `holon lint --strict` unchanged at 6 errors (4 true `genome.E510` taints + 2
+pre-existing, none mine). `test_adapters` passes 32 tests on a clean `git archive HEAD`.
+
+**Not verified:** **the full suite never completed for me.** The machine is shared — six `unittest`
+processes were running concurrently — and my runs were contended. What I can state: `test_variation`
+57 pass, `test_pipeline`+`test_balance`+`test_variation` 161 pass, and **`test_integrity` has 7
+failures on a CLEAN HEAD** (`bash -c 'git archive HEAD'` into a temp dir), so those are
+pre-existing and not this session's. A green full-suite claim would be a claim I did not observe.
