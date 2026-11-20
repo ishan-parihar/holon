@@ -2196,8 +2196,18 @@ def run_lint(cfg: Cfg, only: str | None = None) -> list[str]:
     for mod in MODULES:
         if mod in cfg.modules and (only is None or only == mod):
             out += CHECKS[mod](cfg)
+    # Kind checks are SCHEMA validation, not a module: they hold for every entity regardless of
+    # which module's checks you asked for. Measured 2026-11-20: they sat under `if only is None`,
+    # so `genome lint --only core` — the natural pre-commit gate — silently skipped all five
+    # declared kinds (telos, axis, eros, vector, initiative) and reported "0 errors" while never
+    # having looked at one. A gate that passes without checking is worse than no gate: it is a
+    # green light that means nothing.
+    #
+    # `lint_drift` stays under the guard. It compares the emitted zones against the tree, which is
+    # meaningful only for a whole-genome run; a single-module request has no coherent drift to
+    # report.
+    out += lint_kinds(cfg) if cfg.kinds else []
     if only is None:
-        out += lint_kinds(cfg) if cfg.kinds else []
         out += lint_drift(cfg)
     return out
 

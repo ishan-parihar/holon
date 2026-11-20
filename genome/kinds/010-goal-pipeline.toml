@@ -162,7 +162,13 @@ human_only = ["committed"]
 evidence_on = ["delivered", "stale"]
 quarantine = "stale"
 [kinds.initiative.relations]
-compounds = { to = "axis", min = 1, inverse = "compounded-by" }
+# `compounds` carries a taint because it is the one relation whose target has a lifecycle. An
+# initiative that compounds a SUPERSEDED axis is a live goal aimed at a retired model: the work
+# still happens, the direction does not count. Measured 2026-11-20: three of five initiatives
+# (IN-001 to AX-004, IN-003 to AX-001, IN-005 to AX-005) compounded a superseded axis and
+# `genome lint` reported ZERO errors, because the relation declared no taint and E510 never fired.
+# The supersession was recorded correctly on the axis side; nothing read it from the other end.
+compounds = { to = "axis", min = 1, inverse = "compounded-by", taint = ["superseded"] }
 moves = { to = "vector", min = 1, inverse = "moved-by" }
 
 [views.telos-current]
