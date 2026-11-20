@@ -1193,3 +1193,40 @@ session turned out to be smaller than the plan said, and one of those turned out
 So the agent-executable set is now **four** rows (G2, G4, O1–O3), one of which (G2) needs a migration,
 and the rest is either the Chair's or the operator's. That is a short enough list to close against.
 
+### 16.9 G4 withdrawn — the falsifier fired, on measurement
+
+§16.2's G4 said Eros has no package home: Agape is `holon/integrity/` with 14 modules, Eros is
+`variation.py` + `manifest.py`, 2 files of 21 in `holon/execution/`. The remedy was to extract them
+into their own package so an arbiter could name the two drives symmetrically.
+
+**Measuring the remedy showed it is a net loss, so it is withdrawn rather than done.**
+
+**1. A new top-level package escapes the import-direction guard.** `holon/integrity/imports.py`
+ranks the layers, and `_RANK` is `{'bylaws': 0, 'core': 0, 'capabilities': 1, 'integrity': 1,
+'execution': 2, 'cli': 3, 'mcp': 3}`. A new `holon/evolution/` is not in it, so
+`_layer_of('holon.evolution.variation')` returns `None` — the same answer it gives for `tools`,
+`migrations` and `skills`, which are deliberately unranked because they are not layers. The move
+would take two modules **out** of the check that exists to catch a reverse edge. Trading a real guard
+for a tidy directory is the wrong side of that bet.
+
+**2. It changes no import and no boundary.** The same four callers import the same two modules under
+a different path: `execution/service.py` and `cli.py` for `variation`; `integrity/census.py`,
+`integrity/lint.py`, `variation.py` and `cli.py` for `manifest`. That is precisely §15.7's falsifier
+for this row — "cosmetic if extracting changes no import and no boundary".
+
+**3. The dependency the move would expose is already there, routed through `execution`.**
+`evolution.variation` would import `integrity.balance`, and `integrity.census` imports
+`evolution.manifest` — a package-level cycle. It exists today at module level
+(`execution.variation` → `integrity.balance`, `integrity.census` → `execution.manifest`); the
+`execution` layer is what makes it a legal downward edge rather than a cycle. Naming it `evolution`
+converts a legal edge into a visible circle, which is worse for the next reader, not better.
+
+**4. The symmetry the design actually asked for already exists, in `vocab`.**
+`vocab.BALANCE_DRIVES = ('integrity', 'evolution')` and `vocab.BALANCE_DRIVE_OF` map each of the four
+measures to one of them. That is the address an arbiter reads, it is symmetric, and `balance.py`
+already uses it. The directory shape was never the thing the arbiter needed.
+
+**So the asymmetry is real but cosmetic, and the honest record is that it is not worth a change that
+weakens a guard.** The row is withdrawn, not deferred — a deferred row invites the next session to
+repeat this measurement.
+
