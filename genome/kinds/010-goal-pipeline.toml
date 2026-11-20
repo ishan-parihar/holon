@@ -113,6 +113,7 @@ states = ["draft", "stated", "current", "superseded"]
 transitions = { draft = ["stated"], stated = ["current", "draft"], current = ["superseded"] }
 human_only = ["current", "superseded"]
 [kinds.telos.relations]
+motivated-by = { to = "drive", inverse = "motivates" }
 operated-through = { to = "vector", inverse = "operates" }
 served-by = { to = "axis", inverse = "serves" }
 proposed-by = { to = "eros", inverse = "proposes" }
@@ -125,6 +126,7 @@ states = ["proposed", "stated", "current", "superseded"]
 transitions = { proposed = ["stated"], stated = ["current", "proposed"], current = ["superseded"] }
 human_only = ["current", "superseded"]
 [kinds.axis.relations]
+motivated-by = { to = "drive", inverse = "motivates" }
 serves = { to = "telos", min = 1, inverse = "served-by" }
 compounded-by = { to = "initiative", inverse = "compounds" }
 
@@ -162,14 +164,42 @@ human_only = ["committed"]
 evidence_on = ["delivered", "stale"]
 quarantine = "stale"
 [kinds.initiative.relations]
-# `compounds` carries a taint because it is the one relation whose target has a lifecycle. An
-# initiative that compounds a SUPERSEDED axis is a live goal aimed at a retired model: the work
-# still happens, the direction does not count. Measured 2026-11-20: three of five initiatives
-# (IN-001 to AX-004, IN-003 to AX-001, IN-005 to AX-005) compounded a superseded axis and
-# `genome lint` reported ZERO errors, because the relation declared no taint and E510 never fired.
-# The supersession was recorded correctly on the axis side; nothing read it from the other end.
+# Taint: an initiative compounding a SUPERSEDED axis is a live goal aimed at a retired
+# model. Measured 2026-11-20, four of five initiatives did, and lint said 0 errors.
 compounds = { to = "axis", min = 1, inverse = "compounded-by", taint = ["superseded"] }
 moves = { to = "vector", min = 1, inverse = "moved-by" }
+drives = { to = "drive", max = 2, required_in = ["committed"], inverse = "enacted-by" }
+
+# `drive` — a COORDINATE ON WORK, not a level in the chain. The canonical model is explicit that
+# "the diagnostic unit is the cell, not the axis": (quadrant x drive x line) at a stage. A drive is
+# therefore a coordinate every node carries, not a rung the pipeline passes through.
+#
+# FOUR rows, not two. The cell is the unit the model names, so the cell must be referenceable — a
+# two-row pole kind would leave the cell unnameable and force a cross-join to say "agape-agency".
+# Four rows make the cell an id.
+#
+# STATELESS ON PURPOSE. A hand-set state would be a guess that can drift from the graph, and this
+# pipeline's own law is that a number without an artefact behind it is a guess. Whether a cell has
+# an outlet is a GRAPH fact (`genome show DV-00n`), not a stored one.
+#
+# The orthogonality is CHECKABLE, which is the point: each row carries direction and scope, so the
+# four rows are a closed set — one row per pair, no duplicates. Without that check the four
+# degenerate into "a list of four labels", which is exactly what falsifier F3 would prove.
+[kinds.drive]
+path = "goal-pipeline/drives"
+id = "DV-{n:03}"
+fields = { direction = "text", scope = "text", statement = "text" }
+# The cell IS the pair, so the pair must be unique. Without this the four rows degenerate
+# into a list of labels (E513).
+key_fields = ["direction", "scope"]
+retired_states = ["retired"]
+states = []
+[kinds.drive.relations]
+motivates = { to = "telos", min = 1, inverse = "motivated-by" }
+
+[views.drives-unspent]
+kind = "drive"
+note = "the four drive cells, and whether any work enacts them"
 
 [views.telos-current]
 kind = "telos"
