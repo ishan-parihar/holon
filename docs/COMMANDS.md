@@ -217,6 +217,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon manifest declare` `--carrier` `--owner` `--consumer` `--surface` `--fitness` <class_name> | chair | declare an artifact class (Branch E's move): the birth creates Agape's surveillance for it |
 | `holon manifest list` `--owed` | any | the record manifest: one row per artifact class, and what each is owed |
 | `holon manifest review` `--limit` | chair | what the manifest is still owed: classes with no expiry condition |
+| `holon manifest set-expiry` `--condition` <class_name> | chair | Branch I's move: the condition under which this class is retired (blank to withdraw it and return the class to Branch I's queue) |
+| `holon manifest set-supersedes` `--replaces` <class_name> | chair | Branch I's other move: the class this one replaces (blank to withdraw the supersession) |
 | `holon census` `--scope` `--check` `--prune` | any | the tree and the instance read as CLASSES, with what each holds |
 | `holon variation assay` `--metric` `--days` <id> | any | measure fitness before and after one variation (the Assay) |
 | `holon variation list` `--shortfall` `--state` `--limit` | any | Branch E's ledger: stated shortfalls, and what was tried against them |
