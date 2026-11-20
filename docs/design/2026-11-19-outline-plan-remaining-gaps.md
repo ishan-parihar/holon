@@ -939,3 +939,27 @@ overstated: the stage schemas are generated, the tool list is derived, and the t
 overrides of registry commands rather than additions. In both cases the narrow form of the finding
 was the true one, and the narrow form is what got fixed.
 
+### 14.11 Progress — the joins the drives round found, executed
+
+The drives round (`d98f580`) named five candidate joins and four more it said the pack missed. Three
+are now closed. Each row names its commit and its guard.
+
+| join | state | evidence |
+|---|---|---|
+| **J4 — Branch I reaches the manifest** | **closed** | `a3e9a3d`. `manifest.set_expiry` and `set_supersedes` were complete and had **zero callers**; `manifest review` printed the classes owed an expiry and nothing could satisfy them. Two commands now reach them (actor class `chair`, as with `declare`). Verified end to end on a scratch home: review shows the class owed, `set-expiry` satisfies it, review reports every class satisfied. `tests/test_manifest.py::BranchIHasADoor` (4). |
+| **J1 — the arbiter decides** | **closed** | `ec56808`. `balance.reading()` had computed four measures since the two-drives work began and its only caller printed them. `balance.allow_variation()` is the first decider, and `open_trial` consults it. It is a **floor, not a ceiling**: a populated `novelty_slots` permits exploration whatever the debt, so the withdrawn plasticity budget is not reintroduced. `tests/test_balance.py::TheArbiterDecides` (4), mutation-proved three ways. |
+| **B8 — `shell=True`** | **part one closed** | `0be1120`. `_driver_build` ran a driver's `build_cmd` through a shell, so a `;` in a driver file was a second command nobody declared. Now `shlex.split` and no shell. `tests/test_pipeline.py::TheBuildCommandIsAnArgv` (3), mutation-proved. |
+| **J5 — the reading on the tick** | **not done** | It needs somewhere to write, which is a migration, and law 6 makes a schema change a separate step. `open_trial` computes the reading at the moment of decision, so the arbiter is live; what is missing is the record of readings nobody acted on. |
+| **J2/J6 — finding to durable artifact** | **not started** | The round ranked this first as the only join with zero existing code. It needs an `artifact_ref` on incident closure and a recurrence counter. |
+| **J3 — declaration-time refusal** | **already built** | Verified while checking the round's rank-1 recommendation: `manifest.declare` already refuses `expiry`/`supersedes` (they are Branch I's), requires the four descriptive fields, and sets `census_state = 'expiry_owed'` at birth. The round's C-J3 was largely a description of code that exists. |
+
+**The pattern across all three closures.** None required a new mechanism. J4 needed a command that
+called a function that already existed; J1 needed a predicate over a dict that was already computed;
+B8 needed `shlex` on a line that already had the command. **The gap between what this system has and
+what it does is, repeatedly, the absence of a caller.**
+
+**One mutation finding worth keeping.** Removing `set_expiry`'s own `set(fields) != {"expiry"}`
+check fails **nothing** — `_guard()` refuses the foreign field first and `_amend()` filters to the
+drive's own columns anyway. The rule is enforced three times. The check stays: the third copy is what
+survives a future refactor.
+
