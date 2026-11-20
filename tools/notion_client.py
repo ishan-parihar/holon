@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API_BASE = os.environ.get("NOTION_API_BASE_URL", "https://api.notion.com").rstrip("/")
@@ -112,7 +113,7 @@ def request(method: str, path: str, body=None, *, max_attempts: int = 8, timeout
             _pace()
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=_ctx) as resp:
+            with get_opener().open(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
@@ -151,6 +152,58 @@ def request(method: str, path: str, body=None, *, max_attempts: int = 8, timeout
 
 def get(path: str, **kw):
     return request("GET", path, None, **kw)
+
+
+def _build_opener():
+    """An opener that survives a stale proxy in the environment.
+
+    urllib honours HTTPS_PROXY/HTTP_PROXY. A dead proxy (a port nothing is listening on)
+    makes every call fail instantly with a connection refused — which reads as "Notion is
+    unreachable" and cost this project six hours of a false blocker. A proxy is only used
+    if it actually answers; otherwise the connection goes direct.
+
+    NO_PROXY is always honoured for the Notion host, so an operator who genuinely needs a
+    proxy still gets one when it is up.
+    """
+    proxies = {}
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        value = os.environ.get(var)
+        if not value:
+            continue
+        host = urllib.parse.urlsplit(value).hostname
+        if not host:
+            continue
+        port = urllib.parse.urlsplit(value).port or (443 if value.startswith("https") else 80)
+        if not _port_open(host, port):
+            sys.stderr.write(
+                f"[proxy] {var}={value} is not listening; going direct. "
+                f"Unset it to silence this.\n")
+            continue
+        proxies["https"] = value if var.lower().startswith("https") else proxies.get("https")
+        proxies["http"] = value
+        break
+    return urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+
+
+def _port_open(host: str, port: int, timeout: float = 1.5) -> bool:
+    """Whether anything is accepting connections, without sending a request."""
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+_OPENER = None
+
+
+def get_opener():
+    """The process-wide opener, built once."""
+    global _OPENER
+    if _OPENER is None:
+        _OPENER = _build_opener()
+    return _OPENER
 
 
 def post(path: str, body, **kw):
