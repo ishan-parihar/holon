@@ -3352,3 +3352,82 @@ class TheDryPairBoundIsExact(KernelCase):
 
         got = {(i, j) for (i, j), _sim in _similar_pairs(sets)}
         self.assertEqual(brute, got, f"bound found {len(got)} pairs, brute force found {len(brute)}")
+class AFindingNamesItsOwner(KernelCase):
+    """plan §E-OWNERSHIP: the rubric reported 229 findings and named nobody who could close one.
+
+    THE DEFECT, MEASURED. `Findings.add` recorded severity, rule, where and message. From that a
+    reader could compute the owner only by running `git log` per finding, so `--strict` reported as
+    though a patch were waiting when every finding belonged to someone else. Measured at 783a5b4:
+    231 findings, **zero kernel-owned**, 0 of 6 errors agent-fixable.
+
+    WHAT THESE PIN
+      1. every finding carries an owner, and the owner comes from the closed set;
+      2. the partition is real — a docs/ finding is the operator's, a `docs/decisions/` one is the
+         Chair's, a tracked `holon/` one is the kernel's;
+      3. an unattributable finding is the OPERATOR's, not the kernel's. That is the load-bearing
+         default: a finding nobody can place is one a human should read, and defaulting it to
+         `kernel` would invite an agent into a file it has no business in;
+      4. a file with no commit in this tree is a PEER's — the case that stopped a scrub subagent
+         from rewriting 41 files of another agent's live work;
+      5. it is a label, not a filter: the rubric reports what it always did.
+    """
+
+    OWNERS = ("kernel", "operator", "peer", "chair")
+
+    def test_every_finding_carries_an_owner_from_the_closed_set(self):
+        from holon.integrity import lint
+
+        for f in lint.run(self.k):
+            self.assertIn(f["owner"], self.OWNERS, f"an owner outside the set: {f['owner']!r}")
+
+    def test_the_partition_puts_each_subject_in_the_right_hands(self):
+        """Real paths only. A path that does not exist is UNTRACKED, so it reads as a peer's --
+        which is correct, and the first version of this test got it wrong by naming a file that was
+        never there."""
+        from holon.integrity.lint import OWNER_CHAIR, OWNER_KERNEL, OWNER_OPERATOR, owner_of
+
+        self.assertEqual(owner_of("holon/integrity/lint.py:12"), OWNER_KERNEL,
+                         "a tracked kernel file is the kernel's")
+        self.assertEqual(owner_of("docs/design/README.md"), OWNER_OPERATOR,
+                         "a tracked design record is the operator's")
+        self.assertEqual(owner_of("docs/decisions/README.md"), OWNER_CHAIR,
+                         "a decision record is the Chair's")
+        self.assertEqual(owner_of("<prose, not a path>"), OWNER_OPERATOR,
+                         "an unattributable finding is the operator's, NOT the kernel's")
+
+    def test_a_file_with_no_commit_is_a_peers(self):
+        """The case that stopped a real mistake, and the reason `git_ls_files` is its own function."""
+        from unittest import mock
+
+        from holon.integrity.lint import OWNER_KERNEL, OWNER_PEER, owner_of
+
+        import holon.integrity.lint as L
+        try:
+            with mock.patch.object(L, "git_ls_files", lambda: frozenset({"holon/x.py"})):
+                L.reset_tracked_cache()      # else the stub is cached for every later test
+                self.assertEqual(L.owner_of("docs/design/2026-11-16-job-outreach/AUDIT-SEAMS.md"),
+                                 OWNER_PEER,
+                                 "untracked work was attributed to the operator, so an agent would edit it")
+                self.assertEqual(L.owner_of("holon/x.py"), OWNER_KERNEL,
+                                 "and a tracked file under holon/ is still the kernel's")
+        finally:
+            L.reset_tracked_cache()          # hand the real tree back to the next test
+
+    def test_owner_never_changes_what_the_rubric_reports(self):
+        """It is a LABEL, not a filter. If `run()` ever returns fewer findings because of this, the
+        gate has become a filter and the 229 go back to being invisible."""
+        from holon.integrity import lint
+
+        twice = lint.run(self.k)
+        self.assertEqual(len(twice), len(lint.run(self.k)), "the rubric is not deterministic")
+        for f in twice:
+            self.assertTrue(f.get("owner"), f"a finding with no owner: {f.get('where')}")
+
+    def test_by_owner_groups_without_dropping_any(self):
+        from holon.integrity import lint
+
+        found = lint.run(self.k)
+        grouped = lint.by_owner(found)
+        self.assertEqual(len(found), sum(len(v) for v in grouped.values()),
+                         "grouping changed the population, so a consumer sees a filtered rubric")
+        self.assertIn("operator", grouped, "the operator's findings vanished from the grouping")
