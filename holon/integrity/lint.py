@@ -130,21 +130,41 @@ def owner_of(where: str) -> str:
     return OWNER_OPERATOR if _is_tracked(path) else OWNER_PEER
 
 
+def git_ls_files() -> frozenset:
+    """Every path with a commit in this tree. Its own function so a test can stub the answer.
+
+    A file with no entry here is work in flight -- untracked or uncommitted -- and belongs to
+    whoever is writing it, not to the operator and not to the kernel.
+    """
+    try:
+        import subprocess
+        out = subprocess.run(["git", "ls-files"], cwd=DIST, capture_output=True, text=True,
+                             timeout=20)
+        return frozenset(out.stdout.splitlines()) if out.returncode == 0 else frozenset()
+    except (OSError, ValueError):
+        return frozenset()
+
+
+_TRACKED: frozenset | None = None
+
+
+def reset_tracked_cache() -> None:
+    """Forget the cached file list. For a test that stubs `git_ls_files` and then wants the real one.
+
+    Without this the first stubbed answer is cached for the whole process, so every later call --
+    including every later test -- sees the stub's tree. That is how a patch in one test turned into a
+    failure in the next.
+    """
+    global _TRACKED
+    _TRACKED = None
+
+
 def _is_tracked(path: str) -> bool:
     """Whether this path has a commit in this tree. Cached, because `owner_of` runs per finding."""
     global _TRACKED
     if _TRACKED is None:
-        try:
-            import subprocess
-            out = subprocess.run(["git", "ls-files"], cwd=DIST, capture_output=True, text=True,
-                                 timeout=20)
-            _TRACKED = frozenset(out.stdout.splitlines()) if out.returncode == 0 else frozenset()
-        except (OSError, ValueError):
-            _TRACKED = frozenset()
+        _TRACKED = git_ls_files()
     return path in _TRACKED
-
-
-_TRACKED = None
 
 
 class Findings(list):

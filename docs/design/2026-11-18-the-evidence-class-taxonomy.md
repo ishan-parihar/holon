@@ -771,7 +771,7 @@ print(len(M.EVIDENCE_OF_LINE), M.UNINSTRUMENTED, M.selfcheck())"
 # 5. the journal corpus shape (channels, words, digits, stubs)
 python3 - <<'EOF'
 import re,pathlib,statistics,collections
-C=pathlib.Path('/home/ishanp/Documents/knowledge-base/LifeOS/Self/Logbook/journals')
+C=pathlib.Path('<the LifeOS knowledge base>/Self/Logbook/journals')
 E=[m.group(4).strip() for f in sorted(C.glob('*.md')) for m in
    re.finditer(r"^## (\S+) — (.+?)\n```yaml\n(.*?)\n```\n(.*?)(?=^## |\Z)", f.read_text(), re.S|re.M)]
 R=[b for b in E if b.lower() not in {"test","final test","regression test"} and len(b)>40]
