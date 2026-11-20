@@ -74,6 +74,17 @@ class StrayRootDirectories(KernelCase):
         self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "scope.stray"], [],
                           "a used workdir or kernel vocabulary dir is not a stray")
 
+    def test_a_version_repository_is_kernel_vocabulary_not_a_stray(self):
+        """`install.py` creates `.git` at the instance root on a cold install, because an instance
+        versions its own declared surface. Measured 2026-11-20: every instance with a repository
+        carried a permanent `scope.stray` warning for a directory the kernel itself made -- a
+        check crying wolf about the kernel's own output is a check nobody reads."""
+        repo = self.home.root / ".git"
+        repo.mkdir()
+        (repo / "HEAD").write_text("ref: refs/heads/main\n")
+        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "scope.stray"], [],
+                         ".git is kernel vocabulary, not a stray root directory")
+
     def test_a_root_directory_whose_child_a_work_names_is_not_stray(self):
         """The live instance, 2026-10-22: the recurring plans' workdirs were re-pointed from the
         retired era's scratchpads to `<root>/routines/<plan>`, and doctor cried `scope.stray`
