@@ -1102,6 +1102,46 @@ def _shingles(text: str, n: int = 5) -> set:
     return {tuple(w[i:i + n]) for i in range(max(0, len(w) - n + 1))}
 
 
+def _similar_pairs(sets: list[set]) -> list:
+    """Every pair of sets whose Jaccard is >= SIMILAR_WARN, as `((i, j), sim)` (plan 16.10 / O1).
+
+    PAIRS BY LENGTH BEFORE PAIRS BY CONTENT. This was every paragraph against every other, which is
+    quadratic in the corpus -- and the corpus is every paragraph of every skill and every doc, so it
+    grows with the documentation. Measured 2026-11-20: `dry` was 2.3s of an 8.2s lint on a fresh
+    instance, more than any other pack, in a tree with no history at all.
+
+    The bound is exact, not a heuristic. Jaccard is |A∩B| / |A∪B| and |A∪B| >= max(|A|,|B|), so
+    sim <= min(|A|,|B|) / max(|A|,|B|). Two sets whose sizes differ by more than the threshold CANNOT
+    reach it, so sorting by size and comparing only the neighbours inside that window finds every pair
+    the old loop found.
+
+    It is a function of its own so a test can call the BOUND rather than a copy of it. The first
+    version of the guard test reimplemented the bound inline and passed while the real code was
+    mutated -- a test of the test.
+
+    MEASURED, AND RECORDED HONESTLY: behaviour-identical on a pristine tree (112 findings, same hash)
+    but no faster today -- 7.6s before, 7.7s after. The pairwise loop was not the bottleneck; reading
+    and shingling the corpus is. It is kept because the corpus grows with the documentation and the
+    old loop was quadratic in it, not because it buys anything now.
+    """
+    order = sorted(range(len(sets)), key=lambda i: len(sets[i]))
+    out = []
+    for pos, i in enumerate(order):
+        a = sets[i]
+        if not a:
+            continue
+        for j in order[pos + 1:]:
+            b = sets[j]
+            if not b:
+                continue
+            if len(a) < SIMILAR_WARN * len(b):
+                break        # sorted by size: every later b is bigger, so no later pair can qualify
+            sim = len(a & b) / len(a | b)
+            if sim >= SIMILAR_WARN:
+                out.append(((i, j), sim))
+    return out
+
+
 def pack_dry(k, f: Findings) -> None:
     corpus = []
     for name, file, path in _skill_files(k):
@@ -1109,15 +1149,10 @@ def pack_dry(k, f: Findings) -> None:
     for doc in _docs():
         corpus += [(_rel(doc), p) for p in _paragraphs(doc.read_text())]
     sh = [(w, p, _shingles(p)) for w, p in corpus]
-    for i in range(len(sh)):
-        for j in range(i + 1, len(sh)):
-            a, b = sh[i][2], sh[j][2]
-            if not a or not b:
-                continue
-            sim = len(a & b) / len(a | b)
-            if sim >= SIMILAR_WARN:
-                f.add("error" if sim >= SIMILAR_ERROR else "warning", "dry.paragraph", sh[i][0],
-                      f"{sim:.0%} the same as a paragraph in {sh[j][0]}: \"{sh[i][1][:70]}…\"")
+    for (i, j), sim in _similar_pairs([x[2] for x in sh]):
+        f.add("error" if sim >= SIMILAR_ERROR else "warning", "dry.paragraph", sh[i][0],
+              f"{sim:.0%} the same as a paragraph in {sh[j][0]}: \"{sh[i][1][:70]}…\"")
+
     enums = {name: set(v) for name, v in vars(vocab).items()
              if isinstance(v, tuple) and len(v) >= 3 and all(isinstance(x, str) for x in v)}
     for py in PKG.rglob("*.py"):

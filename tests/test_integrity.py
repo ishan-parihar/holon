@@ -3271,3 +3271,63 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
         for pid in ("", "notapid", "  "):
             found = self._run_with(main_pid=pid, started_ago=1.0, mtime_ago=0.0)
             self.assertEqual(found, [], f"pid {pid!r} produced a finding on a machine with no serve")
+
+
+class TheDryPairBoundIsExact(KernelCase):
+    """plan 16.10/O1: `dry` compared every paragraph against every other -- quadratic in the corpus.
+
+    The length bound (`sim <= min/max`, so a pair whose sizes differ by more than the threshold
+    cannot qualify) replaces the quadratic scan. The property that matters is not speed, it is that
+    the bound NEVER drops a pair the old loop would have reported. This test states that property
+    directly rather than trusting it.
+
+    MEASURED, AND RECORDED HONESTLY: the change is behaviour-identical (same findings, same hash, on
+    a pristine tree) but it does NOT make lint faster today -- 7.6s before, 7.7s after. The pairwise
+    loop was not the bottleneck; reading and shingling the corpus is. It is kept because the corpus
+    grows with the documentation and the old loop was quadratic in it, not because it buys anything
+    now.
+    """
+
+    def test_the_bound_keeps_every_qualifying_pair(self):
+        """The tight cases: sizes differing by just under, AT, and just over the threshold.
+
+        The first version of this test reimplemented the bound inline and kept passing while the real
+        code was mutated -- a test of the test. It calls `lint._similar_pairs` now, so a regression in
+        the shipped loop fails here.
+        """
+        from holon.integrity.lint import _similar_pairs
+
+        base = {f"w{i}" for i in range(10)}
+        sets = [base,
+                {f"w{i}" for i in range(6)},    # 6/10 = 0.6, exactly AT the threshold
+                {f"w{i}" for i in range(5)},    # 5/10 = 0.5, below it
+                base.copy(),                    # identical
+                set(),                          # empty
+                {"unrelated"}]
+        # `_similar_pairs` reports `(i, j)` in SIZE order, not index order -- the smaller set first,
+        # because the message names which one is "the same as" which. So assert on the pair as a set.
+        got = {frozenset((i, j)) for (i, j), _sim in _similar_pairs(sets)}
+        self.assertIn(frozenset((0, 3)), got, "the identical pair was dropped")
+        self.assertIn(frozenset((0, 1)), got,
+                      "a pair at exactly 0.6 was dropped -- the bound is off by one")
+        self.assertIn(frozenset((1, 2)), got, "a pair at 5/6 was dropped")
+        self.assertNotIn(frozenset((0, 2)), got, "a pair at 0.5 was reported")
+
+    def test_the_bound_agrees_with_brute_force(self):
+        """Cross-check against the old every-pair-against-every-pair loop, deterministically."""
+        from holon.integrity.lint import SIMILAR_WARN, _similar_pairs
+
+        sets = []
+        for n in range(1, 15):
+            for start in range(0, 4):
+                sets.append({f"w{i}" for i in range(start, start + n)})
+
+        brute = set()
+        for i in range(len(sets)):
+            for j in range(i + 1, len(sets)):
+                a, b = sets[i], sets[j]
+                if a and b and len(a & b) / len(a | b) >= SIMILAR_WARN:
+                    brute.add((i, j))
+
+        got = {(i, j) for (i, j), _sim in _similar_pairs(sets)}
+        self.assertEqual(brute, got, f"bound found {len(got)} pairs, brute force found {len(brute)}")
