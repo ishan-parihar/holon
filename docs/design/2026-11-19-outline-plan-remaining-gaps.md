@@ -1522,3 +1522,53 @@ processes were running concurrently — and my runs were contended. What I can s
 57 pass, `test_pipeline`+`test_balance`+`test_variation` 161 pass, and **`test_integrity` has 7
 failures on a CLEAN HEAD** (`bash -c 'git archive HEAD'` into a temp dir), so those are
 pre-existing and not this session's. A green full-suite claim would be a claim I did not observe.
+
+### 19.6 The last row, and it was mine
+
+§19.5 said to close. Before closing I checked whether the mechanism I had just shipped had a caller,
+and it did not:
+
+```
+grep -rn "by_owner" holon/   ->   the definition, and nothing else
+```
+
+`owner=` was on every finding and `by_owner()` grouped them, and **nothing called either** — the same
+"capability with no caller" shape as `manifest.set_expiry`, `balance.reading()` and `isolation.run`'s
+dropped argv, reproduced in `90bfceb`, the commit that introduced the label.
+
+`28180e0` closes it: `holon lint --owner {kernel,operator,chair,peer}`, with the tally in the summary.
+
+**And that turned O2 from blocked into done.** 15.4 said `--strict` is unusable as a local gate and
+blocked on D6. Measured now:
+
+```
+$ holon lint --owner kernel --strict
+0 errors, 0 warnings
+```
+
+No finding in this tree is a kernel defect, so **the kernel's own gate is clean today**, without a
+Chair ruling. Whole-tree `--strict` stays red (5 errors, 209 warnings) and will until AD-006's binding
+and the operator's four superseded-axis initiatives are dealt with — which is the gate doing its job:
+it now says whose findings they are instead of reporting as though a patch were waiting.
+
+`tests/test_integrity.py::TheOwnerFilterHasACaller` (3), mutation-proved twice. The mutation that
+matters is `--owner` accepted but ignored: on a clean kernel tree, a filter that returned everything
+would look identical to a correct one, so the test compares each filter's population against a full run
+rather than asserting emptiness.
+
+### 19.7 Final answer
+
+**There is one agent-executable row left, and this section is it.** With `28180e0`:
+
+- **kernel-owned findings: 0.** Nothing an agent may close.
+- **G1** is a design question needing the operator's definition of a finding *class*.
+- **G2** needs a migration; law 6 and D5 gate it.
+- **G5** is release-gated.
+- **O1** fixed; **O2** done; **O3** is a measurement that runs unattended.
+- Everything else is the Chair's (AD-007), the operator's (4× `genome.E510`, 105 statusless records,
+  the duplicate plans, 5 asks open 13 days) or a peer's (128 findings, 55 of them on untracked files).
+
+The recurring shape held to the end: **the mechanism existed and the reader did not.** Four times this
+session — a runner that dropped its argv, a manifest writer with no caller, an arbiter with no decider,
+and now an owner label with no filter. None needed a new mechanism. Each needed something to call it.
+
