@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: proposed
 date: 2026-11-18
 description: "Why the four journal genres do not generalise, what the evidence actually shows across all 41 Logbook streams, and the taxonomy that replaces them: evidence class (measured/mixed/narrated) as the parse mechanism, the reading plan (axis, line, unit, role) as a function of the stream, and genre demoted to a sub-vocabulary of narrated rows. Includes the complete 41-stream mapping, the schema delta, the code delta, and what is superseded."
 tags: [life-os, taxonomy, evidence-class, genres, logbook, stage-diagnostics]

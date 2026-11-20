@@ -1,5 +1,5 @@
 ---
-status: active
+status: living
 date: 2026-10-20
 description: "What the genomic-os actually is, measured: the three layers (federation → kernel → genome) and how a venture becomes an operating department; whether jcode can serve every workflow (it cannot yet, and the reason is not the one the 2026-10-20 record named); and the measured migration state — 62 importable cron protocols, 2 live routines, 0 project_ref."
 tags: [genome, operationalization, jcode, ventures, migration]

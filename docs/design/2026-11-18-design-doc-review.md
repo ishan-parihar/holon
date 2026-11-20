@@ -1,5 +1,5 @@
 ---
-status: review
+status: proposed
 date: 2026-11-18
 description: "A hostile design review of 2026-11-18-lifeos-schematics.md and 2026-11-18-the-lifeos-stack.md against the canonical model, with every quantitative claim re-derived from the committed snapshots in holon/_kernel and stage-diagnostics/_kernel."
 tags: [life-os, review, red-team, schematics, stack, stage-diagnostics]
