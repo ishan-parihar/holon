@@ -419,7 +419,12 @@ def _telegram_surface(k, add) -> None:
     try:
         import urllib.request
         req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe", method="GET")
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        # FIVE SECONDS, NOT TWENTY (2026-11-20, measured). This call took 20.6 s on the live
+        # instance -- the whole of `doctor.run`'s 20.9 s -- because it was hitting its own timeout.
+        # A timeout here is reported as `telegram.unreachable`, a WARNING, so the shorter timeout
+        # detects exactly what the longer one did and says the same thing; it only stops spending 20 s
+        # of every heartbeat proving the network is slow. The next `doctor_every_min` retries it.
+        with urllib.request.urlopen(req, timeout=5) as resp:
             import json as _json
             me = _json.loads(resp.read().decode())
         if not me.get("ok"):
