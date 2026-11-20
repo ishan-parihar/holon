@@ -436,3 +436,59 @@ class TheCensusIsReadableFromTheDoor(unittest.TestCase):
         self.assertIn("census: 1 class(es)", out, f"the count is wrong or absent: {out!r}")
         self.assertIn("expiry_owed=1", out, f"the per-state tally is wrong or absent: {out!r}")
         self.assertIn("design-record", out)
+
+
+class BranchIHasADoor(KernelCase):
+    """B8/drives-round: Branch I's writers had zero callers.
+
+    THE DEFECT, MEASURED BEFORE FIXING. `manifest.set_expiry` and `manifest.set_supersedes` were
+    complete -- they guarded their own fields, refused the other branch's, logged a hash-chained
+    event, and moved `manifest_surveillance.census_state` between `expiry_owed` and `satisfied`.
+    Neither had a caller: not the CLI, not the kernel. The manifest had three commands (`list`,
+    `declare`, `review`) and `review` printed exactly the classes that were owed an expiry, so the
+    queue had a reader and no writer.
+
+    A reader with no writer is the defect class this audit keeps finding, and here it was the same
+    shape one level down: the census state had a door (`manifest review`) and the state had no one
+    who could change it.
+
+    WHAT THESE PIN
+      1. a class declared and then given an expiry LEAVES the owed queue -- the join, end to end;
+      2. a blank condition is a withdrawal, so the class goes BACK into the queue, not out of it;
+      3. `set_supersedes` reaches a class through the same door;
+      4. both refuse the other branch's fields, which is the property that makes law 3 hold.
+    """
+
+    def _declare(self, cls="design-record"):
+        return manifest.declare(self.k, cls, carrier="docs/design", owner="eng",
+                                consumer="a reader", surface="docs")
+
+    def test_a_class_given_an_expiry_leaves_the_owed_queue(self):
+        self._declare()
+        self.assertEqual([r["class"] for r in manifest.owed(self.k)], ["design-record"],
+                         "a fresh class should be owed an expiry")
+        manifest.set_expiry(self.k, "design-record", expiry="reviewed quarterly")
+        self.assertEqual([r["class"] for r in manifest.owed(self.k)], [],
+                         "the writer did not satisfy the reader: the class is still owed")
+
+    def test_a_blank_condition_is_a_withdrawal_and_the_class_returns(self):
+        self._declare()
+        manifest.set_expiry(self.k, "design-record", expiry="reviewed quarterly")
+        # a BLANK STRING withdraws; `expiry=None` means "no condition given" and is refused, so the
+        # two are different acts and the API says so rather than treating both as withdrawal.
+        manifest.set_expiry(self.k, "design-record", expiry="")
+        self.assertEqual([r["class"] for r in manifest.owed(self.k)], ["design-record"],
+                         "withdrawing an expiry must put the class back in Branch I's queue")
+
+    def test_the_door_reaches_supersession_too(self):
+        manifest.declare(self.k, "old-class", carrier="a", owner="eng", consumer="b", surface="c")
+        self._declare("new-class")
+        row = manifest.set_supersedes(self.k, "new-class", supersedes="old-class")
+        self.assertEqual(row["supersedes"], "old-class", "the second writer is still unreachable")
+
+    def test_the_door_refuses_the_other_drives_fields(self):
+        self._declare()
+        with self.assertRaises(ValueError):
+            manifest.set_expiry(self.k, "design-record", expiry="x", fitness="y")
+        with self.assertRaises(ValueError):
+            manifest.set_supersedes(self.k, "design-record", supersedes="old-class", expiry="x")

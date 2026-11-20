@@ -2495,6 +2495,38 @@ def cmd_manifest_declare(args, k):
          f"(census={row.get('census_state') or 'expiry_owed'})")
 
 
+@command("manifest set-expiry", "chair",
+         "Branch I's move: the condition under which this class is retired (blank to withdraw it "
+         "and return the class to Branch I's queue)",
+         arg("class_name"), arg("--condition", default=None,
+                                help="the condition; pass '' to withdraw it and return the class to Branch I's queue"))
+def cmd_manifest_set_expiry(args, k):
+    # B8/drives-round: Branch I's writer existed with zero callers. `set_expiry` and
+    # `set_supersedes` were complete, refused the other branch's fields correctly, and no command
+    # reached either -- so `manifest review` printed the classes owed an expiry and nothing could
+    # satisfy them. A reader with no writer is the defect class this audit keeps finding.
+    #
+    # The actor is the Chair, as with `declare`: deciding when an artifact class retires is an
+    # architecture act, not a routine the system runs on itself.
+    from holon.execution import manifest
+
+    row = manifest.set_expiry(k, args.class_name, expiry=args.condition)
+    said = row.get("expiry") or "withdrawn; back in Branch I's queue"
+    _out(args, {"manifest": row}, f"{row['class']}: expiry {said}")
+
+
+@command("manifest set-supersedes", "chair",
+         "Branch I's other move: the class this one replaces (blank to withdraw the supersession)",
+         arg("class_name"), arg("--replaces", default=None,
+                                help="the class this one supersedes, or '' to withdraw"))
+def cmd_manifest_set_supersedes(args, k):
+    from holon.execution import manifest
+
+    row = manifest.set_supersedes(k, args.class_name, supersedes=args.replaces)
+    _out(args, {"manifest": row},
+         f"{row['class']}: supersedes {row.get('supersedes') or '(nothing)'}")
+
+
 @command("manifest review", "chair", "what the manifest is still owed: classes with no expiry condition",
          arg("--limit", type=int, default=50, help="rows to show"))
 def cmd_manifest_review(args, k):
