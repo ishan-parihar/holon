@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+from holon.core import db
 from holon.core.db import now
 
 # **WHAT A BACKUP CARRIES IS WHAT THE INSTANCE HAS, NOT A LIST SOMEBODY WROTE.**
@@ -118,7 +119,8 @@ SKIP_FILES = frozenset({"aft"})
 
 
 def _sha(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    # plan §15 X2: `db.file_checksum` is the one implementation.
+    return db.file_checksum(p)
 
 
 def in_home_workdirs(k) -> list[str]:

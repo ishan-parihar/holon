@@ -22,13 +22,16 @@ import json
 import shutil
 from pathlib import Path
 
+from holon.core import db
 from holon.core.db import now
 
 MANIFEST = "department.json"
 
 
 def _sha(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    # plan §15 X2: `db.file_checksum` is the one implementation. The local name stays because it is
+    # the module's own vocabulary for "this file's digest" and three call sites use it.
+    return db.file_checksum(p)
 
 
 def _portable_workdir(path: str | None) -> str | None:
