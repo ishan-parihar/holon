@@ -5,7 +5,7 @@ description: "The execution plan for what remains: gaps by gate (DECIDE / WORK /
 tags: [plan, outline, lifeos, notion, elements, gaps, redundancy, consolidate, stage-diagnostics]
 ---
 
-# Outline plan — remaining gaps, consolidations, and upgrades
+# Outline plan — the Life-OS gaps, consolidations, and upgrades
 
 **Status:** proposed · **Date:** 2026-11-20 · **Supersedes:** the fix-ordering in
 `2026-11-18-finalization-gaps.md` §3.
@@ -41,6 +41,13 @@ code · `CONSOLIDATE` = redundancy removal.
 >
 > **What remains is Gate D — authoring.** The plan's own conclusion stands: no engineering in Parts 2
 > and 3 reduces it.
+>
+> **SUPERSEDED IN PART, 2026-11-20 later the same day.** This file owns the **Life-OS** question
+> (Notion, the eight databases, the stage model). The **kernel** question is owned by
+> `2026-11-19-outline-plan-remaining-gaps.md`, whose new §17 re-measures its own open rows against
+> today's tree and corrects two of them. This file does not own G1–G6, X1–X4 or O1–O3 and must not
+> be read as though it did. `genome lint --code W006` flags the three plan files as overlapping
+> because they answer "what is left" — the subject split is the resolution, not another plan.
 
 ---
 

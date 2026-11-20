@@ -1273,3 +1273,65 @@ each) rather than being asserted. It will show which modules dominate the iterat
 difference between "the suite is slow" and a list of files to look at. O1's own numbers above are the
 first fruit of measuring before optimising.
 
+---
+
+## 17. Re-measured 2026-11-20 — what is actually left, and two stale rows corrected
+
+Yesterday's §16.2 listed nine open rows. Re-measured today at `a16eb84`; **seven are still exactly as
+described, two have gone stale, and one new redundancy was created by a plan written without reading
+this one.**
+
+### 17.1 Still open, unchanged
+
+| # | re-measured today | evidence |
+|---|---|---|
+| **G1** | **open.** A finding becomes a durable artifact and recurrence is counted — still no mechanism. `grep -rn "permanent artifact\|internaliz\|learns from" holon/` returns 4 hits and **all 4 are prose**: an error message, two comments, a docstring. No producer, no counter. | `[LIVE]` |
+| **G2** | **open.** No table records readings nobody acted on. `grep -n "reading" holon/integrity/balance.py` finds no unactioned-reading surface. | `[LIVE]` |
+| **G3** | **open, both halves.** `revert_graft` still has exactly one caller (`cli.py:2620`). Nothing in `holon/integrity/` reads a revert. `Work._set` has no `min_samples`/`assay` reference. | `[LIVE]` |
+| **G4** | **open.** `holon/execution/variation/` does not exist; `variation.py` is 918 lines and Eros still has no package home opposite `integrity/`'s 15 modules. | `[LIVE]` |
+| **G5** | **open.** `drivers.py:362` still `subprocess.Popen(cmd, shell=True, …)`. | `[LIVE]` |
+| **G6** | **open, unchanged to the digit.** 59 of 138 design records have no `status:` field. | `[LIVE]` |
+| **O3** | **open.** 110 test files; no `durations` capture anywhere in `tools/` or `.github/`. | `[LIVE]` |
+
+### 17.2 Two rows gone stale — corrected here
+
+| # | §16 said | measured today | correction |
+|---|---|---|---|
+| **O1** | `holon doctor` takes **21.3 s** and `holon lint` **15.6 s**; a tick that runs both blocks ~37 s | **`doctor` 1.4 s · `lint` 15.5 s** | **The `doctor` half is stale — 21.3 s → 1.4 s.** The premise "get the lint off the heartbeat" now rests on `lint` alone (15.5 s of a 30-minute tick), which is a much weaker case. **Re-decide O1 on the new number rather than executing it on the old one.** |
+| **§16.5 baseline** | errors on a pristine checkout **7**, warnings 227 | **5 errors · 107 warnings** on a pristine `git archive HEAD`; 6 · 229 in the working tree | **Improved.** The working tree's sixth error is the four `genome.E510` taints from 2026-11-20 B1 — true positives, not a regression. The pristine 5 are `ad.bound`, `bind.config`, and 3 more. |
+
+**O2 is still blocked on D6** and its warning count moved 209 → 229 (the tree gained design records).
+`--strict` remains unusable as a local gate, which is D6's question and not an engineering one.
+
+### 17.3 The redundancy this session created
+
+**`genome lint --code W006` names three plans answering the same question:**
+
+```
+2026-11-08-executing-the-remaining-gaps.md  ×  2026-11-19-outline-plan-remaining-gaps.md
+2026-11-08-executing-the-remaining-gaps.md  ×  2026-11-20-outline-plan.md
+2026-11-19-outline-plan-remaining-gaps.md   ×  2026-11-20-outline-plan.md
+```
+
+`2026-11-20-outline-plan.md` is mine, written on 2026-11-20 **without reading the 94 KB plan from
+2026-11-19** that already owned this question. The two cover **different subjects** — the 11-19 plan
+is the kernel (G1–G6, X1–X4, O1–O3), the 11-20 plan is Life-OS/Notion (B1–B8, C4, A-i…A-vi) — but a
+reader searching for "what is left" now finds three files and no signal about which is current.
+
+**Resolution: this section is the amendment, not a fourth plan.** `2026-11-20-outline-plan.md` already
+carries an execution record pointing here. Do not write another; a fifth plan is how the next agent
+ends up re-deriving this list.
+
+### 17.4 The order, on today's numbers
+
+1. **G6** — 59 records with no `status:`. Mechanical, and `ref.guard`-shaped: the records are the
+   operator's, so it is a bulk edit with their approval, not an agent's unilateral act.
+2. **G3** — the reverse edge. Two joins, both small, both with existing machinery on one side.
+3. **G2** — needs a migration, so law 6 makes it a separate step; D5 (explicit migrations) gates it.
+4. **G5** — release-gated, not a patch. A parser bug here breaks every adapter at once.
+5. **G4** — mechanical but the census DAG is what must survive; a move that adds a cycle is worse.
+6. **G1** — the only *design* job on the list. Not a wiring task.
+7. **O3** — measure first, then decide; the suite's cost is currently unrecorded.
+8. **O1** — **re-decide on 1.4 s / 15.5 s, not on the stale 21.3 s / 15.6 s.**
+
+**Not re-opened:** AD-007, D6, D3, D5, D1, B9, H27 — the Chair's, unchanged by this section.
