@@ -504,6 +504,36 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
                 self.assertTrue(all("callback_data" in b for b in row),
                                 f"a nav button has no callback_data: {row}")
 
+    def test_the_command_path_uses_the_same_dialect_and_a_safe_cut(self):
+        """The typed commands (/status, /board, /help, /msg) took a second send path: escaped
+        text with NO parse_mode and a raw [:3900] slice. The operator read the backslashes on
+        every one of them, and the slice could split a `\X` pair into a 400 on a long status.
+        This pins the residual: the same mode as deliver, and a cut that cannot bisect an
+        escape."""
+        bot, api = self._bot()
+        # a body long enough to force the cut, with escapable characters throughout
+        long_body = ("status line with (parens) and - dashes and . dots and ! bangs\n"
+                     * 120)
+        bot.k.run = lambda *a: long_body
+        bot._command(9, "/status")
+        sends = self._sends(api)
+        self.assertTrue(sends, "/status sent nothing")
+        for payload in sends:
+            mode = payload.get("parse_mode")
+            text = payload.get("text") or ""
+            self.assertEqual(mode, "MarkdownV2",
+                             f"the command path must use deliver's dialect: got {mode!r}")
+            consumed = self.V2_SPECIAL if mode == "MarkdownV2" else self.LEGACY_SPECIAL
+            literal = [text[i:i + 2] for i, ch in enumerate(text)
+                       if ch == "\\" and (i + 1 >= len(text) or text[i + 1] not in consumed)]
+            self.assertEqual(literal, [],
+                             f"literal escapes on the command path under {mode!r}: {literal}")
+            # the cut must not leave a dangling escape half at the boundary
+            if len(text) >= 3900:
+                self.assertFalse(
+                    text.endswith("\\") and not text.endswith("\\\\"),
+                    "the 3900-char cut split an escape pair; a 400 on the send")
+
 
 class TestEveryButtonReachesItsHandler(unittest.TestCase):
     """The button contract: every button the renderer emits must DO what it says.
