@@ -300,7 +300,7 @@ rather than for a longer ignore file.**
 |---|---|---|
 | `agentic-utility` (29 GB, ~1,600 real .py) | the **source** tree of the browser/internet tools — `internet/sourcehound`, `internet/cloakctl`, the `-lyr` interaction surfaces | **0** |
 | `holon` (the distribution repo) | the kernel's own source | **0** |
-| `/home/ishanp/holon/capabilities` | **where the 25 declared units actually live** | 0 (it was not listed) |
+| `$HOLON_HOME/capabilities` | **where the 25 declared units actually live** | 0 (it was not listed) |
 
 A config named "where capabilities live" that does not name where the capabilities live is the
 segregation defect in one line. **`capability.roots` now names the instance's capability tree.** The

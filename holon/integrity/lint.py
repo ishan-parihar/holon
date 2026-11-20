@@ -89,9 +89,68 @@ DOC_WORDS_MIN = 150
 SIMILAR_WARN, SIMILAR_ERROR = 0.6, 0.85
 
 
+# ── who owns a finding (plan 2026-11-20 §E-OWNERSHIP) ─────────────────────────────────────
+# The rubric reported 229 findings at 783a5b4 and every one of them was the operator's, the Chair's,
+# a peer's, or not a finding at all -- not one was a kernel defect. The lint had no way to say so:
+# it named the rule and the path and stopped, so a reader had to run `git log` per finding to learn
+# whether they were allowed to fix it, and `--strict` reported as though a patch were waiting.
+#
+# The owner is derivable and is now recorded. It is a LABEL, not a filter: nothing is dropped, and
+# `run()` returns the same findings it always did. A consumer that wants to act on what it may touch
+# asks for `owner == "kernel"`; one that wants the whole picture reads the lot.
+#
+#   kernel     the finding's subject is in `holon/`, `tests/`, `adapters/`, `install.py` or `tools/`
+#   operator   the subject is in `docs/`, `goal-pipeline/`, `genome/`, `asks` or `plans`
+#   peer       the subject is a file with no commit in this tree (untracked or uncommitted work)
+#   chair      the subject is a decision record under `docs/decisions/`
+OWNER_KERNEL, OWNER_OPERATOR, OWNER_PEER, OWNER_CHAIR = (
+    "kernel", "operator", "peer", "chair")
+
+
+def _subject_path(where: str) -> str:
+    """The path a finding is about, from `where` -- which is sometimes prose, not a path."""
+    first = (where or "").strip().split(":")[0].strip()
+    return first if "/" in first or first.endswith((".py", ".md", ".toml", ".sql")) else ""
+
+
+def owner_of(where: str) -> str:
+    """Who may close this finding. Never raises: an unattributable finding is the operator's.
+
+    "Unattributable is the operator's" is deliberate. A finding the kernel cannot place is one a
+    human should look at, and defaulting it to `kernel` would invite an agent to edit a file it has
+    no business in -- which is the exact failure this label exists to prevent.
+    """
+    path = _subject_path(where)
+    if not path:
+        return OWNER_OPERATOR
+    if path.startswith("docs/decisions/"):
+        return OWNER_CHAIR
+    if path.startswith(("holon/", "tests/", "adapters/", "tools/")) or path in ("install.py",):
+        return OWNER_KERNEL if _is_tracked(path) else OWNER_PEER
+    return OWNER_OPERATOR if _is_tracked(path) else OWNER_PEER
+
+
+def _is_tracked(path: str) -> bool:
+    """Whether this path has a commit in this tree. Cached, because `owner_of` runs per finding."""
+    global _TRACKED
+    if _TRACKED is None:
+        try:
+            import subprocess
+            out = subprocess.run(["git", "ls-files"], cwd=DIST, capture_output=True, text=True,
+                                 timeout=20)
+            _TRACKED = frozenset(out.stdout.splitlines()) if out.returncode == 0 else frozenset()
+        except (OSError, ValueError):
+            _TRACKED = frozenset()
+    return path in _TRACKED
+
+
+_TRACKED = None
+
+
 class Findings(list):
     def add(self, severity: str, rule: str, where: str, message: str) -> None:
-        self.append({"severity": severity, "rule": rule, "where": where, "message": message})
+        self.append({"severity": severity, "rule": rule, "where": where, "message": message,
+                     "owner": owner_of(where)})
 
 
 def _rel(p: Path) -> str:
@@ -2281,3 +2340,11 @@ def run(k, packs: list[str] | None = None) -> list[dict]:
             raise ValueError(f"unknown pack {pack!r}; packs: {PACKS}")
         globals()[f"pack_{pack}"](k, f)
     return sorted(f, key=lambda x: (x["severity"] != "error", x["rule"], x["where"]))
+
+
+def by_owner(findings: list[dict]) -> dict:
+    """The same findings grouped by who may close them. The shape a CLI summary prints."""
+    out: dict[str, list[dict]] = {}
+    for f in findings:
+        out.setdefault(f.get("owner", OWNER_OPERATOR), []).append(f)
+    return out

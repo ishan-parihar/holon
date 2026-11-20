@@ -370,7 +370,7 @@ A guard that has never been seen to fail is not a guard.
 Real output, verbatim, exit 0:
 
 ```
-corpus   : /home/ishanp/Documents/knowledge-base/KosmOS/_Ontology/lines (48 lines)
+corpus   : <the KosmOS knowledge base>/_Ontology/lines (48 lines)
 document : 2026-11-17-sub-axes-for-ratification.md
 cells    : 11 declared, 48 lines placed, 44 placed in cells, 4 dropped
 per cell :
