@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+from holon.core import vocab
+from holon.core.db import iso as _iso, log_event, now, write_txn
+
+from .common import (ENTITY, ASSAY_WINDOW_DAYS, MARKER, NoAssay, NotRetained,
+                     Irreversible, GraftCollision, NotPromoted, _text, stamp)
+
+
+# ── the intake: where a stated shortfall comes from ───────────────────────────────────────
+#
+# The design lists the sources and every one of them already exists except the third. Nothing here
+# opens a channel: each reader is a query this kernel already runs for another loop, and the intake
+# adds the join those loops do not have -- the shortfall as an object an experiment can be opened
+# against.
+class _NoSource:
+    """A source that cannot be read: reported with its reason, never as a fabricated zero."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def _part(k, name: str, reader) -> list[dict]:
+    """Run one source. A raise becomes an unmeasured entry costing that source and nothing else.
+
+    A sensor that dies because one of its sources is missing is the defect `triggers()` was built to
+    contain one level up; this is the same rule inside the sensor, so the intake keeps reporting the
+    sources it CAN read.
+    """
+    try:
+        got = reader(k)
+    except Exception as e:                      # a source going away is a reading, not an outage
+        return [{"source": name, "state": vocab.MEASURE_STATES[1],
+                 "reason": f"the source could not be read: {type(e).__name__}: {e}"}]
+    if got is None or isinstance(got, _NoSource):
+        return [{"source": name, "state": vocab.MEASURE_STATES[1],
+                 "reason": got.reason if isinstance(got, _NoSource) else "the source is empty"}]
+    return [{"source": name, "state": vocab.MEASURE_STATES[0], **s} for s in got]
+
+
+def _metric_shortfalls(k) -> list[dict]:
+    """A department's rates past their `[metrics]` bounds (`_metric_breaches`).
+
+    One source, two kinds, because the breach text says which: `repeat_count_max` is a body-waking
+    job done too many times by hand, which is the design's "repeated manual workaround", and every
+    other bound is a metric breach. Splitting them is what lets the ledger answer "how much of last
+    month's variation was automation" without guessing from the prose.
+    """
+    out = []
+    for d in k.org.depts():
+        for breach in k._metric_breaches(d["slug"]):
+            kind = (vocab.SHORTFALL_SOURCES[1] if breach.startswith("repeat_count")
+                    else vocab.SHORTFALL_SOURCES[0])
+            out.append({"key": f"{kind}:{d['slug']}:{breach}", "source": kind, "subject": d["slug"],
+                        "dept_id": d["id"], "statement": breach})
+    return out
+
+
+def _proposal_shortfalls(k) -> list[dict]:
+    """Proposals a body stated and routed to a steward (`work.messages`, kind `proposal`).
+
+    The contract's own field: `contract.py` calls `proposals` "improvements, routed to the steward",
+    and `_route_proposals` writes each one as a message to `dept:<slug>`. So this reads shortfalls
+    the organization STATED, in its own words -- not ones a reader inferred from the numbers.
+    """
+    out = []
+    for m in k.work.messages(kind="proposal", unacked=True, limit=500):
+        ref = m["to_ref"] or ""
+        slug = ref.split(":", 1)[1] if ":" in ref else None
+        dept = None
+        if slug:
+            try:
+                dept = k.org.dept(slug)["id"]
+            except LookupError:
+                dept = None
+        out.append({"key": f"proposal:{m['id']}", "source": vocab.SHORTFALL_SOURCES[4],
+                    "subject": ref or None, "dept_id": dept, "statement": m["body"]})
+    return out
+
+
+def _objective_shortfalls(k) -> list[dict]:
+    """An objective that has not moved inside its own review window.
+
+    NOT `_objective_reviews`' condition, deliberately: that loop opens a review when an objective's
+    pool finished a cycle or its `review_every_days` elapsed with something finished. This is the
+    simpler, prior fact -- an objective `waiting` whose `updated_at` is older than the window -- so
+    the intake can state the shortfall whether or not a review happens to be due. The two read the
+    same staleness and disagree only about what to do next, which is the right split: one measures,
+    the other acts.
+    """
+    days = float((k.config.get("objectives") or {}).get("review_every_days", 0) or 0)
+    if days <= 0:
+        return []
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    out = []
+    for r in k.wconn.execute(
+            "SELECT id, title, updated_at, dept_id FROM tasks WHERE stage IS NULL AND task_class='objective' "
+            "AND status='waiting' AND updated_at < ?", (cutoff,)):
+        out.append({"key": f"stalled_objective:{r['id']}",
+                    "source": vocab.SHORTFALL_SOURCES[3], "subject": r["id"],
+                    "dept_id": r["dept_id"],
+                    "statement": f"the objective {r['title']!r} has not moved since {r['updated_at'][:10]}"})
+    return out
+
+
+def _capability_shortfalls(k):
+    """A capability a job needed and lacked. UNBUILT, and reported as unbuilt.
+
+    `run_capabilities` (0026) records the capability CLOSURE each run was OFFERED, and
+    `bylaws/units.py` counts it. Nothing anywhere records that a run needed a capability and did not
+    have one: not the contract (no field), not the run row, not the failure classes
+    (`missing_dependency` names a library or binary the HARNESS needs, which is a different fact).
+    So there is no source, and the honest output is the reason rather than a zero -- exactly what
+    `integrity/balance.py` says about `capabilities_without_fitness`, one object over.
+    """
+    return _NoSource(
+        "no source records a capability a job needed and lacked: `run_capabilities` (0026) records "
+        "what each run was OFFERED, `tasks` and `runs` record what it did, and the contract has no "
+        "field for a capability that was missing. The nearest real data is `run_capabilities`, which "
+        "cannot answer the question because it is the wrong direction")
+
+
+def _recurring_causes(k) -> list[dict]:
+    """One incident CAUSE that keeps coming back, as a stated shortfall.
+
+    `incident_key` is the same normalisation `_recurring_findings` groups on, so the intake and the
+    loop that opens repair for a recurrence read one definition of "the same cause" rather than two.
+    The intake states the shortfall at ANY count; the loop opens repair at its own threshold. One
+    fact, two consumers with different jobs -- and the intake is what makes the sub-threshold
+    recurrences countable, which is exactly the "stated shortfall with no experiment against it"
+    the balance reading is missing.
+    """
+    by_cause: dict[str, dict] = {}
+    for row in k.wconn.execute("SELECT id, title, dept_id FROM tasks WHERE stage IS NULL "
+                               "AND task_class='incident' ORDER BY created_at"):
+        key = k.incident_key(row["title"])
+        seen = by_cause.setdefault(key, {"key": f"recurring_finding:{key}", "source":
+                                         vocab.SHORTFALL_SOURCES[5], "subject": key,
+                                         "dept_id": row["dept_id"], "statement": "", "n": 0})
+        seen["n"] += 1
+        seen["dept_id"] = seen["dept_id"] or row["dept_id"]
+    for seen in by_cause.values():
+        seen["statement"] = (f"the cause {seen['subject']!r} has opened {seen['n']} "
+                             f"incident(s) and nothing structural changed")
+        del seen["n"]
+    return list(by_cause.values())
+
+
+_READERS = {
+    "metric_breach": _metric_shortfalls,
+    "repeated_workaround": _metric_shortfalls,
+    "proposal": _proposal_shortfalls,
+    "stalled_objective": _objective_shortfalls,
+    "capability_gap": _capability_shortfalls,
+    "recurring_finding": _recurring_causes,
+}
+
+
+def collect(k) -> dict:
+    """Every source the intake has, read once. Returns `{"shortfalls": [...], "unmeasured": [...]}`.
+
+    Read-only and never raising: a source that fails is reported in `unmeasured` with its reason,
+    and the sources that answered are returned. The caller (the intake loop) records the first list
+    and REPORTS the second, so a gap in the sensor is visible in the tick's own output rather than
+    being mistaken for a quiet system.
+    """
+    shortfalls, unmeasured = [], []
+    for name in vocab.SHORTFALL_SOURCES:
+        reader = _READERS.get(name)
+        if reader is None:                      # a source with no reader is unbuilt, not empty
+            unmeasured.append({"source": name, "state": vocab.MEASURE_STATES[1],
+                               "reason": f"no reader for source {name!r}"})
+            continue
+        for got in _part(k, name, reader):
+            if got["state"] == vocab.MEASURE_STATES[0]:
+                shortfalls.append(got)
+            else:
+                unmeasured.append(got)
+    return {"shortfalls": shortfalls, "unmeasured": unmeasured}
+
+
+def record(k, shortfall: dict) -> dict:
+    """Insert or refresh one shortfall row, deduped on its key.
+
+    A source that says the same thing again BUMPS `occurrences` rather than opening a second row:
+    "this keeps being stated" is one shortfall said five times, and five rows would make the
+    exploration debt read as five problems instead of one. A shortfall whose statement changed is a
+    different key by construction (the breach text is in it), so a new number is a new shortfall.
+    """
+    key = _text(shortfall.get("key"))
+    statement = _text(shortfall.get("statement"))
+    if not key or not statement:
+        raise ValueError("a shortfall needs a key and a statement: a row without them is a row no "
+                         "experiment can be opened against")
+    source = _text(shortfall.get("source"))
+    if source not in vocab.SHORTFALL_SOURCES:
+        raise ValueError(f"{source!r} is not a shortfall source; vocab.SHORTFALL_SOURCES says "
+                         f"{vocab.SHORTFALL_SOURCES}")
+    ts = now()
+    with write_txn(k.wconn):
+        existing = k.wconn.execute("SELECT key, occurrences FROM shortfalls WHERE key=?",
+                                   (key,)).fetchone()
+        if existing is None:
+            k.wconn.execute(
+                "INSERT INTO shortfalls (key, source, subject, dept_id, statement, occurrences, "
+                "first_seen, last_seen, state) VALUES (?,?,?,?,?,?,?,?,?)",
+                (key, source, _text(shortfall.get("subject")) or None, shortfall.get("dept_id"),
+                 statement, 1, ts, ts, vocab.SHORTFALL_OPEN))
+            log_event(k.wconn, ENTITY, key, None, None, k.actor, f"shortfall stated: {source}")
+        else:
+            k.wconn.execute(
+                "UPDATE shortfalls SET occurrences=occurrences+1, last_seen=?, statement=? WHERE key=?",
+                (ts, statement, key))
+    return get_shortfall(k, key)
+
+
+def link_experiment(k, key: str, work_id: str) -> dict:
+    """Record the experiment opened against a shortfall.
+
+    Written when the intake opens the work, not when the body reports: from that moment the
+    shortfall HAS an experiment against it, and the exploration-debt reading says so -- whether or
+    not the body goes on to name a dimension. The alternative (waiting for a variation) would let
+    the loop re-open an experiment for a shortfall that already has one in flight.
+    """
+    if get_shortfall(k, key) is None:
+        raise KeyError(f"no stated shortfall {key!r}")
+    ts = now()
+    with write_txn(k.wconn):
+        k.wconn.execute("UPDATE shortfalls SET state=?, work_id=?, last_seen=? WHERE key=?",
+                        (vocab.SHORTFALL_EXPERIMENTED, work_id, ts, key))
+    return get_shortfall(k, key)
+
+
+def get_shortfall(k, key: str) -> dict | None:
+    row = k.wconn.execute("SELECT * FROM shortfalls WHERE key=?", (key,)).fetchone()
+    return dict(row) if row else None
+
+
+def shortfalls(k, dept: str | None = None, state: str | None = None) -> list[dict]:
+    """The ledger of stated shortfalls, newest first."""
+    where, args = "1=1", []
+    if dept:
+        where += " AND dept_id=?"
+        args.append(dept)
+    if state:
+        if state not in vocab.SHORTFALL_STATES:
+            raise ValueError(f"{state!r} is not a shortfall state; vocab.SHORTFALL_STATES says "
+                             f"{vocab.SHORTFALL_STATES}")
+        where += " AND state=?"
+        args.append(state)
+    return [dict(r) for r in k.wconn.execute(
+        f"SELECT * FROM shortfalls WHERE {where} ORDER BY last_seen DESC, key", args)]
+
+
+def unexperimented(k) -> list[dict]:
+    """Branch E's exploration debt, as a list: stated shortfalls with no variation against them.
+
+    This is the part `integrity/balance.py` reports as unmeasured ("there is no experiment ledger to
+    join against"). The join is now two tables, and the direction of the old error was toward MORE
+    debt -- so a reader comparing the two readings knows which way the number moved.
+    """
+    return [r for r in shortfalls(k)
+            if not k.wconn.execute("SELECT 1 FROM differentia WHERE shortfall=? LIMIT 1",
+                                   (r["key"],)).fetchone()]
+
+
