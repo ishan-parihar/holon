@@ -1152,3 +1152,44 @@ Three times, the same shape:
 
 None needed a new mechanism. The recurring gap in this system is not missing capability — it is
 **capability with no caller**. That is the sentence a future round should start from.
+
+### 16.7 Update after G3 — and a row I had to retract
+
+**G3, first half, closed** (`a16eb84`). `variation.revert_graft` had one caller and fed nothing, so a
+variation that was tried, retained, grafted and withdrawn left one row in one table and taught the
+system nothing. It now writes a `lesson` naming what was undone. It is deliberately **not** added to
+the integrity debt — a revert restores the prior state, so nothing is owed, and a debt that grew every
+time the system withdrew a failed experiment would punish learning. `tests/test_variation.py::ARevertedGraftTeaches`
+(3), mutation-proved both ways.
+
+**G3, second half, is not a gap.** The §16.2 row said "`Work._set` outcomes do not feed the assay's
+`min_samples`". That was wrong, and measuring it is what showed so. `variation.assay`
+(`holon/execution/variation.py:477`) does not take samples from `Work._set` — it calls
+`k.metrics(dept, since=…, until=…)` over the same windows the department brief and the breach loop
+read, and compares `verify_pass_rate` before the experiment against after it, requiring
+`[metrics] min_samples` on each side. **The join already exists and is the design's own rule: one
+definition of fitness, read by every consumer.**
+
+What is missing is *data*, not wiring: this repository has no running instance, so there are no
+verify outcomes to sample. That is the `[UNCONFIRMED]` denominator §14 already recorded, and it
+cannot be closed from A. **So G3 is closed, and the second half is withdrawn rather than deferred.**
+
+**The pattern held again.** The row named a missing join; the join was present, and the thing that
+was missing was a *reader at one end* — exactly the J1 and J4 shape. Three of the four G-rows this
+session turned out to be smaller than the plan said, and one of those turned out not to exist.
+
+### 16.8 Where that leaves §16.2
+
+| row | state after this update |
+|---|---|
+| G1 — finding → artifact + recurrence | open, **the Chair's**: needs a definition of a finding *class* |
+| G2 — the reading on the tick | open, **agent + one migration** |
+| G3 — the reverse edge | **closed** (first half) / **withdrawn** (second half, not a gap) |
+| G4 — Eros has no package home | open, agent, mechanical |
+| G5 — B8 part two (launch site) | open, release-gated |
+| G6 — 59 statusless records | open, the operator's records |
+| O1–O3 | open, agent |
+
+So the agent-executable set is now **four** rows (G2, G4, O1–O3), one of which (G2) needs a migration,
+and the rest is either the Chair's or the operator's. That is a short enough list to close against.
+
