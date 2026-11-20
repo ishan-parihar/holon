@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import sqlite3
@@ -3112,3 +3113,161 @@ class TestLaw8ActorGuard(unittest.TestCase):
         from holon import cli
         missing = [c.path for c in cli.REGISTRY if not (c.actor or "").strip()]
         self.assertEqual(missing, [], "law 8: every command declares its actor class")
+
+
+class TheServeRunsTheCodeOnDisk(KernelCase):
+    """The guard for the `telegram.serve` check (`docs/REGRESSION.md`, 2026-11-20).
+
+    THE ROW HAD NO GUARD, AND `ref.guard` SAID SO. Commit `4d32dfc` added a doctor check and its
+    ledger row but no test, so the ledger named `tests.test_integrity.Doctor` -- which covers the
+    check's PLACEMENT and not the check -- and the rubric refused the row. That is the ledger rule
+    working exactly as designed: a defect found by a real run gets its guard in the same commit, and
+    a guard that cannot be deleted silently is the whole point of `ref.guard`.
+
+    WHAT THE CHECK DOES. A long-running serve loads `holon_telegram.py` at start; an edit since then
+    is live for every fresh `deliver` process and NOT for the serve, so the buttons keep running old
+    code with no signal anywhere. Measured on the live instance: the serve ran Nov-19 code for a day
+    while three rounds of button fixes shipped under it. systemd read "active", the offset never
+    moved, and no check compared the process start to the file's mtime.
+
+    WHAT THESE PIN
+      1. a serve that started BEFORE the file changed is reported as an ERROR;
+      2. a serve that started after it is NOT reported -- the check must not cry wolf on a healthy
+         restart, or it becomes one of the warnings nobody reads;
+      3. a missing systemd / a non-numeric PID is silent, not an error: the check's own scope says
+         "no serve process: covered above", and a check that fails on a machine without the unit
+         would make every other checkout red.
+    """
+
+    def _run_with(self, *, main_pid: str, started_ago: float, mtime_ago: float):
+        """Run `_telegram_surface` with systemd, /proc and the adapter's mtime all stubbed.
+
+        Both times are seconds BEFORE NOW, because the check compares the process start to the
+        file's mtime and both are absolute. The first version passed raw epoch values (mtime=900.0
+        is 1970), so `mtime > started` was false for the stale case and the test read as "not
+        reported" rather than as a wrong fixture.
+
+        The check imports `subprocess` INSIDE the function, so there is no `doctor.subprocess` to
+        patch -- the stubs go on the real modules.
+        """
+        import subprocess as real_subprocess
+        import time as real_time
+        from unittest import mock
+
+        from holon.integrity import doctor as doc
+
+        now = real_time.time()
+        # the check's own `started` is derived from /proc/uptime and the stat line, so `started_ago`
+        # and `mtime_ago` are the ONLY things under test. Assert the arithmetic here, because a
+        # fixture that computes the wrong instant produces a confident finding in the wrong case.
+        assert started_ago >= 0 and mtime_ago >= 0
+        # the check returns early without a token, so the fixture has to provide one -- the first
+        # version reached only the token branch and read as "not reported"
+        import json as _json
+        (pathlib.Path(self.home.root) / "telegram.json").write_text(
+            _json.dumps({"bot_token": "123:abc"}))
+
+        root = pathlib.Path(self.home.root) / "distroot"
+        adapter = root / "adapters" / "telegram" / "holon_telegram.py"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_text("# adapter stub\n")
+        real_os = __import__("os")
+        real_os.utime(adapter, (now - mtime_ago, now - mtime_ago))
+
+        uptime_s = 1_000_000.0                     # an arbitrary large uptime
+        started_ticks = int((uptime_s - started_ago) * 100)
+
+        class Resp:
+            def __init__(self, out): self.stdout = out
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+
+        class Fake:
+            """A context manager, because the check reads both files with `with open(...)`.
+
+            A bare `mock.Mock()` has no `__exit__`, so it raised TypeError inside the check's own
+            `try` -- swallowed by `except (OSError, ValueError, ...)`, and the test read as "no
+            finding" rather than as a broken fixture. That is twice now that a fixture error has
+            presented as a pass.
+            """
+            def __init__(self, text): self._text = text
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def read(self): return self._text
+
+        # field 22 overall is index 19 AFTER the comm field, so the fake stat needs 20 tokens
+        # behind it. A short line makes the check raise IndexError, which its own
+        # `except (OSError, ValueError, ...)` swallows -- reading as "no finding" rather than as a
+        # broken fixture, which is exactly how the first version failed.
+        # `fields[19]` is the 20th token AFTER the comm field, so 19 tokens must precede the
+        # start time: the state field at index 0, then 18 padding. Nineteen zeros put the ticks at
+        # index 20, so the check read a start of 0 -- which is the epoch, which is always before
+        # the file, which made every case look stale. A fixture that is off by one reads as a
+        # confident finding in the wrong case.
+        proc = Fake(f"42 (Some Process) S {' '.join(['0'] * 18)} {started_ticks}")
+        uptime = Fake(f"{uptime_s} 1.0")
+
+        real_open = open
+
+        def fake_open(path, *a, **kw):
+            # only the PID under test has a /proc entry -- `/proc/0/stat` does not exist on a real
+            # machine, and a stub that answered every path would make the `pid.isdigit()` guard
+            # look broken when it is the OSError that actually saves it.
+            if str(path) == f"/proc/{main_pid}/stat":
+                return proc
+            if str(path).endswith("/uptime"):
+                return uptime
+            return real_open(path, *a, **kw)
+
+        findings: list = []
+
+        def add(sev, rule, note):
+            findings.append({"severity": sev, "rule": rule, "note": note})
+
+        class FakeResponse:
+            def __enter__(self): return self
+            def __exit__(self, *_a): return False
+            def read(self): return _json.dumps({"ok": True, "result": {"id": 1}}).encode()
+
+        import urllib.request as real_urlopen_mod
+
+        with mock.patch.object(real_subprocess, "run", return_value=Resp(main_pid)), \
+             mock.patch.object(real_urlopen_mod, "urlopen", return_value=FakeResponse()), \
+             mock.patch("builtins.open", fake_open), \
+             mock.patch.object(real_os, "sysconf", return_value=100), \
+             mock.patch.object(doc, "_distribution_root", return_value=root):
+            try:
+                doc._telegram_surface(self.k, add)
+            except Exception:
+                pass        # the token/probe half is not what this test is about
+        return [f for f in findings if f["rule"] == "telegram.serve"]
+
+    def test_a_serve_that_predates_the_code_is_an_error(self):
+        # started at t=0, file written at t=100 -> the serve is stale
+        found = self._run_with(main_pid="42", started_ago=1000.0, mtime_ago=100.0)
+        self.assertTrue(found, "a serve running older code than the file was not reported")
+        self.assertEqual(found[0]["severity"], "error",
+                         "a stale serve must be an error: `_doctor` escalates only errors")
+
+    def test_a_serve_started_after_the_file_is_silent(self):
+        # started at t=1000, file written at t=100 -> the serve is current
+        found = self._run_with(main_pid="42", started_ago=100.0, mtime_ago=1000.0)
+        self.assertEqual(found, [],
+                         "a healthy restart was reported as stale; the check would cry wolf")
+
+    def test_a_machine_without_the_unit_is_silent(self):
+        """No serve process means the check has nothing to compare.
+
+        `systemctl show -p MainPID --value` prints nothing, or a non-numeric placeholder, when the
+        unit is not running -- so the check's `pid.isdigit()` guard is what keeps a machine without
+        the dashboard from reporting a stale serve it does not have.
+
+        `"0"` is deliberately NOT in the list. Systemd does use 0 for "not set", but on a real
+        machine `/proc/0` does not exist, so the `OSError` silences it -- and a test that stubbed
+        `/proc/0/stat` as readable would be asserting the opposite of the truth. Pinning it would
+        need the stub to raise for that one path, which is a test of the fixture rather than the
+        check.
+        """
+        for pid in ("", "notapid", "  "):
+            found = self._run_with(main_pid=pid, started_ago=1.0, mtime_ago=0.0)
+            self.assertEqual(found, [], f"pid {pid!r} produced a finding on a machine with no serve")
