@@ -248,7 +248,14 @@ def render_digest(rows: list[dict]) -> tuple[str, list[list[dict]]]:
 
 
 def _escape_markdown(text: str) -> str:
-    """Make kernel text safe to send with `parse_mode=Markdown`.
+    """Make kernel text safe to send with `parse_mode=MarkdownV2`.
+
+    The escape set below IS MarkdownV2's special-character set, and `deliver` sends with that
+    parse mode. The two have to agree: this escaped for V2 while the send said `Markdown`
+    (legacy, which consumes only the five characters `* _ ` [`), so every backslash this
+    escaped in front of a dash, a bracket or a full stop reached the operator as itself, and
+    the digest showed a stray backslash in every other line. The mode is what makes an escape
+    an escape.
 
     The renderer's own headings use `*emphasis*, and those must stay live. Everything else
     arrives from the kernel -- a title, an intent, a failure reason -- and can contain any of
@@ -259,7 +266,8 @@ def _escape_markdown(text: str) -> str:
 
     Rather than escape the content and then un-escape the renderer's markup, this escapes
     everything and then restores the renderer's own heading markers, which are the only
-    intentional markup in a digest: a line that begins and ends with `*`.
+    intentional markup in a digest: a line that begins and ends with `*`. V2 reads such a pair
+    as bold, so the heading survives the mode it is sent under.
     """
     escaped = re.sub(r"([_*`\[\]()~>#+\-=|{}.!])", r"\\\1", str(text or ""))
     # the renderer's section headings: a whole line wrapped in single asterisks. The escape
@@ -268,10 +276,18 @@ def _escape_markdown(text: str) -> str:
     return re.sub(r"(?m)^\\?\*(.+?)\\?\*$", r"*\1*", escaped)
 
 
-def _nav_row() -> list[dict]:
-    return [{"text": "Status", "callback_data": "nav:status"},
-            {"text": "Board", "callback_data": "nav:board"},
-            {"text": "Approvals", "callback_data": "nav:approvals"}]
+def _nav_row() -> list[list[dict]]:
+    """ONE ROW of nav buttons, already in the shape `inline_keyboard` takes.
+
+    `inline_keyboard` is an ARRAY OF ROWS: `[[button, button, button]]`. This returned a bare
+    list of buttons, and every caller spliced it straight in as a row -- so [Status] [Board]
+    [Approvals] went out as a bare button where Telegram requires an array, and it rejected
+    every /board and /status screen with a 400. The return type says the shape so the next
+    caller cannot flatten it back.
+    """
+    return [[{"text": "Status", "callback_data": "nav:status"},
+             {"text": "Board", "callback_data": "nav:board"},
+             {"text": "Approvals", "callback_data": "nav:approvals"}]]
 
 
 
@@ -434,16 +450,23 @@ class Bot:
         failed = 0
         for chat in channels:
             chat_id = chat.rsplit(":", 1)[-1]
-            body = f"{message}\n\n{text}" if rows else message
+            # THE RENDERER'S TEXT, NOT THE PROSE PLUS THE RENDERER'S TEXT. `message` is the
+            # kernel's own narrative -- unfiltered, so it carries the incidents too -- and the
+            # renderer's view is the filtered one (what is owed: decisions and questions).
+            # Sending both made the operator read every item twice, in two formats, one of them
+            # the raw list the renderer exists to replace. The prose survives only where the
+            # renderer has nothing to show at all.
+            body = text if rows else message
             # The body is KERNEL text, and the renderer's own headings use Markdown for
-            # emphasis. Telegram parses the whole message as Markdown, so a single backtick in
-            # an incident subject -- `holon doctor`, which the kernel emits -- opens a code span
-            # that never closes and the API rejects the ENTIRE message: 400 "can't parse
-            # entities". Measured on the live digest, 202 rows, byte offset 609. Content-derived
-            # text is escaped; only the renderer's own markers stay live.
+            # emphasis. Telegram parses the whole message as MarkdownV2 -- the parse mode
+            # `_escape_markdown` escapes for -- so a single backtick in an incident subject
+            # (`holon doctor`, which the kernel emits) opens a code span that never closes and
+            # the API rejects the ENTIRE message: 400 "can't parse entities". Measured on the
+            # live digest, 202 rows, byte offset 609. Content-derived text is escaped; only the
+            # renderer's own markers stay live.
             for chunk, chunk_keys in _fit(_escape_markdown(body), keys):
                 res = self.api.send("sendMessage", {
-                    "chat_id": chat_id, "text": chunk, "parse_mode": "Markdown",
+                    "chat_id": chat_id, "text": chunk, "parse_mode": "MarkdownV2",
                     **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
                 if not (res or {}).get("ok", True):
                     failed += 1

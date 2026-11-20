@@ -155,7 +155,13 @@ class TheTelegramSurface(unittest.TestCase):
                       sent, "the typed text reaches the body that asked")
 
     def test_a_delivery_carries_the_buttons(self):
-        """The digest arrives as a message with a keyboard, not as prose."""
+        """The digest arrives as a message with a keyboard, not as prose.
+
+        And not as prose PLUS the render: `deliver` used to send `f"{message}\\n\\n{text}"`, so the
+        kernel's unfiltered narrative preceded the renderer's filtered view and the operator read
+        every item twice, in two formats. The prose is for the no-rows path, where the renderer
+        has nothing to show.
+        """
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
         k.json = lambda *a: {"channels": ["telegram:123456789"]}
@@ -166,7 +172,16 @@ class TheTelegramSurface(unittest.TestCase):
         self.assertEqual(sends[0]["chat_id"], "123456789")
         self.assertIn("reply_markup", sends[0], "the message carries a keyboard")
         self.assertIn("Inbox", sends[0]["text"])
-        self.assertIn("Holon needs you:", sends[0]["text"])
+        self.assertNotIn("Holon needs you:", sends[0]["text"],
+                         "the kernel's prose was prepended to the renderer's view; the reader "
+                         "gets every item twice, in two formats")
+        # an empty digest renders nothing, so the prose is the whole message there (escaped for
+        # the wire, like every other body -- the trailing full stop comes back on the phone)
+        api.sent.clear()
+        bot.deliver("Nothing needs you.", "[]")
+        empty = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertEqual(len(empty), 1)
+        self.assertEqual(empty[0]["text"], _escape_markdown("Nothing needs you."))
 
 
 class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
@@ -381,6 +396,113 @@ class TestKernelTextCannotBreakTheMessage(unittest.TestCase):
     def test_an_ordinary_subject_is_unchanged(self):
         text = "the nightly backup failed"
         self.assertEqual(_escape_markdown(text), text)
+
+
+class TestWhatTheWireActuallyCarries(unittest.TestCase):
+    """THE WIRE FORMAT, not the escaper.
+
+    The tests above assert that the escaping HAPPENS, and every one of them passed on the bug:
+    `_escape_markdown` escaped for MarkdownV2 while `deliver` sent `parse_mode=Markdown` --
+    legacy, which consumes only `* _ ` [ -- so every other backslash went out as content and the
+    operator read the escaping instead of the sentence. A unit test of the escaper cannot see a
+    mode string; only a payload can. This drives the REAL `deliver` and the REAL `_callback` over
+    a transport that records the final payload, and asserts the facts that decide whether the
+    reader sees a message or its escaping:
+
+      1. the mode is the one the escape set belongs to (MarkdownV2),
+      2. every backslash on the wire is an escape UNDER THAT MODE -- a backslash before a dash,
+         a bracket or a full stop is content under legacy Markdown or under no mode at all,
+      3. the body is the renderer's view, not the kernel's prose with the renderer's view
+         appended (the reader got every item twice, in two formats),
+      4. every keyboard is an ARRAY OF ROWS, `_nav_row()` included.
+
+    And it pins the heading restore at the only place it can be checked on the wire: an UNPAIRED
+    `*` under V2 is a 400, so the live markers the escaper puts back must come in pairs. (That
+    the restore emits the pair at all is `test_the_renderers_own_heading_markers_survive`.)
+    """
+
+    # Telegram's documented MarkdownV2 special characters. The escaper's regex is exactly this
+    # set; the mode string has to be the one that consumes it.
+    V2_SPECIAL = set("_*[]()~`>#+-=|{}.!")
+    # legacy Markdown consumes five, and this is the whole of the bug: a backslash before any
+    # OTHER character is a literal backslash the operator can read
+    LEGACY_SPECIAL = set("_*`[")
+
+    PROSE = ("KERNEL PROSE, which the kernel sends unfiltered: 3 incidents and a stale "
+             "backup. This sentence must not reach the phone.")
+    ROWS = [
+        {"text": "approve? Operation: code-1 (see docs/a-b.md) at 3:00! "
+                 "(holon plan approve tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+         "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "decision", "action": None},
+        {"text": "incident: doctor reports `holon doctor` code-1 (holon task show "
+                 "tsk_01M76DH254J0XMG7J5QFQN077F)",
+         "id": "tsk_01M76DH254J0XMG7J5QFQN077F", "kind": "incident", "action": None},
+    ]
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.json = lambda *a: {"channels": ["telegram:123456789"]}
+        k.run = lambda *a: "RAN: " + " ".join(map(str, a))
+        return Bot(api, k, Path("/tmp/holon-telegram-wire-offset")), api
+
+    def _sends(self, api, method="sendMessage"):
+        return [p for m, p in api.sent if m == method]
+
+    def test_the_wire_format_matches_the_parse_mode_and_not_the_prose(self):
+        import re
+        bot, api = self._bot()
+        bot.deliver(self.PROSE, json.dumps(self.ROWS))
+        sends = self._sends(api)
+        self.assertTrue(sends, "deliver sent nothing at all")
+
+        for payload in sends:
+            mode = payload.get("parse_mode")
+            text = payload.get("text") or ""
+            self.assertEqual(mode, "MarkdownV2",
+                             f"the escape set is MarkdownV2's, so the mode must be too: "
+                             f"got {mode!r}")
+            # 2. every backslash on the wire is an escape under the mode that was sent. This is
+            #    the assertion the bug fails: under `Markdown` (or no mode) a `\` before a dash,
+            #    a bracket or a full stop is content, and the phone shows it.
+            consumed = self.V2_SPECIAL if mode == "MarkdownV2" else self.LEGACY_SPECIAL
+            literal = [text[i:i + 2] for i, ch in enumerate(text)
+                       if ch == "\\" and (i + 1 >= len(text) or text[i + 1] not in consumed)]
+            self.assertEqual(literal, [],
+                             f"these escapes are literal content under parse_mode={mode!r}, so "
+                             f"the operator reads them: {literal}")
+            # 3. the renderer's view, not the kernel's prose in front of it
+            self.assertNotIn("KERNEL PROSE", text,
+                             "the kernel's prose was prepended to the renderer's filtered view; "
+                             "the reader gets every item twice, in two formats")
+            self.assertIn("Inbox", text, "the renderer's own screen did not reach the phone")
+            # the escaper puts the renderer's own `*heading*` markers back; under V2 each one is
+            # half of a bold pair, and an unpaired one is the same "can't parse entities" 400
+            live = len(re.findall(r"(?<!\\)\*", text))
+            self.assertEqual(live % 2, 0,
+                             f"an unpaired * reached the wire under MarkdownV2: {text!r}")
+            # 4. every keyboard on the wire is an array of rows
+            keyboard = (payload.get("reply_markup") or {}).get("inline_keyboard")
+            self.assertIsInstance(keyboard, list, "the message carried no inline keyboard")
+            for row in keyboard:
+                self.assertIsInstance(row, list,
+                                      "a bare button where Telegram requires a row of buttons")
+
+        # and the same for the nav row, which only the `_callback` path reaches: `_nav_row()`
+        # returned a bare list of buttons, so every /board and /status screen was a 400
+        api.sent.clear()
+        bot._callback(9, {"id": "cb", "data": "nav:board",
+                          "message": {"message_id": 3, "chat": {"id": 9}}, "from": {"id": 1}})
+        boards = self._sends(api, "editMessageText")
+        self.assertTrue(boards, "the nav tap sent no message to inspect")
+        for payload in boards:
+            keyboard = (payload.get("reply_markup") or {}).get("inline_keyboard")
+            self.assertIsInstance(keyboard, list, "the nav screen carried no inline keyboard")
+            for row in keyboard:
+                self.assertIsInstance(row, list,
+                                      "_nav_row() put a bare button where Telegram requires a row")
+                self.assertTrue(all("callback_data" in b for b in row),
+                                f"a nav button has no callback_data: {row}")
 
 
 class TestEveryButtonReachesItsHandler(unittest.TestCase):
