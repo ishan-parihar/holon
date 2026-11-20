@@ -1043,3 +1043,32 @@ No plasticity budget (withdrawn by ruling; J1 is a floor and must stay one) · n
 Agape→Eros edge is a write to a different substrate) · no refactor of `holon/execution/` (the census
 found a DAG) · no second writer for any database (law 3) · nothing that disarms a capability to make
 a gap close.
+
+### 15.9 Progress — the redundancy rows, executed
+
+| row | state | evidence |
+|---|---|---|
+| **X1** | **closed** | `b51fa41`. `_iso` was four byte-identical one-liners plus `db.now()`. The argument was not aesthetics: `gc.py` carried a comment proving the duplication had already cost something — it was the one copy of three that omitted `astimezone`, so a local-aware datetime carried a `Z` naming the wrong instant and a retention cutoff landed hours from the caller's. `db.iso()` now carries that note. 181 + 145 tests pass. |
+| **X2** | **closed** | `dc37181`. `portability._sha` and `backup._sha` were the same function; `ad.py`'s `_sha` was a 16-char id from a string. `db.file_checksum()` is the one file digest. `ad.py`'s copy is deliberately untouched — a genuinely different function with three call sites, and a separate change. |
+| **X3** | **closed** | this commit. Three of the four cross-module SQL duplicates consolidated; the fourth is a **non-finding** — see below. |
+| **X4** | **closed as a non-finding** | 260 distinct private helpers, only 2 in 3+ modules. Helper duplication is not a problem in this tree. |
+
+**X3, in detail.** `Work.verified_in_class` had a body byte-identical to
+`grading.verified_in_class` — one taking a `Work`, one a connection — so the method now delegates to
+its owner (a local import, because `submit_plan` takes a parameter named `grading` and a module-level
+import would be shadowed inside it). `cmd_plan_show` ran `SELECT task_id FROM task_needs …` itself
+against `k.work.conn`, a caller asking the writer's own question over the writer's connection; `Work.dependents()`
+is now the reader, and `_set` uses it too. And `integrity/metrics.py` ran the dream capability's
+per-run tally query once per run; `dream.counts_for_run()` is the reader, and metrics aggregates
+through it.
+
+**The fourth pair is not a duplicate, and the measurement says so.**
+`automations.py:214` and `work.py:163` both ask "is this department id or slug?", but they answer
+differently on purpose: `Work._dept_id` raises `NotFound`, and `automations` raises `ValueError`
+listing every valid slug — a diagnostic a human can act on where the other gives a bare not-found.
+Collapsing them would change a public error contract to save one SQL string, which is a worse trade
+than the duplication. **A repeated query is not automatically a duplicated function.**
+
+**Mutation evidence.** Making `Work.dependents()` return nothing fails 2 tests and errors 13 across
+`test_pipeline` and `test_aos_resilience` — the consolidation is load-bearing and well covered.
+

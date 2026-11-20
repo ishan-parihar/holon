@@ -1372,7 +1372,7 @@ def cmd_plan_show(args, k):
     a = k.work.get(args.ref)
     if a["stage"] != "approve":
         a = k.work.resolve_approval(args.ref) if a["stage"] != "plan" else \
-            k.work.get(k.work.conn.execute("SELECT task_id FROM task_needs WHERE needs_id=?", (a["id"],)).fetchone()[0])
+            (k.work.dependents(a["id"]) or [None])[0]
     _out(args, {"approval": a, "plan": k.work.plan_for_approval(a["id"])}, _plan_text(k, a))
 
 

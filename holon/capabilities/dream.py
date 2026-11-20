@@ -225,6 +225,20 @@ def _nearest_item(text: str, items: list[dict]) -> str | None:
     return best if score >= 0.55 else None
 
 
+def counts_for_run(conn, run_id: str) -> dict:
+    """The per-run mutation tally (plan 15 X3).
+
+    `integrity/metrics.py` ran this same query once per run to compute dream precision, which made a
+    capability's table a thing the integrity layer read directly. The tally belongs to the capability
+    that writes the rows; the reader aggregates through it.
+    """
+    counts = {s: 0 for s in ("proposed", "committed", "rejected")}
+    for r in conn.execute(
+            "SELECT state, count(*) FROM dream_mutations WHERE run_id=? GROUP BY state", (run_id,)):
+        counts[r[0]] = r[1]
+    return counts
+
+
 class Dream:
     """The pass, as the kernel calls it. One instance per Kernel, like every other capability."""
 
@@ -382,10 +396,7 @@ class Dream:
         return n
 
     def _refresh_status(self, run_id: str) -> None:
-        counts = {s: 0 for s in ("proposed", "committed", "rejected")}
-        for r in self.conn.execute(
-                "SELECT state, count(*) FROM dream_mutations WHERE run_id=? GROUP BY state", (run_id,)):
-            counts[r[0]] = r[1]
+        counts = counts_for_run(self.conn, run_id)
         status = (STATUS_COMMITTED if counts["committed"] and not counts["proposed"]
                   else STATUS_REJECTED if counts["rejected"] and not counts["proposed"]
                   else STATUS_PROPOSED)
