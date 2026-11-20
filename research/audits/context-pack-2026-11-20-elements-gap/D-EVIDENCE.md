@@ -77,7 +77,7 @@ Observed rows: `Strategic-Ideal` (Type=Vision) · `Identity (Ishan Parihar)` (Ty
 `Type` select `[Week, Month, Quarter, Year]` ·
 `Planned Work` relation→Trajectory · `Parent`/`Children` relation→Cadence
 
-### Atlas — `a624f4d9-7071-4366-9021-6f3f0cd50e04` — 78 rows, 23 props
+### Atlas — `a624f4d9-7071-4366-9021-6f3f0cd50e04` — 78 rows, 22 props
 
 `Name` title · `Key` · `Summary` ·
 `Type` select `[Person, Organization, Community, Place]` ·
@@ -114,7 +114,8 @@ Observed: `LifeOS` (Venture) · `Content` (Venture) · `AI Consulting` (Venture)
 `Status` **status** `[Draft, Testing, Active, Archived]` ·
 `Trigger` select `[Queue, Schedule, Event, Request]` · `Owner` select `[Me, Agent]` ·
 `Operates On` **multi_select** `[Areas, Profile, Trajectory, Logbook, Streams, Synthesis, Atlas, Cadence, Skills, Workspace]` ·
-`Area` relation→Areas · `Parent`/`Children`/`Uses`/`Used By` relation→Skills · `Last Reviewed` date
+`Area` relation→Areas · `Parent`/`Children`/`Uses`/`Used By` relation→Skills · `Last Reviewed` date ·
+`Access` select `[Shared, Private, Sealed]`
 
 **`Type` has no value for a human capacity. `Operates On` lists what the skill touches, not what the
 operator can do.**
