@@ -17,6 +17,31 @@ be engineering.
 **Classes.** `DECIDE` = yours, no code · `WORK` = mine, bounded · `AUTHOR` = uncompressible by
 code · `CONSOLIDATE` = redundancy removal.
 
+> ## EXECUTION RECORD — 2026-11-20
+>
+> **All ten rows are closed.** What actually happened, and the two rows whose premises were wrong:
+>
+> | row | outcome |
+> |---|---|
+> | **B1** | **Done.** The taint was one key on the `compounds` relation. It found **four** initiatives compounding a superseded axis (I had counted three — my grep missed IN-004). `genome lint` went from a false 0 to 4 true errors. |
+> | **B2** | **Done.** Kind checks ran only under `if only is None`, so `--only core` — the natural pre-commit gate — skipped all five declared kinds and reported "0 errors". Mutation-tested 2/2. |
+> | **B3** | **Done.** `CELL_CLASSES` + `cell_failure_class()` returns `(class, source)` so a line-level fallback is never mistaken for a cell measurement. 143 tests, mutation 3/3. |
+> | **B4** | **Done and verified twice.** 997 money rows read, exactly 12 wrong-signed, net correction −51,118.00. `verify_trajectory.py`'s I7 guard went **FAIL → PASS**; its failures dropped 4 → 3. |
+> | **B5** | **Done, but the premise was wrong.** "Atlas account register" was not missing data — it was **missing schema**: `Type=Account` did not exist, and the financial spec's own claim that "Account rows exist" was false. Added the option, created **SBI Savings** with the balance left unset. Four axis Goals derived from the telos × drives; Active Goals 24 → 28. |
+> | **B6** | **Done.** 41 streams as code, 19 measured / 16 mixed / 6 narrated, plus a gate that re-derives the table from the spec. Mutation 2/2. |
+> | **B7** | **Done.** The design record claimed `genome blueprint check` PASSes at v2 — **it had never been written**. Authored v2 and seeded DV-001…004. The check now PASSes at exactly the design's numbers: 6 kinds, 16 relations, 1 taint, 10 views. |
+> | **B8** | **Done.** The pre-flight slot check ran before the post; the redirect happened after. Now checked again after posting. 3 tests. |
+> | **C4** | **Done, and it changed shape.** The redundancy is **inert**: zero of 1,076 Trajectory rows set `Axis`. So Notion's five axes are a complete prototype, not a rival model. The tripwire is written down: one row with `Axis` set and it becomes a migration. |
+> | **A-i…A-vi** | **Six rulings recorded in the canon, new §8.10** — with R1 explicitly superseding the Hydrogen round's A-4 fallback, which was blocked by a measurement taken after it replied. |
+>
+> **The two mis-filed rows are the lesson.** B5 and B7 were both written as small engineering. B5 was
+> blocked on operator knowledge (which accounts exist); B7's artefact did not exist at all. In both
+> cases the plan's `WORK` label was wrong, and checking the spec's *premise* before building is what
+> surfaced it.
+>
+> **What remains is Gate D — authoring.** The plan's own conclusion stands: no engineering in Parts 2
+> and 3 reduces it.
+
 ---
 
 ## Part 1 — What the measurement pass just changed
