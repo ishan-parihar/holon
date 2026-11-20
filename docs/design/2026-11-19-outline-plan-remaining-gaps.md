@@ -1072,3 +1072,83 @@ than the duplication. **A repeated query is not automatically a duplicated funct
 **Mutation evidence.** Making `Work.dependents()` return nothing fails 2 tests and errors 13 across
 `test_pipeline` and `test_aos_resilience` — the consolidation is load-bearing and well covered.
 
+
+---
+
+## 16. Closing position — what remains, who owns it, and what this session cost
+
+Measured at `b597891`. §15 asked for the remaining gaps; this records the answer after executing
+them, so a later reader does not re-derive the list.
+
+### 16.1 Closed this session
+
+| row | commit | guard |
+|---|---|---|
+| R1 — the runner seam (kernel→runner) | `c74941e` | `tests/test_runner_seam_contract.py` |
+| R1 — every adapter tree named by a test | `f0aee26` | `tests/test_adapters.py::EveryAdapterTreeIsAnchored` |
+| R1 — the MCP surface is derived | `47de974` | `tests/test_mcp_surface.py` |
+| R1 — the broker as its own process | `282e16b` | `tests/test_broker_process.py` |
+| R4 — the law census (9/10) and law 9 in CI | `bc30f18`, `5a3a17f` | `tools/tests_first_gate.py`, `tests/test_tests_first_gate.py` |
+| R4 — the loop census (5, not 15) | `c8e2542` | `research/…/measure_loops.py` |
+| B8 part one — `build_cmd` is an argv | `0be1120` | `tests/test_pipeline.py::TheBuildCommandIsAnArgv` |
+| J4 — Branch I reaches the manifest | `a3e9a3d` | `tests/test_manifest.py::BranchIHasADoor` |
+| J1 — the arbiter decides | `ec56808` | `tests/test_balance.py::TheArbiterDecides` |
+| X1 — one `_iso` | `b51fa41` | the four suites that consume it |
+| X2 — one file digest | `dc37181` | the integrity and portability suites |
+| X3 — three queries back to their owners | `870cc97` | `test_pipeline`, `test_aos_resilience` |
+| the guard the telegram-stale-serve row never got | `b597891` | `tests/test_integrity.py::TheServeRunsTheCodeOnDisk` |
+
+### 16.2 Agent-executable, still open
+
+| # | gap | why it is not done |
+|---|---|---|
+| **G1** | J2/J6 — a finding becomes a durable artifact, and recurrence is counted | The drives round ranked it first as the only join with zero existing code. It needs an `artifact_ref` on incident closure, a recurrence fingerprint, and a decision about what a *class* of finding is. Not a wiring job: a design job |
+| **G2** | J5 — the reading on the 30-minute tick | Needs one table, and law 6 makes a migration a separate step. `open_trial` already computes the reading, so the arbiter is live; what is missing is the record of readings nobody acted on |
+| **G3** | J7/J8 — the reverse edge (`revert_graft` → debt, `Work._set` → assay samples) | `revert_graft` has one caller and feeds nothing |
+| **G4** | J9 — Eros has no package home | Mechanical, but the census's DAG is the thing to preserve; a move that adds a cycle is worse than the asymmetry |
+| **G5** | B8 part two — the launch site | Release-gated: it needs a driver-template parser, and a parser bug there breaks every adapter at once |
+| **G6** | 59 of 134 design records with no `status:` | The records are the operator's; the universal repo is forbidden to edit past a status line |
+| **O1** | Get the lint off the heartbeat | `doctor` 21.3 s + `lint` 15.6 s on an empty instance, both inside a 30-minute tick |
+| **O2** | `--strict` usable as a local gate | Blocked on D6 |
+| **O3** | A measured suite runner | 110 test files and nothing records how long they take or which dominate |
+
+### 16.3 The Chair's
+
+AD-007 (the last `ad.bound`) · D6 and D3 (`--strict` and the overlay) · D5 (explicit migrations, which
+G2 also needs) · D1's naming question · B9's policy dials · H27 `holon onboard`.
+
+### 16.4 Not this repository's
+
+The DSH console panels (H19's other half) · H11's runtime half · H22's browser charter (instance law
+in `$HOLON_HOME/bylaws/units/browser.toml`) · H2, H3, H6 (blocked on runtime halves outside A).
+
+### 16.5 The baseline is no longer what §13 measured
+
+| | §13 | now |
+|---|---|---|
+| errors on a pristine checkout | **1** | **7** |
+| warnings on a pristine checkout | 105 | 227 |
+| tests failing at HEAD | 0 known | **3** |
+
+The three: `test_the_distribution_passes_its_own_rubric` (red **because** `ad.bound` is red — the same
+root cause as the gate), `test_the_pack_is_registered_and_the_real_corpus_has_no_pair` (its 7-pair
+baseline is coupled to the operator's overlay, which carries five `REMAINING-PLAN*` records this repo
+does not), and `test_a_healthy_instance_is_clean_once_the_chair_key_exists` (fails on pristine HEAD).
+
+**Peers are landing new errors faster than the gate is being cleared.** Four `genome.E510` on
+initiative `compounds` and one `genome.blueprint-drift` arrived this session. That is the single most
+consequential change to the baseline, and it is not a kernel defect.
+
+### 16.6 What this session actually found
+
+Three times, the same shape:
+
+1. **`isolation.run` dropped an argv's arguments** and exited 0. Not a crash — an invocation
+   indistinguishable from a command that ran and did nothing.
+2. **`manifest.set_expiry` and `set_supersedes` had zero callers.** Complete, correct, unreachable,
+   while `manifest review` printed the queue they would have cleared.
+3. **`balance.reading()` had no reader that acted.** Every part of the arbiter existed except the
+   part that decides.
+
+None needed a new mechanism. The recurring gap in this system is not missing capability — it is
+**capability with no caller**. That is the sentence a future round should start from.
