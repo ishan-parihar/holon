@@ -1725,6 +1725,12 @@ def cmd_tick(args, k):
         return
     _out(args, out, f"swept {len(out['swept'])} expired leases; {len(out['triggered'])} triggers; "
                     f"fired {len(out['fired'])} schedules"
+                    # A tick that reached its spawn bound deferred script work, and a summary
+                    # without it reads as a drained board. Measured: the sweep was one unbounded
+                    # query, so "fired 0 schedules" over a saturated tick was indistinguishable
+                    # from a quiet one -- the shape this file has spent a dozen rounds removing.
+                    + (f"; {out['script_deferred']} SCRIPT STAGE(S) DEFERRED (spawn bound)"
+                       if out.get("script_deferred") else "")
                     + (f"; {len(out['trigger_failures'])} LOOP(S) RAISED: "
                        f"{', '.join(out['trigger_failures'])}" if out.get("trigger_failures") else ""))
 
@@ -3200,15 +3206,31 @@ def cmd_metrics(args, k):
                         "redundancy, agnosticism, tables", arg("--pack", action="append", help="only these packs"),
          arg("--strict", action="store_true",
              help="warnings fail too (an overlay's `scrub.*` findings are not: they are the "
-                  "operator context AGENTS.md places here)"), mutates=False)
+                  "operator context AGENTS.md places here)"),
+         arg("--owner", choices=("kernel", "operator", "chair", "peer"),
+             help="only findings whose subject this owner may close. `--owner kernel` is the local "
+                  "gate: at 2026-11-20 it returns nothing, because no finding in this tree is a "
+                  "kernel defect. The label is on every finding; this is its caller"),
+         mutates=False)
 def cmd_lint(args, k):
     from holon.integrity import lint
     findings = lint.run(k, args.pack)
+    if args.owner:
+        findings = [f for f in findings if f.get("owner") == args.owner]
     errors = [f for f in findings if f["severity"] == "error"]
     warns = [f for f in findings if f["severity"] == "warning"]
-    _out(args, {"errors": len(errors), "warnings": len(warns), "findings": findings},
-         "\n".join(f"{f['severity'][:4].upper()} {f['rule']:<22} {f['where']}: {f['message']}" for f in findings)
-         + f"\n{len(errors)} errors, {len(warns)} warnings")
+    # `by_owner` is what this summary prints. It shipped with no caller -- a grouping function for a
+    # label nothing read, which is the defect class this whole programme keeps finding, in the very
+    # commit that introduced the label.
+    grouped = lint.by_owner(findings)
+    tally = "  ".join(f"{name} {len(rows)}" for name, rows in
+                      sorted(grouped.items(), key=lambda kv: -len(kv[1])))
+    _out(args, {"errors": len(errors), "warnings": len(warns), "findings": findings,
+                "by_owner": {n: len(r) for n, r in grouped.items()}},
+         "\n".join(f"{f['severity'][:4].upper()} {f['rule']:<22} {f['where']}: {f['message']}"
+                   for f in findings)
+         + f"\n{len(errors)} errors, {len(warns)} warnings"
+         + (f"\nby owner: {tally}" if grouped else ""))
     return 1 if errors or (args.strict and lint.strict_fails(warns)) else 0
 
 
