@@ -534,6 +534,55 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
                     text.endswith("\\") and not text.endswith("\\\\"),
                     "the 3900-char cut split an escape pair; a 400 on the send")
 
+    def test_the_commands_render_screens_not_kernel_json(self):
+        """The operator's complaint: /status, /board and /approvals answered with raw
+        `holon --json` stdout -- 5,875 bytes of `{"work": {"cancelled": 138...` cut at
+        3900 on the phone. The three commands take the same screens the nav buttons serve:
+        /status a readable summary, /board the ready list, /approvals the plan queue for
+        ALL approvers (the screen used to read digest rows, so an approval routed to a
+        department head was invisible). Every message carries the renderer's nine-button
+        nav -- one vocabulary, no [Status][Board][Approvals] outlier."""
+        bot, api = self._bot()
+        status = {"work": {"open": 204, "waiting": 1, "failed": 84, "done": 1442},
+                  "ready_stages": {"approve": 3, "plan": 97, "research": 68},
+                  "awaiting_chair": 1, "employees": 29, "departments": 10}
+        planq = [{"id": "tsk_1", "grade": 3, "work_title": "Do the thing",
+                  "approver": "emp:abc"}, {"id": "tsk_2", "grade": 1,
+                  "work_title": "Confirm Nila", "approver": "chair"}]
+        tasklist = [{"id": "tsk_1", "stage": "plan", "title": "Do the thing"},
+                    {"id": "tsk_2", "stage": "research", "title": "Map the terrain"}]
+        def fake_json(*a):
+            if a and a[0] == "status": return status
+            if a and a[0] == "plan": return planq
+            if a and a[0] == "task": return tasklist
+            return {"channels": ["telegram:1"]}
+        bot.k.json = fake_json
+        for cmd in ("/status", "/board", "/approvals"):
+            api.sent.clear()
+            bot._command(9, cmd)
+            sends = self._sends(api)
+            self.assertTrue(sends, f"{cmd} sent nothing")
+            for payload in sends:
+                text = payload.get("text") or ""
+                self.assertFalse(text.lstrip().startswith(("{", "[")),
+                                 f"{cmd} shipped raw kernel JSON: {text[:60]!r}")
+                kb = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
+                labels = [b["text"] for row in kb for b in row]
+                self.assertIn("Incidents", labels,
+                              f"{cmd} does not carry the nine-button nav: {labels}")
+                self.assertIn("Health", labels)
+        # the content each screen must carry
+        api.sent.clear(); bot._command(9, "/status")
+        self.assertIn("204 open", self._sends(api)[-1]["text"])
+        self.assertIn("need you", self._sends(api)[-1]["text"])
+        api.sent.clear(); bot._command(9, "/board")
+        t = self._sends(api)[-1]["text"]
+        self.assertIn("Ready now", t); self.assertIn("Do the thing", t)
+        api.sent.clear(); bot._command(9, "/approvals")
+        t = self._sends(api)[-1]["text"]
+        self.assertIn("Do the thing", t); self.assertIn("→ emp:abc", t)
+        self.assertIn("Confirm Nila", t)
+
 
 class TestEveryButtonReachesItsHandler(unittest.TestCase):
     """The button contract: every button the renderer emits must DO what it says.

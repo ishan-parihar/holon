@@ -302,21 +302,6 @@ def _escape_markdown(text: str) -> str:
     return re.sub(r"(?m)^\\?\*(.+?)\\?\*$", r"*\1*", escaped)
 
 
-def _nav_row() -> list[list[dict]]:
-    """ONE ROW of nav buttons, already in the shape `inline_keyboard` takes.
-
-    `inline_keyboard` is an ARRAY OF ROWS: `[[button, button, button]]`. This returned a bare
-    list of buttons, and every caller spliced it straight in as a row -- so [Status] [Board]
-    [Approvals] went out as a bare button where Telegram requires an array, and it rejected
-    every /board and /status screen with a 400. The return type says the shape so the next
-    caller cannot flatten it back.
-    """
-    return [[{"text": "Status", "callback_data": "nav:status"},
-             {"text": "Board", "callback_data": "nav:board"},
-             {"text": "Approvals", "callback_data": "nav:approvals"}]]
-
-
-
 def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
     """Split one message into Telegram-sized pieces, keeping every button.
 
@@ -558,16 +543,18 @@ class Bot:
         parts = text.split()
         cmd, args = parts[0].lower(), parts[1:]
         if cmd in ("/start", "/help"):
-            body, keys = __doc__.split("## What you can do with it")[-1], [[{"text": "Status", "callback_data": "nav:status"},
-                                                                           {"text": "Approvals", "callback_data": "nav:approvals"}]]
+            # One nav vocabulary for every message: the renderer's two rows (nine buttons),
+            # the same the screens carry. /help had its own [Status][Approvals] pair.
+            body, keys = __doc__.split("## What you can do with it")[-1], _render._nav_rows()
         elif cmd == "/status":
-            body, keys = self.k.run("status"), None
+            # These three used to answer with `k.run` stdout -- raw kernel JSON on the
+            # phone (measured: /status 5,875 B cut mid-JSON, /board 22,782 B). They take
+            # the same screens the nav buttons serve: one renderer, one vocabulary.
+            body, keys = self._screen("status")
         elif cmd == "/board":
-            body, keys = self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY, "--limit", "15"),\
-                [[{"text": f"Approvals", "callback_data": "nav:approvals"},
-                  {"text": "Digest", "callback_data": "nav:digest"}]]
+            body, keys = self._screen("board")
         elif cmd == "/approvals":
-            body, keys = self.k.run("plan", "queue"), None
+            body, keys = self._screen("approvals")
         elif cmd == "/digest":
             # `--all`, because the notify cursor moves when a digest is SENT -- and a Chair
             # who asks "what needs me" wants what is still unanswered, not what has not been
@@ -721,8 +708,22 @@ class Bot:
             return _render.screen("incidents", self.k.json("digest", "--all", "--json") or [],
                                   page=int(page or 0))
         if name == "approvals":
-            return _render.screen("approvals", self.k.json("digest", "--all", "--json") or [],
-                                  page=int(page or 0))
+            # The plan queue, ALL approvers -- not only the Chair-routed digest rows. The
+            # screen used to read `digest --all` rows filtered to DECISION, so an approval
+            # routed to a department head (the first employee with authority >= grade) was
+            # invisible here while `plan queue` showed it: measured 2026-11-20, the screen
+            # said "Nothing needs you" with two emp-routed approvals owed. The renderer's
+            # rows are digest-shaped, so the queue rows are mapped: id/grade/title/approver.
+            q = self.k.json("plan", "queue", "--approver", "all")
+            rows = []
+            for a in (q if isinstance(q, list) else []):
+                if not isinstance(a, dict):
+                    continue
+                rows.append({
+                    "text": f"G{a.get('grade')} · {a.get('work_title') or a.get('id')} "
+                            f"→ {a.get('approver')}",
+                    "id": a.get("id"), "kind": "decision", "action": None})
+            return _render.screen("approvals", rows, page=int(page or 0))
         if name == "people":
             # `holon --json org` returns departments with their employees nested. The renderer
             # reads a FLAT list of people rows, so this is the one place the nesting is undone
@@ -790,15 +791,51 @@ class Bot:
             return _render.screen("home", self.k.json("digest", "--all", "--json") or [],
                                   page=int(page or 0), teams=teams)
         if name == "board":
-            return (self.k.run("task", "list", "--stages", "--status", vocab.STAGE_READY,
-                              "--limit", "15"), _nav_row())
+            # The board is the ready work as a LIST, not a JSON dump. These two screens were
+            # the last raw `k.run` output on the surface: the operator read `{"work":
+            # {"cancelled": 138...` on the phone -- the migration covered seven of nine
+            # screens and left these two as kernel stdout. `--stages` is a BOOLEAN flag
+            # (show stage nodes); the old code passed "ready" as its value, so the query
+            # was a usage error whose error-dict rendered as an empty board.
+            raw = self.k.json("task", "list", "--stages", "--status", vocab.STAGE_READY,
+                              "--limit", "15")
+            rows = raw if isinstance(raw, list) else []
+            if not rows:
+                return "Nothing is ready right now.", _render._nav_rows()
+            lines = []
+            for r in rows[:15]:
+                if not isinstance(r, dict):
+                    continue
+                who = r.get("assignee") or "unclaimed"
+                lines.append(f"• [{r.get('stage') or '?'}] {r.get('title') or r.get('id')}"
+                             f" ({who})")
+            return "Ready now\n" + "\n".join(lines), _render._nav_rows()
         if name == "status":
-            return self.k.run("status"), _nav_row()
+            # The status screen is a SUMMARY the reader can read, not the kernel's --json
+            # stdout. Same defect as board: /status shipped 5,875 bytes of JSON cut at 3900.
+            s = self.k.json("status")
+            if not isinstance(s, dict):
+                return ("I can't reach the organization right now.\n"
+                        "This is about the connection, not about you.", _render._nav_rows())
+            w = s.get("work") or {}
+            rs = s.get("ready_stages") or {}
+            lines = [f"Holon · {w.get('open', 0)} open · {w.get('waiting', 0)} waiting · "
+                      f"{w.get('failed', 0)} failed"]
+            if rs:
+                ready = " · ".join(f"{v} {k}" for k, v in sorted(rs.items(),
+                                  key=lambda kv: -kv[1]) if v)
+                lines.append(f"Ready: {ready}")
+            if s.get("awaiting_chair"):
+                lines.append(f"{s['awaiting_chair']} item(s) need you")
+            if s.get("awaiting_delegated"):
+                lines.append(f"{s['awaiting_delegated']} awaiting a delegate")
+            lines.append(f"{s.get('employees', 0)} employees · {s.get('departments', 0)} departments")
+            return "\n".join(lines), _render._nav_rows()
         # An UNKNOWN screen name is reported, not silently served as status. A screen that does
         # not exist is a bug in the renderer or a typo in a callback, and both are real
         # findings -- rendering status here is how eight of nine buttons went unnoticed.
         return (f"I don't know a screen called {name}. This is a bug -- send /help to see what "
-                f"I do know.", _nav_row())
+                f"I do know.", _render._nav_rows())
 
     # ── the offset, so a restart does not replay the whole history ──
     def _offset(self, next_: int | None = None) -> int:
