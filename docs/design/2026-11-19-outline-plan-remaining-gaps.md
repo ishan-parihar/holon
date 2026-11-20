@@ -1335,3 +1335,57 @@ ends up re-deriving this list.
 8. **O1** — **re-decide on 1.4 s / 15.5 s, not on the stale 21.3 s / 15.6 s.**
 
 **Not re-opened:** AD-007, D6, D3, D5, D1, B9, H27 — the Chair's, unchanged by this section.
+
+## 18. Amendment, 2026-11-20 later same day — §17.1's G3 row is stale, and the G-list is not where this session's work landed
+
+§17 was written at `a16eb84` and says "do not write another plan". Agreed, and honoured: this is the
+amendment §17 asked for, not a fifth plan. Measured again now, at `261967a`.
+
+### 18.1 The correction §17 needs
+
+| row | §17.1 said | measured now | verdict |
+|---|---|---|---|
+| **G3** | "open, both halves. `revert_graft` still has exactly one caller. Nothing in `holon/integrity/` reads a revert. `Work._set` has no `min_samples`/`assay` reference." | **First half closed** by §16.7's own commit (`a16eb84`): `variation.py:856` calls `_record_the_lesson`, which writes a `lesson` memory row naming what was undone (`variation.py:860-874`), guarded by `tests/test_variation.py::ARevertedGraftTeaches`. **Second half withdrawn** by §16.7: `variation.assay` reads `k.metrics(...)` over the same windows the brief and the breach loop read — the join exists and is the design's own rule. | **§17.1's G3 row is stale on both halves.** It contradicts §16.7 in the same document. §17.1 was written by a pass that measured `grep` counts and did not read the section above it — the exact failure mode §16.2's own lesson names ("a narrowed claim is still a claim"). |
+
+Everything else in §17.1 re-measures **true** at this HEAD: G1 (no `artifact_ref` anywhere in `holon/`),
+G2 (no readings table, no unactioned surface), G4 (`variation.py` still 918 lines, no package),
+G5 (`drivers.py:362` still `shell=True`), G6 (**59 of 138** design records without `status:`, unchanged
+to the digit), O3 (110 test files, no duration capture).
+
+### 18.2 What this session actually closed — and why none of it is on the G-list
+
+Three defects, all fixed and guarded (`261967a`), all found by the two-surface audits rather than by
+this plan:
+
+| defect | why it was invisible to every gate here |
+|---|---|
+| The Notion mirror's "failing on every pass" was a **warning**, and the heal loop opens incidents only on `error` | The check *worked* — it read "failing on every pass" on every pass for eight days. Asserting its message kept passing while 7,571 restarts opened nothing. The severity was the delivery mechanism and no test pinned it. |
+| The two-tap gate's first press sent a **new message** that scrolls past on a phone | The old guard forbade `editMessageText` on the first press — conflating "the prompt" with "the action" — so it *required* the defect. |
+| `notify()`'s prose enumerated **all** rows while the renderer filtered to `OWED_KINDS` | One message said "Holon needs you: - incident…" and "Nothing needs you." above each other. `deliver` already sent the render whenever it had rows, so the prose was a fallback contradicting its own primary. |
+
+**The shape is §16.6's, once more:** in all three, the mechanism existed and the *reader* was wrong.
+A check with no severity, a guard that asserted the wrong thing, a prose with no filter. None needed a
+new mechanism.
+
+### 18.3 Two live facts the plan cannot see from here
+
+1. **The Notion mirror is still crash-looping** — 7,571 restarts, `Notion 404 … data_source
+   8a626a66-42f7-4f97-af6b-4e19c7b770f1 … make sure the relevant pages and databases are shared
+   with your integration "LifeOS"`. The escalation is now correct (it opens an incident), but the
+   **repair is a human's**: re-share the data source in Notion. No agent can do it.
+2. **The G3 surface-declaration plan is approved and waiting at `execute`** (`tsk_01M7TYR54KVDZJARNHRZ8TSRXE`),
+   and its first execute attempt returned `partial`: the run workspace is not a source checkout and
+   platform-ops's `[scope]` grants only `/home/ishanp/holon/bylaws`. `holon.toml`'s own scope comment
+   says platform-ops "does NOT own the surfaces it declares". **So the kernel-source edit needs a
+   declared source owner, and there is none.** That is a real gap and it is not on the G-list.
+
+### 18.4 The order, unchanged except for one removal
+
+§17.4's order stands with **G3 removed** (closed first half, withdrawn second). What remains for an
+agent: **G4** (mechanical; the census DAG must survive), **G2** (needs a migration, so D5 gates it),
+**O3** (measure first), **G1** (the only design job), **G5** (release-gated), **G6** (the operator's
+records, bulk edit with their approval), **O1** (re-decide on 1.4 s / 15.5 s).
+
+**New, and the only genuinely new row:** declare a source owner for the kernel tree, so an approved
+plan's `execute` stage can edit it. Until then every kernel-touching plan dies at `execute` with
+`partial`, exactly as G3's did.
