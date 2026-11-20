@@ -481,3 +481,66 @@ class TheExplorationRateCountsEachVariationOnce(unittest.TestCase):
         parts = reading["measures"]["exploration_rate"]["parts"]
         self.assertNotIn("experiments_opened", parts,
                          "two part names over one function is the double count")
+
+
+class TheArbiterDecides(KernelCase):
+    """J1: the reading has a reader that acts.
+
+    THE DEFECT, MEASURED. `balance.reading()` computed four measures and a direction since the
+    two-drives work began, and its only caller printed them (`holon/cli.py:725-726`). Every part of
+    the arbiter existed except the part that decides. `variation.open_trial()` had no idea the
+    integrity side existed.
+
+    WHAT THESE PIN
+      1. `allow_variation` answers both ways and always gives a reason;
+      2. a floor that permits exploration is never refused -- this is a floor, not a budget, and the
+         standing ruling forbids putting a plasticity cap back;
+      3. the case it does refuse is integrity debt owed with an empty exploration floor;
+      4. a reading it cannot read does NOT refuse: an arbiter that cannot answer must not stop work;
+      5. `open_trial` actually calls it -- the join, not just the predicate.
+    """
+
+    def _reading(self, *, debt_value, slots):
+        from holon.core import vocab
+
+        return {
+            "measures": {vocab.BALANCE_MEASURES[1]: {"value": debt_value}},
+            "split": {"floors": {"novelty_slots": slots}},
+        }
+
+    def test_it_answers_both_ways_and_always_gives_a_reason(self):
+        from holon.integrity import balance
+
+        yes, why_yes = balance.allow_variation(self._reading(debt_value=0, slots=2))
+        no, why_no = balance.allow_variation(self._reading(debt_value=5, slots=0))
+        self.assertTrue(yes, why_yes)
+        self.assertFalse(no, "debt owed with no floor should refuse")
+        self.assertTrue(why_yes and why_no, "every answer must carry its reason")
+
+    def test_a_populated_floor_is_never_refused(self):
+        """The anti-budget test. Whatever the debt, a non-zero novelty floor permits exploration --
+        the standing ruling withdrew every plasticity cap and this must not smuggle one back."""
+        from holon.integrity import balance
+
+        allowed, why = balance.allow_variation(self._reading(debt_value=99, slots=1))
+        self.assertTrue(allowed, f"a populated floor was refused: {why}")
+
+    def test_a_reading_it_cannot_read_does_not_refuse(self):
+        from holon.integrity import balance
+
+        allowed, why = balance.allow_variation({"measures": {}, "split": {}})
+        self.assertTrue(allowed, "an arbiter that cannot answer must not stop the work")
+        self.assertIn("could not be read", why,
+                      "the reason must say the arbiter could not answer, not dress it as a judgement")
+
+    def test_open_trial_calls_the_arbiter(self):
+        """The join. If `open_trial` loses the call, the predicate above keeps passing and the
+        system is back to a reading nobody reads."""
+        import inspect
+
+        from holon.execution import variation
+
+        src = inspect.getsource(variation.open_trial)
+        self.assertIn("allow_variation", src,
+                      "open_trial no longer consults the arbiter: the join is gone")
+        self.assertIn("PermissionError", src, "a refusal must be a refusal the caller can catch")
