@@ -1070,6 +1070,30 @@ My earlier id map had `38dc18ce-…a897` as Trajectory; it is **Profile**. Traje
 Trajectory's `Axis` relation and Logbook's `Stream` relation resolve there, so neither can be
 deleted — but neither is one of the eight.
 
+## 8.10 · The rulings of 2026-11-20 (operator, recorded verbatim in substance)
+
+Six questions were put to the operator with options and evidence. These are settled; do not re-open
+them without new evidence.
+
+| # | ruling | the reasoning that carried it |
+|---|---|---|
+| **R1** | **A human capacity is a `Profile` row with `Type = Capacity`.** | Profile is where statements about the operator already live (Trait/Value/Principle/Purpose/Identity/Vision/Pattern), and it is the **only** one of the eight with `Review Cadence` — which a capacity needs. `Type` is **multi_select**, so a seventh value adds without breaking the existing six. The alternatives were closed by measurement: a ninth database is ruled out by §8.9; overloading `Skills` collides because all 9 `Owner=Me` rows are *agent automation about the operator's life* (`Run the weekly review`, `Capture a life event`), so `Owner=Me` means "the subject is the operator" and not "a human capacity". |
+| **R2** | **Stage is projected into two new `Profile` fields; `lens` is the sole writer.** | Only Trajectory has stage fields and all 1,076 are null. Notion is a read surface for standing; the vault is the record. |
+| **R3** | **Terminal rungs stay ragged** — the measured ceilings, not a flat 17. | Matches the 255 authored cells and what `lens_model.read_line` enforces. A flat 17 would invent 16 permanently-`partial` cells. |
+| **R4** | **`audience` is re-founded on the maker's side as ADDRESSABILITY** — can this be reached, and by whom. | A3's verdict: it is a relation, not a capacity, and not attributable to one holon. Re-founding keeps 17 cells; rungs 1–4 become pre-history. |
+| **R5** | **The authoritative store splits by fact type** — Logbook/Trajectory/Atlas in Notion, the stage model and genome in files, no mirroring. | Two live stores are the defect the boundary file exists to prevent. |
+| **R6** | **`rest`: my recommendation, accepted — keep, and narrow.** | The decisive argument is `conation`'s own rung-9 cell, which says its instrument *"is the wrong shape"* for appetite-objects. A derivation that terminates in "the wrong shape" is not a derivation. A1 conceded rungs 8–10 and 14, so those bands are marked **locally derivable** from conation rather than kept whole. |
+
+**R1 supersedes the Hydrogen round's A-4 recommendation.** That round recommended *"`Skills` with
+`Type=Capacity` gated on `Owner=Me`"*, and its fallback was reasonable on the evidence it had. It is
+blocked by a measurement taken after it replied: `Owner` is 14 Agent / 9 Me, and all nine `Me` rows
+are agent automation with a `Trigger`. This is the system working — but the ruling above is the one
+that stands.
+
+**Still open, and not settled by these rulings:** the telos signature (the operator restated the
+compounding framing twice rather than signing); `rest`'s divergence test (supply an authorisation the
+holon can own — does `rest` rise without `conation` rising?); and the per-line element extraction.
+
 ## 9 · Open items
 
 | item | status |

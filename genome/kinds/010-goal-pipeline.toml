@@ -6,7 +6,7 @@
 # genome/kinds/. The check is `genome blueprint check genome/blueprints/goal-pipeline.toml`.
 [blueprint]
 name = "goal-pipeline"
-version = "1"
+version = "2"
 summary = "one telos the operator owns, the eros that propose it, the vectors that make it operable, and the initiatives that serve it"
 modules = ["core", "records"]
 privacy = "internal"
@@ -85,7 +85,14 @@ for (the Chair's directives and the AD records own that). It holds the operator'
 intent, and the evidence that keeps it honest.
 '''
 seed = [
+  # The four drive cells. Each carries direction {eros, agape} and scope {agency, communion}, so
+  # the four are a CLOSED SET: one row per pair, no duplicates. The orthogonality check in lint is
+  # what stops them degenerating into a list of four labels (falsifier F3).
   { kind = "telos", title = "Systemic impact", set = { statement = "Compounding sophistication is the mechanism on every axis; each axis is a compounding series; the systemic axis is the one whose compounding manifests as assets and structure. Impact is not the endpoint — it is what ultra-compounded systems do by default.", horizon = "as long as it takes", test = "each axis compounds: the rate of investment exceeds the rate of drain, and the work that produced the change is evidenced", review = "monthly" } },
+  { kind = "drive", title = "eros-agency", set = { direction = "eros", scope = "agency", statement = "Transcend by acting: the self reaches beyond its current state through its own effort." }, link = { motivates = "TL-0001" } },
+  { kind = "drive", title = "eros-communion", set = { direction = "eros", scope = "communion", statement = "Transcend by joining: the self reaches beyond its current state through participation in a larger whole." }, link = { motivates = "TL-0001" } },
+  { kind = "drive", title = "agape-agency", set = { direction = "agape", scope = "agency", statement = "Heal by acting: the self reduces entropy in its own substrate through its own effort." }, link = { motivates = "TL-0001" } },
+  { kind = "drive", title = "agape-communion", set = { direction = "agape", scope = "communion", statement = "Heal by joining: the self reduces entropy in the whole it belongs to through participation." }, link = { motivates = "TL-0001" } },
   { kind = "vector", title = "Capital", set = { metric = "net worth (INR)", unit = "INR", standing = "unknown" }, link = { operates = "TL-0001" } },
   { kind = "vector", title = "Reach", set = { metric = "people reached by a piece you made", unit = "count", standing = "unknown" }, link = { operates = "TL-0001" } },
   { kind = "vector", title = "Time", set = { metric = "hours per week spent on systemic work", unit = "hours", standing = "unknown" }, link = { operates = "TL-0001" } },
