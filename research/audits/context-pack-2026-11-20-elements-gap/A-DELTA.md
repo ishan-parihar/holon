@@ -27,7 +27,7 @@ Trajectory · Logbook · Cadence · Atlas · Areas · Skills. `Lines of Developm
 **Correction to an earlier figure I published this session:** I reported "Trajectory 22 rows". That
 is **Profile**. Trajectory is **1,076**. My id map had `38dc18ce-…a897` as Trajectory; it is Profile.
 
-## D2 — Twenty-eight near-miss databases, named, so finding one is a recognition
+## D2 — Eighteen near-miss databases, named, so finding one is a recognition
 
 `[LIVE]` counts by query. All are **out of scope**; each is listed with why.
 
@@ -106,10 +106,14 @@ Active** from a single `page_size: 100` query whose first page held only Dropped
 
 | Type | count | examples |
 |---|---|---|
-| Skill | 11 | `Run the weekly review`, `Distill a note`, `Triage the inbox`, `Plan a quarter` |
+| Skill | **15** | `Run the weekly review`, `Distill a note`, `Triage the inbox`, `Plan a quarter` |
 | Eval | 3 | `A note and an idea`, `Log a workout`, `Rename an option` |
 | Script | 2 | `The Life-OS health check`, `The Life-OS client` |
-| Reference | 6 | `Protocols, and how to author them`, `Notion API traps`, `The Life-OS data model` |
+| Reference | **3** | `Protocols, and how to author them`, `Notion API traps`, `The Life-OS data model` |
+
+**CORRECTED 2026-11-20 (Hydrogen round, lens L5):** I first published **11 Skill / 6 Reference**.
+Re-queried and counted: **15 Skill / 3 Reference**, total 23. The two numbers were transposed, and
+the 15-name list in E1 was right while its label said 11.
 
 **Every row names something the agent does.** None names a capacity the operator has.
 `Skills.Area` is a relation to `Areas`; it is **empty on 22 of 23 rows**.
