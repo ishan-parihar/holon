@@ -846,3 +846,49 @@ class DeptSecrets(KernelCase):
             "SELECT note FROM events WHERE note LIKE '%secret refused:%'"))
         self.assertIn("IMAP_KEY", notes, "the refusal names the variable")
         self.assertIn("missing.key", notes, "and the file")
+
+
+class TheBuildCommandIsAnArgv(KernelCase):
+    """B8: `build_cmd` reaches no shell.
+
+    THE DEFECT. `service.py::_driver_build` ran `subprocess.run(cmd, shell=True)`, so a `;` or a
+    backtick in a driver file was a second command nobody declared. `build_cmd` is a driver's own
+    field rather than an agent's, which is why this was a sequencing decision and not an emergency --
+    but the field is *data in a file*, and a file that says `dsh --version; rm -rf ~` should report a
+    build named `dsh --version; rm -rf ~` failing, not run the second half.
+
+    WHAT THESE PIN
+      1. a `build_cmd` with a shell metacharacter does NOT run the second command;
+      2. an ordinary `build_cmd` still works, so the fix is not "report no build ever";
+      3. a command that will not split reports no build, which is the same answer a failure gives.
+    """
+
+    def _driver(self, build_cmd: str):
+        (self.home.drivers_dir / "fake.toml").write_text(
+            f'name = "fake"\ncommand = "{sys.executable} {FAKE_AGENT}"\ntimeout_s = 60\n'
+            f'build_cmd = {json.dumps(build_cmd)}\n[env]\nPYTHONPATH = "{REPO}"\n')
+        self.k.close()
+        self.k = Kernel(self.home)   # reload the drivers
+
+    def test_a_metacharacter_is_data_and_not_a_second_command(self):
+        import os
+        import tempfile
+
+        marker = os.path.join(tempfile.mkdtemp(prefix="holon-b8-"), "second-command-ran")
+        self._driver(f"{sys.executable} -c 'print(1)'; touch {marker}")
+        self.k._build_cache.clear()
+        self.k._driver_build("fake")
+        self.assertFalse(os.path.exists(marker),
+                         "a `;` in a driver's build_cmd ran a second command through a shell")
+
+    def test_an_ordinary_build_command_still_reports_its_output(self):
+        self._driver(f"{sys.executable} -c 'print(\"harness-9\")'")
+        self.k._build_cache.clear()
+        self.assertEqual(self.k._driver_build("fake"), "harness-9",
+                         "the fix must not turn every build into no build")
+
+    def test_a_command_that_will_not_split_reports_no_build(self):
+        self._driver(f"{sys.executable} -c 'unterminated")
+        self.k._build_cache.clear()
+        self.assertIsNone(self.k._driver_build("fake"),
+                          "an unsplittable command must report no build, the same as a failure")

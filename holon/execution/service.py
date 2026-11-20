@@ -1381,7 +1381,22 @@ class Kernel:
         try:
             cmd = getattr(drivers.get(self.home, driver_name), "build_cmd", "") or ""
             if cmd:
-                p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+                # B8: an argv, not a command line. `build_cmd` is "a cheap command naming the harness
+                # build" -- a driver's own field rather than an agent's -- but it reaches a shell
+                # today, and a `;` in a driver file is a second command nobody declared.
+                # `isolation.run` proved the shape on the runner side (`c74941e`): a list handed to a
+                # shell has everything after argv[0] dropped, so a list WITHOUT one is the only
+                # honest reading of the field. A command that will not split (an unclosed quote)
+                # reports no build, which is the same answer a failing build gives, and the H10
+                # grouping falls back to the driver name.
+                try:
+                    argv = shlex.split(cmd)
+                except ValueError:
+                    argv = []
+                if not argv:
+                    self._build_cache[driver_name] = None
+                    return None
+                p = subprocess.run(argv, capture_output=True, text=True, timeout=10)
                 build = (p.stdout or p.stderr).strip()[:120] if p.returncode == 0 else None
         except (subprocess.SubprocessError, OSError, drivers.DriverError):
             build = None
@@ -2688,8 +2703,23 @@ class Kernel:
         a = self._ask("rubric", state, qs)
         if a is None:
             return None
+        # A JUDGMENT ON AN EXCERPT IS NOT A JUDGMENT ON THE RESULT. The lane's state
+        # budget is a fraction of a large answer's size, so this fires whenever the
+        # documentation had to be cut. Recorded on the run's events rather than dropped:
+        # the pass rate is only meaningful alongside how much of the result was read.
+        # Measured 2026-11-20: the largest real judge state is 11,298 characters against
+        # the configured lane's 2,400 -- so 79% of it was being cut before any judge ran.
+        cut = getattr(self.decider, "state_truncated", 0)
+        if cut:
+            self.work._event("task", work["id"], None, None,
+                             f"rubric judge read {len(state) - cut:,} of {len(state):,} characters "
+                             f"({cut:,} cut to fit the decision lane's context); the scores "
+                             "judge an excerpt, not the whole result", actor="kernel")
         scores = {("gold standard" if q == "gold" else rubric[int(q[1:])]): round(p_yes(a[q]), 3) for q in qs}
-        bar = float(self.decider.cfg["pass_p"])
+        # The bar belongs to the lane that ANSWERED, not to the configuration in general: a
+        # fallback lane's probabilities are calibrated to itself, so reusing the primary's
+        # threshold would silently move every pass/fail boundary. See Decider.pass_bar.
+        bar = self.decider.pass_bar(getattr(self.decider, "answered_by", None))
         w = self.work.get(work["id"])
         with write_txn(self.wconn):
             for c, p in scores.items():
@@ -4523,6 +4553,8 @@ class Kernel:
         run, the judge and a verifier disagreed, a criterion keeps scoring below the bar, or enough runs
         have accumulated to consolidate. A task class with enough verified results and no playbook gets one
         written. The work goes through the full pipeline; the change lands only once verified."""
+        # The playbook refinement bar is about the kernel's own accumulating evidence, not about
+        # one lane's calibration, so it keeps the configured `pass_p` deliberately.
         c, bar = self.config["playbooks"], float(self.decider.cfg["pass_p"])
         out = []
         for name, dept_id in self.wconn.execute(
