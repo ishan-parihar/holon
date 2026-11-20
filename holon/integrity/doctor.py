@@ -448,6 +448,38 @@ def _telegram_surface(k, add) -> None:
             "process, so the digest keeps arriving while every button silently does nothing. "
             "Start it: `systemctl --user start holon-telegram-dashboard.service`")
 
+    # 4. the serve runs the code that is on disk. A long-running serve loaded
+    # holon_telegram.py into memory at start; an edit since -- a peer's commit, a
+    # hotfix -- is live for fresh `deliver` processes and NOT for the serve, so the
+    # buttons keep running old code with no signal anywhere. Measured 2026-11-20:
+    # the serve ran Nov-19 code for a day while three rounds of button fixes
+    # shipped under it; every tap was consumed and every answer was built by the
+    # old code. systemd read "active", and no check existed.
+    try:
+        r = subprocess.run(["systemctl", "--user", "show",
+                            "holon-telegram-dashboard.service", "-p", "MainPID", "--value"],
+                           capture_output=True, text=True, timeout=15)
+        pid = (r.stdout or "").strip()
+        if pid.isdigit():
+            # /proc/<pid>/stat field 22 is the process start in clock ticks since boot.
+            # The comm field can contain spaces, so split after the last ')'.
+            with open(f"/proc/{pid}/stat") as f:
+                fields = f.read().rsplit(") ", 1)[-1].split()
+            start_ticks = int(fields[19])      # field 22 overall, index 19 after the comm field
+            with open("/proc/uptime") as f:
+                uptime_s = float(f.read().split()[0])
+            hz = os.sysconf("SC_CLK_TCK")
+            import time as _time
+            started = _time.time() - uptime_s + start_ticks / hz
+            if adapter.stat().st_mtime > started:
+                add("error", "telegram.serve",
+                    "the dashboard serve is running STALE code: the process started before "
+                    "holon_telegram.py was last modified, so every fix since is live for the "
+                    "`deliver` process and NOT for the buttons. Restart it: `systemctl --user "
+                    "restart holon-telegram-dashboard.service`")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass            # no /proc, no systemd, or no serve process: covered above
+
     # 3. the renderer still agrees with the kernel, run against the live checkout
     if not (root / "tests" / "test_tg_render.py").exists():
         add("error", "telegram.contract",
