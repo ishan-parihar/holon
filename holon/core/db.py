@@ -139,6 +139,18 @@ def checksum(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def file_checksum(path: Path) -> str:
+    """A file's full sha256. The single copy (plan §15 X2).
+
+    `portability._sha` and `backup._sha` were the same function -- `sha256(p.read_bytes()).hexdigest()`
+    -- under a name that `capabilities/ad.py` also used for a DIFFERENT thing: a 16-character id
+    derived from a string. Same name, different argument type and different truncation, which is the
+    failure mode a reader cannot see: assuming either one's semantics at the other's call site type
+    checks fine and returns the wrong answer.
+    """
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def migrate(conn: sqlite3.Connection, db_name: str) -> list[str]:
     """Apply pending migrations in order, each in its own transaction. `.sql` files are scripts;
     `.py` files define `up(conn)` for conversions SQL cannot express. Checksums are recorded so
