@@ -552,8 +552,17 @@ class Bot:
             body, keys = self.k.run("msg", "reply", args[0], " ".join(args[1:])), None
         else:
             body, keys = "I don't know that one. /help lists what I can do.", None
+        # One send path, one dialect: the escape set is MarkdownV2's, so the mode must be too
+        # (the same rule as deliver's send). The cut is on a line boundary and drops a dangling
+        # escape half, so a long /status cannot split a `\X` pair into a 400.
+        text = _escape_markdown(body)
+        if len(text) > 3900:
+            text = text[:3900].rsplit("\n", 1)[0] or text[:3900]
+            if text.endswith("\\") and not text.endswith("\\\\"):
+                text = text[:-1]
         self.api.send("sendMessage", {"chat_id": chat,
-                                      "text": _escape_markdown(body)[:3900],
+                                      "text": text,
+                                      "parse_mode": "MarkdownV2",
                                       **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
 
     def _callback(self, chat: int, cb: dict) -> None:
