@@ -3465,3 +3465,75 @@ class AFindingNamesItsOwner(KernelCase):
         self.assertEqual(len(found), sum(len(v) for v in grouped.values()),
                          "grouping changed the population, so a consumer sees a filtered rubric")
         self.assertIn("operator", grouped, "the operator's findings vanished from the grouping")
+
+
+class TheOwnerFilterHasACaller(KernelCase):
+    """plan §19.5: `owner=` and `by_owner()` shipped and NOTHING called them.
+
+    THE DEFECT, AND IT IS THIS PROGRAMME'S OWN. §90bfceb added the owner label and `by_owner()`;
+    `grep -rn "by_owner" holon/` returned only the definition. A grouping function for a label no
+    reader consulted -- the same "capability with no caller" shape as `manifest.set_expiry`,
+    `balance.reading()` and `isolation.run`'s dropped argv, reproduced in the commit that introduced
+    the label. §6a6733a fixed the shape; this pins that it stays fixed.
+
+    WHAT THESE PIN
+      1. `holon lint --owner kernel --strict` exits CLEAN, which is the local gate §15.4's O2 said
+         was blocked on D6. It is not: no finding in this tree is a kernel defect, so the kernel's
+         own gate passes today.
+      2. each filter narrows to exactly its owner and drops the rest -- a filter that silently
+         returned everything would look identical on a clean tree;
+      3. the summary prints the tally, so `by_owner` has a reader in the shipped path.
+    """
+
+    def _lint(self, *argv):
+        import contextlib
+        import io
+
+        from holon.cli import main
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                code = main(["lint", *argv])
+            except SystemExit as e:      # argparse and the registry both exit
+                code = e.code or 0
+        return code, buf.getvalue()
+
+    def test_the_kernel_gate_is_clean_and_says_so(self):
+        code, out = self._lint("--owner", "kernel", "--strict")
+        self.assertEqual(0, code,
+                         f"the kernel's own gate is red, so O2 is still blocked:\n{out[-600:]}")
+        self.assertIn("0 errors, 0 warnings", out,
+                      "the clean gate does not say it is clean")
+
+    def test_each_filter_narrows_to_its_owner(self):
+        _code, full = self._lint("--json")
+        everything = self._json_findings(full)
+        self.assertTrue(everything, "the fixture tree produced no findings to filter")
+
+        for owner in ("kernel", "operator", "chair", "peer"):
+            _c, out = self._lint("--owner", owner, "--json")
+            got = self._json_findings(out)
+            self.assertTrue(all(f.get("owner") == owner for f in got),
+                            f"--owner {owner} returned a finding owned by someone else")
+            self.assertEqual(sum(1 for f in everything if f.get("owner") == owner), len(got),
+                             f"--owner {owner} did not return exactly its own findings")
+
+    def test_the_summary_prints_the_tally(self):
+        _code, out = self._lint()
+        self.assertIn("by owner:", out,
+                      "the grouping function still has no reader in the shipped path")
+
+    @staticmethod
+    def _json_findings(out: str) -> list:
+        import json
+        import re
+
+        # `--json` prints one object; the summary line follows it, so take the first JSON value
+        m = re.search(r"\{.*\}", out, re.S)
+        if not m:
+            return []
+        try:
+            return json.loads(m.group(0)).get("findings") or []
+        except ValueError:
+            return []
