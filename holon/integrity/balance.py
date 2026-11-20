@@ -498,6 +498,41 @@ def _split(k, measures: dict) -> dict:
 
 
 # ── the reading ──────────────────────────────────────────────────────────
+# J1: the arbiter's rule, as a predicate. The reading has always computed the four measures and the
+# direction they imply; nothing has ever read the result to decide anything. This is the first
+# decider, and it is deliberately the smallest one that can be wrong safely: it answers a yes/no
+# question about ONE act (may an evolution open?) and returns its reason either way.
+#
+# It is a floor, not a ceiling. The standing ruling withdrew every plasticity budget and forbids
+# putting one back, so this refuses nothing that the exploration floor already permits: if
+# `novelty_slots` is non-zero, exploration has a reserved allowance and a trial may open. What it
+# refuses is the case where the integrity side owes something that must be paid first AND the
+# exploration floor is empty -- which is the same condition the steering portfolio already enforces
+# for memory, stated once for the drives.
+def allow_variation(r: dict) -> tuple[bool, str]:
+    """May an evolution open, given this reading? `(allowed, reason)` -- never raises.
+
+    The reason is part of the return value rather than a log line, because a refusal nobody can
+    read is the same defect as a gate nobody calls: `open_trial` hands it to the caller.
+    """
+    try:
+        debt = r["measures"][vocab.BALANCE_MEASURES[1]]
+        owed = debt.get("value")
+        floors = (r.get("split") or {}).get("floors") or {}
+        slots = int(floors.get("novelty_slots") or 0)
+        if owed is None:
+            return True, "integrity debt is unmeasured, so there is nothing to pay first"
+        if owed > 0 and slots <= 0:
+            return False, (f"integrity debt is {owed} and the exploration floor is empty "
+                           f"(novelty_slots=0): pay the debt before opening a variation")
+        return True, (f"integrity debt {owed}, novelty_slots {slots}: the floor holds")
+    except (KeyError, TypeError, ValueError) as e:
+        # A reading that cannot be read must not block the drive it is meant to weigh. The caller
+        # gets the truth -- that the arbiter could not answer -- rather than a refusal it cannot
+        # act on.
+        return True, f"the reading could not be read ({type(e).__name__}: {e}); not refused"
+
+
 _MEASURES = (
     (vocab.BALANCE_MEASURES[0], lambda k, since, m: _repair_load(k, m)),
     (vocab.BALANCE_MEASURES[1], lambda k, since, m: _integrity_debt(k, since)),

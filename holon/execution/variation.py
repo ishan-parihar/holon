@@ -388,6 +388,20 @@ def open_trial(k, shortfall: str, *, dimension: str, surface: str, work_id: str 
     if get_shortfall(k, shortfall) is None:
         raise KeyError(f"no stated shortfall {shortfall!r}: record it first, so the variation "
                        f"answers a stated question rather than inventing one")
+    # J1: the arbiter's first decider. The reading has computed the four measures since the two-drives
+    # work began and nothing has ever read it to decide anything -- `balance.reading()`'s only caller
+    # printed it. This is the smallest honest join: a floor the exploration side already has, stated
+    # once, refusing the case where the integrity side owes something and the exploration floor is
+    # empty.
+    #
+    # It refuses nothing the novelty floor permits, so it is not a plasticity budget in disguise. And
+    # it cannot wedge the drive: a reading that cannot be read returns allowed, because an arbiter
+    # that cannot answer must not become the thing that stops the work.
+    from holon.integrity import balance
+
+    allowed, why = balance.allow_variation(balance.reading(k))
+    if not allowed:
+        raise PermissionError(f"the arbiter refused this variation: {why}")
     ts = now()
     with write_txn(k.wconn):
         cur = k.wconn.execute(
