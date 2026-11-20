@@ -125,9 +125,38 @@ def owner_of(where: str) -> str:
         return OWNER_OPERATOR
     if path.startswith("docs/decisions/"):
         return OWNER_CHAIR
+    if _is_dirty(path):
+        return OWNER_PEER
     if path.startswith(("holon/", "tests/", "adapters/", "tools/")) or path in ("install.py",):
         return OWNER_KERNEL if _is_tracked(path) else OWNER_PEER
     return OWNER_OPERATOR if _is_tracked(path) else OWNER_PEER
+
+
+def git_dirty_paths() -> frozenset:
+    """Paths that are modified or untracked in the working tree.
+
+    A tracked file with uncommitted changes is the case `owner` alone gets wrong: `holon/execution/
+    config.py` is kernel code, so it reads as the kernel's, but a finding about it is about a PEER's
+    in-flight edit and no agent should "fix" it. That is exactly `bind.config`, which is absent at
+    pristine HEAD and present in the working tree.
+    """
+    try:
+        import subprocess
+        out = subprocess.run(["git", "status", "--porcelain"], cwd=DIST, capture_output=True,
+                             text=True, timeout=20)
+        if out.returncode != 0:
+            return frozenset()
+        dirty = set()
+        for line in out.stdout.splitlines():
+            if len(line) < 4:
+                continue
+            dirty.add(line[3:].strip().strip('"'))
+        return frozenset(dirty)
+    except (OSError, ValueError):
+        return frozenset()
+
+
+_DIRTY: frozenset | None = None
 
 
 def git_ls_files() -> frozenset:
@@ -146,6 +175,20 @@ def git_ls_files() -> frozenset:
 
 
 _TRACKED: frozenset | None = None
+
+
+def reset_owner_cache() -> None:
+    """Forget both caches. For a test that stubs the tree and then wants the real one back."""
+    global _TRACKED, _DIRTY
+    _TRACKED = None
+    _DIRTY = None
+
+
+def _is_dirty(path: str) -> bool:
+    global _DIRTY
+    if _DIRTY is None:
+        _DIRTY = git_dirty_paths()
+    return path in _DIRTY
 
 
 def reset_tracked_cache() -> None:

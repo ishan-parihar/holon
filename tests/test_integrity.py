@@ -3381,19 +3381,33 @@ class AFindingNamesItsOwner(KernelCase):
             self.assertIn(f["owner"], self.OWNERS, f"an owner outside the set: {f['owner']!r}")
 
     def test_the_partition_puts_each_subject_in_the_right_hands(self):
-        """Real paths only. A path that does not exist is UNTRACKED, so it reads as a peer's --
-        which is correct, and the first version of this test got it wrong by naming a file that was
-        never there."""
+        """The tree is STUBBED, because a rule test must not depend on the working tree.
+
+        The first version named real files and read the live tree; it then failed the moment the file
+        it named was edited, because a locally-modified tracked file is (correctly) a peer's. That is
+        the rule working and the test being fragile.
+        """
+        from unittest import mock
+
+        import holon.integrity.lint as L
         from holon.integrity.lint import OWNER_CHAIR, OWNER_KERNEL, OWNER_OPERATOR, owner_of
 
-        self.assertEqual(owner_of("holon/integrity/lint.py:12"), OWNER_KERNEL,
-                         "a tracked kernel file is the kernel's")
-        self.assertEqual(owner_of("docs/design/README.md"), OWNER_OPERATOR,
-                         "a tracked design record is the operator's")
-        self.assertEqual(owner_of("docs/decisions/README.md"), OWNER_CHAIR,
-                         "a decision record is the Chair's")
-        self.assertEqual(owner_of("<prose, not a path>"), OWNER_OPERATOR,
-                         "an unattributable finding is the operator's, NOT the kernel's")
+        clean = frozenset({"holon/integrity/lint.py", "docs/design/README.md",
+                           "docs/decisions/README.md"})
+        try:
+            with mock.patch.object(L, "git_ls_files", lambda: clean), \
+                 mock.patch.object(L, "git_dirty_paths", lambda: frozenset()):
+                L.reset_owner_cache()
+                self.assertEqual(L.owner_of("holon/integrity/lint.py:12"), OWNER_KERNEL,
+                                 "a tracked kernel file is the kernel's")
+                self.assertEqual(L.owner_of("docs/design/README.md"), OWNER_OPERATOR,
+                                 "a tracked design record is the operator's")
+                self.assertEqual(L.owner_of("docs/decisions/README.md"), OWNER_CHAIR,
+                                 "a decision record is the Chair's")
+                self.assertEqual(L.owner_of("<prose, not a path>"), OWNER_OPERATOR,
+                                 "an unattributable finding is the operator's, NOT the kernel's")
+        finally:
+            L.reset_owner_cache()
 
     def test_a_file_with_no_commit_is_a_peers(self):
         """The case that stopped a real mistake, and the reason `git_ls_files` is its own function."""
@@ -3412,6 +3426,26 @@ class AFindingNamesItsOwner(KernelCase):
                                  "and a tracked file under holon/ is still the kernel's")
         finally:
             L.reset_tracked_cache()          # hand the real tree back to the next test
+
+    def test_a_tracked_file_with_uncommitted_changes_is_a_peers(self):
+        """The `bind.config` case, and the reason `surface` exists. `holon/execution/config.py` is
+        tracked kernel code, so `owner` alone says `kernel` -- but a finding about it is about a
+        peer's uncommitted edit, and an agent that "fixed" it would be overwriting live work.
+        Measured: absent at pristine HEAD, present in the working tree."""
+        from unittest import mock
+
+        import holon.integrity.lint as L
+        from holon.integrity.lint import OWNER_PEER, owner_of
+
+        try:
+            with mock.patch.object(L, "git_ls_files", lambda: frozenset({"holon/x.py"})), \
+                 mock.patch.object(L, "git_dirty_paths", lambda: frozenset({"holon/x.py"})):
+                L.reset_owner_cache()
+                self.assertEqual(owner_of("holon/x.py"), OWNER_PEER,
+                                 "a locally-modified tracked file read as the kernel's, so an agent "
+                                 "would overwrite a peer's uncommitted work")
+        finally:
+            L.reset_owner_cache()
 
     def test_owner_never_changes_what_the_rubric_reports(self):
         """It is a LABEL, not a filter. If `run()` ever returns fewer findings because of this, the
