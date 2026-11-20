@@ -963,3 +963,83 @@ check fails **nothing** — `_guard()` refuses the foreign field first and `_ame
 drive's own columns anyway. The rule is enforced three times. The check stays: the third copy is what
 survives a future refactor.
 
+
+---
+
+## 15. The remaining gaps, the redundancies, and the upgrades (§14 executed; this is what is left)
+
+Measured at `2c20a97`. Every row carries its evidence, its class, and who owns it. Rows are ordered by
+what they unblock, not by size.
+
+### 15.1 Position
+
+§14's executable set is done: R1 closed across five seams, R4 answered (five loops, not fifteen), and
+the drives round's J1 and J4 joined. What remains is **four implementation gaps, three measured
+redundancies, and three operational upgrades** — plus everything that was always the Chair's.
+
+The finding that shapes this section: **none of the three closures in §14.11 needed a new mechanism.**
+J4 needed a command calling a function that existed; J1 needed a predicate over a dict already
+computed; B8 needed `shlex` on a line that already had the command. The remaining gaps are the same
+shape — the work is mostly *connecting*, and the plan should be read as a wiring list rather than a
+build list.
+
+### 15.2 Implementation gaps
+
+| # | gap | evidence | class | owner |
+|---|---|---|---|---|
+| **G1** | **J2/J6 — a finding becomes a durable artifact, and recurrence is counted.** The round ranked this first as the only join with zero existing code. `grep -rn "permanent artifact\|internaliz\|learns from" holon/` returns **0**. The nearest thing, `docs/REGRESSION.md` + `ref.guard`, is a *record* with no producer: a human writes the row and the test. And nothing counts a class that recurs — the design's "recurs twice with no artifact is itself a finding" has no counter. | `[LIVE]` this round | agent | this repo |
+| **G2** | **J5 — the reading on the tick.** `open_trial` now computes the reading at decision time, so the arbiter is live; what is missing is the record of readings nobody acted on. Needs one table. | `[LIVE]` §14.11 | agent, but law 6 makes the migration a separate step | this repo |
+| **G3** | **J7/J8 — the reverse edge.** `variation.revert_graft` has exactly one caller (`cli.py:2620`) and feeds nothing: a reverted graft does not become integrity debt, and `Work._set` outcomes do not feed the assay's `min_samples`. The Eros→Agape direction is the one the design calls "internalization, both directions" and only one direction exists. | `[LIVE]` this round | agent | this repo |
+| **G4** | **J9 — Eros has no package home.** Agape is `holon/integrity/` (14 modules). Eros is `variation.py` + `manifest.py` — 2 files of 21 in a directory whose other 19 modules are the work graph. An arbiter that weighs two drives needs two things it can name symmetrically. | `[LIVE]` §E6.2 of the drives pack | agent, mechanical | this repo |
+| **G5** | **B8 part two — the launch site.** `drivers.py:362` still runs a harness command through a shell. It needs a driver-template parser, so a parser bug breaks every adapter at once: release-gated, not a patch. | `[LIVE]` §14 | agent, sequenced | this repo |
+| **G6** | **59 of 134 design records have no `status:` field**, reported as 64 `record.status` warnings. A record with no status is a record whose authority is unstated. | `[LIVE]` this round | agent, but the records are the operator's | shared |
+
+### 15.3 Redundancy consolidation — measured, not asserted
+
+A redundancy claim is only worth acting on if it is measured. Three were; one candidate was not.
+
+| # | finding | measurement | verdict |
+|---|---|---|---|
+| **X1** | **`_iso` is byte-identical in three modules** — `execution/schedules.py:192`, `execution/variation.py:104`, `integrity/balance.py:85` all `strftime("%Y-%m-%dT%H:%M:%S.%fZ")` after `astimezone(utc)`. A fourth, `integrity/gc.py:28`, carries a comment explaining it must match them — *"This was the one copy of three that omitted it"*. `core/db.py:43 now()` is the same format. | `[LIVE]` this round | **consolidate.** One helper, four callers. The comment in `gc.py` is the tell: a fix already had to be applied to one copy of three, which is how drift starts |
+| **X2** | **`_sha` means two different things under one name.** `capabilities/ad.py:43` hashes a *string* to 16 hex chars; `execution/portability.py:30` and `integrity/backup.py:120` hash a *file* to a full digest. | `[LIVE]` this round | **rename, do not merge.** Same name, different type and different truncation — a reader who assumes one gets the other's semantics |
+| **X3** | **Four SQL literals are duplicated across modules** (of 435 distinct): `SELECT state, count(*) FROM dream_mutations …` in `capabilities/dream.py:387` **and** `integrity/metrics.py:70`; `SELECT task_id FROM task_needs WHERE needs_id=?` in `cli.py:1375` and `execution/work.py:1109`; `SELECT id FROM departments WHERE id=? OR slug=?` in `execution/automations.py:214` and `execution/work.py:163`; `count(DISTINCT t.parent_id) …` in `execution/grading.py:31` and `execution/work.py:1630`. | `[LIVE]` this round | **consolidate the cross-module pairs.** Within-file repeats are fine; these four are the same query implemented twice in two owners. The `dream_mutations` pair is the one that matters: `metrics.py` reads a capability's table directly |
+| **X4** | *Candidate:* duplicated private helpers. | **260 distinct private helpers, only 2 defined in 3+ modules** (`_iso`, `_sha`) | **not a finding.** Helper duplication is not a problem in this tree; X1 and X2 are the whole of it |
+
+### 15.4 Operational upgrades
+
+| # | upgrade | evidence | why it matters |
+|---|---|---|---|
+| **O1** | **Get the lint off the heartbeat, or make it incremental.** `holon doctor` takes **21.3 s** and `holon lint` **15.6 s** on an empty instance; both are on the 30-minute cadence and both run inside the tick. A tick that runs both blocks for ~37 s. | `[LIVE]` this round | the heartbeat is one of the five chokepoints, and detection latency is currently bounded by a loop that spends 37 s of every 30 minutes working |
+| **O2** | **Make `--strict` usable as a local gate.** It reports 209 warnings in the working tree and 105 on a clean checkout, 93 of them the operator's own records. No contributor can use it before commit. | `[LIVE]` this round | a gate nobody can run locally is a gate that only ever speaks in CI, after the fact. Blocked on D6 |
+| **O3** | **A measured full-suite runner.** 110 test files; the isolation suite alone was 56 tests in 147 s. The suite is the iteration cost, and it is paid on every change. | `[LIVE]` §14.9 | nothing in the repo records how long the suite takes or which files dominate. That is the difference between "the tests are slow" and knowing which four files to look at |
+
+### 15.5 What is the Chair's, unchanged by this section
+
+AD-007 (the last error on a pristine checkout) · D6 and D3 (what `--strict` means) · D5 (explicit
+migrations, which G2 also needs) · D1's naming question · B9's policy dials · H27 `holon onboard`.
+
+### 15.6 Not this repo's
+
+The DSH console panels (H19's other half) · H11's runtime half · H22's browser charter (instance law
+in `$HOLON_HOME/bylaws/units/browser.toml`) · H2, H3, H6 (blocked on runtime halves outside A).
+
+### 15.7 Falsifiers
+
+- **X1 is not worth doing** if `_iso` diverges again within two commits of being merged — that would
+  mean the copies encode a difference nobody wrote down, and the comment in `gc.py` is the precedent
+  to check.
+- **G1 is the wrong first move** if a recurrence counter produces mostly noise: unstable finding
+  messages fingerprint differently, so a class that recurs under altered wording never increments.
+  The falsifier is a week of `finding.uninternalized_recurrence` rows that a human rejects as
+  duplicates.
+- **G4 is cosmetic** if extracting `variation.py` into a package changes no import and no boundary —
+  the census's DAG is the thing to preserve, and a move that adds a cycle is worse than the asymmetry.
+- **O1 is unnecessary** if the 37 s turns out to be idle waiting rather than work — which is why the
+  measurement is per-loop and not just a total.
+
+### 15.8 Non-goals
+
+No plasticity budget (withdrawn by ruling; J1 is a floor and must stay one) · no ninth stage (the
+Agape→Eros edge is a write to a different substrate) · no refactor of `holon/execution/` (the census
+found a DAG) · no second writer for any database (law 3) · nothing that disarms a capability to make
+a gap close.
