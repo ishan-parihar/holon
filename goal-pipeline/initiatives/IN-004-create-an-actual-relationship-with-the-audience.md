@@ -8,7 +8,7 @@ horizon: "2026"
 area: "Relationships"
 note: "The relationship leg; the audience is how impact travels."
 moves: "VC-002"
-compounds: "AX-003, AX-004"
+compounds: "AX-003, AX-008"
 ---
 
 # Create an actual relationship with the audience

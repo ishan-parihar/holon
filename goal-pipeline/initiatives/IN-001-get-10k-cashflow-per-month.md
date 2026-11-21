@@ -8,7 +8,7 @@ horizon: "monthly"
 area: "Finance"
 note: "The capital leg of the pipeline."
 moves: "VC-001"
-compounds: "AX-004"
+compounds: "AX-008"
 ---
 
 # Get 10k Cashflow per month

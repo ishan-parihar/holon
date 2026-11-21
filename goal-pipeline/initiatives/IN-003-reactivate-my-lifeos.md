@@ -8,7 +8,7 @@ horizon: "2026"
 area: "LifeOS"
 note: "The time leg: the operating system that makes time available."
 moves: "VC-003"
-compounds: "AX-001"
+compounds: "AX-007"
 ---
 
 # Reactivate my LifeOS

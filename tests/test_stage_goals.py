@@ -130,3 +130,49 @@ class StageGoals(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class AnInitiativePointsAtAnAxisThatIsCurrent(unittest.TestCase):
+    """`genome lint` E510: an initiative's `compounds:` must name a CURRENT axis.
+
+    AD-006 replaced the five-axis model with four, and four initiatives still
+    declared `compounds:` against an axis it superseded. The linter refused each,
+    and the remedy it offers is to retire the initiative or cut the relation --
+    both of which lose something real, because an initiative whose axis was
+    RENAMED has not stopped serving it.
+
+    This drives the same reader the lint pack uses, so the guard fails on the
+    corpus rather than on a fixture of it.
+    """
+
+    def _axes(self):
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent / "goal-pipeline" / "axes"
+        out = {}
+        for f in sorted(root.glob("AX-*.md")):
+            head = f.read_text(errors="replace")[:2000]
+            idm = re.search(r'(?im)^id\s*:\s*"?([^"\n]+)"?', head)
+            stm = re.search(r'(?im)^state\s*:\s*"?([^"\n]+)"?', head)
+            if idm:
+                out[idm.group(1).strip()] = (stm.group(1).strip() if stm else "")
+        return out
+
+    def test_no_initiative_compounds_a_superseded_axis(self):
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent / "goal-pipeline" / "initiatives"
+        axes = self._axes()
+        self.assertTrue(axes, "no axes parsed: the corpus moved")
+        bad = []
+        for f in sorted(root.glob("IN-*.md")):
+            m = re.search(r'(?im)^compounds\s*:\s*"([^"]+)"', f.read_text(errors="replace")[:3000])
+            if not m:
+                continue
+            for aid in (x.strip() for x in m.group(1).split(",")):
+                state = axes.get(aid)
+                if state is None:
+                    bad.append(f"{f.name}: compounds {aid}, which is not an axis at all")
+                elif state != "current":
+                    bad.append(f"{f.name}: compounds {aid}, which is {state}")
+        self.assertEqual(bad, [], "initiatives pointing at retired axes:\n  " + "\n  ".join(bad))

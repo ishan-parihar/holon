@@ -4,6 +4,8 @@ Title: "four ratified axes and a three-process core thesis replace the five-axis
 Status: "Active"
 Date: "2026-11-17"
 Description: "four ratified axes and a three-process core thesis replace the five-axis model"
+Binding: "four-axes-current"
+Falsifier: "a retired axis is `state: current` again, or a ratified axis is missing or not current -- four axes is the decision, so three is a regression and five is the old model"
 ---
 
 # AD-006: four ratified axes and a three-process core thesis replace the five-axis model
