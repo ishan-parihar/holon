@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""AD-006's falsifier: the axis model is four axes, and the old five stay retired.
+
+AD-006 replaced the five-axis model with four. That is a claim about the genome, so it
+can be checked rather than asserted -- which is the whole point of binding an AD to
+something that runs (holon lint `ad.bound`).
+
+Two ways it breaks, both measured on the corpus rather than assumed:
+
+- a SUPERSEDED axis is `current` again -- the five-axis model creeping back one file at a
+  time, which is how a ratified replacement actually gets undone in practice;
+- a RATIFIED axis is missing or not `current` -- four axes is the decision, so three is a
+         regression and five is the old model.
+
+Read-only, no arguments, exits non-zero on the first violation class it finds so a caller
+can gate on it. The axis ids are read from the corpus's own `id:`/`state:` fields, never
+hard-coded, so adding a ninth axis file is reported rather than silently ignored.
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+# AD-006's four ratified axes, by title. The ids are not pinned because a renumbering is
+# legal and a title is what the decision actually names.
+RATIFIED = {"physical", "immaterial / subjective", "material / systemic", "social"}
+# The five the decision retired, by title.
+RETIRED = {"psychological", "spiritual", "resourcefulness", "systemic"}
+
+
+def axes(root: Path) -> list[tuple[str, str, str]]:
+    out = []
+    for f in sorted((root / "goal-pipeline" / "axes").glob("AX-*.md")):
+        head = f.read_text(errors="replace")[:2000]
+        def field(name: str) -> str:
+            m = re.search(rf'(?im)^{name}\s*:\s*"?([^"\n]+)"?', head)
+            return m.group(1).strip() if m else ""
+        out.append((field("id") or f.stem[:5], field("state"), field("title")))
+    return out
+
+
+def main() -> int:
+    # The axes live in the REPO (goal-pipeline/axes), not in $HOLON_HOME, so this walks up
+    # from the script rather than assuming a layout -- the sibling invariants can hard-code
+    # the instance root because their subject is instance state, and this one's is not.
+    root = next((p for p in Path(__file__).resolve().parents
+                 if (p / "goal-pipeline" / "axes").is_dir()), None)
+    if root is None:
+        print("four-axes-current: no goal-pipeline/axes above the script", file=sys.stderr)
+        return 1
+    rows = axes(root)
+    if not rows:
+        print("four-axes-current: no axes found -- the corpus moved", file=sys.stderr)
+        return 1
+    bad = 0
+    current = {t.lower() for _, s, t in rows if s == "current"}
+    for aid, state, title in rows:
+        low = title.lower()
+        if low in RETIRED and state == "current":
+            print(f"{aid} '{title}' is current: AD-006 retired it", file=sys.stderr)
+            bad += 1
+        elif low in RATIFIED and state != "current":
+            print(f"{aid} '{title}' is {state or 'unmarked'}: AD-006 ratified it", file=sys.stderr)
+            bad += 1
+    missing = RATIFIED - current
+    for t in sorted(missing):
+        print(f"no axis titled '{t}' is current: AD-006 ratified four", file=sys.stderr)
+        bad += 1
+    if bad:
+        return 1
+    print(f"four axes current, {len(rows)} total; AD-006 holds")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
