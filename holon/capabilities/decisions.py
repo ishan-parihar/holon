@@ -29,6 +29,11 @@ from pathlib import Path
 
 DEFAULTS = {"url": "", "key_file": "", "model": "", "noul_model": "", "timeout_s": 15,
             "min_confidence": 0.8, "pass_p": 0.85, "fallback_url": "", "fallback_model": "", "fallback_key_file": "",
+            # The bar for THIS lane's model. Two models' probabilities are not on one scale --
+            # the live instance's own config says "never compare a pplx number against a d3
+            # threshold" -- so a single `pass_p` silently moves every boundary on the day the
+            # fallback starts serving. Empty by default: `pass_p` alone holds.
+            "pass_p_by_model": {},
             "fallback_timeout_s": 330}
 
 
@@ -36,6 +41,10 @@ class Decider:
     def __init__(self, cfg: dict | None):
         self.cfg = {**DEFAULTS, **(cfg or {})}
         self.error: str | None = None
+        # Which model produced the answer that survived. `service.judge` reads this to pick its
+        # bar, so it must EXIST whether or not anything has answered yet -- a `getattr` default at
+        # the call site turns a missing method into a missing attribute and the same crash, quieter.
+        self.answered_by: str | None = None
 
     @property
     def on(self) -> bool:
@@ -64,13 +73,57 @@ class Decider:
         noul_only = all(q["type"] == "noul" for q in questions.values())
         model = (self.cfg["noul_model"] or self.cfg["model"]) if noul_only else self.cfg["model"]
         a = self._post(self.cfg["url"], model, self.cfg["key_file"], self.cfg["timeout_s"], state, questions)
-        if a is None and not impatient and self.cfg["fallback_url"] and self.cfg["fallback_model"]:
+        if a is not None:
+            # The bar belongs to the MODEL that answered, so name it here rather than letting the
+            # caller guess from the config. A fallback that serves on the same request would
+            # otherwise be judged at the primary's threshold -- the one mistake the live instance's
+            # own config warns against ("never compare a pplx number against a d3 threshold").
+            self.answered_by = model
+            return a
+        if not impatient and self.cfg["fallback_url"] and self.cfg["fallback_model"]:
             first = self.error
             a = self._post(self.cfg["fallback_url"], self.cfg["fallback_model"], self.cfg["fallback_key_file"],
                            self.cfg["fallback_timeout_s"], state, questions)
             if a is None:
                 self.error = f"{first}; fallback: {self.error}"
+            else:
+                self.answered_by = self.cfg["fallback_model"]
         return a
+
+    def pass_bar(self, model: str | None = None) -> float:
+        """The probability a rubric criterion must reach, for the model that ANSWERED.
+
+        `service.judge` calls `self.decider.pass_bar(self.decider.answered_by)`. It did so with
+        neither `pass_bar` nor `answered_by` on `Decider`, so every rubric judgement on a live
+        instance raised `AttributeError: 'Decider' object has no attribute 'pass_bar'`.
+
+        Measured 2026-11-21 against the live instance, not a fixture: the classifier is fully
+        configured, `decider.on` is True, 40 judgments are on record, and the exact expression
+        `service.judge` evaluates raises. `post_execute` runs inside the heartbeat tick with nothing
+        above it, so the raise takes the tick -- dispatch, retros, incidents, backup -- with it.
+
+        It survived because NO TEST CONFIGURES A LANE: `Decider.on` is false in every fixture, so
+        `judge` never reached the line.
+
+        The bar is looked up BY MODEL, not by lane. Two models' probabilities are on different
+        scales, so reusing the primary's threshold moves every pass/fail boundary on the day the
+        fallback starts serving. The live instance already carried `pass_p_by_model`
+        (pplx-flash-v13-q4 at 0.62, d3-nano at 0.5) with nothing reading it; this is that key
+        finally getting its reader.
+
+        An unknown model takes `pass_p`. A judge that raises closes no work, so a threshold that
+        cannot be resolved must not become a second outage inside the first.
+        """
+        cfg = self.cfg or {}
+        if model:
+            table = cfg.get("pass_p_by_model") or {}
+            # An exact id wins; the stem is the next match, so a tag (`:latest`) does not silently
+            # miss the key.
+            for candidate in (model, model.split(":")[0]):
+                v = table.get(candidate)
+                if v is not None:
+                    return float(v)
+        return float(cfg.get("pass_p", 0.85))
 
     def _post(self, url: str, model: str, key_file: str, timeout_s, state: str, questions: dict) -> dict | None:
         headers = {"Content-Type": "application/json"}

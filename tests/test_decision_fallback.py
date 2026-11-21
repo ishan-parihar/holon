@@ -14,6 +14,7 @@ both endpoints are named, both keys exist.
 """
 
 import unittest
+from unittest import mock
 
 from tests.fake_decisions import FakeDecisions
 from tests.helpers import KernelCase
@@ -107,3 +108,84 @@ class PatientFallback(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheJudgeGetsABarFromAMethodThatExists(unittest.TestCase):
+    """A CALLER WITH NO METHOD, AND THE LIVE INSTANCE FOUND IT.
+
+    `service.judge` calls `self.decider.pass_bar(getattr(self.decider, "answered_by", None))`.
+    Until this change `Decider` had NEITHER `pass_bar` NOR `answered_by`, so every rubric judgement
+    on a live instance raised `AttributeError: 'Decider' object has no attribute 'pass_bar'`.
+
+    Measured 2026-11-21 against the live instance, not a fixture: the classifier is fully
+    configured (`jev-latest` primary, `pplx-flash-v13-q4` fallback, `pass_p_by_model` set),
+    `decider.on` is True, 40 judgments are on record in `execution/runtime/work.db`, and the exact
+    expression `service.judge` evaluates raises. `post_execute` runs inside the heartbeat tick with
+    no guard above it, so the raise takes the tick -- dispatch, retros, incidents, backup -- down
+    with it.
+
+    It survived because NO TEST CONFIGURES A LANE: `Decider.on` is false in every fixture, so
+    `judge` never reached the line. These drive the real `Decider` with a configured lane, which is
+    the shape production has and the fixtures did not.
+    """
+
+    CFG = {"url": "http://127.0.0.1:1/v1", "model": "primary-model",
+           "pass_p": 0.85, "pass_p_by_model": {"primary-model": 0.7, "fallback-model": 0.55}}
+
+    def _decider(self, **over):
+        from holon.capabilities.decisions import Decider
+        return Decider({**self.CFG, **over})
+
+    def test_the_method_and_the_attribute_both_exist_before_anything_answers(self):
+        d = self._decider()
+        self.assertTrue(hasattr(d, "pass_bar"), "no pass_bar: every live judgement raises")
+        self.assertTrue(hasattr(d, "answered_by"),
+                        "no answered_by: `getattr(..., None)` would mask it at the call site")
+
+    def test_the_bar_resolves_for_the_model_that_would_answer(self):
+        d = self._decider()
+        self.assertEqual(d.pass_bar("primary-model"), 0.7)
+        self.assertEqual(d.pass_bar("fallback-model"), 0.55)
+
+    def test_an_unknown_model_falls_back_to_the_single_bar(self):
+        d = self._decider()
+        self.assertEqual(d.pass_bar("a-model-nobody-configured"), 0.85,
+                         "a threshold that cannot be resolved must not become a second outage")
+
+    def test_a_tag_does_not_silently_miss_the_key(self):
+        d = self._decider()
+        self.assertEqual(d.pass_bar("fallback-model:latest"), 0.55,
+                         "the key's stem must match when the installed id carries a tag")
+
+    def test_nothing_configured_returns_a_float(self):
+        from holon.capabilities.decisions import Decider
+        self.assertEqual(Decider({}).pass_bar(), 0.85)
+
+    Q = {"lane": {"type": "choice", "instructions": "p", "criteria": {"a": "x"}}}
+
+    def test_answered_by_names_the_primary_when_it_answers(self):
+        d = self._decider()
+        with mock.patch.object(d, "_post", return_value={"lane": "fast"}):
+            d.ask("state", dict(self.Q))
+        self.assertEqual(d.answered_by, "primary-model")
+
+    def test_answered_by_names_the_fallback_when_it_is_the_one_that_answers(self):
+        """The case that matters: the fallback serves, so its MODEL owns the bar.
+
+        Judged by the primary's threshold instead, every boundary moves on the day the fallback
+        starts serving -- which is the exact mistake the live instance's own config warns against.
+        """
+        d = self._decider(fallback_url="http://127.0.0.1:2/v1", fallback_model="fallback-model")
+        with mock.patch.object(d, "_post", side_effect=[None, {"lane": "fast"}]):
+            d.ask("state", dict(self.Q))
+        self.assertEqual(d.answered_by, "fallback-model")
+        self.assertEqual(d.pass_bar(d.answered_by), 0.55,
+                         "the fallback's answer must be judged at the fallback's threshold")
+
+    def test_answered_by_stays_none_when_nothing_answers(self):
+        """Nothing answered, so there is no lane to name -- and None is honest, not a crash."""
+        d = self._decider()
+        with mock.patch.object(d, "_post", return_value=None):
+            d.ask("state", dict(self.Q))
+        self.assertIsNone(d.answered_by)
+        self.assertEqual(d.pass_bar(d.answered_by), 0.85, "and the bar still resolves")
