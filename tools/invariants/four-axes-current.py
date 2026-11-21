@@ -67,6 +67,17 @@ def main() -> int:
     for t in sorted(missing):
         print(f"no axis titled '{t}' is current: AD-006 ratified four", file=sys.stderr)
         bad += 1
+    # AND THE OTHER DIRECTION. The two checks above ask "is each ratified axis current"; neither
+    # asks "is anything ELSE current". A fifth `current` axis therefore passed with exit 0, and the
+    # script even printed "four axes current, 9 total" -- asserting the number it had just shown to
+    # be false. Measured 2026-11-21 by a fresh-context review round, against the invariant I
+    # shipped that morning. The docstring already promised "five is the old model" and "adding a
+    # ninth axis file is reported rather than silently ignored"; the code did neither.
+    extra = current - RATIFIED
+    for t in sorted(extra):
+        print(f"axis titled '{t}' is current, and AD-006 ratified only four: "
+              f"a fifth current axis is the old model back", file=sys.stderr)
+        bad += 1
     if bad:
         return 1
     print(f"four axes current, {len(rows)} total; AD-006 holds")
