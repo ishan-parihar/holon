@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.core.db import now, write_txn
@@ -44,6 +45,15 @@ STATUS_PROPOSED = "proposed"
 STATUS_COMMITTED = "committed"
 STATUS_REJECTED = "rejected"
 STATUS_FAILED = "failed"
+# A pass that holds its scope. This is CONCURRENCY, not approval: `proposed` is a pass that has
+# finished and is waiting on a human, and holding the scope through that wait would make the
+# dream hostage to approval latency -- it could never run again unassisted. The existing test
+# `test_a_new_run_after_the_watermark_is_seen` is what caught this: two sequential passes must
+# both run, and the second only refused because `proposed` was in this tuple.
+ACTIVE = (STATUS_RUNNING,)
+# How long a claimed lease is good for. A pass reads logs and clusters them; it does not call a
+# model unless the operator asked for one, so minutes is generous and an hour is a wedged process.
+DEFAULT_LEASE_S = 900
 
 
 @dataclass
@@ -248,17 +258,77 @@ class Dream:
 
     # ── the watermark ────────────────────────────────────────────────────────────────
     def watermark(self) -> str | None:
+        """The last watermark a pass actually FINISHED at.
+
+        It read `ORDER BY started_at DESC LIMIT 1` over every row with a non-NULL
+        `watermark_to`, which includes a pass that started and never finished -- so a crash
+        advanced the watermark past everything it had not read, and every later pass started
+        after the gap and never saw those runs. Measured 2026-11-21 on the shipped code: a
+        hand-inserted `running` row with `watermark_to='wm-b'` was returned as the watermark,
+        while the pass that would have read wm-a..wm-b had never completed. A watermark is a
+        claim about what has been READ, so only a completed pass may move it.
+        """
         row = self.conn.execute(
             "SELECT watermark_to FROM dream_runs WHERE watermark_to IS NOT NULL "
-            "ORDER BY started_at DESC LIMIT 1").fetchone()
+            "AND status != ? ORDER BY started_at DESC LIMIT 1", (STATUS_RUNNING,)).fetchone()
         return row[0] if row else None
 
-    def _start(self, wm: str | None) -> str:
+    def reclaim_stale(self, lease_s: int | None = None) -> list[str]:
+        """Fail every pass whose lease expired, and return their ids.
+
+        Without this a crashed pass holds its scope forever: `uniq_active_dream` is a unique
+        index over active statuses, so one dead `running` row would block every later pass over
+        that scope until someone edited the row by hand. A lease is what makes a crash cost one
+        interval instead of the mechanism.
+        """
+        secs = DEFAULT_LEASE_S if lease_s is None else lease_s
+        cutoff = f"{datetime.now(timezone.utc) - timedelta(seconds=secs):%Y-%m-%dT%H:%M:%S.%f}Z"
+        with write_txn(self.conn):
+            rows = self.conn.execute(
+                "SELECT run_id FROM dream_runs WHERE status = ? "
+                "AND (lease_expires_at IS NULL OR lease_expires_at < ?)",
+                (STATUS_RUNNING, cutoff)).fetchall()
+            for r in rows:
+                self.conn.execute(
+                    "UPDATE dream_runs SET status=?, finished_at=?,"
+                    " rationale=COALESCE(rationale,'') || ? WHERE run_id=?",
+                    (STATUS_FAILED, now(),
+                     " [reclaimed: its lease expired, so the pass died rather than finished]",
+                     r["run_id"]))
+        return [r["run_id"] for r in rows]
+
+    def _active(self, scope: str | None) -> list[dict]:
+        """The passes already holding a scope.
+
+        `IS NOT NULL` rather than `= NULL`: the unscoped pass is the operator's own run, and a
+        scope of None is a real value here, not "match anything".
+        """
+        ph = ",".join("?" * len(ACTIVE))
+        args = tuple(ACTIVE) if scope is None else tuple(ACTIVE) + (scope,)
+        is_null = "IS NULL" if scope is None else "= ?"
+        rows = self.conn.execute(
+            f"SELECT run_id, status, started_at FROM dream_runs WHERE status IN ({ph}) "
+            f"AND target_scope {is_null} ORDER BY started_at", args)
+        return [dict(r) for r in rows]
+
+    def _start(self, wm: str | None, scope: str | None = None, lease_s: int | None = None) -> str:
+        """Claim the scope and open the pass, or refuse because one is already live.
+
+        The insert is what enforces it: `uniq_active_dream` is a unique index over
+        `target_scope` for active statuses, so two passes racing for one scope cannot both win
+        even though the check above and the insert are separate statements. A None scope is
+        the unscoped pass, and SQLite treats NULLs as distinct in a unique index -- so an
+        unscoped pass is guarded by the explicit query instead, which is the honest trade:
+        scoping is what the caller asked for, and the unscoped pass is the operator's own run.
+        """
+        secs = DEFAULT_LEASE_S if lease_s is None else lease_s
         rid = new_id("dream")
+        expires = f"{datetime.now(timezone.utc) + timedelta(seconds=secs):%Y-%m-%dT%H:%M:%S.%f}Z"
         with write_txn(self.conn):
             self.conn.execute(
-                "INSERT INTO dream_runs (run_id, started_at, status, watermark_from) VALUES (?,?,?,?)",
-                (rid, now(), STATUS_RUNNING, wm))
+                "INSERT INTO dream_runs (run_id, started_at, status, watermark_from,"
+                " lease_expires_at, target_scope) VALUES (?,?,?,?,?,?)",
+                (rid, now(), STATUS_RUNNING, wm, expires, scope))
         return rid
 
     def _finish(self, rid: str, status: str, **kw) -> None:
@@ -268,14 +338,22 @@ class Dream:
                               (*kw.values(), status, now(), rid))
 
     # ── stages 1-4 ───────────────────────────────────────────────────────────────────
-    def run(self, *, auto_commit: bool = False, limit: int = 200) -> dict:
+    def run(self, *, auto_commit: bool = False, limit: int = 200,
+            scope: str | None = None, lease_s: int | None = None) -> dict:
         """One pass: collect, cluster, analyze, and (only if asked) commit.
 
         The default proposes and stops. A pass that committed by default would make the organization's
         beliefs a function of an offline job nobody read -- and the proposals are the point.
         """
         wm = self.watermark()
-        rid = self._start(wm)
+        self.reclaim_stale(lease_s)
+        live = self._active(scope)
+        if live:
+            return {"run_id": None, "status": "busy",
+                    "detail": (f"a dream pass is already {live[0]['status']} over "
+                               f"{scope or 'the whole corpus'} (started {live[0]['started_at']})"),
+                    "records": 0, "clusters": 0, "mutations": 0, "committed": 0}
+        rid = self._start(wm, scope, lease_s)
         try:
             records = collect(self.home, wm, limit=limit)
             groups = cluster(records)

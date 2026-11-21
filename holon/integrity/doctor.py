@@ -804,6 +804,22 @@ def run(k) -> list[dict]:
     w = k.wconn
     q = lambda sql, *a: w.execute(sql, a).fetchall()  # noqa: E731
 
+    # A dream pass that died mid-run. It matters because the failure is SILENT in the worst way:
+    # the row stays `running`, and `Dream.watermark()` used to read its watermark, so every pass
+    # after it started after the gap and never saw those runs. The lease closes that (0011), and
+    # this reports a pass whose lease has expired anyway -- a reclaimed row is history, but a
+    # `running` row with no lease at all is a database that predates the migration or a caller
+    # bypassing `Dream.run`.
+    try:
+        from holon.capabilities import dream as _dream
+        stale = _dream.Dream(k.mconn, k.home).reclaim_stale()
+        if stale:
+            add("warning", "dream.stale",
+                f"{len(stale)} dream pass(es) reclaimed: their lease expired, so they died rather "
+                f"than finished ({', '.join(sorted(stale)[:4])})")
+    except Exception as e:      # a capability that cannot be read must not silence the rest
+        add("warning", "dream.stale", f"the dream lease could not be checked: {type(e).__name__}: {e}")
+
     # the dormant strategy seam (R-6, CONTRACT §9a): a present store must declare a version the
     # kernel knows; an absent one is fine (the bundle's joins fail open and log it)
     #
