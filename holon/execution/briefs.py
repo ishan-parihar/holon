@@ -83,8 +83,25 @@ def holon_command(home: Home) -> str:
     so the absolute path is the whole fix: the agent gets the CLI without the kernel's authority,
     because the CLI is a thin client that forwards to the broker.
     """
+    # A LAUNCHER ON PATH IS NOT NECESSARILY THIS KERNEL. `~/.local/bin/holon` is a shim that
+    # hard-codes its own checkout and PREPENDS it to PYTHONPATH, so a body that runs it while the
+    # kernel was imported from a different tree talks to a different Holon than the one that
+    # prepared its run. Measured 2026-11-21: any worktree carrying a new memory migration failed
+    # the supervisor conformance suite with "this instance was migrated by a newer Holon (unknown
+    # memory migrations: 0011_dream_lease.sql)", because the shim's tree did not know the
+    # migration the worktree's tree had just applied. The conformance body does exactly what a
+    # real body does -- it shells out to `holon` -- so the defect was on the production path, not
+    # only in the test.
+    #
+    # The running kernel's own package root is the one that can read the database it prepared, so
+    # prefer `-m holon` whenever the launcher resolves somewhere else. `kernel_env` already
+    # prepends that root to PYTHONPATH; this is the same rule applied to the command string.
+    here = Path(__file__).resolve().parents[2]
     found = shutil.which("holon")
-    exe = shlex.quote(found) if found else f"{shlex.quote(sys.executable)} -m holon"
+    if found and Path(found).resolve().parent.parent == here:
+        exe = shlex.quote(found)
+    else:
+        exe = f"{shlex.quote(sys.executable)} -m holon"
     return f"{exe} --home {shlex.quote(str(home.root))}"
 
 
