@@ -223,3 +223,96 @@ class TheDoorsOnTheDream(unittest.TestCase):
                          "a pass that writes to memory must be armed deliberately")
         self.assertFalse(DEFAULT_CONFIG["dream"]["auto_commit"],
                          "and committing without a reader is a second, separate decision")
+
+
+class ADreamPassThatDiedDoesNotWedgeTheWatermark(KernelCase):
+    """0011's lease, measured on the code that shipped without it.
+
+    `Dream.run` inserted `status='running'` and nothing could tell a live pass from a dead one.
+    Two things followed, both reproduced here by driving the real method rather than by reading
+    it:
+
+      * `watermark()` read `ORDER BY started_at DESC LIMIT 1` over every row with a non-NULL
+        `watermark_to` -- including a pass that never finished. So a crash moved the watermark
+        past runs nothing had read, and every later pass started after the gap.
+      * a second `holon dream run` proceeded while the first was live.
+    """
+
+    def _wedged(self, wm_to="wm-b", lease=None):
+        with self.k.mconn:
+            self.k.mconn.execute(
+                "INSERT INTO dream_runs (run_id, started_at, status, watermark_from,"
+                " watermark_to, lease_expires_at) VALUES (?,?,?,?,?,?)",
+                ("dream_wedged", "2020-01-01T00:00:00Z", "running", "wm-a", wm_to, lease))
+
+    def test_a_pass_that_never_finished_does_not_move_the_watermark(self):
+        self._wedged()
+        self.assertIsNone(self.k.dream.watermark(),
+                          "the watermark advanced to a pass that never finished: every run "
+                          "after it would start after the gap and never see those runs")
+
+    def test_a_finished_pass_still_moves_it(self):
+        self._wedged()
+        with self.k.mconn:
+            self.k.mconn.execute("UPDATE dream_runs SET status='committed' WHERE run_id='dream_wedged'")
+        self.assertEqual(self.k.dream.watermark(), "wm-b",
+                         "only a COMPLETED pass may move the watermark, and this one did")
+
+    def test_an_expired_lease_is_reclaimed_so_the_scope_frees(self):
+        self._wedged()
+        self.assertEqual(self.k.dream.reclaim_stale(0), ["dream_wedged"],
+                         "a pass with no lease is stale immediately")
+        row = dict(self.k.mconn.execute(
+            "SELECT status FROM dream_runs WHERE run_id='dream_wedged'").fetchone())
+        self.assertEqual(row["status"], "failed", "reclaimed, not left holding the scope")
+
+    def test_a_live_lease_is_not_reclaimed(self):
+        import datetime as dt
+        future = f"{dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1):%Y-%m-%dT%H:%M:%S.%f}Z"
+        self._wedged(lease=future)
+        self.assertEqual(self.k.dream.reclaim_stale(900), [],
+                         "a pass inside its lease is alive and must be left alone")
+
+    def _live(self, scope, lease_s=900):
+        """A pass that is inside `run()` right now -- what a second PROCESS looks like.
+
+        `run()` is synchronous, so a test cannot start two of them; the concurrency the lease
+        exists for is two processes, and a hand-inserted live row is that shape.
+        """
+        import datetime as dt
+        exp = f"{dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=lease_s):%Y-%m-%dT%H:%M:%S.%f}Z"
+        with self.k.mconn:
+            self.k.mconn.execute(
+                "INSERT INTO dream_runs (run_id, started_at, status, watermark_from,"
+                " lease_expires_at, target_scope) VALUES (?,?,?,?,?,?)",
+                ("dream_live", "2026-11-21T00:00:00Z", "running", None, exp, scope))
+
+    def test_a_second_pass_over_one_scope_is_refused(self):
+        self._live("memory")
+        out = self.k.dream.run(scope="memory")
+        self.assertEqual(out["status"], "busy", f"two passes ran at once: {out}")
+        self.assertIsNone(out["run_id"], "a refused pass has no run to approve")
+        self.assertIn("memory", out["detail"], "the refusal names the scope that is held")
+
+    def test_a_different_scope_may_run_at_the_same_time(self):
+        self._live("memory")
+        self.assertEqual(self.k.dream.run(scope="runs")["status"], "proposed",
+                         "the scope is what is leased, so two different ones do not collide")
+
+    def test_two_sequential_passes_both_run(self):
+        """The deadlock the first cut of the lease would have caused.
+
+        Holding the scope through `proposed` made the second pass wait on a human approving the
+        first one's proposals -- so an unapproved dream blocked every later dream. The lease is
+        about concurrency; approval latency is not a lease.
+        """
+        self.assertEqual(self.k.dream.run()["status"], "proposed")
+        self.assertEqual(self.k.dream.run()["status"], "proposed",
+                         "the second pass waited on an approval the first one had not had")
+
+    def test_the_doctor_reports_a_reclaimed_pass(self):
+        from holon.integrity import doctor
+        self._wedged()
+        found = [f for f in doctor.run(self.k) if f["check"] == "dream.stale"]
+        self.assertTrue(found, "a reclaimed pass was invisible to the doctor")
+        self.assertIn("dream_wedged", found[0]["message"])

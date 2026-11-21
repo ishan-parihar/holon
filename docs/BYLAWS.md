@@ -145,6 +145,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[dream]` | `enabled` | false | whether the heartbeat runs the offline hindsight pass at all (0/false = off, the convention every ceiling uses) |
 | `[dream]` | `auto_commit` | false | whether an approved-pass may commit without a reader; separate from `enabled` because an unattended write to memory is the thing the pass exists to avoid |
 | `[dream]` | `limit` | 200 | most runs one pass will read, newest watermark first |
+| `[dream]` | `lease_s` | 900 | how long a pass holds its scope. A pass that dies is reclaimed after this, so a crash costs one interval instead of the mechanism; it is about CONCURRENCY, not approval -- holding the scope while proposals wait on a reader would make the dream hostage to approval latency |
 | `[healing]` | `incident_dept` | *(none)* | department that receives incident work, and the one excluded from smoke-incident routing; a value that names no department is a lint error (`config.name`), never a silent substitution. Empty means no spare -- every department is eligible, which is what the old default `"it"` accidentally did, because no department is called `it` |
 | `[healing]` | `lease_expiries_for_incident` | 2 | expired runs of one stage before an incident opens |
 | `[healing]` | `schedule_failures_for_incident` | 3 | consecutive schedule failures before an incident opens |

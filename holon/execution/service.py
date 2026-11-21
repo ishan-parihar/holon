@@ -262,7 +262,7 @@ DEFAULT_CONFIG = {
     # The dream pass (0009). `enabled` is the only key that decides whether the loop runs it at all;
     # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
     # reader is exactly the unattended write this whole subsystem exists to avoid.
-    "dream": {"enabled": False, "auto_commit": False, "limit": 200},
+    "dream": {"enabled": False, "auto_commit": False, "limit": 200, "lease_s": 900},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25,
