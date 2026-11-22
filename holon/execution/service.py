@@ -3653,6 +3653,17 @@ class Kernel:
             automations.reconcile_if_due(self)
         except Exception:
             pass
+        # THE FAILURE-CLASS SWEEP, ON THE SAME HEARTBEAT. `classify_failures` fills the class on
+        # runs that ended before the rule existed, and it had NO CALLER ANYWHERE outside its tests
+        # -- so 336 runs on the live estate stayed in the unexplained bucket, the window reported
+        # them as silent failures, and the fix was already written and tested and never ran.
+        # This is `reconcile_if_due`'s precedent exactly: a documented mechanism with no reader.
+        #
+        # Best-effort by contract: a sweep that cannot finish must not take the heartbeat with it.
+        try:
+            self.work.classify_failures()
+        except Exception:
+            pass
         swept = self.work.sweep_leases()
         # A PROBE THAT NEVER RAN MUST GO BACK TO `gated`, or a release silently becomes a free pass:
         # `release` moves a subject to `probing` so it gets ONE run, and if that run never happens
