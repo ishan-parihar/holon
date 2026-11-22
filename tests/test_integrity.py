@@ -4172,3 +4172,42 @@ class AStaleBrokerIsAWrongAnswerCase(unittest.TestCase):
                       "the doctor must report a broker whose code predates a stage")
         self.assertIn("vocab.STAGES", src,
                       "and compare against the vocabulary, not against a constant")
+
+
+class AVacantSlotIsWorkNobodyCanMoveCase(unittest.TestCase):
+    """A department's vacant slot is work that can never be claimed.
+
+    MEASURED LIVE 2026-11-23. `holon/bylaws/executive.toml` declares a `charter` slot holding
+    `["steward"]`, and `steward` is the ONLY role performing `repair` and `retro`. Nobody fills it:
+    Ava is head+planner, Uma researcher, Vik verifier. The estate's own `dept roles executive`
+    answers "profile executive — INCOMPLETE, charter steward vacant (needs 1)" -- and has for days,
+    with no reader.
+
+    So every repair stage the organization routes to its head office was unclaimable forever: 8 of
+    them, all raised 11-18, one of which was a repair stage for the `graph.unstaffed` incident the
+    doctor already reports. The check above it found the *work* nobody could claim; nothing found
+    the *roster gap* that made it so.
+
+    The round-73 pattern again: a correct, complete, automated mechanism with no automatic caller.
+    """
+
+    def test_the_doctor_reads_slot_coverage(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("slots.vacant", src,
+                      "the doctor must report a department whose profile declares a slot nobody fills")
+        self.assertIn("org.staffing", src,
+                      "and read it from the kernel's own staffing report, not a second copy of it")
+
+    def test_a_vacant_slot_is_only_reported_when_work_needs_it(self):
+        """A profile choice that costs nothing is not a defect. The report must name the stage some
+        ready work actually needs, or every incomplete profile on the estate is an error forever."""
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("ROLE_STAGES", src,
+                      "the check must translate the vacant roles into the stages they perform and "
+                      "compare against ready work")
+        self.assertIn("if not _lost", src,
+                      "and stay quiet when no ready work needs what the slot would perform")

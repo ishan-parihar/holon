@@ -87,7 +87,14 @@ class TheTelegramSurface(unittest.TestCase):
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
         ran = []
-        k.run = lambda *a: (ran.append(a), "ok")[1]   # the kernel is not what this is about
+        # A READ IS NOT THE THING. The confirmation now re-reads the item it just changed so
+        # it can show the result, and that read goes through the same `run` seam with --json.
+        # What this test counts is the MUTATION, so the read is not counted with it.
+        def _run(*a):
+            if "--json" not in a:
+                ran.append(a)
+            return "ok"
+        k.run = _run                                    # the kernel is not what this is about
         k.actor = lambda i: "chair"
         bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
         chat = 42
@@ -634,6 +641,9 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
             return "RAN: " + " ".join(argv)
 
         def json(self, *argv):
+            # a READ is a call too: the adapter reads through the machine contract, so a test
+            # that only recorded `run` could not see which item it opened
+            self.calls.append(argv)
             if argv and argv[0] == "org":
                 return self.org
             if argv and argv[0] == "doctor":
@@ -641,6 +651,11 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
                                                    "message": "m"}]}
             if argv and argv[0] == "digest":
                 return self.rows
+            if argv and argv[0] == "task":
+                return {"work": {"id": argv[1] if len(argv) > 1 else "",
+                                 "title": "Opened item", "status": "ready",
+                                 "intent": "what it is for"},
+                        "stages": []}
             return self.rows
 
         def actor(self, identity):
@@ -724,6 +739,21 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
         self.assertNotIn("Press again to confirm", body,
                          "opening an item changes nothing; the two-tap gate is for mutations")
         self.assertIn("task", " ".join(" ".join(c) for c in _k.calls).lower())
+
+    def test_opening_an_item_shows_the_item_and_not_the_kernels_json(self):
+        """`act:show` was the only way into an item's content, and it printed raw JSON.
+
+        Measured on the live wire 2026-11-20: `{"work": {"cancelled": 13...` -- a blob cut
+        mid-object at the send budget. The renderer has an item screen; a read must land there.
+        """
+        bot, api, _k = self._bot()
+        self._tap(bot, "act:show:tsk_01M76DH254J0XMG7J5QFQN077F")
+        body = "\n".join(self._texts(api))
+        self.assertNotIn('{"work"', body, "the kernel's JSON is not a screen")
+        self.assertIn("Opened item", body, "the item's own title is what the reader came for")
+        self.assertIn("what it is for", body, "its intent is the line that says what it is")
+        # and the id is shown once, at the end, as the renderer's footer -- not as a wall
+        self.assertIn("🆔", body)
 
     def test_the_incidents_group_button_opens_that_class_of_incidents(self):
         """The group button is the only drill-down into incidents, and it ran a nonsense command."""
