@@ -87,6 +87,21 @@ class VerifySampling(KernelCase):
     def _g0(self, i, rate_hit=None):
         t = self.add(f"operation {i}", dept="eng", task_class="operation", risk="low")
         self.plan_and_approve(t, assignee=self.dev1, writes=[], grade="G0")
+        # THE PRECONDITION, AND IT IS THE CHAIR'S. `_sample_verification` only consults the
+        # department's sampling policy for a task whose automation is in `production`: the flip is
+        # what grants the right to be sampled, and `lifecycle.state_of` returns None for a task no
+        # row governs. These tests asserted sampling without declaring anything, so the kernel
+        # correctly verified every result and the assertion read `False`.
+        #
+        # The guard is NOT weakened to suit them. What was stale was the fixture: it predates the
+        # production gate (R4, and the round-34 split-brain closure named in the comment at
+        # service.py:1893). Declaring the row here keeps the test about sampling, which is what it
+        # was written to measure, instead of about who may flip a lifecycle.
+        lc = self.k.lifecycle
+        if lc is not None:
+            lc.declare("operation", t["id"], actor="chair")
+            lc.set_state("operation", t["id"], "testing", actor="chair")
+            lc.set_state("operation", t["id"], "production", actor="chair", dossier="d")
         c = self.k.claim("execute", self.dev1)
         return t, c, self.k.submit(c.run["id"], self.exec_env())
 
@@ -121,6 +136,17 @@ class VerifySampling(KernelCase):
         self.assertTrue(out2["verification_skipped"], "control: a clean trusted success closes unverified")
         t3 = self.add("operation refused", dept="eng", task_class="operation", risk="low")
         self.plan_and_approve(t3, assignee=self.dev1, writes=[], grade="G0")
+        # THIS ONE MUST BE IN `production` TOO. It is built with `self.add` rather than `_g0`, so it
+        # carried no lifecycle row -- and `_sample_verification` returns at the production gate
+        # before it ever reads `blockers`. The test therefore passed with the H-03 check DELETED,
+        # which is the definition of a guard that is not a guard: measured 2026-11-23 by removing
+        # `or env.get("blockers")` and watching every test still pass. Same shape as the fixture
+        # that predated the production gate, one row further down the file.
+        lc = self.k.lifecycle
+        if lc is not None:
+            lc.declare("operation", t3["id"], actor="chair")
+            lc.set_state("operation", t3["id"], "testing", actor="chair")
+            lc.set_state("operation", t3["id"], "production", actor="chair", dossier="d")
         c3 = self.k.claim("execute", self.dev1)
         out3 = self.k.submit(c3.run["id"], self.exec_env(
             refusals=[{"tool": "terminal", "reason": "rm -rf denied by policy", "rule": "writes"}]))
