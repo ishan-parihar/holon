@@ -225,6 +225,50 @@ def _rel(p: Path) -> str:
     return str(p)
 
 
+def file_modes(f: Findings) -> None:
+    """A file the kernel cannot READ is a file that does not exist, at the moment it matters.
+
+    MEASURED LIVE 2026-11-22: the four core modules and both migrations of the automation
+    re-architecture were written with mode 600 -- owner-only -- and the live kernel runs from this
+    checkout through a symlink. Every `capability doctor` firing failed with
+
+        holon: not allowed: [Errno 13] Permission denied: '.../holon/execution/breaker.py'
+
+    on a clock, while `git ls-files -s` recorded 100644 for all of them: git ignores the umask bit,
+    so the repository looked correct and the RUNNING TREE did not. A lint rule is the only thing
+    that sees the working tree, because it is the only thing that reads it.
+
+    An error, not a warning: this does not degrade the instance, it silently removes a mechanism
+    from it -- and the mechanism's own doctor check is what reports the removal.
+
+    THE CODE TREE, not the repository. Walking the whole checkout sweeps in the peer's scratch homes,
+    collected databases and the operator's own notes: a rule that fires on 79 pre-existing files is
+    noise nobody reads, and a noise rule teaches the reader to ignore the rule.
+    """
+    import stat as _stat
+    for base in (DIST / "holon", DIST / "adapters"):
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if (not p.is_file() or p.is_symlink() or "__pycache__" in p.parts):
+                continue
+            try:
+                mode = _stat.S_IMODE(p.stat().st_mode)
+            except OSError:
+                continue
+            # READABLE is 0o444: owner, group and other. 0o400 alone is owner-only, which is the
+            # case that broke the live kernel.
+            if not mode & 0o444:
+                f.add("error", "code.readable", _rel(p),
+                      f"mode {mode:o}: nobody can read it, and the live kernel runs from this "
+                      "checkout")
+            elif not mode & 0o004:
+                f.add("error", "code.readable", _rel(p),
+                      f"mode {mode:o}: owner-only, and the live kernel runs from this checkout -- "
+                      "a module it cannot read is a mechanism that is not there")
+
+
+
 def _docs() -> list[Path]:
     out = [DIST / f for f in DOC_FILES if (DIST / f).exists()]
     if (DIST / "docs").is_dir():
@@ -536,6 +580,7 @@ def pack_ref(k, f: Findings) -> None:
                 f.add("error", "ref.link", _rel(doc), f"link to missing {target}")
     _guards(f)
     _refs(k, f)
+    file_modes(f)
     contract_doc = DIST / "docs" / "CONTRACT.md"
     if contract_doc.exists():
         from holon.execution import drivers

@@ -4038,3 +4038,57 @@ class TheGenomeCacheDoesNotAnswerForTheCaller(unittest.TestCase):
         self.assertEqual(2, rc, "the cache answered instead of the patched runner")
         self.assertIn("E017", text)
         self.assertEqual(1, run.call_count, "and the patched runner was never called")
+
+
+class TheKernelCanReadItsOwnCodeCase(unittest.TestCase):
+    """A module the live kernel cannot read is a mechanism that is not there.
+
+    MEASURED LIVE 2026-11-22: the four core modules and both migrations of the automation
+    re-architecture were written with mode 600 -- owner-only -- and the live kernel runs from this
+    checkout through a symlink. Every `capability doctor` firing failed with
+
+        holon: not allowed: [Errno 13] Permission denied: '.../holon/execution/breaker.py'
+
+    on a clock, while `git ls-files -s` recorded 100644 for every one of them: git ignores the umask
+    bit, so the repository looked correct and the RUNNING TREE did not. Nothing in the suite could
+    see it, because the suite runs as the owner. This is the only check that reads the tree.
+
+    A guard on the working tree rather than on the rule, because the rule has a shape bug of its own
+    to guard against: the first cut dedented its `try` outside the file loop and scanned nothing.
+    """
+
+    def test_every_module_under_holon_is_readable(self):
+        import stat
+        from holon.integrity.lint import DIST
+        bad = []
+        for base in (DIST / "holon", DIST / "adapters"):
+            for p in sorted(base.rglob("*")):
+                if not p.is_file() or p.is_symlink() or "__pycache__" in p.parts:
+                    continue
+                mode = stat.S_IMODE(p.stat().st_mode)
+                if not mode & 0o004:
+                    bad.append(f"{p.relative_to(DIST)}: mode {mode:o}")
+        self.assertEqual(bad, [],
+                         "the live kernel runs from this checkout and cannot read these: " + ", ".join(bad))
+
+    def test_the_rule_actually_catches_an_unreadable_file(self):
+        """The rule itself, driven: a mode-600 file under holon/ must be a finding. Without this the
+        guard above could pass against a rule that never runs."""
+        import os
+        from pathlib import Path
+        from holon.integrity import lint
+        probe = lint.DIST / "holon" / ".mode-probe.tmp"
+        probe.write_text("x")
+        try:
+            os.chmod(probe, 0o600)
+            f = lint.Findings()
+            lint.file_modes(f)
+            self.assertIn("holon/.mode-probe.tmp", [x["where"] for x in f],
+                          "the rule must see an owner-only file")
+            os.chmod(probe, 0o644)
+            f2 = lint.Findings()
+            lint.file_modes(f2)
+            self.assertNotIn("holon/.mode-probe.tmp", [x["where"] for x in f2],
+                             "and must go quiet when it is readable again")
+        finally:
+            probe.unlink(missing_ok=True)

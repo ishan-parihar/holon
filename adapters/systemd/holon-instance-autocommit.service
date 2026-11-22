@@ -1,0 +1,10 @@
+[Unit]
+Description=Commit the Holon instance's declared surface to git
+Documentation=file://<holon-checkout>/scripts/instance-autocommit.sh
+After=network.target
+
+[Service]
+Type=oneshot
+Environment=HOLON_HOME=%h/holon
+ExecStart=%h/holon/scripts/instance-autocommit.sh
+TimeoutStartSec=300

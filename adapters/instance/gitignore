@@ -1,0 +1,131 @@
+# The instance's DECLARED SURFACE is versioned; its DATA is not. This file is written for the day the
+# brick/store split reaches a tree: until then it cannot separate the two, and that is the finding.
+#
+# MEASURED 2026-11-15. A split capability separates with ONE line:
+#
+#     capabilities/logbook/{brick,store}      ->  capabilities/*/store/   covers it
+#     capabilities/campaigns/{brick,store}    ->  the brick is pure code
+#     capabilities/studio/{brick,store}       ->  the brick is pure code
+#
+# An UNSPLIT capability cannot be separated by any rule that will not rot. Measured on `crm`, whose
+# top level is:
+#
+#     _allowlist  bin  core  decisions  ontology  skills  sub-systems
+#
+# The code (bin, core), the records (decisions), and the reference data (ontology, 3,042 yaml files)
+# sit at the SAME level, so "track the code, ignore the data" needs a per-tree list that grows with
+# every capability. A .gitignore of 23,586 files that still tracks `insights/data/journals/*.md` is
+# not a boundary; it is a list that will be wrong by the next capability.
+#
+# So this file states the rule and waits for the split, rather than shipping a list that lies:
+#
+#     the brick is versioned.  the store is not.
+#
+# Until a tree is split it has no brick, so it has nothing to version -- which is the argument for
+# completing the split, not for writing a longer .gitignore.
+
+# ---- instance data, whatever the layout --------------------------------
+backups/
+**/store/
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/screenshots/
+**/__pycache__/
+**/*.pyc
+
+# ---- machine-local runtime ---------------------------------------------
+venv/
+.venv/
+**/.venv/
+node_modules/
+**/.pytest_cache/
+
+# ---- operator and secret material --------------------------------------
+config/*.env
+**/.env
+**/keys/
+**/*token*.json
+
+# ============================================================================
+# 2026-11-20: THE SPLIT HAS NOT HAPPENED, SO THIS FILE NOW DRAWS THE BOUNDARY
+# IT CAN DEFEND, AND SAYS SO.
+#
+# The rule above -- "the brick is versioned, the store is not" -- is right and still
+# waits on the brick/store split. But waiting left the instance with NO history at all,
+# and that is not neutral: `genome doctor` reports career-pipeline as "not a git repo
+# -- append-only and staleness checks need history", which means those checks were
+# DECORATIVE. A guarantee that cannot be checked is worse than no guarantee, because
+# nothing reports its absence.
+#
+# So this file now does the two things that do not need the split:
+#
+#   1. NAME THE DATA ROOTS. Bulk lives in a handful of places (measured 2026-11-20:
+#      backups 196,749 files; execution 16,840; venv 1,587). A list of DATA roots is
+#      stable in a way a list of code paths is not -- new capabilities add code, they
+#      do not add new top-level bulk.
+#
+#   2. DEFAULT-DENY THE REST BY EXTENSION. Anything that is not code, config or prose
+#      is untracked unless it is explicitly allowed. This auto-covers capabilities that
+#      do not exist yet, which is the property a hand-written per-tree list never has.
+#
+# WHAT THIS DELIBERATELY DOES NOT DO: pretend to separate an UNSPLIT capability's code
+# from its records. `crm` still mixes `bin/`, `core/`, `decisions/` and 3,042 ontology
+# YAML files at one level, and no extension rule can tell a reference YAML from a spec
+# YAML. Those files get tracked. That is over-inclusive, not under-protective: the
+# failure mode is a noisy diff, not a lost file or a leaked secret.
+
+# ---- 1. data roots and bulk -------------------------------------------------
+backups/
+execution/
+venv/
+**/node_modules/
+**/store/
+kb/
+**/kb/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.audit-tmp/
+**/screenshots/
+
+# ---- 2. the declared surface IS the default --------------------------------
+# An earlier draft default-denied by extension and allowlisted back. Measured: it
+# tracked 0 .py files. The `/*` + `!/*/` pattern below a depth it could not see, so
+# the allowlist never reached `departments/*/core/*.py`. Replaced with the simpler and
+# more honest rule: everything is tracked EXCEPT the named data roots above and the
+# secrets below. Over-inclusive is a noisy diff; under-inclusive is a lost file.
+
+# ---- 3. secrets, whatever the layout ---------------------------------------
+config/*.env
+**/.env
+**/keys/
+**/*token*.json
+**/*.key
+**/credentials*.json
+
+# ---- 4. machine-local editor and OS noise ----------------------------------
+**/.DS_Store
+**/*.swp
+**/*.orig
+**/*.rej
+
+# ---- 5. stray operator backups left beside the files they back up ----------
+*.bak
+*.bak-*
+*.pre-*
+*.bak[0-9]*
+
+# ---- 6. harness session transcripts and runtime logs -----------------------
+# 391 .zstd session logs and 391 .lock files from the agent harness measured
+# 2026-11-20. They are transcripts of runs, not the instance's declared surface,
+# and they are the largest files in the tree by an order of magnitude.
+**/*.zstd
+**/*.lock
+**/*.log
+**/*.tmp
+adapters/*/home/sessions/
+adapters/*/home/logs/
+adapters/*/home/storages/
+adapters/*/home/sessions/
+adapters/*/home/cache/
