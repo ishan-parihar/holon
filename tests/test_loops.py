@@ -9,7 +9,13 @@ from tests.helpers import JD, KernelCase
 
 
 class Loops(KernelCase):
-    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\n[healing]\ndoctor_every_min = 0\n'   # retro stays auto
+    # ALL THREE CADENCE KEYS. `lint_every_min` was omitted here, so it inherited the production
+    # default of 30 and every `tick()` in this class ran the repo's own lint -- measured 2026-11-22
+    # at 2.10 s a call, with `tests.test_loops` unable to finish in 400 s. A fixture that names one
+    # cadence key and not the others is the defect `NoTestInheritsTheProducuctionCadence` exists to
+    # catch; this class was the one it missed.
+    pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\n'
+                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n')   # retro stays auto
 
     def setUp(self):
         super().setUp()
@@ -409,7 +415,10 @@ class Notifications(KernelCase):
 
 
 class DoctorOnTheHeartbeat(KernelCase):
-    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 30\n'
+    # `doctor_every_min` is the subject here, so it stays at 30; `lint_every_min` must still be
+    # named, or every tick also runs the repo's own lint (2.10 s a call) and the class cannot finish.
+    pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n'
+                '[healing]\ndoctor_every_min = 30\nlint_every_min = 0\n')
 
     def test_a_doctor_error_becomes_one_incident_and_the_check_waits_its_interval(self):
         """The doctor phase opens an incident per failing check, once each, then waits its
@@ -826,7 +835,7 @@ class TheIncidentLoopDoesNotChurn(KernelCase):
     """
 
     pipeline = ('[pipeline]\nresearch = "always"\nshape = "never"\nretro = "never"\n'
-                '[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\n')
+                '[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\nlint_every_min = 0\n')
 
     def setUp(self):
         super().setUp()
@@ -980,7 +989,10 @@ class HandClosedIncidents(KernelCase):
 
     # the doctor phase runs every 30 minutes: the waiver sweep lives inside it, because the
     # re-check it records is the doctor check itself
-    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 30\n'
+    # `doctor_every_min` is the subject here, so it stays at 30; `lint_every_min` must still be
+    # named, or every tick also runs the repo's own lint (2.10 s a call) and the class cannot finish.
+    pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n'
+                '[healing]\ndoctor_every_min = 30\nlint_every_min = 0\n')
 
     def _done_doctor_incident(self, check):
         w = self.k.work.add_work(f"Incident: doctor reports {check}", "`holon doctor` reports: something",
@@ -1080,3 +1092,70 @@ class TheLoopCountInTheDocsMatchesTheLoops(unittest.TestCase):
         self.assertIsNotNone(said, f"the docstring says {m.group(1)!r}, which is not a number")
         self.assertEqual(len(registered), said,
                          f"{len(registered)} loops are registered and the docstring says {said}")
+
+
+def _pipeline_bodies(src: str) -> list[str]:
+    """Every `pipeline = ...` value in a test module, with adjacent string literals JOINED.
+
+    The fixtures are written as implicit concatenation -- `pipeline = ('[pipeline]\\n...'
+
+    '[healing]\\n...')` -- so reading one quoted run finds only the first fragment and
+    concludes, wrongly, that the fixture names no cadence key at all.
+    """
+    import ast
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "pipeline" for t in node.targets):
+            continue
+        try:
+            v = ast.literal_eval(node.value)
+        except (ValueError, SyntaxError):
+            continue
+        if isinstance(v, str):
+            out.append(v)
+    return out
+
+
+class NoTestInheritsTheProductionCadence(KernelCase):
+    """A FIXTURE THAT NAMES ONE CADENCE KEY AND NOT THE OTHERS IS A SLOW TEST, NOT A FAST ONE.
+
+    `tests/helpers.py` writes a `[healing]` block with `doctor_every_min = 0` so a tick does not
+    spawn the doctor. A fixture that restates `[healing]` with only that key does NOT get a
+    lint-free tick: `load_config` does a shallow per-key merge, so the omitted `lint_every_min`
+    silently keeps its PRODUCTION default of 30, and every `tick()` runs the repo's own lint.
+
+    MEASURED 2026-11-22: five fixtures across three files had exactly that shape, and
+    `tests.test_loops` could not finish in 400 s. The class named in this file's own comment
+    (`NoTestInheritsTheProducuctionCadence`, misspelled) did not exist -- the comment was the
+    guard, which is to say it was not one.
+
+    The check reads the fixtures as text rather than running them, because the failure is a
+    property of the source: a fixture either names all three keys or it does not.
+    """
+
+    def _fixtures(self):
+        """(module, line, body) for every `pipeline` string in the suite that has a [healing] table."""
+        import glob
+        from pathlib import Path
+        out = []
+        for path in sorted(glob.glob("tests/test_*.py")):
+            src = Path(path).read_text(errors="replace")
+            try:
+                bodies = _pipeline_bodies(src)
+            except SyntaxError:
+                continue
+            for b in bodies:
+                if "[healing]" in b:
+                    out.append((path, 0, b))
+        return out
+
+    def test_every_fixture_that_names_a_cadence_key_names_all_of_them(self):
+        bad = [f"{path}: names {'doctor' if 'doctor_every_min' in b else 'lint'}_every_min "
+               f"but not the other" for path, _, b in self._fixtures()
+               if ("doctor_every_min" in b) != ("lint_every_min" in b)]
+        self.assertFalse(bad,
+                         "a fixture restates [healing] without all three cadence keys, so the "
+                         "omitted one keeps the production default and every tick pays for it "
+                         f"(lint runs the repo's own genome checks, 2.10 s a call): {bad}")
