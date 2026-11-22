@@ -2320,3 +2320,55 @@ A **reader** (the kernel) could not read what a **writer** (the agent) wrote. Ro
 permission; round 67 fixed the *architecture* -- the reader who cannot read should not be the one
 holding the file. The durable rule: when two principals disagree about who can read a hand-off, move
 the read to the principal who owns it, rather than widening the permission.
+
+## 5ag. Round 69: the jam was real, the age rule was wrong, and one lead was false
+
+### What the doctor said, and what it meant
+
+    14 x ERRO schedule.skipping   an enabled schedule skipping every window
+
+Tracing the worst: `recon-builtin` had skipped **twelve** windows because one instance from
+2026-11-16 was still `open`. The nowake guard exists so two firings do not overlap, and it had no
+escape -- an open instance blocks the schedule forever, and nothing in the system could clear it.
+
+### The mistake that was one guard away from shipping
+
+The first fix abandoned an instance on **age alone**. Then the guard-driven check looked at the
+actual row:
+
+    work:    open, created 2026-11-16
+    stages:  research=done, plan=READY
+    runs:    1, last 2026-11-16 19:31
+    live:    0
+
+It is **QUEUED**, waiting for a body. Cancelling it would have destroyed legitimate work to quiet a
+sensor -- the sharpest mistake available in this area, and it was one guard away.
+
+The rule is now **"old AND nothing is happening"**: no live run, and no stage ready or running. A work
+with a ready stage is skipped for the *right* reason (one instance at a time), and its real problem --
+nobody claims the stage -- is a different defect in a different place.
+
+The interval scales with the schedule's own cadence: ten firing-intervals, floored at a day. Daily
+gets ten days, hourly ten hours. Abandonment closes the work as `cancelled` through `Work._set` with
+the reason recorded. Nothing is deleted.
+
+### The Chair key, which was genuinely exposed
+
+    live key    mode 757   -- group AND other could read it
+    history     455 keys at 670 across keys/ and keys.quarantine/
+
+All 455 are now 600 and `security.chair_key` is clear. A credential readable by every account on the
+host is not a style problem.
+
+### A lead that did not pan out, recorded so nobody re-runs it
+
+The idle department (a ready `plan` stage, three active employees, zero runs in 24h) looked like a
+staffing defect, and every employee's `key_hash` is NULL -- which reads exactly like "nobody can
+authenticate". It is not: **0 of 29 employees have keys and 206 runs happened in 24 hours.**
+Dispatch authenticates by per-run token; employee keys are an optional second path. The idle
+department's cause is still unknown, and that is the honest state.
+
+### Also
+
+`test_push_and_schedules::test_dispatch_through_driver_end_to_end` fails here. Verified by stashing:
+it fails on the parent commit too. Pre-existing, not mine, and left alone.
