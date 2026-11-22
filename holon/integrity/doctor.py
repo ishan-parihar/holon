@@ -399,8 +399,23 @@ def _telegram_surface(k, add) -> None:
             if val is None:
                 continue
             homes.append(Path(getattr(val, "root", val)))
-        homes.append(Path(os.environ.get("HOLON_HOME") or Path.home() / "holon"))
-        homes.append(Path.home() / "holon")
+        # THE FALLBACK IS SCOPED TO THE INSTANCE UNDER CHECK. It used to append
+        # `Path.home()/"holon"` and `~/.config/holon` unconditionally, so a FRESH instance home --
+        # every test, and any second instance on the host -- found the operator's live bot token
+        # and made a real `api.telegram.org` call. Measured 2026-11-22: `tests.test_loops` could
+        # not finish, its stack in `_telegram_surface`'s `create_connection`. The check exists to
+        # say whether THIS instance can reach its dashboard, and a check that answers about a
+        # different instance's credentials is worse than one that cannot answer.
+        #
+        # `HOLON_HOME` is the operator's explicit override and stays; the bare `~/.config/holon`
+        # candidate is only added when the instance being checked IS that home.
+        env_home = os.environ.get("HOLON_HOME")
+        if env_home:
+            homes.append(Path(env_home))
+        here = Path(homes[0]) if homes else None
+        for extra in (Path.home() / "holon", Path.home() / ".config" / "holon"):
+            if here is not None and extra.resolve() == here.resolve():
+                homes.append(extra)
         for candidate in (h / "telegram.json" for h in homes):
             try:
                 if candidate.exists():

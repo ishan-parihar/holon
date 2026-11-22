@@ -20,7 +20,8 @@ from tests.helpers import JD, KernelCase
 
 
 class TokenEconomy(KernelCase):
-    pipeline = '[pipeline]\nresearch = "never"\nshape = "never"\n[healing]\ndoctor_every_min = 0\n'
+    pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\n'
+                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n')
 
     def setUp(self):
         super().setUp()
