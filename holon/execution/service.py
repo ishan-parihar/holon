@@ -2275,6 +2275,26 @@ class Kernel:
                 return n
             n += 1
 
+    def _dream_if_due(self) -> dict | None:
+        """Run the dream pass when `[dream] enabled` says the loop should, else nothing.
+
+        `enabled` is the only key that decides whether the loop runs it. `auto_commit` is separate
+        and defaults to False: a pass that WROTE to memory unattended is the thing this subsystem
+        exists to prevent, so the pass produces proposals a reader approves by hand
+        (`holon dream approve`) and never commits on its own.
+
+        Returns the pass's report, or None when the dream is off or nothing was due.
+        """
+        cfg = self.config["dream"]
+        if self.dream is None:
+            return None
+        # `Dream.run` reclaims stale leases itself, so there is nothing to do here but decide
+        # whether the pass is on and hand it its budget.
+        if not cfg.get("enabled"):
+            return None
+        return self.dream.run(auto_commit=bool(cfg.get("auto_commit")),
+                              limit=int(cfg.get("limit") or 200))
+
     def _sweep_dossiers(self, limit: int = 2) -> list[dict]:
         """Give every automation that has no dossier one, a few per tick.
 
@@ -2304,7 +2324,10 @@ class Kernel:
                 subject = subject_key_for(self.wconn, r["kind"], r["ref"])
                 d = dossier.build(self, subject)
                 path = f"dossier:{r['ref']}"
-                lc.set_dossier(r["kind"], r["ref"], path)
+                # probed=False, explicitly: the sweep measures history and CANNOT probe, because
+                # re-running an operation's own command could have side effects. A dossier that
+                # says otherwise would let the flip gate read a proof that never happened.
+                lc.set_dossier(r["kind"], r["ref"], path, probed=False)
                 out.append({"kind": r["kind"], "ref": r["ref"], "path": path,
                             "runs": (d.get("runs") or {}).get("total")})
             except Exception:
@@ -3869,6 +3892,21 @@ class Kernel:
             self.work.classify_failures()
         except Exception:
             pass
+        # THE DREAM PASS, ON THE SAME HEARTBEAT -- the fourth mechanism this session found with no
+        # automatic caller. `[dream] enabled` was documented as "the only key that decides whether
+        # the LOOP runs it at all", and no loop ran it: `Dream.run` was reachable only from
+        # `holon dream run`, by hand. The leased engine, the lease-reclaim sweep and the mutation
+        # gates were all built, tested and never fired on their own.
+        #
+        # Off by default, and the default holds: a pass that wrote to memory unattended is exactly
+        # what `auto_commit` exists to gate, and the heartbeat imports the working tree. `reclaim_stale`
+        # runs whenever the dream is enabled at all, because a lease nobody clears is a row stuck in
+        # `running` forever whether or not the pass is on.
+        dream_report = None
+        try:
+            dream_report = self._dream_if_due()
+        except Exception:
+            pass
         swept = self.work.sweep_leases()
         # A PROBE THAT NEVER RAN MUST GO BACK TO `gated`, or a release silently becomes a free pass:
         # `release` moves a subject to `probing` so it gets ONE run, and if that run never happens
@@ -4024,6 +4062,10 @@ class Kernel:
                 # the same, which is the silence this whole record is about.
                 "script_deferred": len(deferred_scripts),
                 "salvaged": salvaged,
+                # WHETHER THE DREAM RAN, AND WHAT IT FOUND. The pass had no automatic caller, so
+                # the tick is now the caller -- and a caller whose work is invisible is the silence
+                # the loop kept being measured by. None when it is off or found nothing to do.
+                "dream": dream_report,
                 # how many feedback loops RAISED. The summary line said how many fired and never
                 # whether any had stopped: a tick with every loop broken read the same as a clean one.
                 "trigger_failures": list(getattr(self, "_trigger_failures", []))}
