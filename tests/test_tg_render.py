@@ -96,8 +96,8 @@ class TheKeyboardIsAnArrayOfRows(unittest.TestCase):
         rows = _rows_of(decisions=3, questions=2, incidents=4)
         text = "\n".join(f"• {_subject_of(r)}"
                          for r in rows)
-        pieces = R.chunk(text, _key_rows(rows),
-                         nav=[[{"text": "Status", "callback_data": "nav:home"}]])
+        nav = [[{"text": "Status", "callback_data": "nav:home"}]]
+        pieces = R.fit(text, _key_rows(rows) + nav)
         for msg_no, (_body, keyboard) in enumerate(pieces, 1):
             self.assertIsInstance(keyboard, list)
             for entry in keyboard:
@@ -111,13 +111,19 @@ class TheKeyboardIsAnArrayOfRows(unittest.TestCase):
     def test_a_row_is_never_spliced_across_pieces(self):
         rows = _rows_of(incidents=40)
         text = "\n".join("• number " + str(i) for i in range(1, 41))
-        pieces = R.chunk(text, _key_rows(rows, buttons_per_row=3))
+        pieces = R.fit(text, _key_rows(rows, buttons_per_row=3))
         total = sum(1 for _b, kb in pieces for row in kb for b in row
                     if str(b["callback_data"]).startswith("act:"))
         self.assertEqual(120, total, "a button that could not fit must start a new piece, never vanish")
 
 
 class ChunkBudgetsAreHeld(unittest.TestCase):
+    """The fitter is `render.fit`: the renderer owns the budget and the split.
+
+    It was two functions -- `render.chunk` here and `holon_telegram._fit` in the adapter --
+    with only the adapter's one live. Two fitters over one budget is how a button went missing
+    on one path and not the other, so the adapter's fitter moved here and the dead twin went.
+    """
 
     def test_a_long_message_splits_into_pieces_that_all_fit(self):
         n = 45
@@ -127,7 +133,7 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
                          for i in range(1, n + 1))
         nav = [[{"text": "Status", "callback_data": "nav:home"},
                  {"text": "Inbox", "callback_data": "nav:inbox"}]]
-        pieces = R.chunk(text, _key_rows(rows, buttons_per_row=2), nav)
+        pieces = R.fit(text, _key_rows(rows, buttons_per_row=2) + nav)
         self.assertGreater(len(pieces), 1, "45 rows cannot fit in one message")
         for body, keyboard in pieces:
             self.assertLessEqual(len(body), R.MAX_MESSAGE_CHARS)
@@ -140,7 +146,7 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
         line = "• " + "x" * (R.MAX_MESSAGE_CHARS + 400)
         rows = [_decision(1)]
         nav = [[{"text": "Home", "callback_data": "nav:home"}]]
-        pieces = R.chunk(line, [_key_rows(rows)[0]], nav)
+        pieces = R.fit(line, [_key_rows(rows)[0]] + nav)
         self.assertGreater(len(pieces), 1, "an over-long line is split, never truncated")
         for body, keyboard in pieces:
             self.assertLessEqual(len(body), R.MAX_MESSAGE_CHARS)
@@ -148,8 +154,8 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
 
     def test_empty_input_is_one_honest_piece(self):
         nav = [[{"text": "Home", "callback_data": "nav:home"}]]
-        self.assertEqual([("Nothing needs you.", nav)], R.chunk("", [], nav))
-        self.assertEqual([("Nothing needs you.", [])], R.chunk("", []))
+        self.assertEqual([("Nothing needs you.", nav)], R.fit("", list(nav)))
+        self.assertEqual([("Nothing needs you.", [])], R.fit("", []))
 
 
 class SubjectIsTheLineAThumbReads(unittest.TestCase):

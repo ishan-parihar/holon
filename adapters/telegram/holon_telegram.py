@@ -150,11 +150,36 @@ class FakeApi:
         return self.call(method, payload)
 
 
+# THE LONG-POLL'S OWN WAIT, AND WHY IT IS NOT THE SOCKET'S. Telegram holds a `getUpdates` open
+# for as long as the payload's `timeout` says, and the socket has to outlive that wait or every
+# quiet cycle ends in a read timeout. Measured on the live unit 2026-11-21: the payload asked for
+# 25 s, `call` overwrote it with the socket's 30 s, and `urlopen` used that same 30 -- so fifteen
+# consecutive cycles died with `getUpdates failed: The read operation timed out`, 31 seconds
+# apart, and a real network fault was indistinguishable from an idle poll.
+LONGPOLL_TIMEOUT_S = 25
+SOCKET_MARGIN_S = 10
+
+# Telegram's edit cap is 4,096 characters; 3,900 leaves room for the escaping a body gains on
+# its way to the wire. The number was previously written six times as a bare `[:3900]`.
+MAX_EDIT_CHARS = 3900
+
+
+class _KernelDown(Exception):
+    """The kernel did not answer. One absence renders it; a screen never guesses.
+
+    `Holon.json` returns `{}` for both "nothing owed" and "no answer", so every screen's
+    `{} or []` turned an unreachable organisation into a quiet day. `_screen` catches this and
+    renders `absence("kernel_down")`, which says the connection failed and nothing was changed.
+    """
+
+
 class Telegram:
     """The real Bot API, and the only place this file speaks HTTP."""
 
     def __init__(self, token: str, timeout_s: int = 30) -> None:
-        self.token, self.timeout = token, timeout_s
+        self.token = token
+        # the socket always outlives the longest wait any call can be asked to make
+        self.timeout = max(int(timeout_s), LONGPOLL_TIMEOUT_S + SOCKET_MARGIN_S)
 
     def _post(self, method: str, payload: dict) -> dict:
         body = json.dumps(payload).encode()
@@ -180,7 +205,11 @@ class Telegram:
 
     def call(self, method: str, payload: dict) -> dict:
         if method == "getUpdates":
-            payload = {**payload, "timeout": self.timeout}
+            # the long-poll's wait is its own constant, never the socket's timeout: a socket that
+            # outlives the wait is what keeps an idle cycle from looking like a failure.
+            payload = {**payload,
+                       "timeout": min(int(payload.get("timeout") or LONGPOLL_TIMEOUT_S),
+                                      LONGPOLL_TIMEOUT_S)}
         return self._post(method, payload)
 
     def send(self, method: str, payload: dict) -> dict:
@@ -209,6 +238,12 @@ class Holon:
     def __init__(self, home: str | None = None, api=None) -> None:
         self.home = home or os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
         self.api = api      # injected by tests; the real path uses subprocess
+        # THE LAST CALL'S VERDICT. `json()` returned `{}` both for "the kernel answered with
+        # nothing" and for "the kernel did not answer", and every screen's `{} or []` rendered
+        # the second as the first -- a calm, empty organisation while the database was locked.
+        # `run()` records which happened, and a screen renders `absence("kernel_down")` instead
+        # of a quiet day.
+        self.ok = True
 
     def run(self, *argv: str) -> str:
         cmd = [sys.executable, "-m", "holon", "--home", self.home, "--json", *map(str, argv)]
@@ -224,13 +259,16 @@ class Holon:
         # The rule: a command that produced parseable JSON on stdout answered, whatever it exited
         # with. Only a stdout that is not JSON is a failure, and then the stderr is the report.
         if p.stdout.strip().startswith(("{", "[")):
+            self.ok = True
             return p.stdout
+        self.ok = False
         return f"holon {argv[0] if argv else '?'} failed (exit {p.returncode}): {(p.stderr or p.stdout or '')[:800]}"
 
     def json(self, *argv: str):
         try:
             return json.loads(self.run(*argv))
         except (ValueError, Exception):
+            self.ok = False
             return {}
 
     def actor(self, identity: str) -> str | None:
@@ -302,88 +340,6 @@ def _escape_markdown(text: str) -> str:
     return re.sub(r"(?m)^\\?\*(.+?)\\?\*$", r"*\1*", escaped)
 
 
-def _fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
-    """Split one message into Telegram-sized pieces, keeping every button.
-
-    Buttons are never dropped: a row whose buttons do not fit starts a new message, and a
-    message's nav row is repeated on each piece so the reader can always move. Text is cut on a
-    line boundary, because a subject cut mid-word is worse than a subject cut short.
-    """
-    out: list[tuple[str, list[list[dict]]]] = []
-    lines = text.split("\n")
-    # key_rows is parallel to the non-nav rows the renderer emitted; the nav rows are appended
-    # last, and THERE MAY BE MORE THAN ONE (the renderer's `_with_nav` emits a paging row and a
-    # home row). Stripping only the last one made a nav row look like content, so it was
-    # distributed among the bullets and a real row lost its place -- which is how the button
-    # count came out short. Strip every trailing nav row.
-    def _is_nav(row: list[dict]) -> bool:
-        return bool(row) and all(b.get("callback_data", "").startswith("nav:")
-                                 for b in row)
-
-    nav: list[list[dict]] = []
-    while key_rows and _is_nav(key_rows[-1]):
-        nav.insert(0, key_rows.pop())
-    content = list(key_rows)
-    # THE LINE/ROW MAP IS NOT 1:1. `render_digest` once emitted exactly one button row per
-    # bullet line, and `_fit` relied on that. The renderer does not: the incidents screen emits
-    # one row per GROUP and one per ITEM beneath it, so 6 bullet lines carried 12 rows and half
-    # the buttons were silently dropped -- `sum` counted 18 produced and 7 delivered. So the
-    # rows are distributed by PROPORTION of the lines that carry bullets, and any remainder is
-    # appended to the last piece, where the subject it belongs to already sits.
-    bullet_idx = [i for i, l in enumerate(lines) if l.startswith("• ")]
-    per_line: dict[int, list[list[dict]]] = {}
-    if bullet_idx and content:
-        # rows that belong to a bullet line, in order; a screen with more rows than bullets
-        # gives each bullet the rows its position implies and leaves the rest to the tail.
-        base, extra = divmod(len(content), len(bullet_idx))
-        at = 0
-        for n, li in enumerate(bullet_idx):
-            take = base + (1 if n < extra else 0)
-            per_line[li] = content[at:at + take]
-            at += take
-        # whatever the proportion did not place (a screen that emits trailing rows with no
-        # bullet at all) goes to the last bullet line rather than vanishing.
-        if at < len(content) and bullet_idx:
-            per_line[bullet_idx[-1]] = per_line[bullet_idx[-1]] + content[at:]
-
-    ki = 0
-    cur: list[str] = []
-    cur_keys: list[list[dict]] = []
-    size = 0
-
-    def flush():
-        nonlocal cur, cur_keys, size
-        if not cur:
-            return
-        out.append(("\n".join(cur), cur_keys + nav))
-        cur, cur_keys, size = [], [], 0
-
-    for line_no, line in enumerate(lines):
-        cost = len(line) + 1
-        # a line that belongs to a row with buttons takes that row's buttons with it
-        row_keys = per_line.get(line_no, [])
-        # `inline_keyboard` is an ARRAY OF ROWS: [[button, ...], [button, ...]]. A row is
-        # appended whole, never spliced in -- extending here produced [btn, btn, [nav]] for
-        # every input, which is a bare button where Telegram requires an array, and it
-        # rejected every real digest. Proven by running _fit on three rendered rows.
-        row_buttons = len(row_keys)
-        # The budgets belong to the renderer and live there; reading them from this module's
-        # globals raised NameError on the first real `deliver`, which no test caught because
-        # every test that exercises `_fit` imports it through a path that also loaded render.py.
-        if cur and (size + cost > _render.MAX_MESSAGE_CHARS
-                    or sum(len(r) for r in cur_keys) + row_buttons > _render.MAX_BUTTONS):
-            flush()
-        cur.append(line)
-        # `row_keys` is a LIST OF ROWS, and `cur_keys` is a list of rows -- so it extends. The
-        # earlier `append` nested a list inside the keyboard (`[[btn, btn]]` became
-        # `[[[btn, btn]]]`) and made the button budget count rows as one button each, which is
-        # the other half of why the count came out short.
-        if row_keys:
-            cur_keys.extend(row_keys)
-        size += cost
-    flush()
-    return out or [("Nothing needs you.", nav)]
-
 # ── the session: what a press does ────────────────────────────────────────────
 
 class Bot:
@@ -433,7 +389,88 @@ class Bot:
             # take the whole poll loop down for a cache write.
             pass
 
+    # ── the kernel seam, with an answer or a stated failure ──
+    def _k(self, *argv):
+        """One kernel call that REFUSES to pass a failure off as an empty answer.
+
+        `Holon.json` returns `{}` both when the kernel answered "nothing" and when it did not
+        answer at all, so every screen's `{} or []` rendered an unreachable organisation as a
+        calm, empty one. `_screen` catches what this raises and renders the one absence that
+        says so.
+        """
+        out = self.k.json(*argv)
+        # `getattr`: a test double need not carry a verdict, and an absent verdict reads as
+        # "the call answered", which is what the double means.
+        if not getattr(self.k, "ok", True):
+            raise _KernelDown()
+        return out
+
     # ── outbound ──
+    #
+    # ONE SEND PATH, ONE DIALECT. There were six: `deliver` escaped and set a mode, `_command`
+    # escaped and set a mode, and `_act`/`_second_tap`/`_callback` sent `Holon.run` stdout raw
+    # with no mode and a hand-rolled `[:3900]` cut. The escaped paths read correctly and the raw
+    # ones put `{"work": {"cancelled": 138...` on the phone (measured live 2026-11-20: /status was
+    # 5,875 bytes of JSON cut mid-object). Every send and every edit now goes through these two.
+    def _confirm_rows(self, data: str) -> list[list[dict]]:
+        """The keyboard a first tap leaves behind: Confirm, Cancel, then the nav.
+
+        Confirm carries the ORIGINAL callback data, because the second-tap check compares it:
+        a fresh `confirm:<n>` token would make the second press look like a first one.
+        """
+        return [[_render._button("✅ Confirm", data),
+                 _render._button("✖ Cancel", "act:cancel")],
+                *_render._nav_rows()]
+
+    def _send(self, chat: int, text: str, keys: list[list[dict]] | None = None,
+              escape: bool = True) -> bool:
+        """One message, escaped for the mode it is sent under, budgeted by the renderer.
+
+        `escape=False` is for text the RENDERER composed: its screens are already MarkdownV2
+        (headings, severity glyphs, `backticked` check names), and escaping them turns every
+        screen into visible backslashes. Raw kernel text -- a digest body, `task show` stdout,
+        a typed answer -- is escaped, because that is the text that once shipped a JSON blob
+        and a 400 to the phone.
+
+        Returns False if any piece failed, so a caller that must report the failure can.
+        """
+        ok = True
+        for chunk, chunk_keys in _render.fit(_escape_markdown(text) if escape else text,
+                                       keys or []):
+            res = self.api.send("sendMessage", {
+                "chat_id": chat, "text": chunk, "parse_mode": "MarkdownV2",
+                **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
+            ok = bool((res or {}).get("ok", True)) and ok
+        return ok
+
+    def _edit(self, chat: int, message_id, text: str,
+              keys: list[list[dict]] | None = None, escape: bool = True) -> bool:
+        """Rewrite a message in place. `keys=None` leaves its keyboard alone.
+
+        OMITTING `reply_markup` REMOVES a message's inline keyboard, which is why this takes the
+        keyboard as an argument instead of dropping it: the first tap of a confirmation used to
+        edit the message with `text=` only, so the button it told the reader to press again was
+        gone. A caller that means to clear the keyboard passes `[]`.
+        """
+        body = _escape_markdown(text) if escape else text
+        if len(body) > MAX_EDIT_CHARS:
+            cut = body[:MAX_EDIT_CHARS].rsplit("\n", 1)[0] or body[:MAX_EDIT_CHARS]
+            # a cut can land between a backslash and the character it escapes; that half is a
+            # parse error the API rejects the WHOLE message for
+            if cut.endswith("\\") and not cut.endswith("\\\\"):
+                cut = cut[:-1]
+            body = cut
+        payload = {"chat_id": chat, "message_id": message_id, "text": body,
+                   "parse_mode": "MarkdownV2"}
+        if keys is not None:
+            payload["reply_markup"] = {"inline_keyboard": keys}
+        res = self.api.send("editMessageText", payload)
+        if not (res or {}).get("ok", True):
+            # a message too old to edit, or already edited: say it as a new message rather than
+            # leaving the tap looking dead
+            return self._send(chat, text, keys, escape=escape)
+        return True
+
     def deliver(self, message: str, digest_json: str) -> int:
         """The `[notify] command`: one message to every Chair channel, with its buttons.
 
@@ -473,16 +510,11 @@ class Bot:
             # `_escape_markdown` escapes for -- so a single backtick in an incident subject
             # (`holon doctor`, which the kernel emits) opens a code span that never closes and
             # the API rejects the ENTIRE message: 400 "can't parse entities". Measured on the
-            # live digest, 202 rows, byte offset 609. Content-derived text is escaped; only the
-            # renderer's own markers stay live.
-            for chunk, chunk_keys in _fit(_escape_markdown(body), keys):
-                res = self.api.send("sendMessage", {
-                    "chat_id": chat_id, "text": chunk, "parse_mode": "MarkdownV2",
-                    **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
-                if not (res or {}).get("ok", True):
-                    failed += 1
-                    print(f"telegram: send to {chat_id} failed: "
-                          f"{str(res.get('description'))[:200]}", file=sys.stderr)
+            # live digest, 202 rows, byte offset 609. `_send` owns the escaping, the mode and
+            # the budget, so the digest and every typed reply share one dialect.
+            if not self._send(chat_id, body, keys):
+                failed += 1
+                print(f"telegram: send to {chat_id} failed", file=sys.stderr)
         return failed
 
     # ── inbound ──
@@ -509,14 +541,12 @@ class Bot:
             if who is None:
                 # The kernel did not answer. Say THAT, and do not touch pending state --
                 # an outage must not silently cancel a confirmation the Chair armed.
-                self.api.send("sendMessage", {
-                    "chat_id": chat,
-                    "text": "I can't reach the organization right now.\n"
-                            "This is about the connection, not about you.\n"
-                            "Try again in a moment."})
+                self._send(chat, "I can't reach the organization right now.\n"
+                                 "This is about the connection, not about you.\n"
+                                 "Try again in a moment.")
                 continue
             if who != vocab.CHAIR:
-                self.api.send("sendMessage", {"chat_id": chat, "text": "This channel is not the Chair's."})
+                self._send(chat, "This channel is not the Chair's.")
                 continue
             text = (msg.get("text") or "").strip()
             # /cancel is the ONE slash command that must reach the pending handler first.
@@ -533,9 +563,7 @@ class Bot:
             else:
                 # A message with nothing pending used to get NO reply at all. Say what is
                 # available rather than leaving the operator typing into silence.
-                self.api.send("sendMessage", {
-                    "chat_id": chat,
-                    "text": "Send /help to see what I can do."})
+                self._send(chat, "Send /help to see what I can do.", _render._nav_rows())
             # handled: only now is the update consumed
             self._offset(u["update_id"] + 1)
 
@@ -565,18 +593,10 @@ class Bot:
             body, keys = self.k.run("msg", "reply", args[0], " ".join(args[1:])), None
         else:
             body, keys = "I don't know that one. /help lists what I can do.", None
-        # One send path, one dialect: the escape set is MarkdownV2's, so the mode must be too
-        # (the same rule as deliver's send). The cut is on a line boundary and drops a dangling
-        # escape half, so a long /status cannot split a `\X` pair into a 400.
-        text = _escape_markdown(body)
-        if len(text) > 3900:
-            text = text[:3900].rsplit("\n", 1)[0] or text[:3900]
-            if text.endswith("\\") and not text.endswith("\\\\"):
-                text = text[:-1]
-        self.api.send("sendMessage", {"chat_id": chat,
-                                      "text": text,
-                                      "parse_mode": "MarkdownV2",
-                                      **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
+        # One send path, one dialect: `_send` escapes for MarkdownV2, budgets the text and keeps
+        # the buttons. The old tail hand-rolled the escape and a `[:3900]` cut, which is how a
+        # long /status could split a `\X` pair into a 400.
+        self._send(chat, body, keys, escape=False)
 
     def _callback(self, chat: int, cb: dict) -> None:
         data, msg_id = cb.get("data", ""), (cb.get("message") or {}).get("message_id")
@@ -589,9 +609,21 @@ class Bot:
         rid = parts[2] if len(parts) > 2 else ""
         if ns == "nav":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            body, keys = self._screen(action, chat_key=chat)
-            self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id, "text": body[:3900],
-                                              **({"reply_markup": {"inline_keyboard": keys}} if keys else {})})
+            # THE TAP'S OWN ARGUMENT HAS TO REACH THE SCREEN. The renderer emits
+            # `nav:<screen>:page:<n>` and `nav:people:dept:<slug>`, and this called
+            # `self._screen(action, chat_key=chat)` -- dropping `rid`, so every paging arrow
+            # re-rendered page 1 and every department button was a no-op. Measured 2026-11-22:
+            # a screen past 12 rows was unreachable.
+            page, kw = 0, {}
+            if rid.startswith("page:"):
+                try:
+                    page = max(0, int(rid.split(":", 1)[1]))
+                except ValueError:
+                    page = 0
+            elif rid.startswith("dept:"):
+                kw["dept"] = rid.split(":", 1)[1]
+            body, keys = self._screen(action, page=page, chat_key=chat, **kw)
+            self._edit(chat, msg_id, body, keys, escape=False)
             return
         # EVERY mutating action takes two taps. The first one asks; the second one does.
         # (finding R4: a single mis-tap on a phone destroys work and there is no undo)
@@ -600,8 +632,7 @@ class Bot:
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "done"})
             self.pending.pop(chat, None)
             self._save_pending()
-            body = self._act(data)
-            self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id, "text": body[:3900]})
+            self._edit(chat, msg_id, self._act(data), _render._nav_rows())
             return
         if ns == "open":
             # A GROUP button: "Open · 85" opens the incidents in one failure class. It has to be
@@ -614,21 +645,27 @@ class Bot:
                 rows = [r for r in (self.k.json("digest", "--all", "--json") or [])
                         if _render.failure_class(r) == key]
                 body, keys = _render.screen("incidents", rows, page=0)
-                self.api.send("sendMessage", {"chat_id": chat, "text": body[:3900],
-                                              **({"reply_markup": {"inline_keyboard": keys}}
-                                                 if keys else {})})
+                self._send(chat, body, keys, escape=False)
                 return
-            self.api.send("sendMessage", {"chat_id": chat,
-                                          "text": f"I don't know how to open {kind}."})
+            self._send(chat, f"I don't know how to open {kind}.")
+            return
+        # /cancel and the ✖ button land here: drop the arming and say so.
+        if ns == "act" and action == "cancel":
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            had = self.pending.pop(chat, None)
+            self._save_pending()
+            body, keys = "Cancelled." , _render._nav_rows()
+            if had and had.get("mode") == "confirm":
+                body = f"Cancelled: {had.get('verb')} {had.get('id')}. Nothing was changed."
+            self._edit(chat, msg_id, body, keys)
             return
         # A READ is not a change: `act:show` opens one item and must never arm the two-tap gate.
         # The old code sent it through the confirm branch, so "Read" asked
         # "Press again to confirm -- this changes work" about opening a document.
         if ns == "act" and action == "show":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            body = self._act(data)
-            self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id,
-                                              "text": body[:3900]})
+            self._edit(chat, msg_id, self._act(data),
+                       _render._back_row() + _render._nav_rows())
             return
         # A question wants an ANSWER, not a confirmation: the second step is typing it.
         # The renderer emits `act:answer`; this checked `action == "reply"`, a name render.py
@@ -642,26 +679,25 @@ class Bot:
             self._save_pending()
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                                   "text": "Send your answer."})
-            self.api.send("sendMessage", {"chat_id": chat,
-                                          "text": "What is your answer? Type it here (or /cancel)."})
+            self._send(chat, "What is your answer? Type it here (or /cancel).",
+                       _render._nav_rows())
             return
         self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
                               "message_id": msg_id}
         self._save_pending()
         self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
-                                              "text": "Press again to confirm — this changes work."})
-        # THE FIRST TAP MUST CHANGE THE MESSAGE YOU TAPPED. This only sent a NEW text, so on
-        # a phone the tap looked dead: the screen scrolled on by one line and the button you
-        # pressed still read "Approve", inviting a third tap that did nothing. Measured
-        # 2026-11-20: the Chair pressed Approve and reported "nothing changed or worked".
-        # Editing the tapped message in place is the one signal that cannot be scrolled past.
-        confirm_text = (f"Confirm: {action} {rid}. Press the same button again, or type /cancel.")
-        res = self.api.send("editMessageText", {"chat_id": chat, "message_id": msg_id,
-                                                "text": confirm_text[:3900]})
-        if not (res or {}).get("ok", True):
-            # A message too old to edit, or already edited: say it as a new message rather
-            # than leaving the tap looking dead.
-            self.api.send("sendMessage", {"chat_id": chat, "text": confirm_text[:3900]})
+                                              "text": "Press Confirm to do it — this changes work."})
+        # THE FIRST TAP MUST CHANGE THE MESSAGE YOU TAPPED, AND KEEP ITS BUTTONS. This only sent a
+        # NEW text, so on a phone the tap looked dead: the screen scrolled on by one line and the
+        # button you pressed still read "Approve", inviting a third tap that did nothing (measured
+        # 2026-11-20: the Chair pressed Approve and reported "nothing changed or worked").
+        # Editing the tapped message in place is the one signal that cannot be scrolled past --
+        # but `editMessageText` without `reply_markup` REMOVES the inline keyboard, so the first
+        # version of this fix told the reader to "press the same button again" about a button it
+        # had just deleted. The confirm row is rebuilt here, and its Confirm button carries the
+        # original `data`, which is what the second-tap check compares.
+        confirm_text = f"Confirm: {action} {rid}. Press Confirm, or type /cancel."
+        self._edit(chat, msg_id, confirm_text, self._confirm_rows(data))
 
     def _second_tap(self, chat: int, text: str) -> None:
         """A typed message either ANSWERS a pending question or CANCELS a pending tap.
@@ -672,14 +708,14 @@ class Bot:
         wait = self.pending.pop(chat, None)
         self._save_pending()
         if not wait:
-            self.api.send("sendMessage", {"chat_id": chat, "text": "Nothing is waiting for an answer."})
+            self._send(chat, "Nothing is waiting for an answer.")
             return
         if text.strip().lower() == "/cancel":
-            self.api.send("sendMessage", {"chat_id": chat, "text": "Cancelled."})
+            self._send(chat, "Cancelled.")
             return
         if wait.get("mode") == "input":
             body = self.k.run("msg", "reply", wait["id"], text.strip())
-            self.api.send("sendMessage", {"chat_id": chat, "text": body[:3900]})
+            self._send(chat, body, _render._nav_rows())
             return
         self.api.send("sendMessage", {"chat_id": chat, "text": f"Cancelled: {wait.get('verb')} {wait.get('id')}"})
 
@@ -693,7 +729,19 @@ class Bot:
             return self.k.run("plan", "reject", rid)
         return self.k.run("task", "show", rid)
 
-    def _screen(self, name: str, page: int = 0,
+    def _screen(self, name: str, page: int = 0, chat_key: int | None = None,
+                **kw) -> tuple[str, list[list[dict]]]:
+        """One screen, or the one absence that says the kernel did not answer."""
+        try:
+            return self._screen_inner(name, page=page, chat_key=chat_key, **kw)
+        except _KernelDown:
+            self._last_failure = "the kernel did not answer"
+            return _render.absence("kernel_down")
+        except Exception as e:                  # a screen that raises must not kill the poller
+            self._last_failure = f"{type(e).__name__}: {e}"[:300]
+            return _render.absence("error", reason=self._last_failure)
+
+    def _screen_inner(self, name: str, page: int = 0,
                 chat_key: int | None = None) -> tuple[str, list[list[dict]]]:
         """Every screen the renderer's nav row can ask for, served by the renderer.
 
@@ -714,9 +762,9 @@ class Bot:
             if not hist or hist[-1] != name:
                 hist.append(name)
         if name == "digest" or name == "inbox":
-            return render_digest(self.k.json("digest", "--all", "--json") or [])
+            return render_digest(self._k("digest", "--all", "--json") or [])
         if name == "incidents":
-            return _render.screen("incidents", self.k.json("digest", "--all", "--json") or [],
+            return _render.screen("incidents", self._k("digest", "--all", "--json") or [],
                                   page=int(page or 0))
         if name == "approvals":
             # The plan queue, ALL approvers -- not only the Chair-routed digest rows. The
@@ -726,7 +774,7 @@ class Bot:
             # said "Nothing needs you" with two emp-routed approvals owed. The renderer's
             # rows are digest-shaped, so the queue rows are mapped: id/grade/title/approver.
             # The kind is the renderer's own constant, never a restated literal (surface.vocab).
-            q = self.k.json("plan", "queue", "--approver", "all")
+            q = self._k("plan", "queue", "--approver", "all")
             rows = []
             for a in (q if isinstance(q, list) else []):
                 if not isinstance(a, dict):
@@ -742,7 +790,7 @@ class Bot:
             # -- the renderer must not know the kernel's shape and the kernel must not know the
             # renderer's.
             rows = []
-            org = self.k.json("org")
+            org = self._k("org")
             for dept in (org if isinstance(org, list) else []):
                 for emp in ((dept or {}).get("employees") or []):
                     # The renderer reads `department` and `name` (render.py's _ROW_FIELDS).
@@ -753,13 +801,22 @@ class Bot:
                                  "role": emp.get("title"),
                                  "department": dept.get("name") or dept.get("slug"),
                                  "status": emp.get("status")})
+            # A department tap carries its slug (`nav:people:dept:<slug>`). Honour it: the
+            # renderer emits that button for every department, so dropping the argument made
+            # eleven of them no-ops that re-rendered all 29 people.
+            want = (kw or {}).get("dept")
+            if want:
+                rows = [r for r in rows
+                        if (r.get("department") or "").lower() == str(want).lower()]
+                if not rows:
+                    return _render.absence("gone", f"no one is in {want}.")
             return _render.screen("people", rows, page=int(page or 0))
         if name == "health":
             # `holon --json doctor` returns {"errors": n, "findings": [...]}. The real seam
             # returns `{}` on any failure, so this is normally a dict -- but a caller may hand
             # a bare list, and a screen that raises takes the whole poll loop's exception
             # handler with it. Read whichever shape arrived.
-            raw = self.k.json("doctor")
+            raw = self._k("doctor")
             findings = raw.get("findings") if isinstance(raw, dict) else raw
             # The renderer reads `severity`/`text`; `holon --json doctor` emits
             # `severity`/`check`/`message`, and its severities are `error`/`warning` where the
@@ -798,9 +855,9 @@ class Bot:
             # and digest rows carry none -- so it read "Teams · 0" for an organisation of ten
             # departments. The renderer takes the count as a kwarg for exactly this reason; the
             # adapter is the only side that can ask the kernel.
-            org = self.k.json("org")
+            org = self._k("org")
             teams = len(org) if isinstance(org, list) else 0
-            return _render.screen("home", self.k.json("digest", "--all", "--json") or [],
+            return _render.screen("home", self._k("digest", "--all", "--json") or [],
                                   page=int(page or 0), teams=teams)
         if name == "board":
             # The board is the ready work as a LIST, not a JSON dump. These two screens were
@@ -809,7 +866,7 @@ class Bot:
             # screens and left these two as kernel stdout. `--stages` is a BOOLEAN flag
             # (show stage nodes); the old code passed "ready" as its value, so the query
             # was a usage error whose error-dict rendered as an empty board.
-            raw = self.k.json("task", "list", "--stages", "--status", vocab.STAGE_READY,
+            raw = self._k("task", "list", "--stages", "--status", vocab.STAGE_READY,
                               "--limit", "15")
             rows = raw if isinstance(raw, list) else []
             if not rows:
@@ -825,7 +882,7 @@ class Bot:
         if name == "status":
             # The status screen is a SUMMARY the reader can read, not the kernel's --json
             # stdout. Same defect as board: /status shipped 5,875 bytes of JSON cut at 3900.
-            s = self.k.json("status")
+            s = self._k("status")
             if not isinstance(s, dict):
                 return ("I can't reach the organization right now.\n"
                         "This is about the connection, not about you.", _render._nav_rows())
@@ -843,6 +900,21 @@ class Bot:
                 lines.append(f"{s['awaiting_delegated']} awaiting a delegate")
             lines.append(f"{s.get('employees', 0)} employees · {s.get('departments', 0)} departments")
             return "\n".join(lines), _render._nav_rows()
+        if name == "refresh":
+            # A tap on Refresh means "ask again", so it re-enters the screen we were on. Without
+            # this it fell through to the unknown-screen branch and told the reader a bug
+            # existed -- the one button whose whole job is to retry.
+            back = (self._nav_stack.get(chat_key) or ["home"])[-1] if chat_key is not None                 else "home"
+            return self._screen_inner(back, page=0, chat_key=chat_key)
+        if name == "details":
+            # What went wrong, in the words of the failure rather than a stack trace.
+            why = getattr(self, "_last_failure", None)
+            if not why:
+                return ("Nothing has failed on this channel yet.\n\n"
+                        "If something did and you are reading this, the failure was not "
+                        "recorded -- that is a bug worth reporting.", _render._nav_rows())
+            return (f"Last failure on this channel:\n\n{why}\n\n"
+                    "Nothing was changed by it.", _render._nav_rows())
         # An UNKNOWN screen name is reported, not silently served as status. A screen that does
         # not exist is a bug in the renderer or a typo in a callback, and both are real
         # findings -- rendering status here is how eight of nine buttons went unnoticed.

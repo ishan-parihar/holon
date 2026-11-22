@@ -216,7 +216,10 @@ def _iso_or_text(value) -> str:
         epoch = calendar.timegm(stamp.timetuple())
     else:
         epoch = stamp.timestamp()
-    return relative_time(stamp.isoformat(), now=epoch)
+    # THE STAMP'S OWN EPOCH IS NOT "NOW". Passing it as `now` made every delta zero, so a
+    # heartbeat from three days ago rendered "just now" -- the one number on the home screen
+    # whose whole job is to tell the reader whether the loop is alive.
+    return relative_time(stamp.isoformat())
 
 
 # ── subjects: the one line a thumb reads ───────────────────────────────────
@@ -341,70 +344,113 @@ def redact_paths(text: str) -> str:
     return out
 
 
-# ── chunking: one message into Telegram-sized pieces ──────────────────────
+# ── fitting: one message into Telegram-sized pieces ─────────────────────────
 
-def chunk(text: str, key_rows: list[list[dict]], nav: list[list[dict]] | None = None):
+def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
     """Split one message into Telegram-sized pieces, keeping every button.
 
-    ``key_rows`` is parallel to the ``• ``-prefixed lines of ``text``: one row per bullet.
-    The returned keyboard is a list of ROWS -- ``[[button, ...], ...]`` -- never a bare
-    button. A row is appended whole, never spliced into two pieces. ``nav`` rows repeat on
-    every piece so the reader can always move. Empty input yields one honest piece.
+    Buttons are never dropped: a row whose buttons do not fit starts a new message, and a
+    message's nav row is repeated on each piece so the reader can always move. Text is cut on a
+    line boundary, because a subject cut mid-word is worse than a subject cut short.
     """
-    nav_rows = [list(r) for r in (nav or [])]
-    body = str(text or "")
-    if not body.strip():
-        return [("Nothing needs you.", nav_rows)]
-
-    rows = [list(r) for r in (key_rows or [])]
-    nav_buttons = sum(len(r) for r in nav_rows)
-    button_budget = max(1, MAX_BUTTONS - nav_buttons)
-
     out: list[tuple[str, list[list[dict]]]] = []
-    cur_lines: list[str] = []
-    cur_rows: list[list[dict]] = []
-    cur_size = 0
-    cur_buttons = 0
+    body = str(text or "")
+    lines = body.split("\n")
+    # key_rows is parallel to the non-nav rows the renderer emitted; the nav rows are appended
+    # last, and THERE MAY BE MORE THAN ONE (the renderer's `_with_nav` emits a paging row and a
+    # home row). Stripping only the last one made a nav row look like content, so it was
+    # distributed among the bullets and a real row lost its place -- which is how the button
+    # count came out short. Strip every trailing nav row.
+    def _is_nav(row: list[dict]) -> bool:
+        return bool(row) and all(b.get("callback_data", "").startswith("nav:")
+                                 for b in row)
+
+    nav: list[list[dict]] = []
+    while key_rows and _is_nav(key_rows[-1]):
+        nav.insert(0, key_rows.pop())
+    content = list(key_rows)
+    # THE NAV IS PART OF THE BUTTON BILL. The budget was checked against the content rows
+    # alone and the nav rows were appended afterwards, so a full screen shipped 90 content
+    # buttons plus its nav and Telegram refused the keyboard. What is left for content is
+    # what the cap has room for AFTER the nav every piece must carry.
+    nav_buttons = sum(len(row) for row in nav)
+    # An empty message is not a message: it is a silent phone. Say the honest thing instead,
+    # with the nav the reader needs to get anywhere else.
+    if not body.strip():
+        return [("Nothing needs you.", nav)]
+    # THE LINE/ROW MAP IS NOT 1:1. `render_digest` once emitted exactly one button row per
+    # bullet line, and `_fit` relied on that. The renderer does not: the incidents screen emits
+    # one row per GROUP and one per ITEM beneath it, so 6 bullet lines carried 12 rows and half
+    # the buttons were silently dropped -- `sum` counted 18 produced and 7 delivered. So the
+    # rows are distributed by PROPORTION of the lines that carry bullets, and any remainder is
+    # appended to the last piece, where the subject it belongs to already sits.
+    bullet_idx = [i for i, l in enumerate(lines) if l.startswith("• ")]
+    per_line: dict[int, list[list[dict]]] = {}
+    if bullet_idx and content:
+        # rows that belong to a bullet line, in order; a screen with more rows than bullets
+        # gives each bullet the rows its position implies and leaves the rest to the tail.
+        base, extra = divmod(len(content), len(bullet_idx))
+        at = 0
+        for n, li in enumerate(bullet_idx):
+            take = base + (1 if n < extra else 0)
+            per_line[li] = content[at:at + take]
+            at += take
+        # whatever the proportion did not place (a screen that emits trailing rows with no
+        # bullet at all) goes to the last bullet line rather than vanishing.
+        if at < len(content) and bullet_idx:
+            per_line[bullet_idx[-1]] = per_line[bullet_idx[-1]] + content[at:]
+
+    ki = 0
+    cur: list[str] = []
+    cur_keys: list[list[dict]] = []
+    size = 0
 
     def flush():
-        nonlocal cur_lines, cur_rows, cur_size, cur_buttons
-        if not cur_lines:
+        nonlocal cur, cur_keys, size
+        if not cur:
             return
-        keyboard = [list(r) for r in cur_rows] + [list(r) for r in nav_rows]
-        out.append(("\n".join(cur_lines), keyboard))
-        cur_lines, cur_rows, cur_size, cur_buttons = [], [], 0, 0
+        out.append(("\n".join(cur), cur_keys + nav))
+        cur, cur_keys, size = [], [], 0
 
-    ri = 0
-    for line in body.split("\n"):
-        row: list[dict] | None = None
-        if line.startswith("• "):
-            row = rows[ri] if ri < len(rows) else []
-            ri += 1
-        row_buttons = len(row) if row else 0
-
+    for line_no, line in enumerate(lines):
+        # a line that belongs to a row with buttons takes that row's buttons with it
+        row_keys = per_line.get(line_no, [])
+        # A LINE LONGER THAN A WHOLE MESSAGE is never silently truncated: it gets pieces of its
+        # own, cut on the character budget, with the row's buttons on the LAST piece -- the one
+        # the reader reaches after reading the subject. Appending it whole is how a 4,000-char
+        # subject became a 400 the API refused for the entire message.
         if len(line) > MAX_MESSAGE_CHARS:
-            # an over-long line is never silently truncated: it gets pieces of its own
             flush()
             parts = [line[i:i + MAX_MESSAGE_CHARS]
                      for i in range(0, len(line), MAX_MESSAGE_CHARS)]
-            for i, part in enumerate(parts):
-                last = i == len(parts) - 1
-                kb = [list(row)] if (last and row) else []
-                out.append((part, kb + [list(r) for r in nav_rows]))
+            for n, part in enumerate(parts):
+                last = n == len(parts) - 1
+                tail = list(row_keys) if last else []
+                out.append((part, tail + nav))
             continue
-
-        cost = len(line) if not cur_lines else len(line) + 1
-        if cur_lines and (cur_size + cost > MAX_MESSAGE_CHARS
-                          or cur_buttons + row_buttons > button_budget):
+        cost = len(line) + 1
+        # `inline_keyboard` is an ARRAY OF ROWS: [[button, ...], [button, ...]]. A row is
+        # appended whole, never spliced in -- extending here produced [btn, btn, [nav]] for
+        # every input, which is a bare button where Telegram requires an array, and it
+        # rejected every real digest. Proven by running _fit on three rendered rows.
+        row_buttons = len(row_keys)
+        # The budgets are this module's own constants. They lived in the adapter while the
+        # fitter lived here, and the fitter read them through a module global that was not
+        # loaded on every path -- a NameError on the first real `deliver` that no test caught.
+        if cur and (size + cost > MAX_MESSAGE_CHARS
+                    or sum(len(r) for r in cur_keys) + row_buttons
+                    > max(1, MAX_BUTTONS - nav_buttons)):
             flush()
-            cost = len(line)
-        cur_lines.append(line)
-        if row is not None:
-            cur_rows.append(list(row))
-            cur_buttons += row_buttons
-        cur_size += cost
+        cur.append(line)
+        # `row_keys` is a LIST OF ROWS, and `cur_keys` is a list of rows -- so it extends. The
+        # earlier `append` nested a list inside the keyboard (`[[btn, btn]]` became
+        # `[[[btn, btn]]]`) and made the button budget count rows as one button each, which is
+        # the other half of why the count came out short.
+        if row_keys:
+            cur_keys.extend(row_keys)
+        size += cost
     flush()
-    return out or [("Nothing needs you.", nav_rows)]
+    return out or [("Nothing needs you.", nav)]
 
 
 # ── absence: every empty and broken state says so out loud ─────────────────
