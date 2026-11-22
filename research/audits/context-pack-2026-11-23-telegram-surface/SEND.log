@@ -1,0 +1,8 @@
+[04:42:00] MANUAL POST by the operator. No cp_doctor/cp_send record exists for this round:
+[04:42:00] the pack was pasted by hand into a fresh reviewer chat, so the transport facts
+[04:42:00] (venue, account slot, page id, model) are the operator's, not the tool's.
+[04:42:00] pack posted as the message body : PACK-AS-SENT.md (185632 B, 61700 tok approx)
+[04:42:00] prompt posted with it      : REVIEWER-PROMPT.md (1093 words)
+[04:42:00] response path checked before the post: RESPONSE.md absent (no stub)
+[04:43:00] reply received from the operator as RESPONSE.md (344 lines, 50293 B)
+[04:45:57] verification opened; see VERIFICATION.md

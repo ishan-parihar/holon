@@ -1,0 +1,33 @@
+== bot identity and inbound liveness ==================================
+[holon-conversational:~/.config/holon/telegram.json]
+   token    : present (46 chars, value withheld)
+   getMe    : ok=True @ip_holonc_bot name='Holon Conversational'
+   webhook  : url='' pending=0
+   inbound  : NO poller (empty, no conflict)
+[holon-conversational:$HOLON_HOME/telegram.json] no token present at that location
+[holon-agenticos:~/.operant/.env]
+   token    : present (46 chars, value withheld)
+   getMe    : ok=True @ip_holon_bot name='Holon AgenticOS'
+   webhook  : url='' pending=0
+   inbound  : NO poller (empty, no conflict)
+[environment:TELEGRAM_BOT_TOKEN] no token present at that location
+
+== instance state =====================================================
+[$HOLON_HOME/telegram-offset] mtime=2026-11-21 08:56:45 value='286936118' age=43.0 h
+[systemd unit] holon-telegram-dashboard.service present=True
+[work.db] read-only, immutable=1 (no WAL replay; counts are lower bounds)
+[tasks by status] done=2580, cancelled=1803, ready=339, failed=279, open=255
+[tasks ready by stage] plan=133, retro=88, research=54, approve=31, repair=29, shape=3, verify=1
+[departments] 11  [employees non-retired] 29
+[messages by kind] proposal=1367, request=31, channel=14, question=12, dm=5, answer=4
+[messages unacked by target] dept:executive=489, dept:freelance-agency=274, dept:career-pipeline=260, dept:platform-ops=41, dept:tools=30, dept:oss-growth=27
+[schedules] enabled=103 disabled=38
+[schedules] newest last_run_at=2026-11-22T22:15:37.038588Z (now=2026-11-22T22:28:45+00:00)
+[settings] notify_ts=2026-11-22T22:27:43.479579Z
+[events] notify rows total=2116 (entity='notify', entity_id='chair')
+   2026-11-22T22:21:42.875629Z note='2 items'
+   2026-11-22T22:19:40.932671Z note='4 items'
+   2026-11-22T22:17:42.019910Z note='6 items'
+   2026-11-22T22:11:37.907223Z note='2 items'
+   2026-11-22T22:09:46.890036Z note='1 items'
+[tasks whose title mentions telegram] failed/None, done/verify, ready/approve, done/plan, done/execute, ready/retro

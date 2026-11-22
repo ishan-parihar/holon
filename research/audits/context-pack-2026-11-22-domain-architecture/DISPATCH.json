@@ -1,0 +1,14 @@
+{
+  "round": "context-pack-2026-11-22-domain-architecture",
+  "sent_at": "2026-11-22T06:22:15+05:30",
+  "venue": "aistudio",
+  "url": "https://aistudio.google.com/prompts/1YW0KuQ199DLfq5fwSy130KOI3w9RkPKE",
+  "model": "gemini-4-hydrogen",
+  "effort": "high",
+  "mode": "inline",
+  "pack_bytes": 49859,
+  "pack_tokens_est": 16566,
+  "posted_chars": 49576,
+  "account_slot": 0,
+  "recovery": "poller died before writing RESPONSE.md; reply recovered by hand from the library entry 'Job Architecture Audit Report' and archived"
+}

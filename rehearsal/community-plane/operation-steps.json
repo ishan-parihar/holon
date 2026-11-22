@@ -1,0 +1,20 @@
+[
+  {
+   "kind": "script",
+   "command": "cd /home/ishanp/holon && HOLON_HOME=/home/ishanp/holon python3 departments/community-loo/scripts/community_check.py --state /home/ishanp/holon/departments/community-loo/data/community_state.json --ledger /home/ishanp/holon/departments/community-loo/data/loo_outcomes.jsonl --for-dag"
+  },
+  {
+   "kind": "branch_one",
+   "depends_on": [
+    0
+   ],
+   "on": "failure"
+  },
+  {
+   "kind": "agent",
+   "command": "the community facilitator body: read the mandate, ground it through the loo-search CLI, draft ONE message in the community's voice, send it through cli/loo, and file the outcome. One community-visible action this cycle.",
+   "depends_on": [
+    1
+   ]
+  }
+]

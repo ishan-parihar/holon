@@ -1,0 +1,40 @@
+{
+  "docs": [
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-profile/B-DELTA.md",
+      "role": "evidence",
+      "name": "B-DELTA",
+      "purpose": "the live profile, transcribed verbatim from the rendered page"
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-profile/A-ASK.md",
+      "role": "ask",
+      "name": "A-ASK",
+      "purpose": "the six decisions this round must settle, and the meta-question"
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-profile/C-LAW.md",
+      "role": "law",
+      "name": "C-LAW",
+      "purpose": "the operator's binding constraints, verbatim"
+    },
+    {
+      "path": "/home/ishanp/holon/capabilities/identity/sub-systems/professional/data/candidate-profile.yaml",
+      "role": "state",
+      "name": "E-STATE",
+      "purpose": "current_employment, narrative, eligibility, markets",
+      "slices": [
+        "@current_employment:..@evidence_base:"
+      ]
+    },
+    {
+      "path": "/home/ishanp/holon/capabilities/identity/sub-systems/professional/data/candidate-profile.yaml",
+      "role": "state",
+      "name": "E-EDU",
+      "purpose": "education and experience, the two sections LinkedIn lacks",
+      "slices": [
+        "@highest: \"B.A. Psychology..@evidence_base:"
+      ]
+    }
+  ]
+}

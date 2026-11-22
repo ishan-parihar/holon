@@ -234,6 +234,9 @@ def main(argv: list[str] | None = None) -> int:
 Description=Cloudflare tunnel for Holon's Notion webhooks (written by holon install.py)
 After=network-online.target holon-notion.service
 Wants=network-online.target
+# A crash-loop must end in `failed`, not restart forever: see adapters/notion/holon-notion.service.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 ExecStart={a.cloudflared} --no-autoupdate --config {tunnel_config} tunnel run

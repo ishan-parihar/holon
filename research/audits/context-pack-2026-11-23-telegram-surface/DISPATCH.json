@@ -1,0 +1,44 @@
+{
+  "round": "context-pack-2026-11-23-telegram-surface",
+  "subject": "the Telegram interaction layer of holon-aos (two bot surfaces, token placement, inbound liveness, missing interaction surface)",
+  "question": "What should this surface be, and in what order should it be built, so that nothing that works today regresses and the missing capability arrives?",
+  "prepared_at": "2026-11-23T04:05:00+05:30",
+  "status": "sent",
+  "transport": "manual",
+  "sent_at": "2026-11-23T04:42:00+05:30",
+  "pack": "PACK-AS-SENT.md",
+  "prompt": "REVIEWER-PROMPT.md",
+  "response": "RESPONSE.md",
+  "response_path_exists": true,
+  "response_bytes": 50293,
+  "response_lines": 344,
+  "response_provenance": "operator-supplied reply, pasted into RESPONSE.md",
+  "reviewer_venue": "operator's choice (the operator posts this round by hand)",
+  "root": ".",
+  "built_at_commit": "849efee",
+  "verified_at_commit": "3dac5dc",
+  "build": {
+    "spec": "pack.spec",
+    "max_bytes": 400000,
+    "bytes": 185632,
+    "tokens_approx": 61700,
+    "ratio_bytes_per_token": 3.0099,
+    "sections": 7,
+    "files": 13
+  },
+  "measurements": {
+    "producer": "measure_surface.py",
+    "raw_output": "E-MEASURED.txt"
+  },
+  "exclusions": [
+    "bot tokens and numeric bot ids",
+    "the Chair's chat id",
+    "operator-private state (~/.operant beyond the two token locations, ~/.config/holon/loo.env, run directories)",
+    "adapters/telegram/holon-telegram.service (tracked file carrying a literal operator home path; recorded as finding D7 instead)"
+  ],
+  "post_send_drift": {
+    "gate": "DRIFT on holon/integrity/doctor.py lines 445,615 -- a peer's smoke.critical edit shifted the function below line 615",
+    "effect": "the pack's doctor slice no longer maps to those line numbers; the function's content is intact and every finding verified against current bytes",
+    "record": "PACK-AS-SENT.md is a record of what the reviewer saw; it is not rebuilt after a send"
+  }
+}

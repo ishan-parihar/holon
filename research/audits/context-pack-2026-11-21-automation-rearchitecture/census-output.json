@@ -1,0 +1,169 @@
+{
+ "code": {
+  "backed_off_groups_by": [
+   "t.parent_id, t.stage HAVING n>=?"
+  ],
+  "backed_off_ladder": [
+   "r[\"n\"] - n0"
+  ],
+  "backed_off_lines": 21,
+  "backed_off_reads_failure_class": false,
+  "backed_off_threshold_key": [
+   "run_failures_for_incident"
+  ],
+  "dispatch_outcomes": [
+   "dispatched",
+   "refused",
+   "crashed",
+   "spawn_failed"
+  ],
+  "failure_classes": [
+   "permission",
+   "route_timeout",
+   "missing_dependency",
+   "invalid_configuration",
+   "tools_refused",
+   "no_output",
+   "deadline",
+   "unknown"
+  ],
+  "retry_or_fail_lines": 9,
+  "retry_or_fail_reads_failure_class": false,
+  "take_due_advances_before_firing": true
+ },
+ "live": {
+  "by_kind": [
+   {
+    "enabled": 27,
+    "kind": "recurring",
+    "total": 62
+   },
+   {
+    "enabled": 23,
+    "kind": "wake",
+    "total": 26
+   }
+  ],
+  "db": "/home/ishanp/holon/execution/runtime/work.db",
+  "declared_schedule_kinds": [
+   "wake",
+   "recurring"
+  ],
+  "departments": 11,
+  "departments_active": 10,
+  "dispatch_outcomes_all_time": [
+   {
+    "n": 17205,
+    "outcome": "refused"
+   },
+   {
+    "n": 389,
+    "outcome": "dispatched"
+   },
+   {
+    "n": 6,
+    "outcome": "crashed"
+   }
+  ],
+  "dispatch_refusals_sample": [
+   {
+    "n": 839,
+    "why": "the work it could claim is backing off after repeated failures"
+   },
+   {
+    "n": 496,
+    "why": "no claimable work"
+   },
+   {
+    "n": 154,
+    "why": "executive has delivered its allowance for the day (12 of 12 results); the work it could claim is backing off after repeated failures"
+   },
+   {
+    "n": 116,
+    "why": "the only work it could claim is backing off after repeated failures"
+   },
+   {
+    "n": 96,
+    "why": "career-pipeline has used its daily attempt ceiling (40 of 40 runs started); the work it could claim is backing off after repeated failures"
+   },
+   {
+    "n": 88,
+    "why": "freelance-agency has used its daily attempt ceiling (40 of 40 runs started); the work it could claim is backing off after repeated failures"
+   },
+   {
+    "n": 88,
+    "why": "freelance-agency has used its daily attempt ceiling (40 of 40 runs started)"
+   },
+   {
+    "n": 85,
+    "why": "executive has delivered its allowance for the day (12 of 12 results)"
+   }
+  ],
+  "dispatches": 17600,
+  "dispatches_today": [
+   {
+    "n": 44,
+    "outcome": "refused"
+   },
+   {
+    "n": 1,
+    "outcome": "dispatched"
+   }
+  ],
+  "employees": 29,
+  "employees_active": 20,
+  "employees_probation": 9,
+  "operations": 62,
+  "operations_enabled": 27,
+  "run_failures_by_class": [
+   {
+    "failure_class": "(null)",
+    "n": 351
+   },
+   {
+    "failure_class": "unknown",
+    "n": 217
+   },
+   {
+    "failure_class": "no_output",
+    "n": 74
+   },
+   {
+    "failure_class": "permission",
+    "n": 69
+   }
+  ],
+  "runs": 1074,
+  "runs_by_status": [
+   {
+    "n": 711,
+    "status": "failed"
+   },
+   {
+    "n": 316,
+    "status": "succeeded"
+   },
+   {
+    "n": 47,
+    "status": "timeout"
+   }
+  ],
+  "schedule_health": {
+   "enabled": 50,
+   "failure_streak_nonzero": 0,
+   "missed_nonzero": 22,
+   "next_run_at_null": 15
+  },
+  "schedules": {
+   "enabled": 50,
+   "total": 88
+  },
+  "tasks": 4675
+ },
+ "repo": {
+  "dirty_paths": 56,
+  "head": "3c84da4"
+ },
+ "taken_at": "2026-11-21T00:31:42Z",
+ "taken_by": "census_rearchitecture.py"
+}

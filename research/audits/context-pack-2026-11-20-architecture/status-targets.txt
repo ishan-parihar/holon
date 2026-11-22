@@ -1,0 +1,8 @@
+docs/design/docs/design/2026-10-20-the-a-side-program-boundary-and-solutions.md|'active'
+docs/design/docs/design/2026-10-20-the-genomic-os-operationalized.md|'active'
+docs/design/docs/design/2026-10-20-the-remaining-implementation-gaps.md|'active'
+docs/design/docs/design/2026-10-21-jcode-acp-integration-gaps.md|'active'
+docs/design/docs/design/2026-11-17-the-ratified-axes-and-the-core-thesis.md|'ratified'
+docs/design/docs/design/2026-11-18-design-doc-review.md|'review'
+docs/design/docs/design/2026-11-18-the-canonical-lifeos-model.md|'canonical'
+docs/design/docs/design/2026-11-18-the-evidence-class-taxonomy.md|'proposal'
