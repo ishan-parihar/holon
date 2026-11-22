@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What I'm Building — A Job Application System</title>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --muted: #5c5c5c;
+    --rule: #d8d2c8;
+    --paper: #fdfcf9;
+    --accent: #7a2e1e;
+    --soft: #f2eee6;
+    --good: #2f6b3a;
+    --warn: #8a5a12;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-size: 17px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 32px 120px; }
+
+  header.top {
+    padding: 72px 0 40px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 44px;
+  }
+  header.top .kicker {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  h1 {
+    font-size: 38px;
+    line-height: 1.15;
+    margin: 0 0 16px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+  }
+  header.top .sub {
+    font-size: 18px;
+    color: var(--muted);
+    margin: 0;
+    max-width: 56ch;
+    font-style: italic;
+  }
+  header.top .meta {
+    margin-top: 22px;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  h2 {
+    font-size: 24px;
+    font-weight: 600;
+    margin: 56px 0 6px;
+    letter-spacing: -.01em;
+    line-height: 1.25;
+  }
+  h2 .num {
+    display: block;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    letter-spacing: .14em;
+    color: var(--accent);
+    text-transform: uppercase;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  h3 {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: .01em;
+    margin: 32px 0 8px;
+    color: var(--ink);
+  }
+  p { margin: 0 0 16px; }
+  .lede { font-size: 19px; color: #2b2b2b; }
+
+  ul, ol { margin: 0 0 18px; padding-left: 1.3em; }
+  li { margin-bottom: 7px; }
+  li::marker { color: var(--accent); }
+
+  strong { font-weight: 600; }
+  em { font-style: italic; }
+
+  .rule { border: 0; border-top: 1px solid var(--rule); margin: 44px 0; }
+
+  /* Pull quote */
+  blockquote {
+    margin: 28px 0;
+    padding: 4px 0 4px 24px;
+    border-left: 3px solid var(--accent);
+    font-size: 18px;
+    color: #333;
+    font-style: italic;
+  }
+  blockquote p { margin: 0; }
+
+  /* Stat row */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin: 28px 0;
+  }
+  .stat {
+    background: var(--paper);
+    padding: 18px 16px;
+  }
+  .stat .n {
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -.02em;
+  }
+  .stat .l {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 7px;
+    line-height: 1.35;
+  }
+
+  /* Flow diagram */
+  .flow {
+    border: 1px solid var(--rule);
+    background: #fff;
+    margin: 28px 0;
+    padding: 22px 20px;
+  }
+  .flow .step {
+    display: grid;
+    grid-template-columns: 26px 1fr;
+    gap: 12px;
+    padding: 9px 0;
+  }
+  .flow .step + .step { border-top: 1px dashed var(--rule); }
+  .flow .dot {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    color: var(--accent);
+    padding-top: 3px;
+  }
+  .flow .what { font-weight: 600; font-size: 15px; }
+  .flow .when {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .flow .det {
+    font-size: 14px;
+    color: var(--muted);
+    margin-top: 2px;
+    line-height: 1.5;
+  }
+
+  /* Status pills */
+  .pill {
+    display: inline-block;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    padding: 3px 7px;
+    border-radius: 3px;
+    vertical-align: 1px;
+  }
+  .pill.done { background: #e3efe5; color: var(--good); }
+  .pill.part { background: #f7ecd8; color: var(--warn); }
+  .pill.todo { background: #f0e4e2; color: var(--accent); }
+
+  /* Two-column compare */
+  .compare {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    margin: 24px 0;
+  }
+  .compare > div {
+    border-top: 2px solid var(--rule);
+    padding-top: 12px;
+  }
+  .compare .head {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .compare .works { border-top-color: var(--good); }
+  .compare .works .head { color: var(--good); }
+  .compare .gaps { border-top-color: var(--accent); }
+  .compare .gaps .head { color: var(--accent); }
+  .compare ul { padding-left: 1.1em; font-size: 15px; }
+  .compare li { margin-bottom: 6px; }
+
+  .note {
+    background: var(--soft);
+    border-left: 3px solid var(--muted);
+    padding: 16px 20px;
+    margin: 26px 0;
+    font-size: 15.5px;
+  }
+  .note p:last-child { margin-bottom: 0; }
+  .note .head {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 24px 0;
+    font-size: 15px;
+  }
+  th {
+    text-align: left;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11.5px;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 700;
+    padding: 8px 10px;
+    border-bottom: 1.5px solid var(--ink);
+  }
+  td {
+    padding: 10px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  td:last-child, th:last-child { text-align: right; }
+  td.n { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  footer {
+    margin-top: 72px;
+    padding-top: 24px;
+    border-top: 2px solid var(--ink);
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  footer p { margin: 0 0 8px; }
+
+  @media (max-width: 620px) {
+    body { font-size: 16px; }
+    .wrap { padding: 0 20px 80px; }
+    h1 { font-size: 30px; }
+    .compare { grid-template-columns: 1fr; gap: 18px; }
+  }
+  @media print {
+    body { font-size: 11pt; background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    header.top { padding-top: 0; }
+    h2 { page-break-after: avoid; margin-top: 28px; }
+    .flow, .stats, table, .compare { page-break-inside: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="kicker">A personal briefing</div>
+  <h1>What I'm Building: A System That Applies to Jobs For Me</h1>
+  <p class="sub">A plain-language explanation of the software I've spent the last few months building — what it does, what works, and what I'm still fixing.</p>
+  <div class="meta">Prepared 18 November 2026 &nbsp;·&nbsp; All numbers below are read directly from the live system, not estimated.</div>
+</header>
+
+<p class="lede">I've built myself an automated job-hunting system. It watches job boards, decides which jobs are worth my time, keeps track of every application, reminds me what to do each morning, and keeps my résumé honest. This document explains how it works and where it still falls short.</p>
+
+<hr class="rule">
+
+<h2><span class="num">The problem</span>Why I built this at all</h2>
+
+<p>Applying to jobs is a numbers game that punishes doing it by hand. A single serious application takes 45–90 minutes: find the posting, work out whether they'll even consider someone in India, tailor the résumé, fill in a long web form, write something that isn't generic, then remember to follow up two weeks later.</p>
+
+<p>Doing that fifty times is a full-time job in itself — and I still need to be building things to be worth hiring. So I automated the parts a machine is good at, and kept the parts a human should own.</p>
+
+<blockquote><p>The goal was never "spam applications." It was: spend twenty minutes a day on the five applications that could actually change my life, instead of two hours on fifty that go nowhere.</p></blockquote>
+
+<h2><span class="num">The shape of it</span>How the system runs</h2>
+
+<p>Four small programs run automatically on a schedule. Each does one job and hands its result to the next. Nothing runs when I'm asleep and nothing needs me to remember it.</p>
+
+<div class="flow">
+  <div class="step">
+    <div class="dot">06:30</div>
+    <div>
+      <div class="what">Checking the jobs are still real <span class="when">— daily</span></div>
+      <div class="det">Old postings disappear from company websites constantly. This visits the ones I've saved and marks the dead ones, so I never waste an evening on a job that closed in August.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">06:45</div>
+    <div>
+      <div class="what">Collecting new jobs into one list <span class="when">— daily</span></div>
+      <div class="det">A separate research process finds new roles. This folds them into my master list, which currently holds <strong>574 jobs</strong>.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">09:00<br>18:00</div>
+    <div>
+      <div class="what">Reading my email for replies <span class="when">— twice daily</span></div>
+      <div class="det">When a recruiter writes back, it files the reply against the right job so nothing slips through.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">11:00</div>
+    <div>
+      <div class="what">The morning email to me <span class="when">— daily</span></div>
+      <div class="det">One email: what needs a reply, what to apply to today, what's gone cold. I read it with breakfast and work the list.</div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <div class="head">Why a schedule instead of a program I run</div>
+  <p>Because I will forget. Every one of these ran perfectly for weeks and then silently stopped when I relied on remembering to start them. Now they run whether I think about them or not — and if one fails, I get told rather than discovering it a month later.</p>
+</div>
+
+<h2><span class="num">The numbers</span>Where the pipeline stands today</h2>
+
+<div class="stats">
+  <div class="stat"><div class="n">574</div><div class="l">jobs tracked in one list</div></div>
+  <div class="stat"><div class="n">97</div><div class="l">still open and worth considering</div></div>
+  <div class="stat"><div class="n">131</div><div class="l">applications started</div></div>
+  <div class="stat"><div class="n">11</div><div class="l">résumé versions, one per job type</div></div>
+</div>
+
+<p>Of those 574, the honest breakdown is:</p>
+
+<table>
+  <thead>
+    <tr><th>State</th><th>What it means</th><th>Count</th></tr>
+  </thead>
+  <tbody>
+    <tr><td class="n">Stale</td><td>Not currently active — closed, expired, or dropped by my own quality filter</td><td class="n">367</td></tr>
+    <tr><td class="n">New</td><td>Just found, not yet assessed</td><td class="n">67</td></tr>
+    <tr><td class="n">Closed / rejected</td><td>I applied and they said no, or I withdrew</td><td class="n">61</td></tr>
+    <tr><td class="n">Skipped</td><td>I filtered it out deliberately — wrong country, wrong level, agency repost</td><td class="n">27</td></tr>
+    <tr><td class="n">Applied</td><td>Application is in</td><td class="n">15</td></tr>
+    <tr><td class="n">In conversation</td><td>Actively talking to someone</td><td class="n">2</td></tr>
+  </tbody>
+</table>
+
+<p>Two things worth noticing. First, <strong>the number of jobs is not the bottleneck</strong> — 97 open roles is plenty. Second, only 2 are in active conversation, which tells me the problem is conversion, not volume.</p>
+
+<h2><span class="num">The clever parts</span>Things I'm genuinely proud of</h2>
+
+<h3>It refuses to let me lie</h3>
+<p>Every job has to pass a check before I'll apply: does this company actually sponsor work visas for someone in India, or am I wasting an afternoon? This sounds minor. It isn't. Of 97 open jobs, <strong>83 are still unverified on exactly this question</strong> — and 69 of them are blocked on nothing else. One honest day of checking converts 69 "maybe" jobs into "apply today" jobs.</p>
+
+<h3>It makes me prove what I say</h3>
+<p>Before any message goes out, the system checks that I've written a proper one-page brief on that specific company: what they're building, the specific thing about my work that's relevant to them, who reads it, and why it might fail. If that brief is thin or generic, the message is blocked. This exists because my early drafts were embarrassing — 53 of them, averaging 34 words each. All the same template. A hiring manager can smell that instantly.</p>
+
+<h3>It knows what I'll accept and what I won't</h3>
+<p>I've told it my private minimum salary and my public asking anchor. It scores every offer against that. When I tested it with a $72,000 offer, it correctly flagged it as below my floor before I'd even read the details. I never state a number until there's an offer in writing — the system enforces that, because I would otherwise cave in the moment.</p>
+
+<h3>My résumé can't quietly rot</h3>
+<p>Eleven versions exist, one for each kind of role. A gate checks every one for: exaggeration, numbers without a source, and whether the PDF is older than its text. If a claim can't be traced to something real, the gate fails and I fix it before sending. This caught a real problem — an earlier version claimed figures about my own software that weren't true, and I corrected it.</p>
+
+<h2><span class="num">The honest part</span>What doesn't work yet</h2>
+
+<div class="compare">
+  <div class="works">
+    <div class="head">Working today</div>
+    <ul>
+      <li>Finding and tracking jobs automatically</li>
+      <li>Checking postings are still live</li>
+      <li>Scoring job quality against my own criteria</li>
+      <li>Tracking salary and offers</li>
+      <li>One useful email each morning</li>
+      <li>Blocking generic or unproven messages</li>
+      <li>Résumé quality gate</li>
+    </ul>
+  </div>
+  <div class="gaps">
+    <div class="head">Not working yet</div>
+    <ul>
+      <li><strong>The morning email has no links.</strong> It tells me <em>that</em> there are jobs but not <em>which</em> — so I still go hunting manually.</li>
+      <li><strong>Nothing actually submits an application.</strong> It prepares everything; I click submit. The one script that could file forms needs a tool that isn't installed on this machine.</li>
+      <li><strong>Reading replies is broken.</strong> A Google login permission expired, so recruiter emails aren't being picked up.</li>
+      <li><strong>Résumés aren't tailored per job.</strong> It picks the right one of eleven; it doesn't rewrite for the specific posting.</li>
+      <li><strong>Nothing learns from rejections.</strong> I collect them, but nothing feeds them back into better applications.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="note">
+  <div class="head">The one decision I'm stuck on</div>
+  <p>Should this machine <em>submit</em> applications for me, or <em>prepare</em> them for me to submit? Submitting is faster but means software acting as me on company websites — and if it gets something wrong, that's my name on a bad application. Preparing keeps me in control but costs me ten minutes per job. I haven't decided because both answers are defensible.</p>
+</div>
+
+<h2><span class="num">What's next</span>The plan from here</h2>
+
+<ol>
+  <li><strong>Put links in the morning email.</strong> One change, and the email becomes something I can act on instead of just read.</li>
+  <li><strong>Fix the email login.</strong> Until replies are read, the system is blind to the only conversations that matter.</li>
+  <li><strong>Verify visa sponsorship for the 69 blocked jobs.</strong> That's the single biggest unlock available — it more than quintuples the ready list.</li>
+  <li><strong>Separate "I filtered this out" from "they rejected me."</strong> Right now both look the same, so I can't learn from the real rejections.</li>
+  <li><strong>Tailor the résumé to each posting</strong> instead of picking the closest of eleven.</li>
+</ol>
+
+<hr class="rule">
+
+<h2><span class="num">In one paragraph</span>If you only remember one thing</h2>
+
+<p class="lede">I built a system that does the tedious 80% of job hunting — finding roles, checking they're real, tracking them, scoring them against what I actually want, and keeping my résumé honest. It runs every day without me touching it. What it doesn't do yet is file the application or read the reply, and until I fix those two, I'm still doing the part that actually decides whether I get hired. The point isn't to automate myself out of the job hunt — it's to make sure the hours I spend on it are spent on the handful of applications that could genuinely change things.</p>
+
+<footer>
+  <p><strong>About this document.</strong> Every figure here was read directly from the running system on 18 November 2026. Nothing is projected or aspirational. Where something is broken, it says so.</p>
+  <p>Written for a non-technical reader. No prior knowledge of the software is assumed.</p>
+</footer>
+
+</div>
+</body>
+</html>

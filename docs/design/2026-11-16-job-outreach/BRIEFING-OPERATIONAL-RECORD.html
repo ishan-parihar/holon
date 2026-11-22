@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What Actually Happened — The Operational Record</title>
+<style>
+  :root {
+    --ink: #1a1a1a;
+    --muted: #5c5c5c;
+    --rule: #d8d2c8;
+    --paper: #fdfcf9;
+    --accent: #7a2e1e;
+    --soft: #f2eee6;
+    --good: #2f6b3a;
+    --warn: #8a5a12;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-size: 17px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 32px 120px; }
+
+  header.top {
+    padding: 72px 0 40px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 44px;
+  }
+  header.top .kicker {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  h1 {
+    font-size: 36px;
+    line-height: 1.15;
+    margin: 0 0 16px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+  }
+  header.top .sub {
+    font-size: 18px;
+    color: var(--muted);
+    margin: 0;
+    max-width: 58ch;
+    font-style: italic;
+  }
+  header.top .meta {
+    margin-top: 22px;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  h2 {
+    font-size: 24px;
+    font-weight: 600;
+    margin: 56px 0 6px;
+    letter-spacing: -.01em;
+    line-height: 1.25;
+  }
+  h2 .num {
+    display: block;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    letter-spacing: .14em;
+    color: var(--accent);
+    text-transform: uppercase;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  h3 {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    margin: 32px 0 8px;
+  }
+  p { margin: 0 0 16px; }
+  .lede { font-size: 19px; color: #2b2b2b; }
+
+  ul, ol { margin: 0 0 18px; padding-left: 1.3em; }
+  li { margin-bottom: 7px; }
+  li::marker { color: var(--accent); }
+
+  strong { font-weight: 600; }
+  .rule { border: 0; border-top: 1px solid var(--rule); margin: 44px 0; }
+
+  blockquote {
+    margin: 28px 0;
+    padding: 4px 0 4px 24px;
+    border-left: 3px solid var(--accent);
+    font-size: 18px;
+    color: #333;
+    font-style: italic;
+  }
+  blockquote p { margin: 0; }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    margin: 28px 0;
+  }
+  .stat { background: var(--paper); padding: 18px 16px; }
+  .stat .n {
+    font-size: 30px; font-weight: 600; line-height: 1; letter-spacing: -.02em;
+  }
+  .stat .l {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.35;
+  }
+  .stat.hot .n { color: var(--accent); }
+
+  .flow {
+    border: 1px solid var(--rule);
+    background: #fff;
+    margin: 28px 0;
+    padding: 22px 20px;
+  }
+  .flow .step {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    gap: 12px;
+    padding: 9px 0;
+  }
+  .flow .step + .step { border-top: 1px dashed var(--rule); }
+  .flow .dot {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    color: var(--accent);
+    padding-top: 3px;
+  }
+  .flow .what { font-weight: 600; font-size: 15px; }
+  .flow .det { font-size: 14px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
+
+  .compare {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    margin: 24px 0;
+  }
+  .compare > div { border-top: 2px solid var(--rule); padding-top: 12px; }
+  .compare .head {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; margin-bottom: 8px;
+  }
+  .compare .works { border-top-color: var(--good); }
+  .compare .works .head { color: var(--good); }
+  .compare .gaps { border-top-color: var(--accent); }
+  .compare .gaps .head { color: var(--accent); }
+  .compare ul { padding-left: 1.1em; font-size: 15px; }
+  .compare li { margin-bottom: 6px; }
+
+  .note {
+    background: var(--soft);
+    border-left: 3px solid var(--muted);
+    padding: 16px 20px;
+    margin: 26px 0;
+    font-size: 15.5px;
+  }
+  .note p:last-child { margin-bottom: 0; }
+  .note .head {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; color: var(--muted); margin-bottom: 6px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 24px 0;
+    font-size: 15px;
+  }
+  th {
+    text-align: left;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11.5px;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 700;
+    padding: 8px 10px;
+    border-bottom: 1.5px solid var(--ink);
+  }
+  td { padding: 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  td:last-child, th:last-child { text-align: right; }
+  td.n { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  /* conversation cards */
+  .thread {
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent);
+    background: #fff;
+    padding: 16px 18px;
+    margin: 16px 0;
+  }
+  .thread .co {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    font-weight: 700;
+    color: var(--accent);
+    margin-bottom: 5px;
+  }
+  .thread .role { font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+  .thread .meta {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-bottom: 9px;
+  }
+  .thread .quote {
+    font-size: 15.5px;
+    color: #333;
+    border-top: 1px solid var(--rule);
+    padding-top: 10px;
+    font-style: italic;
+  }
+
+  .pill {
+    display: inline-block;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 10.5px; font-weight: 700; letter-spacing: .06em;
+    text-transform: uppercase; padding: 3px 7px; border-radius: 3px; vertical-align: 1px;
+  }
+  .pill.good { background: #e3efe5; color: var(--good); }
+  .pill.part { background: #f7ecd8; color: var(--warn); }
+  .pill.bad  { background: #f0e4e2; color: var(--accent); }
+
+  .bar { margin: 14px 0; }
+  .bar .row {
+    display: grid;
+    grid-template-columns: 92px 1fr 34px;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 6px;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+  }
+  .bar .track { background: #eee9df; height: 16px; }
+  .bar .fill { height: 16px; background: var(--accent); }
+  .bar .fill.g { background: var(--good); }
+  .bar .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  footer {
+    margin-top: 72px;
+    padding-top: 24px;
+    border-top: 2px solid var(--ink);
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  footer p { margin: 0 0 8px; }
+
+  @media (max-width: 620px) {
+    body { font-size: 16px; }
+    .wrap { padding: 0 20px 80px; }
+    h1 { font-size: 30px; }
+    .compare { grid-template-columns: 1fr; gap: 18px; }
+    .flow .step { grid-template-columns: 1fr; gap: 2px; }
+  }
+  @media print {
+    body { font-size: 11pt; background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    header.top { padding-top: 0; }
+    h2 { page-break-after: avoid; margin-top: 28px; }
+    .flow, .stats, table, .compare, .thread { page-break-inside: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <div class="kicker">A second briefing &nbsp;·&nbsp; The operational record</div>
+  <h1>What Actually Happened: Every Application, Every Reply</h1>
+  <p class="sub">The first document explained how the system works. This one shows the real results — which jobs I applied to, what kind of work they were, what processing each application went through, and every conversation I actually had with an employer.</p>
+  <div class="meta">Prepared 18 November 2026 &nbsp;·&nbsp; Read from the application ledger, the email archive and the job database.</div>
+</header>
+
+<p class="lede">This is the honest accounting. It includes the embarrassing parts, because the embarrassing parts are the useful ones — they tell us what to fix next.</p>
+
+<hr class="rule">
+
+<h2><span class="num">The headline</span>Where it really stands</h2>
+
+<div class="stats">
+  <div class="stat"><div class="n">116</div><div class="l">applications actually submitted</div></div>
+  <div class="stat"><div class="n">76</div><div class="l">different companies</div></div>
+  <div class="stat hot"><div class="n">1</div><div class="l">real human conversation</div></div>
+  <div class="stat hot"><div class="n">0</div><div class="l">job offers</div></div>
+</div>
+
+<p>Those first two numbers are real work — over a hundred genuine applications to real companies, most of them names you'd recognise. The last two are the part that matters, and they're the reason this document exists.</p>
+
+<blockquote><p>116 applications. 76 companies. One conversation with an actual person. That ratio is the whole story, and it isn't a résumé problem — it's a targeting problem.</p></blockquote>
+
+<h2><span class="num">The applications</span>What kind of jobs, and how many</h2>
+
+<p>I applied through three main routes. The table shows how each performed, because they are wildly different in quality.</p>
+
+<table>
+  <thead>
+    <tr><th>Route</th><th>What it is</th><th>Submitted</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Platform (Ashby)</td><td>Modern start-up hiring pages — a form I could partially automate</td><td class="n">99</td></tr>
+    <tr><td>Platform (Greenhouse)</td><td>Similar, used by larger companies</td><td class="n">5</td></tr>
+    <tr><td>Wellfound</td><td>Start-up job board</td><td class="n">1</td></tr>
+    <tr><td>Other</td><td>Direct forms and company sites</td><td class="n">11</td></tr>
+  </tbody>
+</table>
+
+<h3>The kind of work I was applying for</h3>
+<p>Almost all of it was one of four roles: <strong>AI infrastructure engineer</strong>, <strong>agent systems engineer</strong>, <strong>forward-deployed engineer</strong>, and <strong>founding engineer</strong>. In plain terms — building the systems that other engineers use to run AI models, and the person who goes into a customer's office and makes the product actually work for them.</p>
+
+<h3>The names, so you can see the calibre</h3>
+<p>Among the 76 companies: OpenAI (three separate applications), Anthropic, Cohere, Mistral, Perplexity, ElevenLabs, LangChain, Modal, Baseten, Docker, Grafana Labs, Supabase, n8n, Airbyte, ClickUp, Temporal, Prefect, 1Password, Harvey, Harvey-adjacent legal AI, Watershed, Socure, and a long tail of well-funded start-ups you'd only know if you're in the industry.</p>
+
+<div class="note">
+  <div class="head">Why the list looks so good on paper</div>
+  <p>These are not random jobs. The system filters for companies where the work matches what I've built and where the role is senior enough to pay what I need. The quality of the target list is genuinely high. The problem is what happened <em>after</em> the application went in.</p>
+</div>
+
+<h2><span class="num">The rhythm</span>When the work happened</h2>
+
+<div class="bar">
+  <div class="row"><div>Aug 2026</div><div class="track"><div class="fill" style="width:33%"></div></div><div class="val">18</div></div>
+  <div class="row"><div>Sep 2026</div><div class="track"><div class="fill" style="width:100%"></div></div><div class="val">54</div></div>
+  <div class="row"><div>Oct 2026</div><div class="track"><div class="fill" style="width:80%"></div></div><div class="val">43</div></div>
+  <div class="row"><div>Nov 2026</div><div class="track"><div class="fill" style="width:0%"></div></div><div class="val">0</div></div>
+</div>
+
+<p><strong>Everything stopped in mid-October.</strong> That's not because I ran out of jobs — there are 97 open ones sitting in the system right now. It's because the automated submission tool stopped working at the same time, and I haven't replaced it. This is the single most important fact in this document.</p>
+
+<h2><span class="num">The processing</span>What the system did to each application</h2>
+
+<p>Every application went through a fixed set of checks before and after. This is what "applying" actually means here — it isn't one click.</p>
+
+<div class="flow">
+  <div class="step">
+    <div class="dot">Step 1</div>
+    <div>
+      <div class="what">Is this job real, and is it open?</div>
+      <div class="det">Visited the posting. If it had already been taken down, the application was skipped rather than wasted.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">Step 2</div>
+    <div>
+      <div class="what">Would they even consider me?</div>
+      <div class="det">Checked whether the role is open to someone based in India and whether it needs a work visa. <strong>83 of the 97 open jobs still haven't been checked on this</strong> — which is why so much of the pipeline is stuck.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">Step 3</div>
+    <div>
+      <div class="what">Which résumé version fits?</div>
+      <div class="det">Eleven versions exist, one per role type. The system picks the closest match.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">Step 4</div>
+    <div>
+      <div class="what">Fill in the form</div>
+      <div class="det">Name, contact details, work history, the long "why do you want to work here" boxes. This is the part that takes a human twenty minutes.</div>
+    </div>
+  </div>
+  <div class="step">
+    <div class="dot">Step 5</div>
+    <div>
+      <div class="what">Verify it actually went through</div>
+      <div class="det">After submitting, the system looks for a confirmation page. <strong>49 applications reported "no confirmation found"</strong> — meaning the system isn't sure they landed. Another 36 hit a security challenge from the website.</div>
+    </div>
+  </div>
+</div>
+
+<h3>What that verification column means</h3>
+<p>This is the part I'd want you to understand most clearly. Of the 116 applications, <strong>115 have a confirmation record</strong> — but "confirmation" here means the system saw a success message or a thank-you page. It does not mean a human read it. And 531 attempts failed outright: 71 because a web page didn't load in time, 49 with no confirmation, 36 blocked by anti-robot checks, 24 because the browser connection dropped.</p>
+
+<div class="note">
+  <div class="head">The uncomfortable arithmetic</div>
+  <p>531 failed attempts against 116 successful ones. Many of those failures are the same job being retried — the system tries, fails, and tries again. So the honest reading is: roughly <strong>one in five attempts actually completed</strong>, and the rest taught the system where the robots are blocked. That's not wasted effort — it's how you learn which companies are worth automating — but it does mean the "116" is a floor, not a clean count.</p>
+</div>
+
+<h2><span class="num">The conversations</span>Every real reply from an employer</h2>
+
+<p>Here is the part I most wanted to get right. I went through the entire email archive — <strong>690 messages</strong> — and pulled out every one where a person actually wrote back.</p>
+
+<div class="thread">
+  <div class="co">Mercor &nbsp;·&nbsp; Aug 2026</div>
+  <div class="role">Member of Technical Staff, Agentic Systems</div>
+  <div class="meta">Contacted 9 Sep &nbsp;·&nbsp; Replied 21 Oct &nbsp;·&nbsp; Still marked "in conversation"</div>
+  <div class="quote">"Proposals, resumes, and job applications cannot be accepted, reviewed, or processed through this chat channel."</div>
+  <div class="det" style="font-size:14px;color:var(--muted);margin-top:10px;">I reached out to a person at Mercor about a role. They replied, but only to say the channel wasn't the right one. The system still counts this as my one active conversation — <strong>which is generous to itself.</strong></div>
+</div>
+
+<div class="thread">
+  <div class="co">Alignerr &nbsp;·&nbsp; Aug 2026 &nbsp;·&nbsp; four separate emails</div>
+  <div class="role">Rust systems and AI infrastructure roles</div>
+  <div class="meta">Contacted across three different job posts, all in one week</div>
+  <div class="quote">"We don't schedule live introductory or recruiting calls. All applications, assessments, and onboarding are managed directly through the Alignerr platform."</div>
+  <div class="det" style="font-size:14px;color:var(--muted);margin-top:10px;">Four polite responses, all saying the same thing: apply through the website, don't email us. This is the pattern that repeated everywhere.</div>
+</div>
+
+<div class="thread">
+  <div class="co">micro1 &nbsp;·&nbsp; Aug 2026 &nbsp;·&nbsp; two replies</div>
+  <div class="role">Agentic AI Expert and Backend Engineer roles</div>
+  <div class="meta">Two separate approaches, same week</div>
+  <div class="quote">"I wasn't able to fully help here, so I've looped in someone from our team who can."</div>
+  <div class="det" style="font-size:14px;color:var(--muted);margin-top:10px;">A forwarded message — the beginning of a chain. No one in that chain ever wrote back.</div>
+</div>
+
+<div class="thread">
+  <div class="co">Datadog &nbsp;·&nbsp; Aug 2026</div>
+  <div class="role">Partner Network proposal</div>
+  <div class="meta">Two replies, both from a support system</div>
+  <div class="quote">"Please type your reply above this line. Your request (2976464) has been updated."</div>
+  <div class="det" style="font-size:14px;color:var(--muted);margin-top:10px;">This one wasn't even a person — it was a helpdesk ticket. I'd written to a partner programme; the message landed in customer support.</div>
+</div>
+
+<div class="thread">
+  <div class="co">Turing &nbsp;·&nbsp; Sep 2026</div>
+  <div class="role">Engineering Expert, remote contract</div>
+  <div class="meta">A recruiter's outbound message, not a reply to me</div>
+  <div class="quote">"Engineering Expert | Remote Opportunity | $12.5/hr"</div>
+  <div class="det" style="font-size:14px;color:var(--muted);margin-top:10px;">A staffing agency offering twelve dollars an hour. Not a fit for what I'm targeting, but worth recording as the only inbound interest in four months.</div>
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="n">690</div><div class="l">emails archived</div></div>
+  <div class="stat"><div class="n">280</div><div class="l">messages I sent</div></div>
+  <div class="stat"><div class="n">10</div><div class="l">from a named person</div></div>
+  <div class="stat hot"><div class="n">0</div><div class="l">led to a next step</div></div>
+</div>
+
+<div class="note">
+  <div class="head">What this actually tells us</div>
+  <p>Not one of the ten replies from a named person led anywhere. They were all variations of "please use the proper channel." That is not a résumé problem and it isn't a skills problem — <strong>it's a channel problem.</strong> I was emailing people who had no ability to hire me, at companies that only accept applications through their own systems. The system was doing exactly what it was told; it was told the wrong thing.</p>
+</div>
+
+<h2><span class="num">The offers</span>Two offers, neither real yet</h2>
+
+<p>The system has a proper offer-tracking module that scores a compensation package against my stated minimum. It holds two records, both marked "pending":</p>
+
+<table>
+  <thead>
+    <tr><th>Record</th><th>Base salary</th><th>Total first-year</th><th>Status</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Test record</td><td class="n">$72,000</td><td class="n">$72,000</td><td>Below my floor — correctly rejected</td></tr>
+    <tr><td>Tenor (real conversation)</td><td class="n">$165,000</td><td class="n">$209,750</td><td>Pending</td></tr>
+  </tbody>
+</table>
+
+<p>I should be clear about the first row: it's a <em>test</em>. I fed the system a deliberately low number to check that it would catch a bad offer. It did — it flagged $72,000 as below the floor I set, before I'd read the details. That's the guardrail working.</p>
+
+<p>The second is a genuine lead from a company I spoke to. It's recorded but not concluded.</p>
+
+<h2><span class="num">The verdict</span>What this means, honestly</h2>
+
+<div class="compare">
+  <div class="works">
+    <div class="head">What went right</div>
+    <ul>
+      <li>116 real applications to genuinely good companies</li>
+      <li>A target list of real quality — not spray-and-pray</li>
+      <li>Every application traced, dated and recorded</li>
+      <li>Rejections captured with reasons, not just counts</li>
+      <li>The lowball-offer guard caught a bad number automatically</li>
+      <li>Zero applications sent without going through the checks</li>
+    </ul>
+  </div>
+  <div class="gaps">
+    <div class="head">What went wrong</div>
+    <ul>
+      <li><strong>Everything stopped in mid-October.</strong> The submission tool broke and nothing replaced it.</li>
+      <li><strong>Every human reply was a redirect.</strong> Ten messages, none to someone who could hire.</li>
+      <li><strong>One in five attempts completed.</strong> The rest hit timeouts and bot-blocks.</li>
+      <li><strong>83 of 97 open jobs never had the visa question answered.</strong></li>
+      <li><strong>Email reading has been broken since the Google permission lapsed.</strong></li>
+    </ul>
+  </div>
+</div>
+
+<h2><span class="num">What lies ahead</span>The plan from here</h2>
+
+<p>Four things, in order of how much each unlocks.</p>
+
+<ol>
+  <li><strong>Fix the submission tool.</strong> Nothing else matters until applications can go out again. 97 jobs are ready and waiting.</li>
+  <li><strong>Answer the visa question for 69 jobs.</strong> One day of checking turns 69 "maybe" roles into "apply today." This is the single largest unlock available.</li>
+  <li><strong>Change who I email.</strong> Stop writing to random people at a company. Write to the hiring manager for that specific role, or don't write at all. The last four months proved the current approach produces polite nothing.</li>
+  <li><strong>Read the replies.</strong> Until the email connection is fixed, the system is blind to the only conversations that change anything.</li>
+</ol>
+
+<hr class="rule">
+
+<h2><span class="num">In one paragraph</span>If you only remember one thing</h2>
+
+<p class="lede">I sent 116 real applications to 76 real companies over three months — OpenAI, Anthropic, Mistral, Perplexity, Docker, and a long list of well-funded start-ups. That part worked, and the targeting was good. But I received ten replies from actual people, and every single one was a polite version of "please apply through our website instead" — none of them could hire me, and none led to another conversation. Then in mid-October the automated submission tool broke, and because nothing replaced it, the whole effort has been paused for a month while 97 good jobs sit untouched. The lesson isn't that the applications were bad. It's that I was aiming at the wrong people, and I stopped before finding out whether the right approach would have worked.</p>
+
+<footer>
+  <p><strong>About this document.</strong> Every number was read directly from the application ledger, the email archive (690 messages) and the job database on 18 November 2026. Where a number could mislead, the document says so — for example, that 116 submitted applications is a floor, not a clean count, and that "confirmation" means a system saw a success page, not that a human read it.</p>
+  <p>Companion to <em>What I'm Building</em>. This one covers what has actually happened; that one covers how the machinery works.</p>
+</footer>
+
+</div>
+</body>
+</html>

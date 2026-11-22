@@ -1,0 +1,40 @@
+--- engine_lib.py.orig	2026-11-16 11:18:50.372856782 +0530
++++ engine_lib.py.new	2026-11-16 11:18:50.394659967 +0530
+@@ -56,7 +56,7 @@
+ # Both roots are needed: config/jobs live at the checkout root, the system
+ # pools one level deeper.
+ CHECKOUT_ROOT = Path("/home/ishanp/holon")
+-POOL_ROOT = CHECKOUT_ROOT / "organism"
++POOL_ROOT = CHECKOUT_ROOT / "departments"
+ # Kept as an alias for back-compat with callers that import these names.
+ HERMES_ROOT = CHECKOUT_ROOT
+ ORGANISM_ROOT = POOL_ROOT
+@@ -66,8 +66,8 @@
+ # canonical organism/ventures roots (FE-RG-005 / JE-RG-007 root-mismatch class).
+ _JOB_ROOT_ENV = os.environ.get("ENGINE_LIB_JOB_ROOT")
+ _FREELANCE_ROOT_ENV = os.environ.get("ENGINE_LIB_FREELANCE_ROOT")
+-JOB_ENGINE_ROOT = Path(_JOB_ROOT_ENV) if _JOB_ROOT_ENV else POOL_ROOT / "ventures" / "career-pipeline"
+-FREELANCE_ENGINE_ROOT = Path(_FREELANCE_ROOT_ENV) if _FREELANCE_ROOT_ENV else POOL_ROOT / "ventures" / "freelance-agency"
++JOB_ENGINE_ROOT = Path(_JOB_ROOT_ENV) if _JOB_ROOT_ENV else POOL_ROOT / "career-pipeline"
++FREELANCE_ENGINE_ROOT = Path(_FREELANCE_ROOT_ENV) if _FREELANCE_ROOT_ENV else POOL_ROOT / "freelance-agency"
+ # Kept for introspection/back-compat; not the source of truth anymore.
+ SYSTEMS = CHECKOUT_ROOT / "systems"
+ JOBS_JSON_PATH = CHECKOUT_ROOT / "cron" / "jobs.json"  # default; overridable via env
+@@ -291,7 +291,7 @@
+ 
+ 
+ def kb_query(domain: str, status: Optional[str] = None,
+-             limit: int = 200, phase: Optional[int] = None,
++             limit: int = 100000, phase: Optional[int] = None,
+              min_score: Optional[float] = None,
+              needs_outreach: bool = False) -> list[ItemSummary]:
+     """Query KB for items. Returns list of ItemSummary."""
+@@ -374,7 +374,7 @@
+ 
+ # --- FSM phase evidence (HI-AD-073 / JE-AD-005) ---
+ 
+-def fsm_phase_evidence(domain: str, phase: str, limit: int = 200) -> list[ItemSummary]:
++def fsm_phase_evidence(domain: str, phase: str, limit: int = 100000) -> list[ItemSummary]:
+     """Return items enqueueable for the given phase (evidence predicate satisfied)."""
+     if phase not in PHASES:
+         return []
