@@ -29,6 +29,28 @@ NODE = shutil.which("node")
 DSH = shutil.which("dsh")
 
 
+def _runs(binary: str | None) -> bool:
+    """Whether this harness can actually start, asked the way the installer asks.
+
+    MEASURED 2026-11-22: `~/.local/share/mise/shims/dsh` was on PATH and `shutil.which` found it,
+    but `--version` exits 1 with `mise ERROR dsh is not a valid shim` -- a broken mise shim, not a
+    kernel defect. Two tests below measure the installer's behaviour TOWARD A WORKING HARNESS, and
+    with a broken one they reported `install: ... refusing to pin it` as a failure of the code.
+    The installer was right: it refuses to pin a binary it cannot start.
+
+    So the guard probes the binary rather than its presence, and says which it found.
+    """
+    if not binary:
+        return False
+    try:
+        return subprocess.run([binary, "--version"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+DSH_RUNS = _runs(DSH)
+
+
 def node_run(script: str, env: dict[str, str]) -> dict:
     p = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True,
                        cwd=str(ROOT), env=env, timeout=180)
@@ -302,6 +324,8 @@ console.log(JSON.stringify({ tools: [...reg.keys()], skills, cases }));
 
 @unittest.skipUnless(DSH, "dsh is not installed")
 class Installed(KernelCase):
+    @unittest.skipUnless(DSH_RUNS, "dsh is on PATH but cannot start (a broken shim is the host's, "
+                                   "not the kernel's: the installer refuses to pin it, correctly)")
     def test_the_installer_builds_a_real_profile_that_selects_the_bundle(self):
         profile = "holon-e2e"
         p = subprocess.run([sys.executable, str(ADAPTER / "install.py"), "--holon-home", str(self.home.root),
@@ -368,6 +392,8 @@ console.log(JSON.stringify({ error, wrote: existsSync(process.env.RUN_DIR + "/re
 @unittest.skipUnless(DSH and shutil.which("setfacl") and shutil.which("getfacl"),
                      "dsh and the acl tools are required")
 class AgentReach(KernelCase):
+    @unittest.skipUnless(DSH_RUNS, "dsh is on PATH but cannot start (a broken shim is the host's, "
+                                   "not the kernel's: the installer refuses to pin it, correctly)")
     def test_the_installer_grants_the_agent_user_its_harness_home(self):
         """Measured live 2026-11-04: the new adapter directory inherited a deny, so the agent
         user could neither traverse to nor write its DSH_HOME; doctor's isolation.reach failed

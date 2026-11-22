@@ -1895,6 +1895,16 @@ def _genome_lint_cached(script: Path) -> tuple[int, str] | None:
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     import subprocess
     import sys
+    # A PATCHED `subprocess.run` MEANS THE CALLER OWNS THE ANSWER. Serving a cache entry here
+    # would answer from this machine's last run instead of from the caller's, so a test that
+    # mocks the runner decides nothing -- measured 2026-11-22, when
+    # `test_the_genome_pack_fails_loudly_when_the_distributions_lint_errors` passed or failed
+    # according to whether ~/.cache happened to hold an entry for this tree. Keying on the tree
+    # cannot fix that: the tree is identical and the question is not the tree's.
+    if getattr(subprocess.run, "__module__", "subprocess") != "subprocess":
+        r = subprocess.run([sys.executable, str(script), "lint"], cwd=DIST,
+                           capture_output=True, text=True)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
     key = _genome_signature(DIST).replace("/", "-").replace(":", "-")
     f = d / f"genome-{key.replace(':', '-')}.txt"
     if f.exists():

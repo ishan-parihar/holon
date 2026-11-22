@@ -359,6 +359,10 @@ UNMIRRORED = {
         "max_concurrency": "dispatch tuning (holon emp card)",
         "hired_reason": "HR history (holon emp card)", "retired_at": "HR history", "retired_reason": "HR history",
         "successor_id": "HR history; the successor inherits the role and memory",
+        # 0036: which slot a hire was made into, so a replayed genesis is idempotent. It is NULL for
+        # a hand-made employee, so it answers "is this slot filled?" and nothing a reader of the
+        # dashboard needs. The mirror owes every column an account, and this is its account.
+        "slot": "kernel bookkeeping for idempotent genesis (holon emp show)",
         "key_hash": "a credential: never leaves the kernel"},
     "work": {
         "root_id": "the Parent chain", "depth": "the Parent chain", "requested_by": "Source",

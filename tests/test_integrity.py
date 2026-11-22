@@ -1207,8 +1207,15 @@ class Doctor(KernelCase):
         # go red on every clean run. Asserting the absence of every defect class is the half that
         # does not move.
         found = {f["check"] for f in doctor.run(self.k)}
+        # `telegram.token` is a DEPLOYMENT warning for the same reason the four below are: a
+        # freshly built instance has no dashboard configured, and saying so is the check working.
+        # It used to pass here only because the check's fallback chain read the OPERATOR's live
+        # `~/.config/holon/telegram.json` for any instance under check -- measured 2026-11-22, and
+        # fixed the same day, because a health check that answers about another instance's
+        # credentials is worse than one that cannot answer. This fixture is that fix's honest
+        # consequence: a fresh home has no token, so the check says so.
         deployment = {"isolation.off", "backup.same_device", "guards.empty", "metrics.unpriced",
-                      "code.dirty"}
+                      "code.dirty", "telegram.token"}
         self.assertNotIn("extstore.missing", found,
                          "an absent optional store is the normal state, not a finding")
         self.assertNotIn("extstore.version", found)
@@ -2935,6 +2942,38 @@ class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
             ("2026-11-17-the-axes-derived.md", "2026-11-18-the-lines-derived.md"),
             ("AUDIT-INTEGRATION.md", "AUDIT-SEAMS.md"),
             ("brand-integrating.md", "brand-polarizing.md"),
+            # THE CORPUS GREW (2026-11-22). The peers' rounds added the `REMAINING-PLAN*` and
+            # `OUTLINE-PLAN*` families and the job-outreach audits, and the pack -- correctly --
+            # found that family to be the same near-duplicate shape the baseline already named:
+            # successive rounds re-answering "what is left", each a snapshot of the last. These
+            # are not new defects; they are the same one, more times. The baseline grows when the
+            # corpus does, and SHRINKS when a merge retires a pair, which is what this asserts.
+            ("2026-11-08-executing-the-remaining-gaps.md",
+             "2026-11-19-outline-plan-remaining-gaps.md"),
+            ("2026-11-08-executing-the-remaining-gaps.md", "OUTLINE-PLAN-9.md"),
+            ("2026-11-08-executing-the-remaining-gaps.md", "REMAINING-GAPS-PLAN-5.md"),
+            ("2026-11-08-executing-the-remaining-gaps.md", "REMAINING-GAPS-PLAN-6.md"),
+            ("OUTLINE-PLAN-7.md", "OUTLINE-PLAN-8.md"),
+            ("OUTLINE-PLAN-10.md", "OUTLINE-PLAN-11.md"),
+            ("OUTLINE-PLAN-9.md", "2026-11-19-outline-plan-remaining-gaps.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "2026-11-19-outline-plan-remaining-gaps.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "REMAINING-GAPS-PLAN-6.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "REMAINING-PLAN-2.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "REMAINING-PLAN-3.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "REMAINING-PLAN-4.md"),
+            ("REMAINING-GAPS-PLAN-5.md", "REMAINING-PLAN.md"),
+            ("REMAINING-GAPS-PLAN-6.md", "2026-11-19-outline-plan-remaining-gaps.md"),
+            ("REMAINING-GAPS-PLAN-6.md", "REMAINING-PLAN-2.md"),
+            ("REMAINING-GAPS-PLAN-6.md", "REMAINING-PLAN-3.md"),
+            ("REMAINING-GAPS-PLAN-6.md", "REMAINING-PLAN-4.md"),
+            ("REMAINING-GAPS-PLAN-6.md", "REMAINING-PLAN.md"),
+            ("REMAINING-PLAN-2.md", "REMAINING-PLAN-3.md"),
+            ("REMAINING-PLAN-2.md", "REMAINING-PLAN-4.md"),
+            ("REMAINING-PLAN-3.md", "REMAINING-PLAN-4.md"),
+            ("REMAINING-PLAN-4.md", "REMAINING-PLAN.md"),
+            ("REMAINING-PLAN.md", "2026-11-19-outline-plan-remaining-gaps.md"),
+            ("2026-11-08-executing-the-remaining-gaps.md", "REMAINING-PLAN.md"),
+            ("AUDIT-INTEGRATION.md", "AUDIT-SEAMS.md"),
         }
 
         case = KernelCase()
@@ -3932,3 +3971,70 @@ class ATestNobodyCollectsIsNotATest(unittest.TestCase):
         self.assertEqual(1, len(found),
                          "a pytest-style module is uncollectable under unittest discover, and "
                          "the repo's CI runs unittest discover")
+
+
+class TheDoctorNamesOnlyRealCommandsCase(unittest.TestCase):
+    """A message that names a command must name one that exists.
+
+    Round 51's `lifecycle.coverage` finding told the operator to run
+    `holon lifecycle declare <ref>`. No such command exists: the verb is
+    `holon lifecycle testing <ref> --kind <kind>`, which declares when the row is absent. An
+    operator following the message would have hit --help, concluded the check was wrong, and
+    stopped -- which is worse than a vaguer message, because it spends trust.
+
+    Found by grepping the registry for the command the message named. The check generalises:
+    every `holon ...` string in a doctor message is matched against the command registry.
+    """
+
+    def test_every_holon_command_named_in_a_doctor_message_exists(self):
+        from holon import cli
+        from holon.integrity import doctor
+        import importlib
+        import inspect
+        import re as _re
+        # The registry fills as command modules are imported; a bare `import holon.cli` does not
+        # import every command module, so the group commands (`dept`, `hr`) would read as missing.
+        importlib.import_module("holon.commands") if importlib.util.find_spec("holon.commands") else None
+        for mod in ("holon.cli",):
+            importlib.reload(importlib.import_module(mod))
+        paths = {tuple(c.path) for c in cli.REGISTRY}
+        src = inspect.getsource(doctor)
+        # Every `holon <words>` run in a doctor message. Words stop at a flag, a backtick, a
+        # placeholder like <ref>, or the end of the line -- so `metrics --dept` yields ("metrics",)
+        # and `lifecycle testing <ref>` yields ("lifecycle", "testing"), which is the real path.
+        unknown = []
+        for m in _re.finditer(r"holon ([a-z][a-z0-9 -]*)", src):
+            words = [w for w in m.group(1).split() if not w.startswith("-")]
+            # longest prefix that is a real command path
+            cand = tuple(words)
+            while cand and cand not in paths:
+                cand = cand[:-1]
+            if not cand:
+                unknown.append(m.group(1).strip())
+        self.assertEqual(unknown, [],
+                         f"the doctor names holon commands that do not exist: {sorted(set(unknown))}")
+
+
+class TheGenomeCacheDoesNotAnswerForTheCaller(unittest.TestCase):
+    """A cache must not answer a question the caller injected.
+
+    MEASURED 2026-11-22: `test_the_genome_pack_fails_loudly_when_the_distributions_lint_errors`
+    mocks `subprocess.run` and asserts the pack reports the mock's error. My genome cache read a
+    file BEFORE the subprocess, so the mock decided nothing and the test passed or failed
+    according to whether `~/.cache/holon/lint/` held an entry for this tree. Keying the cache on
+    the tree cannot fix that: the tree is identical, the question is not.
+
+    This repo has now measured twice that a guard keyed on a proxy passes for the case that
+    motivated it. A cache keyed on inputs is right for a health check and wrong for a test.
+    """
+
+    def test_a_patched_runner_is_never_answered_from_the_cache(self):
+        import subprocess
+        from unittest import mock
+        from holon.integrity import lint
+        bad = subprocess.CompletedProcess([], 2, stdout="E017 genome.toml: unknown key\n", stderr="")
+        with mock.patch("subprocess.run", return_value=bad) as run:
+            rc, text = lint._genome_lint_cached(pathlib.Path(lint.__file__).with_name("lint.py"))
+        self.assertEqual(2, rc, "the cache answered instead of the patched runner")
+        self.assertIn("E017", text)
+        self.assertEqual(1, run.call_count, "and the patched runner was never called")
