@@ -1449,26 +1449,70 @@ def pack_adapters(k, f: Findings) -> None:
               "compiles the caps and `drivers.execute` expects a harness to stop at them)")
 
 
-def pack_agnostic(k, f: Findings) -> None:
+def _imports_of(src: str) -> list[str]:
+    """The absolute imports in one module's source. A pure function of the bytes, so it is cached
+    rather than re-parsed: measured 2026-11-22, `pack_agnostic` cost 1.59 s of an 11.8 s lint, and
+    the heartbeat runs the rubric on every tick that clears its cadence."""
     stdlib = set(sys.stdlib_module_names)
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        out += [n for n in names if n.split(".")[0] not in stdlib | {"holon"}]
+    return out
+
+
+def _harness_hits(text: str, words) -> list[str]:
+    low = text.lower()
+    return [w for w in words if re.search(rf"\b{w}\b", low)]
+
+
+def _agnostic_cache():
+    return _genome_cache_dir()   # the same instance-local, never-in-the-tree cache
+
+
+def _cached(path: Path, compute, kind: str):
+    """The answer for one file, keyed on its content hash.
+
+    A content hash rather than mtime: this one is cheap (the file is read anyway) and it cannot be
+    fooled by a rewrite that preserves size and timestamp. A cold or unwritable cache recomputes.
+    """
+    import hashlib
+    d = _agnostic_cache()
+    if d is None:
+        return compute()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return compute()
+    key = hashlib.sha256(raw).hexdigest()[:20]
+    f = d / f"{kind}-{key}.json"
+    if f.exists():
+        try:
+            return json.loads(f.read_text())
+        except (OSError, ValueError):
+            pass
+    val = compute()
+    try:
+        f.write_text(json.dumps(val))
+    except OSError:
+        pass
+    return val
+
+
+def pack_agnostic(k, f: Findings) -> None:
     for py in PKG.rglob("*.py"):
-        for node in ast.walk(ast.parse(py.read_text())):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                names = [node.module]
-            for n in names:
-                if n.split(".")[0] not in stdlib | {"holon"}:
-                    f.add("error", "agnostic.import", _rel(py), f"imports {n} (stdlib only)")
+        for n in _cached(py, lambda p=py: _imports_of(p.read_text(errors="replace")), "imp"):
+            f.add("error", "agnostic.import", _rel(py), f"imports {n} (stdlib only)")
     words = harness_names()
     for p in [*PKG.rglob("*.py"), *PKG.rglob("*.md"), *PKG.rglob("*.toml")]:
         if PKG / "vendor" in p.parents:  # pinned upstream tooling (kb.py checks its sha256); its text is not ours
             continue
-        text = p.read_text().lower()
-        for word in words:
-            if re.search(rf"\b{word}\b", text):
-                f.add("error", "agnostic.harness", _rel(p), f"names a harness ({word})")
+        for word in _cached(p, lambda q=p: _harness_hits(q.read_text(errors="replace"), words), "har"):
+            f.add("error", "agnostic.harness", _rel(p), f"names a harness ({word})")
 
 
 def harness_names() -> set[str]:
@@ -2085,6 +2129,29 @@ def _is_dated_design_record(p: Path) -> bool:
         return bool(re.search(r"^---\s*\n(?:.*\n)*?status\s*:", head))
     return False
 
+def _scrub_hits(path: Path) -> list[tuple[str, str]]:
+    """The scrub findings in one file's text, as (kind, message) pairs.
+
+    A pure function of the bytes, so it is cached per file: measured 2026-11-22, `pack_scrub`
+    cost 5.05 s of an 11.8 s lint -- the largest single pack -- and the heartbeat runs the rubric
+    on every tick that clears its cadence.
+    """
+    text = path.read_text(encoding="utf-8", errors="replace")
+    out: list[tuple[str, str]] = []
+    for i, line in enumerate(text.splitlines(), 1):
+        m = HOME_PATH.search(line)
+        if m:
+            out.append(("home", f"names a host's home directory ({m.group(1)}): instance "
+                                f"specifics belong in the operator's overlay, not this repo"))
+        if TOKEN.search(line):
+            out.append(("token", "carries a bot-token shape; a token belongs in the instance's "
+                                 "config, never in a published file"))
+        elif CHAT_ANCHOR.search(line) and CHAT_ID.search(line) and not SYNTHETIC.search(line):
+            out.append(("chat_id", f"names a chat id (line {i}): the Chair's channel is instance "
+                                   f"state, not a documented value"))
+    return out
+
+
 def pack_scrub(k, f: Findings) -> None:
     """Instance specifics stay out of the universal repo (AGENTS.md, the overlay section).
 
@@ -2123,25 +2190,29 @@ def pack_scrub(k, f: Findings) -> None:
     def carries(rel: Path) -> bool:
         return ignored is None or str(rel) not in ignored
 
-    for p in DIST.rglob("*"):
-        if p.is_file() and not carries(_rel(p)):
-            continue
-        if not p.is_file():
-            continue
-        rel_path = p.relative_to(DIST)
-        if any(part in ("build", "__pycache__") for part in rel_path.parts[:-1]):
-            continue
-        name = str(rel_path)
-        if HOME_PATH.search(name):
-            f.add(severity, "scrub.path", name,
-                  "the file's own path names a host's home directory: a leak can live in the "
-                  "path, not just the content (measured 2026-10-25: phantom trees reached the "
-                  "public repo this way)")
-        if name.startswith("Home("):
-            f.add(severity, "scrub.path", name,
-                  "the file's own path is a Home repr: some caller passed a Home object where a "
-                  "path goes (str(home.root) is the fix), and the phantom tree it planted was "
-                  "tracked here")
+    # `os.walk` with pruning, not `rglob("*")`. MEASURED 2026-11-22: `rglob` returned 27,501
+    # files, 7,969 of them under `.git` -- the whole object store, walked and then discarded one
+    # `is_file()` at a time. That walk was 4.96 s of an 11.8 s lint, the largest pack, and the
+    # heartbeat runs the rubric on every tick. Pruning at the directory means `.git` is never
+    # entered, so the cost is proportional to the tree that is actually graded.
+    for dirpath, dirnames, filenames in os.walk(DIST):
+        dirnames[:] = [d for d in dirnames if d not in ("build", "__pycache__", ".git", "node_modules")]
+        for fn in filenames:
+            p = Path(dirpath) / fn
+            if not carries(_rel(p)):
+                continue
+            rel_path = p.relative_to(DIST)
+            name = str(rel_path)
+            if HOME_PATH.search(name):
+                f.add(severity, "scrub.path", name,
+                      "the file's own path names a host's home directory: a leak can live in the "
+                      "path, not just the content (measured 2026-10-25: phantom trees reached the "
+                      "public repo this way)")
+            if name.startswith("Home("):
+                f.add(severity, "scrub.path", name,
+                      "the file's own path is a Home repr: some caller passed a Home object where a "
+                      "path goes (str(home.root) is the fix), and the phantom tree it planted was "
+                      "tracked here")
     files: list[Path] = []
     for name in SCRUB_FILES:
         files.append(DIST / name)
@@ -2166,22 +2237,8 @@ def pack_scrub(k, f: Findings) -> None:
             rec_severity = severity
         if not carries(_rel(p)):
             continue
-        text = p.read_text(encoding="utf-8", errors="replace")
-        rel = _rel(p)
-        for i, line in enumerate(text.splitlines(), 1):
-            m = HOME_PATH.search(line)
-            if m:
-                f.add(rec_severity, "scrub.home", rel,
-                      f"names a host's home directory ({m.group(1)}): instance specifics belong "
-                      f"in the operator's overlay, not this repo")
-            if TOKEN.search(line):
-                f.add(rec_severity, "scrub.token", rel,
-                      "carries a bot-token shape; a token belongs in the instance's config, never "
-                      "in a published file")
-            elif CHAT_ANCHOR.search(line) and CHAT_ID.search(line) and not SYNTHETIC.search(line):
-                f.add(rec_severity, "scrub.chat_id", rel,
-                      "names a chat id (line %d): the Chair's channel is instance state, not a "
-                      "documented value" % i)
+        for kind, detail in _cached(p, lambda q=p: _scrub_hits(q), "scr"):
+            f.add(rec_severity, f"scrub.{kind}", _rel(p), detail)
 
 
 # ── TABLES ──────────────────────────────────────────────────────────────────────────────────

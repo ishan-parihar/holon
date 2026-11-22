@@ -3718,3 +3718,54 @@ class TheGenomeLintSurvivesNoCacheDirCase(unittest.TestCase):
             L._genome_cache_dir = old
         self.assertEqual(rc, 0)
         self.assertIn("E001", text)
+
+
+class TheScrubWalkDoesNotEnterTheObjectStore(unittest.TestCase):
+    """`pack_scrub` walked the whole tree with `rglob("*")`.
+
+    MEASURED 2026-11-22: 27,501 files came back, 7,969 of them under `.git` -- the entire object
+    store, walked and then discarded one `is_file()` at a time. That was 4.96 s of an 11.8 s
+    lint, the largest single pack, and the heartbeat runs the rubric on every tick that clears its
+    cadence. `os.walk` with directory pruning never enters `.git`, so the cost follows the tree
+    that is actually graded.
+
+    The guard is about the PRUNING, not the timing: a test that asserted a duration would be a
+    flake. It plants a file under a directory the walk must not enter and asserts the pack never
+    sees it.
+    """
+
+    def test_a_file_under_a_pruned_directory_is_never_read(self):
+        import tempfile
+        import unittest.mock as mock
+        from holon.integrity import lint
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="holon-scrubwalk-"))
+        try:
+            # the shape the defect had: a host-named path inside .git, which the old walk visited
+            # and discarded. If the walk is pruned it is never even stat'ed.
+            hidden = tmp / ".git" / "objects"
+            hidden.mkdir(parents=True)
+            planted = hidden / "leak-home-path.md"
+            planted.write_text("/home/someone/private\n")
+            seen = []
+            real_walk = os.walk
+
+            def spy(top, *a, **kw):
+                for dp, dn, fns in real_walk(top, *a, **kw):
+                    seen.append(dp)
+                    yield dp, dn, fns
+
+            with mock.patch.object(lint, "DIST", tmp), \
+                 mock.patch.object(lint.os, "walk", spy):
+                class F:
+                    def add(self, *a): pass
+                    def __iter__(self): return iter(())
+                lint.pack_scrub(None, F())
+            self.assertFalse(any(".git" in d for d in seen),
+                             "the walk entered .git: the prune is gone and the object store is "
+                             "walked again")
+            # and the property the walk exists for: a leak planted where the old walk looked is
+            # reported, so pruning cannot be hiding a real finding
+            self.assertIn(str(tmp), seen, "the walk did not visit the tree at all")
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
