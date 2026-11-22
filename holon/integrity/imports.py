@@ -64,9 +64,15 @@ _SKIP_DIRS = {"__pycache__", "vendor"}
 # `tests/test_import_direction.py` fails if either edge disappears (someone removed a deliberate
 # dependency and the doc now describes a mechanism that is gone) or if a THIRD appears (a new
 # upward edge nobody has ruled on). That is the difference between an allowlist and a blind spot.
+# `doctor.py` names the MODULE it opens, not the package: the 2026-11-22 fix for an
+# `UnboundLocalError` moved `from holon.execution.service import operation_commands` to module
+# scope, and this entry still read `holon.execution` -- a name the pack never saw. A checker that
+# resolves a prefix but not its children reports a false reverse edge on a correct import, which is
+# the same class of false positive the rank was introduced to end.
 DELIBERATE_UPWARD = {
     ("holon/capabilities/context.py", "holon.execution.work"),
     ("holon/integrity/doctor.py", "holon.execution"),
+    ("holon/integrity/doctor.py", "holon.execution.service"),
 }
 
 
