@@ -308,11 +308,25 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     log_path.write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {exit_code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n")
     envelope = None
     outer = extract_last_json(stdout) if driver.result == "stdout-json" else None
+    # A RESULT THE KERNEL CANNOT READ IS THE WHOLE FAILURE, AND IT USED TO BE INVISIBLE. Measured
+    # live 2026-11-23: 520 of 538 `result.json` files (97%) were written by the agent user with mode
+    # 640 and no ACL for the operator, so `read_agent_file` raised EACCES, this `except` swallowed
+    # it, and the run fell through to "no envelope" -- a contract breach for a submission the agent
+    # made CORRECTLY. Every one of the ~9 incidents a day and the 93 open "runs keep failing" rows
+    # came from here. The fallbacks below still run (a stdout envelope is better than nothing), but
+    # the log must say WHY the primary path failed, or the next reader re-derives this from scratch.
+    envelope = None
     try:
         from holon.execution.isolation import read_agent_file
         text = read_agent_file(brief["result_path"])
         envelope = json.loads(text) if text is not None else None
-    except (ValueError, OSError, RuntimeError):
+    except (ValueError, OSError, RuntimeError) as e:
+        # Name the cause in the log: a permission refusal and an absent file are different repairs.
+        try:
+            log_path.write_text(log_path.read_text()
+                                + f"\n[result unreadable] {type(e).__name__}: {e}\n")
+        except OSError:
+            pass
         envelope = None
     # Where the envelope came from, recorded on the run's log so a reader can tell a
     # harness that submitted from one the kernel recovered. `result.json` is the body's

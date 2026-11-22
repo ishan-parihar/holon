@@ -2233,3 +2233,53 @@ re-architecture: **the automation ran flawlessly on its clock for days while no 
 the CLI**, because the units set `HOLON_HOME` and the launcher did not. Two readers of one fact,
 and only the automated one knew the answer -- the same shape as all thirteen instances before it,
 with *processes* as the two populations instead of rows.
+
+## 5ae. Round 66: the kernel could not read 97% of agent submissions
+
+Chasing ~9 incidents a day found a structural permission defect, not a logic one.
+
+### The chain
+
+    holon tick runs as the operator      (the unit has no User=)
+    agent writes result.json             mode 640, owner holon-agent, no ACL for the operator
+    submit() -> read_agent_file          os.open raises EACCES
+      -> IsolationError
+      -> envelope = {"_invalid_json": ...}
+      -> EnvelopeError
+      -> _contract_breach(run, ...)
+      -> run marked FAILED, stage recycled, failure_streak++
+
+**520 of 538 `result.json` files (97%) were unreadable by the operator.**
+
+Every one was a submission the agent made **correctly**, recorded as a contract breach.
+
+### What that explains
+
+    93 open "runs keep failing" incidents
+    ~40 incidents opened per day
+    20 runs/day classified result_landed (round 61)
+
+And it corrects round 61's reading. I called `result_landed` "a success the kernel recorded as a
+failure". The logs say *"the result was accepted (submitted: true) but with breach notes"* -- the
+agent had submitted, then kept resubmitting to clear an ADVISORY breach note, and the harness killed
+it mid-resubmit. So the work did land, and my classification was right for a reason I had not
+identified: **the kernel never saw the result at all.**
+
+### The fix, in two places
+
+    share_run_dir        a DEFAULT ACL granting the operator read on every file the agent
+                         creates in the run dir -- result.json above all. The agent-side
+                         skip stays: an agent must still not read another run's result.
+    drivers.run          the bare `except: envelope = None` now logs WHY. A permission
+                         refusal and an absent file are different repairs, and swallowing
+                         the cause is what made this invisible for days.
+
+The default ACL on the live runs tree is applied, so NEW submissions are readable. The 520 existing
+files are agent-owned, so `setfacl` by the operator fails with "Operation not permitted" -- they
+need `holon isolation apply` under sudo, or the agent user.
+
+### The shape, one more time
+
+A **reader** (the kernel) could not read what a **writer** (the agent) wrote, because the two
+disagree about who owns the hand-off. Fourteenth instance of the same shape, and the first where the
+disagreement was about *file ownership* rather than row identity.
