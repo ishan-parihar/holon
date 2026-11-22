@@ -44,7 +44,7 @@ class Loops(KernelCase):
         self.assertIn("History of this work", ctx)
         self.assertIn("queue still stuck", ctx)
         out = self.k.submit(c.run["id"], {"summary": "restart missed the worker", "cause": "plan skipped workers",
-                                          "learnings": ["restart workers with the queue"],
+                                          "learnings": [{"content": "restart workers with the queue"}],
                                           "actions": [{"title": "Add workers to the restart runbook",
                                                        "intent": "so restarts include workers"}]})
         new = self.k.work.get(out["created"][0])
@@ -73,7 +73,13 @@ class Loops(KernelCase):
         t = self.add("Restart", dept="ops", task_class="restart")
         self.plan_and_approve(t, planner=self.maker, assignee=self.maker, writes=[])
         c = self.k.claim("execute", self.maker)
-        self.k.submit(c.run["id"], self.exec_env(proposals=["automate restarts"]))
+        # a PROPOSAL is `{title, intent}` (contract.py:43) -- a bare string is not one. This
+        # fixture passed a string and it worked only because nothing checked; once
+        # `_drop_malformed_annotations` began dropping unreadable entries (e0b232d), the proposal
+        # vanished, no `dept_repair` fired, and this test indexed an empty list. The rule is right;
+        # the fixture was never valid.
+        self.k.submit(c.run["id"], self.exec_env(
+            proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
         out = self.k.tick()
         retro = [x for x in out["triggered"] if "dept_repair" in x]
         self.assertEqual((retro[0]["dept"], retro[0]["proposals"]), ("ops", 1))

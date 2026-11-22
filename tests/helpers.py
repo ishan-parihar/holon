@@ -85,7 +85,10 @@ class KernelCase(unittest.TestCase):
 
     def exec_env(self, **over):
         env = {"outcome": "success", "summary": "wrote it", "documentation": "# Result\n\nwrote hello.txt",
-               "learnings": ["greeting files live at the workdir root"], "next_intent": "next thing"}
+               # a MEMORY_ENTRY is `{content}` (contract.py:41) -- a bare string is not one, and
+               # `_drop_malformed_annotations` now drops it silently
+               "learnings": [{"content": "greeting files live at the workdir root"}],
+               "next_intent": "next thing"}
         env.update(over)
         return env
 
