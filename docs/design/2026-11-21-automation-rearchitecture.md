@@ -2195,3 +2195,41 @@ keys applied, which is why the copy reports the breaker live and the live estate
 
 That is the one honest gap: the mechanism is proven on the estate's real data, and the estate
 itself is waiting on two commands.
+
+## 5ad. D1 live, and the success condition read against the real estate
+
+With D1 on and the launcher fixed, the instrument read against the **live** estate:
+
+    24h   silent failures: 2 (unexplained runs 0, unexplained refusals 0, stuck schedules 2)
+          human interventions: 9 (awaiting Chair 1, gated 0, incidents 8)
+          99 runs, 2,031 refusals
+    30d   silent failures: 2
+          human interventions: 157
+
+The four mechanisms, live:
+
+    unlimited: True    spawn cap: 0    over_budget: []    breaker: LIVE
+    lifecycle: 125 rows, all `testing`
+    unexplained runs: 56 -- of which 55 are historical (logs collected by gc, nothing
+                    left to read) and 1 is from today
+    unexplained refusals: 0
+
+### The two remaining, and why they are not a defect in the system
+
+Both are daily schedules whose next firing is tomorrow (06:00 and 07:40 UTC). Their streaks stand
+at 4 because they have not run since rounds 63 and 64 fixed their causes -- not because they are
+still broken. Proven rather than assumed, by running each one's real command:
+
+    company-kb-regrade.sh      [exit] 0   graded=1222, dossiers 74/429
+    capability doctor          [exit] 0   completes, 24 undeclared capabilities reported
+
+A success resets the streak (`failure_streak=CASE WHEN ? THEN 0 ELSE ...`), so both clear on their
+next firing with no intervention.
+
+### The launcher defect, which is the one that mattered
+
+D1 could not be run at all until `bin/holon` was fixed. That is the sharpest finding of the whole
+re-architecture: **the automation ran flawlessly on its clock for days while no human could use
+the CLI**, because the units set `HOLON_HOME` and the launcher did not. Two readers of one fact,
+and only the automated one knew the answer -- the same shape as all thirteen instances before it,
+with *processes* as the two populations instead of rows.
