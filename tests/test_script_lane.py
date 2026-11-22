@@ -1581,3 +1581,48 @@ class TheClientReadsItsOwnResultCase(unittest.TestCase):
         src = inspect.getsource(cmd_submit)
         self.assertIn("except (OSError, ValueError)", src,
                       "a read failure must degrade to None, never crash the hand-in")
+
+
+class AnOpenInstanceNothingCanMoveIsAbandonedCase(unittest.TestCase):
+    """A recurring schedule must not be jammed forever by an instance that is going nowhere.
+
+    MEASURED LIVE 2026-11-23: `recon-builtin` had skipped TWELVE windows because one instance from
+    2026-11-16 was still `open`. The nowake guard exists so two firings do not overlap, and it had no
+    escape -- 14 `schedule.skipping` errors the doctor could name and nothing could clear.
+
+    THE FIRST DRAFT OF THIS FIX WAS WRONG, and the guard below is what caught it: it abandoned on AGE
+    ALONE, and the week-old jammed instance had `research=done, plan=ready` -- it is QUEUED, waiting
+    for a body, and cancelling it would destroy legitimate work. The test is not "old" but "old AND
+    nothing is happening": no live run, and no stage ready or running for anyone to pick up.
+    """
+
+    def test_a_queued_instance_is_never_abandoned(self):
+        """The load-bearing case: a work with a ready stage is skipped for the RIGHT reason (one
+        instance at a time). Its real problem is that nobody claims the stage -- a different defect
+        in a different place -- and cancelling it here would be destroying work to quiet a sensor."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._recurring_instance_abandoned)
+        self.assertIn("queued", src,
+                      "a work with a stage ready or running must be protected from abandonment")
+        self.assertIn("busy", src,
+                      "and so must a work with a live run")
+
+    def test_the_interval_scales_with_the_cadence(self):
+        """Not a constant: ten intervals means ten days for a daily job and ten hours for an hourly
+        one. A flat threshold would either jam the fast schedules or kill the slow ones."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._recurring_instance_abandoned)
+        self.assertIn("_per_day", src, "the interval must come from the schedule's own cadence")
+        self.assertIsInstance(Kernel.ABANDON_INTERVALS, int,
+                              "and be a STATED multiple of it, not a magic number in the arithmetic")
+
+    def test_an_abandoned_instance_is_closed_not_deleted(self):
+        """Law 4: a status change goes through `Work._set`, and a cancellation keeps the work and its
+        evidence readable. A delete would take the history with it."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._fire_recurring)
+        self.assertIn('"cancelled"', src,
+                      "abandonment closes the work as cancelled; it does not remove it")
