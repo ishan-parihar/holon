@@ -23,6 +23,11 @@ FAMILY_ORDER = [
     ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
      "dispatches", "post-execute", "audit"),
     ("a system (department)", "dept", "venture", "bylaws", "scope", "smoke"),
+    # `migrate` sits with the operations that change the instance on disk: it applies schema
+    # migrations and snapshots first, and R7 made it the ONLY thing that may -- a database that is
+    # behind refuses to open rather than upgrading itself. A reader looking for "how do I upgrade
+    # this instance" should not have to know whether the answer is an operation or a capability.
+    ("operating the instance", "migrate", "backup", "restore", "doctor", "lint"),
     # the capability registry: what this organization can do, searchable and sortable. It sits
     # beside `bylaws` because a unit manifest IS the registry, and these are its readers. `cap` is
     # the graph view of the same registry -- closure, impact, the daily audit -- so it is named
@@ -40,7 +45,12 @@ FAMILY_ORDER = [
     # other estate too (`automation`: the systemd timers and crontab entries this instance records
     # and does not run). They sit together because "what runs here?" is one question, and a reader
     # who has to know which of two families to look in has not been answered.
-    ("recurring work and objectives", "schedule", "operation", "automation", "objective"),
+    # `lifecycle` sits here because it GOVERNS the two above it: every operation, wake schedule and
+    # adopted unit has a lifecycle row, and `lifecycle` is its only reader and writer. A command
+    # group with no family is the reader's surprise this pack exists to prevent -- lint said so for
+    # `lifecycle` from the round it was added.
+    ("recurring work and objectives", "schedule", "operation", "automation", "objective",
+     "lifecycle"),
     # the Chair's own surface: what needs you (as structure, for a channel to render), and
     # the one rule that says whether a sender is you. They sit together because they are the
     # two halves of a channel — the rows and the identity — and because the 2026-10-24 audit
@@ -51,7 +61,9 @@ FAMILY_ORDER = [
     # built as one mechanism and a reader who has to know which of three families to look in has not
     # been answered -- which is the whole reason this pack exists.
     ("the two drives' ledger", "manifest", "census", "variation"),
-    ("the Chair's surface", "digest", "chair-check"),
+    # `window` is the other half of "what needs me": `digest` is what the Chair is told, `window` is
+    # what happened while nobody was watching. Same question, same reader.
+    ("the Chair's surface", "digest", "chair-check", "window"),
     ("communication", "msg"),
     ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
