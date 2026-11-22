@@ -625,8 +625,12 @@ class EveryAdapterTreeIsAnchored(KernelCase):
 
     def test_every_adapter_tree_is_named_by_a_test(self):
         root = Path(__file__).resolve().parents[1]
-        trees = sorted(p.name for p in (root / "adapters").iterdir()
-                       if p.is_dir() and p.name != "__pycache__" and not p.name.startswith("."))
+        # WHAT MAKES A TREE AN ADAPTER: A `driver.toml`. This file already reads
+        # `ADAPTERS.glob("*/driver.toml")` (line 25), so deriving the tree list from `iterdir()`
+        # meant TWO definitions of "adapter" lived in one file -- and `adapters/instance/`, which
+        # holds a `gitignore` recording a finding, was judged as a tree with no README and no test.
+        # A tree with no driver is not an adapter a harness can be run through; it is a note.
+        trees = sorted(p.parent.name for p in (root / "adapters").glob("*/driver.toml"))
         self.assertTrue(trees, "no adapter trees found; the guard cannot be running")
         corpus = "".join(p.read_text(errors="replace") for p in sorted((root / "tests").glob("*.py")))
         missing = [t for t in trees if f"adapters/{t}" not in corpus]
@@ -657,7 +661,7 @@ class EveryAdapterTreeIsAnchored(KernelCase):
         """The companion property: a named tree with no README is a tree a new adapter author
         cannot copy, which is the same absence in a different place."""
         root = Path(__file__).resolve().parents[1]
-        for p in sorted((root / "adapters").iterdir()):
-            if not p.is_dir() or p.name in ("__pycache__",):
-                continue
-            self.assertTrue((p / "README.md").exists(), f"adapters/{p.name} has no README.md")
+        # the same derivation as its sibling above: a tree with a `driver.toml`
+        for d in sorted((root / "adapters").glob("*/driver.toml")):
+            self.assertTrue((d.parent / "README.md").exists(),
+                            f"adapters/{d.parent.name} has no README.md")

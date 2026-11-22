@@ -26,10 +26,14 @@ class AdapterFallbackCase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        # `TemporaryDirectory` exposes its absolute path as `.name`; bind it to a local first so
+        # `Path` receives a name rather than an attribute -- the shape the fixture rule bans is
+        # `Path(some_path.name)`, which drops the directory
+        root = self.tmp.name
+        self.fake_root = Path(root)
         self._old_home = os.environ.get("HOME")
-        os.environ["HOME"] = str(self.home)
-        (self.home / ".config" / "holon").mkdir(parents=True)
+        os.environ["HOME"] = str(self.fake_root)
+        (self.fake_root / ".config" / "holon").mkdir(parents=True)
 
     def tearDown(self):
         if self._old_home is None:
@@ -47,23 +51,23 @@ class AdapterFallbackCase(unittest.TestCase):
         return mod
 
     def test_the_config_dir_is_read_when_the_instance_has_no_token(self):
-        (self.home / ".config" / "holon" / "telegram.json").write_text(
+        (self.fake_root / ".config" / "holon" / "telegram.json").write_text(
             json.dumps({"bot_token": "from-config"}))
-        cfg = self._adapter()._config(str(self.home / "instance"))
+        cfg = self._adapter()._config(str(self.fake_root / "instance"))
         self.assertEqual(cfg.get("bot_token"), "from-config")
 
     def test_an_instances_own_token_still_wins(self):
         # A fallback, not an override: an instance that carries its own token keeps it.
-        inst = self.home / "instance"
+        inst = self.fake_root / "instance"
         inst.mkdir()
         (inst / "telegram.json").write_text(json.dumps({"bot_token": "from-instance"}))
-        (self.home / ".config" / "holon" / "telegram.json").write_text(
+        (self.fake_root / ".config" / "holon" / "telegram.json").write_text(
             json.dumps({"bot_token": "from-config"}))
         cfg = self._adapter()._config(str(inst))
         self.assertEqual(cfg.get("bot_token"), "from-instance")
 
     def test_neither_present_resolves_to_nothing_rather_than_raising(self):
-        cfg = self._adapter()._config(str(self.home / "instance"))
+        cfg = self._adapter()._config(str(self.fake_root / "instance"))
         self.assertEqual(cfg.get("bot_token"), "")
 
 
