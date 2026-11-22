@@ -1706,6 +1706,97 @@ def pack_boundary(k, f: Findings) -> None:
                       f"this paragraph asserts one system across the two stacks (AGENTS.md law 10): {snippet}")
 
 
+# WHAT `scripts/genome lint` READS, AND WHAT IT COSTS TO ASK IT AGAIN.
+#
+# `holon lint --strict` shells out to `scripts/genome lint` (2.9 s measured), and the heartbeat
+# runs the rubric on every tick that clears its cadence. A class of tests that ticks the kernel
+# therefore pays the subprocess once per tick -- measured 2026-11-21: `tests.test_loops` could not
+# finish in 200 s with the stack sitting in this call.
+#
+# The answer changes only when the genome's own inputs change, so the output is cached against a
+# signature of exactly those paths. The signature is a stat walk (0.05 s over 396 files), not a
+# content hash: an edit that preserves size and mtime is not a case this has to survive, and a
+# digest of the bytes would cost more than the subprocess it replaces.
+#
+# The cache is content-addressed by the signature, so a stale entry can never be served: a changed
+# input is a different key. A cold or unwritable cache falls through to the subprocess, which is the
+# pre-cache behaviour rather than a failure.
+_GENOME_INPUTS = ("genome.toml", "genome", "goal-pipeline", "TODO.md", "docs", "tools", "scripts/genome")
+_GENOME_SKIP = {"__pycache__", ".git"}
+
+
+def _genome_signature(root: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    n = 0
+    for rel in _GENOME_INPUTS:
+        p = root / rel
+        if not p.exists():
+            continue
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{rel}:{st.st_size}:{int(st.st_mtime)}".encode())
+            n += 1
+            continue
+        for f in sorted(p.rglob("*")):
+            if not f.is_file() or any(s in _GENOME_SKIP for s in f.relative_to(root).parts):
+                continue
+            st = f.stat()
+            h.update(f"{f.relative_to(root)}:{st.st_size}:{int(st.st_mtime)}".encode())
+            n += 1
+    # WHICH TREE, NOT ONLY ITS SHAPE. Two checkouts can hold byte-identical inputs with equal
+    # mtimes, and a key built from the shape alone lets one answer for the other. Cheap to fix and
+    # strictly better: the root path is part of the question.
+    return f"{n}:{h.hexdigest()}:{root}"
+
+
+def _genome_cache_dir() -> Path | None:
+    """Under the instance's cache, never the repo: a lint that writes into the tree it grades is
+    its own dirty-tree problem."""
+    try:
+        d = Path.home() / ".cache" / "holon" / "lint"
+        d.mkdir(parents=True, exist_ok=True)
+        if os.access(d, os.W_OK):
+            return d
+    except OSError:
+        pass
+    return None
+
+
+def _genome_lint_cached(script: Path) -> tuple[int, str] | None:
+    d = _genome_cache_dir()
+    if d is None:
+        # The cache is an OPTIMISATION, never a requirement: an instance whose home is read-only, or
+        # whose `~/.cache` cannot be created, must still get a verdict. Returning None here made the
+        # caller -- `rc, text = _genome_lint_cached(script)` -- unpack None and take
+        # `holon lint --strict`, the gate every other rule in this file depends on, down with a
+        # TypeError. A lint that cannot run is worse than a slow one.
+        import subprocess
+        import sys
+        r = subprocess.run([sys.executable, str(script), "lint"], cwd=DIST,
+                           capture_output=True, text=True)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    import subprocess
+    import sys
+    key = _genome_signature(DIST).replace("/", "-").replace(":", "-")
+    f = d / f"genome-{key.replace(':', '-')}.txt"
+    if f.exists():
+        try:
+            head, _, body = f.read_text(errors="replace").partition("\n")
+            return int(head), body
+        except (OSError, ValueError):
+            pass
+    r = subprocess.run([sys.executable, str(script), "lint"], cwd=DIST, capture_output=True, text=True)
+    text = (r.stdout or "") + (r.stderr or "")
+    try:
+        # keyed by signature, so the returncode travels with the text: a red genome must not be
+        # cached as a green one, and the caller re-derives its own verdict from the text either way
+        f.write_text(f"{r.returncode}\n{text}", errors="replace")
+    except OSError:
+        pass
+    return r.returncode, text
+
+
 def pack_genome(k, f: Findings) -> None:
     """The distribution's own genome checks, run by the kernel's own lint.
 
@@ -1724,8 +1815,7 @@ def pack_genome(k, f: Findings) -> None:
         return
     import subprocess
     import sys
-    r = subprocess.run([sys.executable, str(script), "lint"], cwd=DIST, capture_output=True, text=True)
-    text = (r.stdout or "") + (r.stderr or "")
+    rc, text = _genome_lint_cached(script)
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -1738,8 +1828,8 @@ def pack_genome(k, f: Findings) -> None:
             f.add("error", f"genome.{code}", where, msg)
         else:
             f.add("warning", f"genome.{code}", where, msg)
-    if r.returncode not in (0, 2):
-        f.add("error", "genome.run", "scripts/genome", f"genome lint exited {r.returncode}: {text[:200]}")
+    if rc not in (0, 2):
+        f.add("error", "genome.run", "scripts/genome", f"genome lint exited {rc}: {text[:200]}")
     # **A BLUEPRINT AND ITS APPLIED COPY MUST NOT DRIFT.** `genome init --blueprint X` copies
     # `genome/blueprints/X.toml` verbatim into `genome/kinds/NNN-X.toml`, and the COPY is what the
     # genome deep-merges at runtime (genome.py:384) — the blueprint is documentation of intent. Two
