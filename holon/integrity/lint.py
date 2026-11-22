@@ -2052,26 +2052,54 @@ def register_probes(register: Path) -> list[tuple[str, str]]:
         if status != "open":
             continue
         probes = []
-        for m in re.finditer(r"`?\b(\d{4}_[a-z0-9_]+\.(?:sql|py))`?", item):
+        for m in re.finditer(r"`?\b(\d{4}_[a-z0-9_]+)\.(?:sql|py)`?", item):
+            # BY STEM, NOT BY NAME. A row is not a schema authority: M2 names
+            # `0008_memory_versions.sql` and the shipped file is `..._versions.py`, so a literal
+            # match never resolves and a row that is built is never flagged. Measured 2026-11-22.
             probes.append(("migration", m.group(1)))
         for m in re.finditer(r"`(holon/[a-z0-9_/]+\.py)`", item):
             probes.append(("module", m.group(1)))
-        for m in re.finditer(r"`(holon)\s+([a-z][a-z0-9-]+)(?:\s+(--?[a-z-]+))?`", item):
-            probes.append(("command", " ".join(x for x in m.group(2, 3) if x)))
+        # A command probe is `holon <verb>` optionally followed by MORE verbs or flags, and the
+        # span may carry a placeholder argument (`holon memory revert <version_id>`) that is not
+        # part of the name. Match the label and drop the placeholder, or a row like M2's declares
+        # no command probe at all and the rule cannot judge it.
+        for m in re.finditer(r"`holon\s+((?:[a-z][a-z0-9-]*\s+)*[a-z][a-z0-9-]*)", item):
+            probes.append(("command", " ".join(m.group(1).split())))
+        # TWO NARROWING RULES, BOTH MEASURED 2026-11-22.
+        #
+        # (a) AT LEAST ONE CONCRETE ARTEFACT. A migration filename in a row is unambiguous: a row
+        #     that names `0008_memory_versions.sql` as its own deliverable means it. A command or
+        #     module mention is often INCIENTAL -- H19 says "the console reaches 114 of 133
+        #     commands" and names `holon/cli.py` and `holon config show` as evidence, not as work.
+        #     Judging that row called it stale, which is a false positive the rule's own guard
+        #     caught. So a row is judged only when a MIGRATION is among its probes.
+        # (b) AT LEAST TWO. A row whose only probe is "the migration exists" closes on the day the
+        #     migration lands while the feature is half-built -- exactly M3's earlier shape.
+        if not any(kind == "migration" for kind, _ in probes):
+            continue
         if len(probes) < 2:
             continue
         missing = []
         for kind, probe in probes:
             if kind == "migration":
+                # BY STEM: a row is not a schema authority. M2 names `0008_memory_versions.sql`
+                # and the shipped file is `..._versions.py`, so a literal match never resolves
+                # and a row that IS built is never flagged. Measured 2026-11-22.
                 mig = DIST / "holon" / "migrations"
-                if not (mig / "memory" / probe).exists() and not (mig / "work" / probe).exists():
+                if not any(list(d.glob(f"{probe}.*"))
+                           for d in (mig / "memory", mig / "work") if d.is_dir()):
                     missing.append(probe)
             elif kind == "module":
                 if not (DIST / probe).exists():
                     missing.append(probe)
             else:
                 from holon import cli
-                if probe not in {c["command"] for c in cli.manifest()}:
+                # BY FAMILY, BECAUSE A ROW NAMES A GROUP. `holon dream` is not a registered
+                # command -- `dream run`, `dream report`, `dream revert` are, and the row means
+                # the group. A literal match called a built lane missing.
+                # `register_drift` already uses this rule for `blocked` rows; the two share it.
+                known = {c["command"] for c in cli.manifest()}
+                if not (probe in known or any(c.startswith(probe + " ") for c in known)):
                     missing.append(probe)
         if not missing:
             out.append((rid, f"register row {rid} is `open` with {len(probes)} declared probes and "
