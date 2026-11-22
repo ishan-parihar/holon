@@ -47,7 +47,7 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 #      wipes them. The pin below moves with the vendored CLI, so a checksum that was pinned
 #      before the apply was re-run is the pin's own defect: the whole knowledge layer refuses to
 #      run (`does not match its pinned checksum`) until it is corrected.
-GENOME_SHA256 = "afbef5183f5825dcf866cca599197f9aa3feb1e6885841e4ae18867103516c0d"
+GENOME_SHA256 = "c4770756ebdf28230fe9000b6f85c9edb0dcc7f56b06d2494565773fe5ef2c17"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form
