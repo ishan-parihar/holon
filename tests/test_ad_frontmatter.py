@@ -119,12 +119,26 @@ class ThePackJudgesFrontmatter(unittest.TestCase):
 class TheLiveCorpus(unittest.TestCase):
     """The pack's verdict on the corpus this repository actually ships."""
 
-    def test_ad_006_is_the_one_record_the_pack_refuses(self):
+    def test_every_record_in_the_live_corpus_is_bound(self):
+        """AD-006 WAS the one record the pack refused, and it no longer is.
+
+        This test used to assert the opposite -- that `ad.bound` fired on AD-006 -- and its own
+        message said what to do when that stopped being true: "AD-006 was resolved and this test
+        should name the fix." It was resolved: AD-006 carries `Binding: "four-axes-current"` and a
+        `Falsifier:` in its frontmatter, and the instance registers the check
+        (`[checks.class.four-axes-current]`), so the binding names something the heartbeat runs.
+
+        The property worth guarding is the whole corpus, not one record: an AD nothing executes
+        decays into prose. So this asserts no record is unbound, and the moment one is, the pack
+        names it.
+        """
         from holon.integrity.lint import Findings
 
         f = Findings()
         lint.pack_ad(None, f)
-        where = [r["where"] for r in f if r["rule"] == "ad.bound"]
-        self.assertTrue(any("AD-006" in w for w in where),
-                        "AD-006 carries neither a binding nor a meta-invariant marker; if this "
-                        "assertion fails, AD-006 was resolved and this test should name the fix")
+        unbound = [r["where"] for r in f if r["rule"] == "ad.bound"]
+        self.assertEqual([], unbound,
+                         "a decision record carries neither a binding nor a meta-invariant "
+                         f"marker, so nothing executes it: {unbound}")
+        self.assertEqual([], [r["where"] for r in f if r["rule"] == "ad.falsifier"],
+                         "a bound record names no falsifier, so its binding cannot be tested")
