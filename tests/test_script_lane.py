@@ -1350,3 +1350,36 @@ class ThePriceHasASeam(ScriptWorkCase):
                         f"the prose witness said nothing: {reasons}")
         self.assertTrue(any("no workdir" in r for r in reasons),
                         f"the workdir note is gone: {reasons}")
+
+
+class ACommandCanFindItsOwnHomeCase(KernelCase):
+    """The script lane hands a command an allowlist, and a script needs `HOME` to find itself.
+
+    MEASURED LIVE 2026-11-22: `company-kb-regrade.sh` opens with `set -uo pipefail` and then
+    `cd "$HOME/holon/departments/career-pipeline/kb/companies"`, so the script lane -- which passes
+    `kernel_env` and nothing else -- killed it with
+
+        company-kb-regrade.sh: line 12: HOME: unbound variable
+
+    on a daily clock. The script was right to fail loudly; the environment was wrong to omit a
+    variable every shell user takes for granted. At streak 4, for days, classified `command_error`
+    and reported as a stuck schedule -- which is how it was finally seen.
+
+    The allowlist's purpose is keeping CREDENTIALS out of a command's reach. `HOME` is not a
+    credential and does not widen that boundary, which is why this is the only key added.
+    """
+
+    def test_the_allowlist_carries_home(self):
+        env = self.k._check_env()
+        self.assertIn("HOME", env)
+        self.assertTrue(env["HOME"], "an empty HOME is the same defect as a missing one")
+
+    def test_the_allowlist_still_carries_no_credential(self):
+        """The boundary this key must not weaken: the Chair key and the provider secrets stay out,
+        and the test that guards them is the reason the allowlist exists at all."""
+        env = self.k._check_env()
+        for banned in ("HOLON_CHAIR_KEY_FILE", "AWS_SECRET_ACCESS_KEY",
+                       "HOLON_CHAIR_KEY", "HOLON_KEY"):
+            self.assertNotIn(banned, env,
+                             f"the allowlist gained {banned}: HOME must not be the thin end of "
+                             "reopening the credential hole this allowlist was written to close")

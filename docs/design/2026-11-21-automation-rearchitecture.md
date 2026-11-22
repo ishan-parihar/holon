@@ -2111,3 +2111,47 @@ probe file instead of trusting it -- which is the same lesson as round 54's `--a
 round 43's rehearsal.
 
 Eleven files are now 644 and `capability doctor` runs to completion.
+
+## 5ab. Round 64: the last silent failure was a script that could not find its own home
+
+The second of the two remaining stuck schedules was `Routine: company-kb-regrade`, classified
+`command_error` with no evidence. Reading its log:
+
+    $ bash .../company-kb-regrade.sh
+    [exit] 1
+    .../company-kb-regrade.sh: line 12: HOME: unbound variable
+
+The script opens `set -uo pipefail` and then `cd "$HOME/holon/..."` on the very next line. The
+script lane hands a command `kernel_env` and nothing else, and `HOME` was not in it.
+
+**The script was right to fail loudly.** It says so in its own header -- "fail LOUDLY (AXE-AD-048:
+no silent exit 0)". The environment was wrong.
+
+### Why `HOME` is safe and the allowlist still matters
+
+`kernel_env` is a deliberate 4-key allowlist, written because a Chair key once leaked into a work's
+own output. The risk of adding a key to an allowlist is that it becomes the thin end of reopening
+that hole, so the guard that ships with this asserts the four credential names are **still absent**.
+
+`HOME` is not a credential. It does not widen the trust boundary. The allowlist's purpose -- keeping
+`HOLON_CHAIR_KEY_FILE`, the provider secrets and the Chair key OUT of a command's reach -- is
+untouched by it.
+
+### Two more instances of the oldest shape
+
+`docs/CONTRACT.md` had to document the variable. Then `ref.env` refused to accept it: `ENV_NAMES` is
+the module constant of names the rule treats as documented, and `HOME` was not in it.
+
+So the rule reported the variable as undocumented while refusing to accept it as documented -- the
+exact gate nobody can pass that round 52 fixed for `PATH`. One source of truth, read by the rule and
+its guard.
+
+That is the third time in this record a *checker* has been the thing that could not express the
+correct answer. The shape is not "the code is wrong". It is **"the code and its checker disagree
+about what right is, and only one of them can say so."**
+
+### The ledger at 64
+
+    100 rows, rounds 7-64, contiguous
+    10 re-architecture suites passing
+    lint 0 errors

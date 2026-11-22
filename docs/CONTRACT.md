@@ -49,6 +49,7 @@ Environment in push mode:
 | `HOLON_HOME` | the instance root |
 | `HOLON` | the kernel command to run from any shell (also `holon` on PATH) |
 | `PYTHONPATH` | lets `python -m holon` find the kernel |
+| `HOME` | the invoking user's home directory. A script that begins `set -u` and then `cd "$HOME/..."` dies without it, and a command the kernel runs gets an allowlist rather than the whole environment -- so this is granted deliberately, not inherited. It is not a credential and widens nothing; the allowlist exists to keep `HOLON_CHAIR_KEY_FILE`, the provider secrets and the Chair key OUT of a command's reach, and none of those are here |
 | `HOLON_RUN_ID`, `HOLON_TASK_ID` | the run and its stage node |
 | `HOLON_STAGE`, `HOLON_ROLE` | research, shape, plan, approve, execute, verify, retro or repair; the role that performs it |
 | `HOLON_POSTURE` | `observe` (change nothing) or `act` (execute only) |
