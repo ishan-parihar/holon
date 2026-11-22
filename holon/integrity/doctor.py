@@ -1433,7 +1433,9 @@ def run(k) -> list[dict]:
             add("error", "schedule.unstaffed",
                 f"enabled schedule {r[0]} ({r[3].removeprefix('Operation: ')}, lane {lane}): "
                 + staffing_note(w, r[1], lane, k.home))
-        if lane == "script" and body.get("command"):
+        # The workdir check only makes sense for a schedule that RUNS a command, so it asks the
+        # same extractor the pre-flight does rather than a second reading of the body.
+        if lane == "script" and operation_commands(body):
             wd = r[4]
             if wd and not Path(wd).is_dir():
                 add("warning", "schedule.workdir",
@@ -1484,7 +1486,7 @@ def run(k) -> list[dict]:
     # anyone is told. `lint` already resolves every enabled operation's command (`ref.command`), and
     # it is not in `tick`'s triggers and not here, so the check existed and never ran where it
     # matters. This is that check, over the same rows, ahead of the fire.
-    from holon.execution.service import command_resolves
+    from holon.execution.service import command_resolves, operation_commands
     for r in q("SELECT s.id, s.cron, w.title, o.body FROM schedules s "
                "LEFT JOIN tasks p ON p.id = s.template_id LEFT JOIN tasks w ON w.id = p.parent_id "
                "LEFT JOIN outputs o ON o.task_id = p.id WHERE s.kind='recurring' AND s.enabled=1"):
@@ -1498,12 +1500,39 @@ def run(k) -> list[dict]:
             body = json.loads(body_raw) or {}
         except (json.JSONDecodeError, TypeError):
             continue
-        cmd = body.get("command") or ""
-        if cmd and not command_resolves(cmd):
-            add("error", "schedule.dead",
-                f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) runs `{cmd}`, which does "
-                "not resolve on this machine: its next firing is refused and the schedule is turned "
-                "off by the kernel — fix the command or disable the row")
+        # THE SAME EXTRACTOR THE KERNEL USES. Reading only `body.command` missed an operation
+        # whose steps carried the command, so the doctor reported a schedule healthy that the
+        # kernel's pre-flight would refuse -- two readers, one question, two answers.
+        for cmd in operation_commands(body):
+            if cmd and not command_resolves(cmd):
+                add("error", "schedule.dead",
+                    f"enabled schedule {sid} ({title.removeprefix('Operation: ')}) runs `{cmd}`, "
+                    "which does not resolve on this machine: its next firing is refused and the "
+                    "schedule is turned off by the kernel — fix the command or disable the row")
+
+    # A SCHEDULE THAT SKIPS EVERY FIRING IS A SCHEDULE THAT DOES NOTHING, and until now nothing
+    # read it. Measured live 2026-11-20: an operation on a 6-hourly clock had been skipped on every
+    # firing while every health figure read green -- `failure_streak` 0 (a skip calls no
+    # `record_outcome`), `next_run_at` advancing (so `schedule.stalled` cannot fire), and an event
+    # saying `skipped: ...` that NO READER CONSUMED. The trace was complete; the sensor was not.
+    #
+    # TWO SKIPS ARE NOISE: a job whose previous instance is still running is slow, not stopped.
+    # And a disabled row already says why, so it is not counted again.
+    # A LEFT JOIN, not an INNER: a schedule whose template row is missing or whose plan has no
+    # parent is exactly the row that skips every firing, and dropping it here would make the
+    # sensor blind to its own population -- the "no reader consumed it" defect, recreated inside
+    # the reader that was written to close it.
+    for r in q("SELECT s.id, w.title FROM schedules s "
+               "LEFT JOIN tasks p ON p.id=s.template_id "
+               "LEFT JOIN tasks w ON w.id=p.parent_id WHERE s.kind='recurring' AND s.enabled=1"):
+        sid = r[0]
+        n = q("SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+              "AND note LIKE 'skipped: %'", sid)[0][0]
+        if n >= 2:
+            add("error", "schedule.skipping",
+                f"enabled schedule {sid} ({(r[1] or sid).removeprefix('Operation: ')}) has "
+                f"skipped {n} windows and started none: the previous instance is still open "
+                f"(schedule.nowake), so the operation is waiting on work it never finishes")
 
     # WHY A RUN FAILED, AND WHETHER ANYONE CAN STILL TELL. Measured 2026-11-15:
     # `grep -cE "failure_class|failure_streak|backed_off" integrity/doctor.py` returned 0. The class
