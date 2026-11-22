@@ -1727,7 +1727,7 @@ class ASecondFailureMustNotUnlockCase(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
-            pathlib.Path("holon/migrations/work/0037_automation_gates.sql").read_text())
+            MIGRATION.read_text())
         self.b = breaker.Breaker(self.conn)
 
     def tearDown(self):
@@ -1787,7 +1787,7 @@ class SameDayProbeRevertsCase(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
-            pathlib.Path("holon/migrations/work/0037_automation_gates.sql").read_text())
+            MIGRATION.read_text())
         self.b = breaker.Breaker(self.conn)
 
     def tearDown(self):
@@ -1851,7 +1851,7 @@ class ARunFailureNamesItsCheckCase(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
-            pathlib.Path("holon/migrations/work/0037_automation_gates.sql").read_text())
+            MIGRATION.read_text())
         self.k = None
 
     def tearDown(self):
@@ -1957,7 +1957,7 @@ class GatedAtAnyStageCase(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
-            pathlib.Path("holon/migrations/work/0037_automation_gates.sql").read_text())
+            MIGRATION.read_text())
         self.b = breaker.Breaker(self.conn)
 
     def tearDown(self):
@@ -2005,7 +2005,7 @@ class AnUnclassifiedFailureDoesNotFreezeCase(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
-            pathlib.Path("holon/migrations/work/0037_automation_gates.sql").read_text())
+            MIGRATION.read_text())
 
     def tearDown(self):
         self.conn.close()
