@@ -2059,6 +2059,12 @@ def register_probes(register: Path) -> list[tuple[str, str]]:
             probes.append(("migration", m.group(1)))
         for m in re.finditer(r"`(holon/[a-z0-9_/]+\.py)`", item):
             probes.append(("module", m.group(1)))
+        # A TEST FUNCTION IS A PROBE, AND IT IS THE PRECISE ONE. M3 promises
+        # `test_a_second_concurrent_run_fails_on_the_unique_index` and does not write it. The FILE
+        # exists, so a file-level probe called M3 finished while three of its tests were missing.
+        # A function name cannot be satisfied by a stub file.
+        for m in re.finditer(r"`(test_[a-z0-9_]+)`(?!\.py)", item):
+            probes.append(("testfn", m.group(1)))
         # A command probe is `holon <verb>` optionally followed by MORE verbs or flags, and the
         # span may carry a placeholder argument (`holon memory revert <version_id>`) that is not
         # part of the name. Match the label and drop the placeholder, or a row like M2's declares
@@ -2091,6 +2097,10 @@ def register_probes(register: Path) -> list[tuple[str, str]]:
                     missing.append(probe)
             elif kind == "module":
                 if not (DIST / probe).exists():
+                    missing.append(probe)
+            elif kind == "testfn":
+                if not any(f"def {probe}" in f.read_text(errors="replace")
+                           for f in (DIST / "tests").glob("test_*.py")):
                     missing.append(probe)
             else:
                 from holon import cli

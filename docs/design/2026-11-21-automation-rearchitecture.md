@@ -1476,7 +1476,15 @@ They are not regressions; they are guards that outlived the design they guarded.
 what `ref.guard` exists to prevent, and rewriting them is a judgement about retiring a red-team
 suite -- so it is recorded here rather than done.
 
-### D4 -- the lifecycle migration, rehearsed on a copy (round 53)
+### D4 -- the lifecycle migration  **MEASURED NOTHING TO DO, round 60**  
+
+Round 51's premise was wrong (see round 55). The estate is fully declared: 125 rows, all
+`testing`, 0 undeclared, 0 orphan, 0 at `proposed`, and every key resolves through
+`subject_key_for`. `holon lifecycle adopt` on a copy reports 0 pending and 0 orphans. The
+migration has nothing to write. The rehearsal below is kept because it is the evidence that
+the command would do the right thing IF it had work -- not because that work exists.  
+
+### D4 (original text) -- the lifecycle migration, rehearsed on a copy (round 53)
 
 Round 51 found the estate ungoverned: 58 recurring tasks with no lifecycle row, and 62 orphan
 `operation` rows keyed by schedule id. The repair is mechanical, and rehearsed on a copy of the live
@@ -1898,3 +1906,50 @@ Three mechanisms now protect it, and it is worth knowing which:
     git history            the source, and the only one a peer's commit cannot reach
     the tests              never committed until today, which is why they survived both losses
     the tarball            verified restorable, and a fallback nobody should need again
+
+## 5x. Round 60: D4 measured, and objective 4 turns out to be true of the ESTATE
+
+Round 51 concluded the estate was ungoverned: 125 lifecycle rows, 62 of them keyed by `sch_...`
+that did not exist in `tasks`. Round 55's review showed that conclusion was wrong -- an
+`operation` row IS keyed by its schedule id -- and round 60 measured what that means.
+
+### The measurement
+
+    schedules with a template                       62
+      ...of those, WITH a lifecycle row             62
+    undeclared operations                            0
+    undeclared wake schedules                        0
+    undeclared adopted units                         0
+    orphan rows (operation / wake / adopted)         0 / 0 / 0
+    rows at `proposed` -- declared but not firing    0
+
+    whole table: 125 rows, all `testing`
+
+And through the reader the kernel actually calls:
+
+    62 recurring schedules -> subject_key_for -> 62 x testing, 0 missing
+    26 wake schedules      -> subject_key_for -> 26 x testing
+    37 adopted units       -> subject_key_for -> 37 x testing, 0 unresolvable
+
+`holon lifecycle adopt` on a copy of the live estate reports:
+
+    0 automation(s) have no lifecycle row
+    0 lifecycle row(s) name a subject that no longer exists
+
+### What that means for D4
+
+D4 was written as "run the migration on the live estate". **There is nothing to migrate.** The
+estate was fully declared all along -- by the Chair, through whatever surface it used -- and the
+check that was supposed to prove it was pointing at the wrong key for nine rounds.
+
+This is the round-55 finding's real cost, and it is worth stating plainly: a false alarm that
+persisted for nine rounds would have produced a destructive command, and the only reason it did
+not was an external review.
+
+### Objective 4, restated
+
+> "(4) the lifecycle applied to all operations, wake schedules and adopted units, with testing as
+> the migration default"
+
+True of the code since round 30. **Now measured true of the estate**, which is the only version
+that means anything: 125 of 125 rows at `testing`, every key resolvable, zero undeclared.
