@@ -110,8 +110,95 @@ def operation_commands(body) -> list[str]:
     return out
 
 
+# Shell keywords that begin a segment and name no program: `cd /tmp && ls` must be judged on
+# `ls`, not on `cd`. Command position by command position, which is the rule the 2026-11-22
+# resolution audit measured -- the first version looked at token zero only, so a builtin-led body
+# resolved whatever came after it and a schedule that could not run stayed armed.
+_SHELL_KEYWORDS = frozenset("""
+    cd export set unset source . eval exec exit return shift trap wait read printf local declare
+    typeset readonly pushd popd dirs alias unalias hash type command builtin ulimit umask jobs fg
+    bg disown suspend logout times help history let enable getopts mapfile readarray shopt complete
+    compgen caller bind break continue for while until if then elif else fi do done in case esac
+    function select time coproc
+""".split())
+
+_SEGMENT_SPLIT = ("&&", "||", ";", "|", "\n")
+
+
+def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
+    """(tokens, cwd) per command position, splitting the shell's own separators.
+
+    `cwd` is the directory a `cd` in an earlier segment moved to, because the gate's cwd is not the
+    command's: `cd <dir> && python3 tools/x.py` names a script under `<dir>`, and resolving it
+    against the kernel's cwd refuses commands whose files exist.
+
+    A segment the splitter cannot read cleanly -- a redirection, a broken quote, a `$(...)` -- is
+    dropped rather than guessed at. This gate DISABLES schedules, so anything ambiguous resolves to
+    "the shell decides" instead of to a refusal.
+    """
+    segments, buf, i = [], "", 0
+    while i < len(cmd):
+        hit = next((t for t in _SEGMENT_SPLIT if cmd.startswith(t, i)), None)
+        if hit:
+            segments.append(buf); buf = ""; i += len(hit)
+            continue
+        ch = cmd[i]
+        buf += ch; i += 1
+    segments.append(buf)
+
+    out, cwd = [], None
+    for seg in segments:
+        # THE SAFETY VALVES. A quote, a redirection or a substitution is a shape the whitespace
+        # split breaks: `"/path with space/prog"` yields `"/path`, and reporting that as missing
+        # would disable a schedule whose program is fine. This gate cancels work when it is wrong,
+        # so an unreadable segment resolves to "the shell decides".
+        if any(c in seg for c in "\"'`") or ">" in seg or "<" in seg:
+            continue
+        toks = seg.strip().split()
+        if not toks:
+            continue
+        # drop `VAR=value` prefixes; the program follows them
+        while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+            toks.pop(0)
+        if not toks:
+            continue
+        if toks[0] in ("cd",) and len(toks) > 1:
+            nxt = toks[1]
+            if nxt.startswith("-"):
+                continue
+            base = Path(cwd) if cwd else Path.cwd()
+            cwd = str((base / nxt).expanduser())
+            continue
+        if toks[0] in _SHELL_KEYWORDS:
+            continue
+        out.append((toks, str(cwd) if cwd else None))
+    return out
+
+
+def _resolves_in(toks: list[str], cwd: str | None) -> str | None:
+    """The token in `toks` that does not resolve, or None. `cwd` is where it would run."""
+    prog = toks[0]
+    if prog.startswith("$") or "$(" in prog:
+        return None                      # the shell decides
+    if "/" in prog:
+        target = Path(prog).expanduser()
+        if not target.is_absolute() and cwd:
+            target = Path(cwd) / target
+        if not target.exists():
+            return prog
+    elif shutil.which(prog) is None:
+        return prog
+    if len(toks) > 1 and Path(prog).name in _INTERPRETERS and "/" in toks[1]:
+        script = Path(toks[1]).expanduser()
+        if not script.is_absolute() and cwd:
+            script = Path(cwd) / script
+        if not script.exists():
+            return toks[1]
+    return None
+
+
 def command_resolves(cmd: str) -> bool:
-    """Does this command resolve on this machine — its program, and its interpreter's script?
+    """Does EVERY command position in this body resolve -- its program, its interpreter's script?
 
     The command a schedule runs is a path the operator wrote when the operation was
     approved, and it goes stale as the world moves. Measured live 2026-11-12: the
@@ -131,6 +218,11 @@ def command_resolves(cmd: str) -> bool:
     gate exists to prevent, because the missing thing was an ARGUMENT. So an interpreter
     (a known one, named bare) also has its script argument checked.
 
+    AND NEITHER WAS THE FIRST SEGMENT: `cd /tmp && /no/such/binary` resolved on the
+    builtin, so a body whose program was gone still passed. The body is walked command
+    position by command position, with `cd` moving what a RELATIVE path resolves against
+    (`cd <dir> && python3 tools/x.py` names the script under `<dir>`).
+
     Deliberately narrow, because this gate DISABLES a schedule: only a `/`-bearing token
     immediately after the interpreter is treated as the script. A flag's value is never
     resolved (`--out /tmp/new.log` is a path the command may create, and disabling a
@@ -140,20 +232,35 @@ def command_resolves(cmd: str) -> bool:
     cancelled work.
 
     A module-level function, not a method, because the doctor runs it over every enabled
-    schedule as a pre-flight and has no Kernel method to borrow — and a check that skips
-    the gate it is meant to mirror is the defect this one was added to close.
+    schedule as a pre-flight and has no Kernel method to borrow — and a check that skips the
+    gate it is meant to mirror is the defect this one was added to close.
     """
-    parts = (cmd or "").split()
-    if not parts:
-        return False
-    if "/" in parts[0]:
-        if not Path(parts[0]).expanduser().exists():
-            return False
-    elif shutil.which(parts[0]) is None:
-        return False
-    if len(parts) > 1 and Path(parts[0]).name in _INTERPRETERS and "/" in parts[1]:
-        return Path(parts[1]).expanduser().exists()
-    return True
+    return unresolved_command_token(cmd) is None
+
+
+def unresolved_command_token(cmd: str) -> str | None:
+    """The token that does not resolve, or None when every command position is sound.
+
+    `command_resolves` answers yes/no, and a schedule it disables needs more than that: "a command
+    that is not there is not run, and the schedule is turned off with THE REASON written on it". A
+    boolean gives no reason. This names the failing token, at whichever command position it sits, so
+    the operator can fix the one path instead of guessing which of several moved.
+
+    The walk is shared with `command_resolves` -- one implementation, one rule. A copy in the other
+    would drift on the first edit, which is the failure both guards beside it name.
+
+    Ambiguity resolves to "the shell decides", never to a refusal: this gate disables schedules, so
+    a body the splitter cannot read cleanly returns None rather than reporting a token that is fine.
+    """
+    if not (cmd or "").strip():
+        return ""            # an empty body names no program; the gate must refuse it, not wave it through
+    for toks, cwd in _command_positions(cmd):
+        bad = _resolves_in(toks, cwd)
+        if bad:
+            return bad
+    return None
+
+
 SCRIPT_WRITE_SCAN_DEPTH = 4
 # The paths a command may name without leaving the department's reach: the system's own places.
 # The PRICE reads this list (naming /etc is not reaching outside -- every command names it), and

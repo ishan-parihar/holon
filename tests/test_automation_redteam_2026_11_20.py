@@ -52,7 +52,12 @@ class OperationCommandsCase(KernelCase):
         # THE MEASURED DEFECT: an operation step whose command begins with `cd` was refused before
         # it ran by `shutil.which`, and every firing repeated it with the row reading healthy.
         self.assertTrue(svc.operation_commands({"operation_steps": [{"kind": "shell", "command": "cd /opt && ls"}]}))
-        self.assertFalse(svc.command_resolves("cd /opt && ls"))
+        # AND THE GATE AGREES WITH THE EXTRACTOR. This line used to read assertFalse -- the way the
+        # code behaved before the walk, when `shutil.which("cd")` refused the whole body. The defect
+        # above is that refusal, so the gate must ACCEPT it now; asserting it still refuses would
+        # have pinned the defect as the intended behaviour. The same string is asserted to resolve
+        # in `tests/test_command_resolution.py`, and a tree may not hold both answers.
+        self.assertTrue(svc.command_resolves("cd /opt && ls"))
 
     def test_an_empty_body_yields_nothing_to_check(self):
         self.assertEqual(svc.operation_commands({}), [])
@@ -251,8 +256,15 @@ class StepPreFlightCase(KernelCase):
         sid, _ = self.schedule_of(plan)
         self._arm_past_due(plan)
         out = self.k.tick(foreground=True)
-        disabled = [f for f in out["fired"] if f.get("schedule") == sid and f.get("disabled")]
-        self.assertTrue(disabled, out.get("fired"))
+        fired = [f for f in out["fired"] if f.get("schedule") == sid]
+        self.assertTrue(fired, out.get("fired"))
+        # The step RUNS. Before the walk, `shutil.which("cd")` refused the body before it was
+        # spawned, so every firing read healthy and disabled -- the exact opposite of the incident
+        # this row records, where the step was refused before it ran on a clock, forever. An
+        # assertion that a schedule is DISABLED belongs to a command that is genuinely gone, and is
+        # next door in `StepPreFlightCase`.
+        self.assertFalse(fired[0].get("disabled"),
+                        "a `cd`-leading step must not be disabled for a missing builtin")
 
     def test_the_doctors_pre_flight_reads_the_same_extractor(self):
         """Two readers of one question must not answer differently: the doctor's `schedule.dead`
