@@ -3537,3 +3537,184 @@ class TheOwnerFilterHasACaller(KernelCase):
             return json.loads(m.group(0)).get("findings") or []
         except ValueError:
             return []
+
+
+class TheGenomePackDoesNotPayForItselfTwice(unittest.TestCase):
+    """`holon lint --strict` shells out to `scripts/genome lint`. 2.10 s measured, and the
+    heartbeat runs the rubric on every tick that clears its cadence -- so a class of tests that
+    ticks the kernel paid it once per tick. Measured 2026-11-21: `tests.test_loops` could not
+    finish in 200 s with the stack sitting in `lint.pack_genome`'s `subprocess.run`.
+
+    The answer changes only when the genome's own inputs change, so it is cached against a
+    signature of exactly those paths. Two things make this a guard rather than a cache:
+
+    * a CHANGED INPUT must not serve a stale answer (the failure a cache is dangerous for), and
+    * the EXIT CODE must travel with the text, because a cached red read as green is the
+      silent-green failure this repo has measured before.
+    """
+
+    def setUp(self):
+        import tempfile
+        # unique per RUN, not per process: a fixed /tmp name lets one run's cache entry answer
+        # the next run's question, which is the stale-answer failure this class exists to catch
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix=f"holon-lintcache-{os.getpid()}-"))
+        self.k = None
+        self.calls = []
+
+    def _dist(self, extra: str = "") -> pathlib.Path:
+        tmp = self.tmp / ("d" + str(len(list(self.tmp.iterdir()))))
+        (tmp / "scripts").mkdir(parents=True)
+        (tmp / "genome").mkdir()
+        (tmp / "goal-pipeline").mkdir()
+        (tmp / "genome.toml").write_text('schema_version = "2"\n[records]\nstatus = ["stated"]\n')
+        # a stub that counts its own invocations, so a cache hit is measurable rather than inferred
+        (tmp / "scripts" / "genome").write_text(
+            "import pathlib, sys\n"
+            "pathlib.Path(__file__).with_name('calls').write_text("
+            "str(int(pathlib.Path(__file__).with_name('calls').exists() and "
+            "int(pathlib.Path(__file__).with_name('calls').read_text() or 0)) + 1))\n"
+            f"{extra}"
+            "print('lint: 0 error(s), 0 warning(s)')\n"
+            "sys.exit(0)\n")
+        return tmp
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _same_shape_as(self, src: pathlib.Path) -> pathlib.Path:
+        """A copy of `src` at a new root, byte-identical with mtimes preserved."""
+        import shutil
+        dst = self.tmp / ("copy-" + src.name)
+        shutil.copytree(src, dst, copy_function=shutil.copy2)
+        return dst
+
+    def _run(self, tmp):
+        import unittest.mock as mock
+        from holon.integrity import lint
+        with mock.patch.object(lint, "DIST", tmp):
+            found = lint.Findings()
+            lint.pack_genome(None, found)
+        return found
+
+    def _calls(self, tmp) -> int:
+        f = tmp / "scripts" / "calls"
+        return int(f.read_text() or 0) if f.exists() else 0
+
+    def test_a_second_run_does_not_pay_the_subprocess_again(self):
+        tmp = self._dist()
+        self._run(tmp)
+        first = self._calls(tmp)
+        self._run(tmp)
+        self.assertEqual(first, self._calls(tmp),
+                         "the second lint re-ran the genome subprocess: the cache did not hold")
+
+    def test_a_changed_input_is_a_different_question(self):
+        """The failure a cache is dangerous for: serving yesterday's answer about today's tree."""
+        tmp = self._dist()
+        self._run(tmp)
+        before = self._calls(tmp)
+        (tmp / "goal-pipeline" / "axes").mkdir()
+        (tmp / "goal-pipeline" / "axes" / "AX-001-x.md").write_text("---\nid: AX-001\n---\n")
+        # the signature keys on mtime; make sure the write is visible to an int-second signature
+        import os
+        p = tmp / "goal-pipeline" / "axes" / "AX-001-x.md"
+        os.utime(p, (p.stat().st_atime, p.stat().st_mtime + 2))
+        self._run(tmp)
+        self.assertGreater(self._calls(tmp), before,
+                           "a changed genome input was served the cached answer")
+
+    def test_the_exit_code_travels_with_the_text(self):
+        """A cached red read as green is the silent-green failure this repo has measured."""
+        tmp = self._dist(extra="import sys\nsys.exit(3)\n")
+        found = self._run(tmp)
+        self.assertTrue(any(f["rule"] == "genome.run" for f in found),
+                        "a failing genome lint was reported clean")
+        found2 = self._run(tmp)
+        self.assertTrue(any(f["rule"] == "genome.run" for f in found2),
+                        "and the cached copy of the same failure read green")
+
+    def test_two_trees_do_not_share_an_answer(self):
+        """Two checkouts can hold byte-identical inputs with equal mtimes.
+
+        A key built from the shape alone lets one answer for the other -- harmless when the
+        content really is identical, and a silent-green when it is not. The root path is part
+        of the key so the question stays "what does THIS tree say".
+        """
+        a = self._dist()
+        self._run(a)
+        # a SECOND tree with the SAME SHAPE AND THE SAME TIMES: identical content, identical
+        # mtimes, different root. Only the path distinguishes the question, so only a key that
+        # carries the path keeps one tree from answering for the other.
+        b = self._same_shape_as(a)
+        self.assertNotEqual(str(a), str(b), "the fixtures must be two trees, not one")
+        self.assertEqual(lint._genome_signature(a).rsplit(":", 1)[0],
+                         lint._genome_signature(b).rsplit(":", 1)[0],
+                         "the fixture's shape signature must match, or the test proves nothing")
+        b_before = self._calls(b)
+        self._run(b)
+        self.assertEqual(b_before + 1, self._calls(b),
+                         "a second tree was answered from the first tree's cache entry: its "
+                         "stub never ran, so the answer it returned was not its own")
+
+    def test_the_cache_is_not_written_into_the_tree_it_grades(self):
+        """A lint that dirties the repo it reports on is its own dirty-tree problem."""
+        tmp = self._dist()
+        self._run(tmp)
+        self.assertFalse((tmp / ".cache").exists(),
+                         "the lint wrote a cache into the distribution it grades")
+
+
+class TheGenomeLintSurvivesNoCacheDirCase(unittest.TestCase):
+    """`holon lint --strict` must work when the cache cannot be written.
+
+    `_genome_lint_cached` returns `tuple[int, str] | None`, and returned None whenever
+    `_genome_cache_dir()` could not make `~/.cache/holon/lint` -- a read-only home, an
+    unwritable cache, a locked-down instance. The caller unpacks unconditionally:
+
+        rc, text = _genome_lint_cached(script)
+
+    so the whole gate died with `TypeError: cannot unpack non-iterable NoneType object`. The lint
+    that every other rule in the file depends on was hostage to an OPTIMISATION. Found when a
+    concurrent edit introduced the cache and left this path returning None.
+
+    The contract asserted here is the one that matters: **no cache is slower, not broken.**
+    """
+
+    def test_a_missing_cache_dir_still_returns_a_verdict(self):
+        from holon.integrity import lint as L
+        import tempfile
+        from pathlib import Path
+        script = Path(tempfile.mkdtemp()) / "genome"
+        script.write_text(
+            "import sys\n"
+            "if 'lint' in sys.argv:\n"
+            "    print('W001 something is stale')\n"
+            "    sys.exit(1)\n")
+        old = L._genome_cache_dir
+        L._genome_cache_dir = lambda: None          # the case that used to crash
+        try:
+            rc, text = L._genome_lint_cached(script)
+        finally:
+            L._genome_cache_dir = old
+        self.assertEqual(rc, 1, "the linter's own returncode is preserved")
+        self.assertIn("W001", text, "and its output reaches the caller")
+
+    def test_the_cache_hit_path_is_unchanged(self):
+        """The repaired branch must not alter the cached path: same keying, same returncode travel."""
+        from holon.integrity import lint as L
+        import tempfile
+        from pathlib import Path
+        d = Path(tempfile.mkdtemp())
+        script = d / "genome"
+        script.write_text("import sys\nsys.exit(0)\n")
+        key = L._genome_signature(L.DIST).replace("/", "-").replace(":", "-")
+        (d / f"genome-{key}.txt").write_text("0\nE001 cached finding\n")
+        old = L._genome_cache_dir
+        L._genome_cache_dir = lambda: d
+        try:
+            rc, text = L._genome_lint_cached(script)
+        finally:
+            L._genome_cache_dir = old
+        self.assertEqual(rc, 0)
+        self.assertIn("E001", text)
