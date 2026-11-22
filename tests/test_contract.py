@@ -79,3 +79,51 @@ class AnAnnotationCannotVoidTheResultCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ADepartmentSuffixIsNotADepartmentNameCase(unittest.TestCase):
+    """`max_running_per_dept` is measured PER department, it does not NAME one.
+
+    MEASURED LIVE 2026-11-22: `[budget] max_running_per_dept = 2` produced the lint error
+    "names department '2', which does not exist", and the rubric opened an incident about it every
+    lint cycle. The rule selected keys named `dept` or `*_dept` and read the value as a slug -- but
+    the declared type of `max_running_per_dept` in `DEFAULT_CONFIG["budget"]` is the INTEGER 0. The
+    rule knew; it did not look.
+
+    A department name is a slug: never an integer, in any notation.
+    """
+
+    def test_the_rules_own_default_carries_the_type(self):
+        from holon.execution.service import DEFAULT_CONFIG
+        declared = DEFAULT_CONFIG["budget"]["max_running_per_dept"]
+        self.assertIsInstance(declared, int)
+        self.assertFalse(isinstance(declared, str),
+                         "if this ever becomes a string the rule below must be revisited")
+
+    def test_an_integer_valued_key_is_not_read_as_a_slug(self):
+        from holon.integrity import lint
+        import inspect
+        src = inspect.getsource(lint.pack_names)
+        self.assertIn("isinstance(declared, str)", src,
+                      "the rule must honour the declared type, not just the name")
+        self.assertIn("isinstance(raw, str)", src,
+                      "and must not stringify a non-string value into a fake slug")
+
+    def test_a_real_misnamed_department_still_fires(self):
+        """The other half: the fix must not silence the rule it was loosening."""
+        import tempfile, shutil
+        from pathlib import Path
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        from holon.integrity import lint
+        root = Path(tempfile.mkdtemp())
+        try:
+            h = Home(root / "h")
+            h.root.mkdir(parents=True)
+            h.config_file.write_text('[healing]\nincident_dept = "no-such-dept"\n')
+            k = Kernel(h)
+            f = lint.Findings()
+            lint.pack_names(k, f)
+            self.assertTrue([x for x in f if x["rule"] == "config.name"],
+                            "a department name that resolves to nothing must still be an error")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
