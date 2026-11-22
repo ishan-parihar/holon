@@ -372,7 +372,9 @@ class ABlankDossierDoesNotEraseCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         from pathlib import Path
-        mig = Path("holon/migrations/work")
+        # from the FILE, not the cwd: a relative read returns nothing when the suite is run from
+        # anywhere but the repo root
+        mig = Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(

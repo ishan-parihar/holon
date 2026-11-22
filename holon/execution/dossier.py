@@ -42,14 +42,6 @@ def _subject_parts(subject: str) -> tuple[str, str]:
     return kind, ref
 
 
-def _template_of(conn, subject: str) -> str | None:
-    """The plan-task id when the subject is a recurring operation, else None."""
-    kind, ref = _subject_parts(subject)
-    if kind != "template":
-        return None
-    return ref
-
-
 def measured_writes(k, subject: str) -> dict:
     """What this automation actually wrote, counted from `outputs`.
 
