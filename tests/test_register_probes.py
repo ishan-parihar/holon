@@ -74,6 +74,33 @@ class ARowWhoseProbesAllResolveIsStale(unittest.TestCase):
                       "pack_register does not call register_probes, so no lint run reports a "
                       "stale row")
 
+    def test_a_migration_named_with_the_wrong_extension_still_resolves(self):
+        """A row is not a schema authority. M2 names `0008_memory_versions.sql` and the shipped
+        file is `..._versions.py`, so a literal match never resolves and a BUILT row is never
+        flagged. Match by stem."""
+        found = self._check("`0008_memory_versions.sql` + `holon/capabilities/dream.py`")
+        self.assertEqual(1, len(found), "a migration probe matches by stem, not by extension")
+
+    def test_a_command_family_resolves(self):
+        """`holon dream` is not a registered command; `dream run`, `dream report` and `dream
+        revert` are, and the row means the group. A literal match called a built lane missing."""
+        found = self._check("`0008_memory_versions.py` + `holon dream`")
+        self.assertEqual(1, len(found), "a command probe resolves by family")
+        # AND A MULTI-WORD COMMAND CARRYING A PLACEHOLDER. M2 writes
+        # `holon memory revert <version_id>`; the old regex matched only `holon <one word>`, so the
+        # row declared no command probe at all and the rule could not judge it.
+        found2 = self._check("`0008_memory_versions.py` + `holon memory revert <version_id>`")
+        self.assertEqual(1, len(found2),
+                         "a multi-word command with a placeholder argument is a command probe")
+
+    def test_an_incidental_mention_is_not_a_deliverable(self):
+        """H19 says the console reaches 114 of 133 commands and names `holon/cli.py` and
+        `holon config show` as EVIDENCE. Judging that row called it stale -- a false positive the
+        rule's own guard caught. A row is judged only when a MIGRATION is among its probes."""
+        found = self._check("`holon/cli.py` + `holon config show` + `holon kb run`")
+        self.assertEqual([], found,
+                         "a row with no migration probe states evidence, not a deliverable")
+
     def test_the_real_register_is_read(self):
         """The rule's own subject: it must run over the live TODO.md without raising."""
         from pathlib import Path
