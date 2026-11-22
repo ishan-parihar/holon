@@ -1,4 +1,27 @@
 #!/bin/sh
 # Run Holon from a checkout without installing it.
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+
+# THE INSTANCE, BECAUSE A BARE COMMAND USED TO FAIL. Read live 2026-11-22: the Chair, trying to
+# flip the two production flags D1 depends on, got
+#
+#     holon: HOLON_HOME is not set (export it or pass --home)
+#
+# from `holon config set budget unlimited true` -- twice, because both commands failed the same
+# way. The installer's own completion message told the operator to `export HOLON_HOME=...`, which
+# is to say the kernel knew the command could not run bare and handed the problem to the human.
+#
+# Every AUTOMATED caller is fine: all seven systemd units carry `Environment=HOLON_HOME=...`.
+# Only the interactive launcher left it out, so the kernel ran on its clock and a person at a
+# shell could not use it. Two readers of one fact, and only the automated one knew the answer.
+#
+# Resolution order, first match wins, so nothing that works today changes:
+#   1. HOLON_HOME already exported (the units, a shell that follows the onboarding runbook)
+#   2. HOME/holon -- the instance this launcher has always served and that install.py creates
+# An explicit --home still wins inside the kernel; this only supplies the DEFAULT.
+if [ -z "${HOLON_HOME:-}" ] && [ -f "$HOME/holon/holon.toml" ]; then
+  HOLON_HOME="$HOME/holon"
+  export HOLON_HOME
+fi
+
 PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m holon "$@"

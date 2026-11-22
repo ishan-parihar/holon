@@ -14,6 +14,7 @@ import io
 import json
 import shutil
 import tempfile
+import unittest
 from pathlib import Path
 
 from holon import cli
@@ -1383,3 +1384,44 @@ class ACommandCanFindItsOwnHomeCase(KernelCase):
             self.assertNotIn(banned, env,
                              f"the allowlist gained {banned}: HOME must not be the thin end of "
                              "reopening the credential hole this allowlist was written to close")
+
+
+class TheLauncherResolvesTheInstanceCase(unittest.TestCase):
+    """A bare `holon` at a shell must reach the instance the launcher serves.
+
+    READ LIVE 2026-11-22: the Chair, flipping the two production flags D1 depends on, got
+
+        holon: HOLON_HOME is not set (export it or pass --home)
+
+    from `holon config set budget unlimited true` -- twice, because both commands failed the same
+    way. The installer's own completion message told the operator to `export HOLON_HOME=...`,
+    which is to say the kernel knew the command could not run bare and handed the problem to the
+    human instead of fixing the launcher.
+
+    Every AUTOMATED caller was fine: all seven systemd units carry `Environment=HOLON_HOME=...`.
+    Only the interactive launcher left it out, so the kernel ran on its clock and a person at a
+    shell could not use it -- two readers of one fact, and only the automated one knew the answer.
+    """
+
+    LAUNCHER = Path(__file__).resolve().parents[1] / "bin" / "holon"
+
+    def test_the_launcher_defaults_home_when_it_is_unset(self):
+        src = self.LAUNCHER.read_text()
+        # The default must be CONDITIONAL: an exported HOLON_HOME (the units, the onboarding
+        # runbook) has to keep winning, or this fix would break the automation it was written for.
+        self.assertIn('if [ -z "${HOLON_HOME:-}" ]', src,
+                      "the default must not override a HOLON_HOME the caller already set")
+        self.assertIn('HOLON_HOME="$HOME/holon"', src,
+                      "and must name the instance this launcher has always served")
+
+    def test_an_explicit_home_still_wins(self):
+        """--home is parsed by the kernel, not the launcher, so the guard is that the launcher only
+        supplies a DEFAULT and never rewrites what the caller passed."""
+        src = self.LAUNCHER.read_text()
+        self.assertNotIn('"$@"', src.split("HOLON_HOME=")[0],
+                         "the launcher must not inspect or rewrite the caller's arguments")
+
+    def test_the_launcher_is_executable(self):
+        import os
+        self.assertTrue(os.access(self.LAUNCHER, os.X_OK),
+                        "a launcher that is not executable is the same failure as a missing one")

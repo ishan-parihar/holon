@@ -263,7 +263,13 @@ WantedBy=default.target
     print("7. doctor")
     holon(env, "doctor", check=False)
     print(f"""
-Onboarding runbook — instance ready at {home} (export HOLON_HOME={home}).
+Onboarding runbook — instance ready at {home}.
+
+`bin/holon` resolves this instance on its own, so a bare `holon <command>` at a shell works. This
+line used to read "(export HOLON_HOME={home})" — an instruction to the human to work around a
+launcher that did not know where its own instance was, when the fix belonged in the launcher. All
+seven systemd units already carried the variable; only the interactive path was left out. Pass
+`--home` or export `HOLON_HOME` only when you mean a DIFFERENT instance.
 
 1. A body: install one harness adapter (five ship an installer; docs/CONTRACT.md §7 for any other)
      python3 {ROOT}/adapters/zeroclaw/install.py --holon-home {home} --allow <a work directory>
