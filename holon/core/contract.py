@@ -517,6 +517,16 @@ def _drop_malformed_annotations(env: dict) -> dict:
         kept = []
         for e in out["proposals"]:
             if not isinstance(e, dict):
+                # A BARE STRING IS A PROPOSAL THE AGENT ACTUALLY WROTE, and this tree has already
+                # ruled that it survives: `test_bridge_shape.ContentOnlyProposalIsAccepted`
+                # (2026-10-21) exists because a real harness verifier once wrote three good
+                # proposals as content-only objects and the kernel lost a correct pass verdict
+                # over a shape the brief never taught. Its guard asserts the string comes back
+                # UNCHANGED -- so
+                # neither dropping it (this pass) nor reshaping it into `{title, intent}` (the pass
+                # above) is the ruling. Keep it.
+                if isinstance(e, str) and e.strip():
+                    kept.append(e)
                 continue
             title, intent = e.get("title"), e.get("intent")
             if (isinstance(title, str) and title.strip()
