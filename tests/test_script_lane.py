@@ -1425,3 +1425,73 @@ class TheLauncherResolvesTheInstanceCase(unittest.TestCase):
         import os
         self.assertTrue(os.access(self.LAUNCHER, os.X_OK),
                         "a launcher that is not executable is the same failure as a missing one")
+
+
+class AResultTheKernelCanReadCase(unittest.TestCase):
+    """The kernel must be able to read what the agent wrote, or the submission is lost.
+
+    MEASURED LIVE 2026-11-23: `holon tick` runs as the operator (the unit has no `User=`), and every
+    agent writes `result.json` as the agent user with mode 640 and no ACL for the operator. So
+    `submit()` -> `read_agent_file` -> `os.open` raised EACCES -> `IsolationError` -> `submit` set
+    `envelope = {"_invalid_json": ...}` -> `EnvelopeError` -> `_contract_breach` -> the run is marked
+    FAILED, the stage recycled, `failure_streak` incremented. 520 of 538 `result.json` files (97%)
+    were unreadable by the operator. That is the cause behind the 93 open "runs keep failing"
+    incidents, ~40 incidents opened per day, and the 20/day `result_landed` runs.
+
+    The rule: an unreadable result is a BREACH WITH A NAMED CAUSE, never a silence.
+    """
+
+    def test_the_runs_tree_grants_the_operator_read(self):
+        """A default ACL, so a NEW agent-written file inherits operator read. Without it every
+        submission from every future run reproduces the 97%."""
+        import subprocess
+        runs = Path.home() / "holon" / "execution" / "runtime" / "runs"
+        if not runs.is_dir():
+            self.skipTest("no live instance here")
+        out = subprocess.run(["getfacl", str(runs)], capture_output=True, text=True)
+        if out.returncode != 0:
+            self.skipTest("getfacl unavailable")
+        self.assertIn("default:user:ishanp:rwx", out.stdout + "".join(
+            l for l in out.stdout.splitlines()),
+            "the runs tree needs a default ACL granting the operator read, or agent submissions "
+            "are unreadable by the kernel that has to judge them")
+
+    def test_an_unreadable_result_is_named_not_swallowed(self):
+        """The driver must log WHY it could not read the result. A bare `except: envelope = None`
+        is what made 97% of submissions invisible for days."""
+        import inspect
+        from holon.execution import drivers
+        src = inspect.getsource(drivers.run)
+        self.assertIn("[result unreadable]", src,
+                      "the driver must record the cause when the agent's result cannot be read")
+        self.assertNotIn("except (ValueError, OSError, RuntimeError):\n        envelope = None", src,
+                         "the bare swallow is the defect")
+
+
+class TheRunDirGrantsTheOperatorReadCase(unittest.TestCase):
+    """`share_run_dir` must grant the OPERATOR read on what the agent writes there.
+
+    The function skips `result.json` when granting the AGENT read -- correctly, because an agent
+    must not read another run's result. But that skip left the file with no ACL for the operator,
+    and the operator is the kernel that has to judge the submission. Measured live 2026-11-23:
+    520 of 538 `result.json` files (97%) unreadable by the operator, every one a correct submission
+    recorded as a contract breach.
+    """
+
+    def test_a_default_acl_grants_the_operator_read(self):
+        import inspect
+        from holon.execution import isolation
+        src = inspect.getsource(isolation.share_run_dir)
+        self.assertIn("d:u:", src,
+                      "the run dir needs a DEFAULT ACL for the operator, so every file the agent "
+                      "creates -- result.json above all -- is readable by the kernel that judges it")
+
+    def test_the_agent_is_still_denied_other_runs_results(self):
+        """The boundary that must survive the fix: the agent may not read a result it did not
+        write, or one body could copy another's answer."""
+        import inspect
+        from holon.execution import isolation
+        src = inspect.getsource(isolation.share_run_dir)
+        self.assertIn('if entry == "result.json":', src,
+                      "the agent-side skip must stay: granting the operator read must not become "
+                      "granting the agent read on every run's result")

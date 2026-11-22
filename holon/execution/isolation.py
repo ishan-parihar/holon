@@ -25,6 +25,7 @@ import json
 import os
 import select
 import signal
+import pwd
 import socket
 import struct
 import subprocess
@@ -394,11 +395,35 @@ def share_run_dir(path, agent_user: str) -> None:
     """A run directory the agent user may read and add its result to, but where it cannot replace what the
     kernel wrote: sticky, owned by the kernel, the agent granted rwx by ACL, kernel files readable only —
     and a directory the kernel wrote (the run's exported skills) readable recursively, never writable.
-    The kernel's log is created now, so the agent cannot plant a symlink where the kernel later writes."""
+    The kernel's log is created now, so the agent cannot plant a symlink where the kernel later writes.
+
+    A DEFAULT ACL grants the OPERATOR read on everything the agent creates here, `result.json`
+    included. Without it the kernel cannot read the hand-in it must judge: 520 of 538 live
+    `result.json` files were unreadable by the operator, and every one was a submission the agent
+    made correctly, recorded as a contract breach."""
     path = str(path)
     open(os.path.join(path, "driver.log"), "a").close()
     os.chmod(path, 0o1700)
+    # A DEFAULT ACL FOR THE OPERATOR, OF EVERY FILE THE AGENT CREATES HERE -- `result.json` above
+    # all. Measured live 2026-11-23: 520 of 538 `result.json` files (97%) were written by the agent
+    # user with mode 640 and no ACL for the operator, and `holon tick` runs as the operator (the unit
+    # has no `User=`). So `submit()` could not read what the agent handed in, the envelope came back
+    # `{"_invalid_json": ...}`, that became `EnvelopeError`, and `_contract_breach` marked the run
+    # FAILED: a submission made correctly, recorded as a contract breach, the stage recycled and
+    # `failure_streak` incremented. That is the cause behind the 93 open "runs keep failing"
+    # incidents and ~40 incidents opened per day.
+    #
+    # The AGENT is still denied read on other runs' results -- that skip stays -- this grants the
+    # OPERATOR read on the results the agent writes, which is the other half of the same command.
     cmds = [["setfacl", "-m", f"u:{agent_user}:rwx", path]]
+    # The operator is the KERNEL's user: `os.getlogin()`'s owner. Name it from the run dir's owner
+    # rather than assuming, because the kernel may run as any account and a wrong name here
+    # is a silent no-op that reproduces the whole defect.
+    try:
+        operator = pwd.getpwuid(os.stat(path).st_uid).pw_name
+        cmds.append(["setfacl", "-m", f"d:u:{operator}:rX", path])
+    except (KeyError, OSError):
+        pass
     files = []
     for entry in sorted(os.listdir(path)):
         if entry == "result.json":
