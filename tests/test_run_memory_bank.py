@@ -44,9 +44,18 @@ class ThePerRunMemoryBankIsReal(KernelCase):
                 "workdir": "/tmp", "holon": "holon"}
 
     def _operant(self):
-        text = Path(drivers.__file__).resolve().parents[2] / "adapters" / "operant" / "driver.toml"
-        home = self.home.root / "adapters" / "operant" / "home"
-        return Driver.from_toml(text.read_text().replace("{ohome}", str(home)), "operant")
+        """A FIXTURE DRIVER THAT OPTS IN, not operant's real config.
+
+        These three tests assert the KERNEL's behaviour: `{run_memory}` resolves to the run's own
+        directory, `drivers.run()` CREATES it, and two runs get two banks. All three are real and
+        measured (2026-10-30, the "runs keep failing" incident). They used operant's driver.toml
+        as the vehicle -- so when operant turned out never to read `OPERANT_MEMORY_DIR` (verified
+        2026-11-22 against the installed binary), the kernel's correct mechanism lost its guard.
+
+        A test about the kernel must not ride on one adapter's config.
+        """
+        return Driver(name="fixture", command="true", stages=("execute",),
+                      env={"OPERANT_MEMORY_DIR": "{run_memory}"})
 
     def test_the_directory_the_placeholder_names_exists_when_the_harness_starts(self):
         """The half the formatting guard cannot see: `<run_dir>/memory` exists when the harness is
