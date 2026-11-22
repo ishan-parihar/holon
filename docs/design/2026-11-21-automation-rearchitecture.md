@@ -2465,3 +2465,40 @@ measure**. The guard was wrong, not the code.
 Then `declare()` starts at `proposed`, and a proposed automation is not in flight -- so it correctly
 has no dossier either. The guard now seeds a real schedule and promotes to `testing`, which is what a
 Chair would do.
+
+## 5aj. Round 74: the wake fix verified on the live estate
+
+Round 72 established that 79 wakes existed with 11 `stage='plan'`, all enabled, `next_run_at` 21:30
+UTC and `last_run_at` None -- created but not yet fired, which is why the backlog had not moved. A
+claim through the kernel's own path succeeded, so the unblock was proven. What was missing was the
+firing itself.
+
+After it:
+
+    all 11 plan wakes   last_run_at  21:31:25 UTC
+    plan runs           22 -> 28     the first new plan runs since 2026-11-20
+    ready plan tasks    141 -> 136   and falling
+
+The estate had been at a plan-stage jam for three days: 141 stages ready, 0 runs, because every
+planner woke into a stage that had work and none woke into the one that did not.
+
+### And the round-73 sweep, on the real estate too
+
+    11 of 125 automations now have a dossier, up from 0, at 2 per tick
+
+Not just a copy. The heartbeat that carries the sweep runs on the live instance.
+
+### The number that moved the wrong way, and why it is right
+
+`awaiting Chair` went **1 -> 6** in the same window. That is not a regression, and it is worth saying
+plainly because it is the number the success condition watches:
+
+- the plan wakes produce work
+- that work's approvals route to the Chair **by design** -- a Chair-only flip is objective 1
+- so an estate whose dispatch was jammed reports one approval, and an estate whose dispatch works
+  reports six
+
+The success condition measures interventions over an unattended window. Six approvals arriving
+because the pipeline moved is the system working; one approval arriving because nothing was moving is
+the jam this whole session was chasing. The instrument cannot tell those apart, which is why the
+*plan-run count* and the *queue depth* have to be read alongside it.
