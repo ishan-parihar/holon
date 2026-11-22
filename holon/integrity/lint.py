@@ -2015,6 +2015,63 @@ def register_drift(register: Path) -> list[tuple[str, str]]:
     return out
 
 
+def register_probes(register: Path) -> list[tuple[str, str]]:
+    """An `open` row whose declared deliverables ALL exist is stale.
+
+    MEASURED 2026-11-22, from a fresh-context review round: four rows (M1-M4) were marked `open`
+    and fully built. Migrations `0008`/`0009`/`0010` existed, `holon/capabilities/dream.py`
+    existed, `holon memory revert`/`history` and `holon metrics --dept` existed -- and the register
+    still said `open`, so every plan built on it was wrong.
+
+    `register_drift` above already does this for `blocked` rows via commands. This is the same
+    rule for `open` rows via DELIVERABLES, which is what the review asked for: a row declares its
+    own completion probes (a migration filename, a module path, a CLI verb), and when every one of
+    them resolves, the row has nothing left to wait for.
+
+    PROBES MUST BE PLURAL. A row whose single probe is "the migration exists" closes on the day
+    the migration lands, while the feature is still half-built -- exactly M3's shape, where
+    `0009_dream.sql` was in and the leased engine was not. So the rule fires only when a row names
+    two or more probes and all of them resolve.
+    """
+    if not register.exists():
+        return []
+    text = register.read_text()
+    out = []
+    for row in _ROW.finditer(text):
+        rid, status, item = row.group(1), row.group(2), row.group(3)
+        if status != "open":
+            continue
+        probes = []
+        for m in re.finditer(r"`?\b(\d{4}_[a-z0-9_]+\.(?:sql|py))`?", item):
+            probes.append(("migration", m.group(1)))
+        for m in re.finditer(r"`(holon/[a-z0-9_/]+\.py)`", item):
+            probes.append(("module", m.group(1)))
+        for m in re.finditer(r"`(holon)\s+([a-z][a-z0-9-]+)(?:\s+(--?[a-z-]+))?`", item):
+            probes.append(("command", " ".join(x for x in m.group(2, 3) if x)))
+        if len(probes) < 2:
+            continue
+        missing = []
+        for kind, probe in probes:
+            if kind == "migration":
+                mig = DIST / "holon" / "migrations"
+                if not (mig / "memory" / probe).exists() and not (mig / "work" / probe).exists():
+                    missing.append(probe)
+            elif kind == "module":
+                if not (DIST / probe).exists():
+                    missing.append(probe)
+            else:
+                from holon import cli
+                if probe not in {c["command"] for c in cli.manifest()}:
+                    missing.append(probe)
+        if not missing:
+            out.append((rid, f"register row {rid} is `open` with {len(probes)} declared probes and "
+                             f"all of them resolve ({', '.join(p for _, p in probes)}): the row has "
+                             f"nothing left to wait for. Mark it done with evidence, or narrow what "
+                             f"it claims is missing -- a register that says open about shipped work "
+                             f"corrupts every plan built on it"))
+    return out
+
+
 def pack_register(k, f: Findings) -> None:
     """The distribution's own register (TODO.md) is checked like any other document: a row can
     wait on the Chair, but it may not claim to wait on a mechanism that already exists."""
@@ -2023,6 +2080,8 @@ def pack_register(k, f: Findings) -> None:
         return
     for rid, msg in register_drift(reg):
         f.add("warning", "register.drift", "TODO.md", msg)
+    for rid, msg in register_probes(reg):
+        f.add("warning", "register.stale", "TODO.md", msg)
 
 
 # The scrub law (AGENTS.md, "The universal repo and the personal overlay") names hosts, paths, chat
