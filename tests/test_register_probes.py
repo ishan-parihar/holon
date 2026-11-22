@@ -81,6 +81,19 @@ class ARowWhoseProbesAllResolveIsStale(unittest.TestCase):
         found = self._check("`0008_memory_versions.sql` + `holon/capabilities/dream.py`")
         self.assertEqual(1, len(found), "a migration probe matches by stem, not by extension")
 
+    def test_a_missing_test_function_keeps_the_row_open(self):
+        """M3 promises `test_a_second_concurrent_run_fails_on_the_unique_index` and does not write
+        it. The FILE exists, so a file-level probe called M3 finished while three of its tests were
+        missing. A function name cannot be satisfied by a stub file."""
+        found = self._check("`0008_memory_versions.py` + `test_no_such_test_anywhere`")
+        self.assertEqual([], found,
+                         "a row promising a test function that does not exist is still open")
+
+    def test_a_present_test_function_lets_the_row_close(self):
+        found = self._check("`0008_memory_versions.py` + `test_the_genome_pack_fails_loudly_when_the_distributions_lint_errors`")
+        self.assertEqual(1, len(found),
+                         "a promised test that IS written no longer holds the row open")
+
     def test_a_command_family_resolves(self):
         """`holon dream` is not a registered command; `dream run`, `dream report` and `dream
         revert` are, and the row means the group. A literal match called a built lane missing."""
