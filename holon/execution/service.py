@@ -1611,7 +1611,9 @@ class Kernel:
             raise TransitionError(f"run {run_id} is '{run['status']}' (late result after lease expiry is discarded)")
         if envelope is None:
             try:
-                text = isolation.read_agent_file(self.home.run_dir(run_id) / "result.json")
+                # settle_s: the writer may still be filling it (see isolation.read_agent_file).
+                text = isolation.read_agent_file(
+                    self.home.run_dir(run_id) / "result.json", settle_s=2.0)
                 envelope = json.loads(text) if text is not None else None
             except json.JSONDecodeError as e:
                 envelope = {"_invalid_json": str(e)}

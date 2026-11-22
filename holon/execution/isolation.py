@@ -455,9 +455,46 @@ def share_run_dir(path, agent_user: str) -> None:
 
 
 # ── reading what an agent wrote ──────────────────────────────────────────
-def read_agent_file(path) -> str | None:
+def read_agent_file(path, *, settle_s: float = 0.0) -> str | None:
     """A file an agent wrote (result.json), read without following a symlink it may have planted and
-    only if it is a regular file of sane size. None if absent."""
+    only if it is a regular file of sane size. None if absent.
+
+    IT READS A SETTLED FILE, NOT A PARTIAL ONE. Measured live 2026-11-23, run
+    `run_01M82JQR3...`: the agent wrote `result.json` at 03:03:20 and the driver read it at 03:03:21
+    -- one second later, mid-write. It parsed as invalid JSON, became an `EnvelopeError`, and
+    `_contract_breach` recorded the run `failed` for a submission the agent had made correctly. The
+    harness had already said "the run's result was already in"; the kernel simply read too early.
+
+    The rule: if the text is not valid JSON, wait for the writer and try again, up to `settle_s`. A
+    file that is still not valid JSON afterwards is genuinely malformed and is returned as-is, so the
+    caller's own breach path still runs and still names the cause.
+    """
+    import json as _json
+    import time as _time
+
+    deadline = _time.monotonic() + max(0.0, float(settle_s))
+    last = None
+    while True:
+        text = _read_once(path)
+        last = text
+        if text is None:
+            return None
+        if not text.strip():
+            # An empty file is a writer that has created but not yet filled it.
+            if _time.monotonic() < deadline:
+                _time.sleep(0.05)
+                continue
+            return text
+        try:
+            _json.loads(text)
+            return text
+        except ValueError:
+            if _time.monotonic() >= deadline:
+                return text
+            _time.sleep(0.05)
+
+
+def _read_once(path) -> str | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
