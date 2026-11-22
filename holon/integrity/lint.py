@@ -44,7 +44,7 @@ from pathlib import Path
 from holon.core import contract, vocab
 from holon.core.db import checksum, migration_files
 
-PACKS = ("schema", "ref", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
+PACKS = ("schema", "ref", "tests", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
          "surface", "ad", "imports")
 PKG = Path(__file__).resolve().parents[1]
@@ -1168,6 +1168,79 @@ def pack_imports(k, f: Findings) -> None:
 # ── DEPTH ─────────────────────────────────────────────────────────────────────────────────
 def _words(text: str) -> int:
     return len(re.findall(r"[A-Za-z][\w'-]*", _strip_code(re.sub(r"^---.*?---", "", text, flags=re.S))))
+
+
+def _testcase_bases(root: Path) -> set[str]:
+    """Every class name in `tests/` that reaches `unittest.TestCase`, transitively.
+
+    The runner collects a class through its BASES, and a suite's own helpers are bases:
+    `tests/helpers.py` defines `KernelCase`, and 59 modules subclass that rather than
+    `TestCase` directly. A rule keyed on the literal name `TestCase` therefore reports 59
+    collectable modules as unreachable -- measured 2026-11-22, before this resolution existed.
+    """
+    import ast as _ast
+    defs: dict[str, list[str]] = {}
+    for py in list((root / "tests").glob("*.py")) + [root / "tests" / "helpers.py"]:
+        try:
+            tree = _ast.parse(py.read_text(errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        for n in tree.body:
+            if isinstance(n, _ast.ClassDef):
+                defs[n.name] = [ast.unparse(b) for b in n.bases]
+    derived = {"TestCase"}
+    for _ in range(len(defs) + 1):          # fixpoint: a base may itself be derived
+        before = len(derived)
+        for name, bases in defs.items():
+            if name in derived:
+                continue
+            if any(b.split(".")[-1] in derived for b in bases):
+                derived.add(name)
+        if len(derived) == before:
+            break
+    return derived
+
+
+def pack_tests(k, f: Findings) -> None:
+    """A test function nobody collects is not a test.
+
+    `python -m unittest discover` collects `TestCase` subclasses and nothing else, so a file of
+    module-level `def test_*` functions reports as a passing suite while running none of them.
+    MEASURED 2026-11-21: `tests/test_decider_state_cap.py` held 20 such functions and
+    `python3 -m unittest tests.test_decider_state_cap` printed `Ran 0 tests in 0.000s. NO TESTS
+    RAN`. The file reads as coverage, so the gap is invisible from the diff.
+
+    It is an ERROR, not a warning: a guard that does not run is worse than no guard, because the
+    ledger and the reviewer both count it.
+    """
+    import ast as _ast
+    derived = _testcase_bases(DIST)
+    for py in sorted((DIST / "tests").glob("test_*.py")):
+        try:
+            tree = _ast.parse(py.read_text(errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+
+        def _collects(node) -> bool:
+            """Only a class whose bases reach `TestCase` -- and `class Tests:` does not."""
+            if not isinstance(node, _ast.ClassDef):
+                return False
+            return any(b.split(".")[-1] in derived for b in (ast.unparse(x) for x in node.bases))
+
+        if any(_collects(n) for n in tree.body):
+            continue                      # collectable: the runner will find these
+        bare = [n.name for n in tree.body
+                if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+                and n.name.startswith("test_")]
+        bare += [f"{n.name}.{m.name}" for n in tree.body if isinstance(n, _ast.ClassDef)
+                 for m in n.body if isinstance(m, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+                 and m.name.startswith("test_")]
+        if bare:
+            f.add("error", "tests.unreachable", _rel(py),
+                  f"{len(bare)} test function(s) and no TestCase subclass: unittest collects "
+                  f"only TestCase methods, so none of these run. Wrap them in a "
+                  f"TestCase, or the suite reports green over {len(bare)} guards that never "
+                  f"fired")
 
 
 def pack_depth(k, f: Findings) -> None:

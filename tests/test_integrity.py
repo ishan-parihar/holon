@@ -3769,3 +3769,166 @@ class TheScrubWalkDoesNotEnterTheObjectStore(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TheLedgerHasNoSilentGapsCase(unittest.TestCase):
+    """Every round that has a row must have ALL its rows -- and the sequence must not skip one.
+
+    Round 49 lost twenty-six rows (rounds 22-47) when a concurrent commit replaced
+    `docs/REGRESSION.md` with a version that predated them. Nothing failed:
+
+      * no command errored,
+      * `ref.guard` stayed GREEN, because every surviving row still named a test that exists,
+      * the file simply became shorter.
+
+    A loss that leaves the gate green is only findable by COUNTING. This is the count. What it
+    does NOT cover: a merge of two rows (round 35's defect). Merging removes one row line, so the
+    contiguity check catches it ONLY when the swallowed round has no other row -- and several do.
+    The structural alternatives were tried and are ambiguous: prose legitimately contains pipes and
+    references other rounds, so neither a pipe count nor a literal marker count is safe. The real
+    defence against a merge is one row per write, ending with a newline. It asserts
+    what `ref.guard` structurally cannot: `ref.guard` checks each row against the test suite, so it
+    is satisfied by any subset of the truth. Removing rows makes it *more* likely to pass, not less.
+
+    The sequence is contiguous from its first round to its last. A deleted middle round therefore
+    fails here even though every remaining row is individually valid -- which is exactly the shape of
+    the loss this guards against.
+    """
+
+    def setUp(self):
+        import re
+        from pathlib import Path
+        self.re = re
+        self.path = Path(__file__).resolve().parent.parent / "docs" / "REGRESSION.md"
+
+    def _rounds(self):
+        rows = [l for l in self.path.read_text().splitlines() if l.startswith("| Round")]
+        return rows, sorted({int(self.re.match(r"\| Round (\d+)", l).group(1)) for l in rows})
+
+    def test_the_round_sequence_has_no_gaps(self):
+        rows, nums = self._rounds()
+        self.assertTrue(rows, "the ledger must have rows")
+        missing = [n for n in range(nums[0], nums[-1] + 1) if n not in nums]
+        self.assertEqual(missing, [],
+                         f"rounds missing from the ledger: {missing}. A deleted middle round leaves "
+                         f"every surviving row valid, so ref.guard cannot see it -- only a count can")
+
+    def test_every_row_names_at_least_one_guard(self):
+        rows, _ = self._rounds()
+        bare = [l.split("|")[1].strip() for l in rows
+                if not self.re.search(r"`(test_[a-z0-9_]+)`", l)]
+        self.assertEqual(bare, [], f"rows naming no guard: {bare}")
+
+
+class ATestNobodyCollectsIsNotATest(unittest.TestCase):
+    """`python -m unittest discover` collects `TestCase` subclasses and nothing else.
+
+    MEASURED 2026-11-21: `tests/test_decider_state_cap.py` held 20 module-level `def test_*`
+    functions and zero classes, and `python3 -m unittest tests.test_decider_state_cap` printed
+    `Ran 0 tests in 0.000s. NO TESTS RAN`. The file reads as coverage, so the gap is invisible
+    from the diff and from the suite's green.
+
+    A gap document I wrote that week asserted `lint` already reported this as `tests.unreachable`.
+    It did not: no such rule existed anywhere in the history. A guard named in prose is not a
+    guard, which is the same lesson as the cadence fixture's comment.
+    """
+
+    def _pack(self, files: dict) -> list:
+        import tempfile
+        import unittest.mock as mock
+        from holon.integrity import lint
+        d = pathlib.Path(tempfile.mkdtemp(prefix="holon-testspack-"))
+        try:
+            (d / "tests").mkdir()
+            for name, body in files.items():
+                (d / "tests" / name).write_text(body)
+            old = lint.DIST
+            lint.DIST = d
+            try:
+                class F:
+                    def __init__(self): self.items = []
+                    def add(self, *a): self.items.append(a)
+                f = F()
+                lint.pack_tests(None, f)
+                return f.items
+            finally:
+                lint.DIST = old
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_module_level_tests_are_reported(self):
+        found = self._pack({"test_bad.py": "def test_a():\n    pass\n\ndef test_b():\n    pass\n"})
+        self.assertEqual(1, len(found), "module-level test functions with no TestCase are reported")
+        self.assertIn("2 test function(s)", str(found[0][3]))
+        # a SEVERITY assertion, because a warning here is a rule nobody gates on -- and the whole
+        # point is that an uncollected guard is worse than no guard
+        self.assertEqual("error", found[0][0],
+                         "an uncollectable test module must be an error, not a warning")
+        # and the pack must be REGISTERED: a correct rule nothing calls is the defect this repo
+        # has now measured twice (a guard named in prose; a guard whose fixture was a comment)
+        from holon.integrity import lint
+        self.assertIn("tests", lint.PACKS,
+                      "pack_tests exists but is not in PACKS, so no lint run ever calls it")
+
+    def test_a_testcase_subclass_is_not_reported(self):
+        found = self._pack({"test_ok.py": "import unittest\n"
+                                        "class T(unittest.TestCase):\n"
+                                        "    def test_a(self):\n        pass\n"})
+        self.assertEqual([], found, "a collectable test module is not reported")
+
+    def test_a_class_that_is_not_a_TestCase_is_still_reported(self):
+        """`class Tests:` collects nothing either. The rule keys on TestCase, not on "has a class"."""
+        found = self._pack({"test_cls.py": "class Tests:\n"
+                                         "    def test_a(self):\n        pass\n"})
+        self.assertEqual(1, len(found),
+                         "a class that does not extend TestCase collects nothing, so its tests "
+                         "are as unreachable as module-level ones")
+
+    def test_a_class_deriving_from_a_local_base_is_collectable(self):
+        """`tests/helpers.py` defines `KernelCase`; 59 modules subclass THAT, not `TestCase`.
+
+        A rule keyed on the literal name reports all 59 as unreachable -- measured 2026-11-22,
+        before the base resolution existed. The name has to be resolved transitively.
+        """
+        import tempfile
+        import unittest.mock as mock
+        from holon.integrity import lint
+        d = pathlib.Path(tempfile.mkdtemp(prefix="holon-testspack-"))
+        try:
+            (d / "tests").mkdir()
+            (d / "tests" / "helpers.py").write_text(
+                "import unittest\nclass KernelCase(unittest.TestCase):\n    pass\n")
+            (d / "tests" / "test_sub.py").write_text(
+                "from helpers import KernelCase\n"
+                "class T(KernelCase):\n    def test_a(self):\n        pass\n")
+            old_dist = lint.DIST
+            lint.DIST = d
+            try:
+                class F:
+                    def __init__(self): self.items = []
+                    def add(self, *a): self.items.append(a)
+                f = F()
+                lint.pack_tests(None, f)
+            finally:
+                lint.DIST = old_dist
+            self.assertEqual([], [i for i in f.items if i[1] == "tests.unreachable"],
+                             "a class deriving from a local TestCase subclass is collectable")
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_fixture_naming_a_missing_helper_is_caught(self):
+        """The rule fires on shape alone, so a file can be reported before its author finishes.
+
+        That is the point: `tests/test_decider_state_cap.py` sat uncollected while its guards were
+        counted as coverage. The companion check -- that THIS repo's tracked tests are all
+        collectable -- belongs to `holon lint`, which already runs it and fails until the file is
+        wrapped; asserting it here would make one agent's in-flight edit another agent's red test.
+        """
+        found = self._pack({"test_partial.py": "import pytest\n\n"
+                                             "@pytest.mark.parametrize('x', [1])\n"
+                                             "def test_a(x):\n    pass\n"})
+        self.assertEqual(1, len(found),
+                         "a pytest-style module is uncollectable under unittest discover, and "
+                         "the repo's CI runs unittest discover")
