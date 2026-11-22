@@ -1457,12 +1457,11 @@ and a gate nobody tested must not start refusing claims on upgrade.
 **Why it must be the Chair:** they change the autonomy envelope for the whole estate, and law 7
 forbids a mechanism an operator did not ratify.
 
-### D2 -- commit the tree (70+ dirty paths)
+### D2 -- commit the tree  **DONE, round 58 (commit dad8ee1)**
 
-The launcher symlinks into this checkout, so every uncommitted edit is already live on the next
-two-minute tick -- untested and unlinted. `holon doctor` reports this as `code.dirty` (an error),
-and it has been `ready` since 2026-11-16. Committing is what makes the running code the reviewed
-code.
+Committed 26 files / 9,951 insertions: the four core modules, both migrations, the service and CLI
+changes, six suites and the design record. `code.dirty` -- an ERROR `ready` since 2026-11-16 -- is
+now silent. See §5w for what the two intervening losses actually cost.
 
 ### D3 -- retire or rewrite `tests/test_automation_redteam_2026_11_20.py`
 
@@ -1857,3 +1856,45 @@ tests, and a rehearsal on a copy -- because all four inherited my premise.
 Before building anything that WRITES against an identity, read the translator -- not the table. The
 table shows you the shape of the data; the translator shows you what the shape *means*. Every
 destructive bug in this record came from reading the first and skipping the second.
+
+## 5w. Round 58: D2, and what two losses actually cost
+
+The Chair approved committing. 26 files, 9,951 insertions:
+
+    holon/execution/{breaker,lifecycle,dossier,window}.py     the four core modules
+    holon/migrations/work/{0037,0038}_*.sql                   the tables they depend on
+    holon/execution/service.py, work.py, cli.py, vocab.py,
+      integrity/doctor.py, capabilities/decisions.py,
+      adapters/telegram/                                     the changes through them
+    tests/ (six suites), docs/REGRESSION.md, BYLAWS.md,
+      the design record
+
+### What closed with it
+
+    holon doctor :: code.dirty      ERROR, `ready` since 2026-11-16  ->  now SILENT
+
+That error had been open for **six days**. It was escalated by the loop, it was visible in the
+Command Center, and it said, in plain words: *an untested, unlinted edit is live in production on
+the next tick.*
+
+### The honest version of rounds 49 and 57
+
+Round 49 lost 26 ledger rows. Round 57 lost objective 3's code. Both were the same event at
+different scale, and `code.dirty` reported the pre-condition for both before either happened.
+
+**The defect was never the check. The defect was that the finding was read and not acted on.**
+
+A standing error that nobody clears is not a gate -- it is weather. It gets absorbed into the
+breadth of what is known, and then the thing it predicted happens anyway. This is the same failure
+as objective 5, one level up: a warning nobody reads is a warning nobody has.
+
+### What committing actually bought
+
+Not safety from bad code -- lint was already clean and the suites already passed. It bought the one
+thing the working tree cannot: **a version of this work that a concurrent commit cannot overwrite.**
+
+Three mechanisms now protect it, and it is worth knowing which:
+
+    git history            the source, and the only one a peer's commit cannot reach
+    the tests              never committed until today, which is why they survived both losses
+    the tarball            verified restorable, and a fallback nobody should need again

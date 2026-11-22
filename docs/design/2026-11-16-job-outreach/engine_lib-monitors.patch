@@ -1,0 +1,114 @@
+--- orig.py	2026-11-16 11:23:56.467607640 +0530
++++ new.py	2026-11-16 11:23:56.490565444 +0530
+@@ -1959,6 +1959,58 @@
+     return "\n".join(lines)
+ 
+ 
++def check_schedule(template: Optional[str] = None, db: Optional[str] = None,
++                   max_failure_streak: int = 3) -> int:
++    """Assert that the live scheduler is actually dispatching.
++
++    The failure this catches is the one that actually happened: schedules that
++    were disabled during a migration and never re-armed, so `next_run_at` went
++    NULL and nothing fired again. Nothing watched for it -- `check-drift` only
++    ever compared a retired hermes scheduler's jobs.json pins, so it returned
++    "OK: no drift" from a probe that could not observe anything.
++
++    Exit 0 = dispatching; 1 = an enabled schedule is stuck; 2 = unreadable.
++    """
++    import sqlite3
++    path = db or str(CHECKOUT_ROOT / "execution" / "runtime" / "work.db")
++    if not Path(path).exists():
++        print(f"ERROR: schedule store not found: {path}", file=sys.stderr)
++        return 2
++    try:
++        conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
++        try:
++            rows = [tuple(r) for r in conn.execute(
++                "SELECT id, template_id, enabled, next_run_at, failure_streak "
++                "FROM schedules")]
++        finally:
++            conn.close()
++    except Exception as e:
++        print(f"ERROR: cannot read schedules: {e}", file=sys.stderr)
++        return 2
++
++    if template:
++        rows = [r for r in rows if template.lower() in str(r[1] or "").lower()]
++        if not rows:
++            print(f"ERROR: no schedule matching {template!r}", file=sys.stderr)
++            return 1
++
++    enabled = [r for r in rows if r[2]]
++    stuck = [r for r in enabled if not r[3]]
++    failing = [r for r in enabled if (r[4] or 0) >= max_failure_streak]
++    print(f"schedules: {len(rows)} total, {len(enabled)} enabled, "
++          f"{len(stuck)} with no next_run_at, {len(failing)} at failure streak "
++          f">= {max_failure_streak}")
++    if not enabled:
++        print("ERROR: no enabled schedules -- nothing is dispatching",
++              file=sys.stderr)
++        return 1
++    for r in stuck[:5]:
++        print(f"  STUCK   {r[0]} template={r[1]}", file=sys.stderr)
++    for r in failing[:5]:
++        print(f"  FAILING {r[0]} template={r[1]} streak={r[4]}", file=sys.stderr)
++    return 1 if (stuck or failing) else 0
++
++
+ # --- CLI (for `engine_lib.py check-drift` etc.) ---
+ 
+ def main():
+@@ -1966,6 +2018,11 @@
+     p = argparse.ArgumentParser(description="engine_lib CLI")
+     sub = p.add_subparsers(dest="cmd")
+ 
++    p_sched = sub.add_parser("check-schedule")
++    p_sched.add_argument("--template", default=None,
++                         help="substring of the schedule/template id to assert on")
++    p_sched.add_argument("--db", default=None, help="work.db path")
++    p_sched.add_argument("--max-failure-streak", type=int, default=3)
+     p_check = sub.add_parser("check-drift")
+     p_check.add_argument("--cron", required=True)
+ 
+@@ -2016,6 +2073,12 @@
+                 print(f"  {x}")
+             sys.exit(1)
+         else:
++            # "no violations" across zero items is vacuous, not a pass: a domain
++            # whose KB cannot be read reports perfect invariants forever.
++            if not kb_query(args.domain, limit=1):
++                print("ERROR: 0 items visible -- invariants are vacuous, "
++                      "not satisfied", file=sys.stderr)
++                sys.exit(1)
+             print("OK: all invariants hold")
+             sys.exit(0)
+ 
+@@ -2028,8 +2091,27 @@
+         print(f"Phase {args.phase} enqueueable: {len(items)} items")
+         for it in items[:10]:
+             print(f"  {it.id}: {it.title[:50]}")
++        # holon.toml's reason for this check is "if 0 enqueueable forever, the phase
++        # is dead" -- but it exited 0 unconditionally, so the critical smoke could
++        # never fail and every phase read as healthy while producing nothing.
++        # 2 = misconfiguration (root missing), 1 = the phase is genuinely empty.
++        root = JOB_ENGINE_ROOT if args.domain == "job" else FREELANCE_ENGINE_ROOT
++        if not Path(root).exists():
++            print(f"ERROR: engine root does not exist: {root}", file=sys.stderr)
++            sys.exit(2)
++        if not items:
++            print(f"ERROR: phase {args.phase} has 0 enqueueable items "
++                  f"({args.domain}) -- the phase is dead, not idle", file=sys.stderr)
++            sys.exit(1)
+         sys.exit(0)
+ 
++    elif args.cmd == "check-schedule":
++        sys.exit(check_schedule(
++            template=args.template,
++            db=args.db,
++            max_failure_streak=args.max_failure_streak,
++        ))
++
+     elif args.cmd == "pin-command":
+         print(pin_command(args.cron_id, args.provider, args.model))
+         sys.exit(0)
