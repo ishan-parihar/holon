@@ -17,6 +17,7 @@ from holon.core.paths import distribution_root as _distribution_root
 from holon.core import vocab
 from holon.core.db import connect, now
 from holon.execution import autonomy
+from holon.execution.service import operation_commands
 import time
 
 # the strategy seam's versions this Holon reads (CONTRACT §9a); a store declaring another is
@@ -1486,7 +1487,7 @@ def run(k) -> list[dict]:
     # anyone is told. `lint` already resolves every enabled operation's command (`ref.command`), and
     # it is not in `tick`'s triggers and not here, so the check existed and never ran where it
     # matters. This is that check, over the same rows, ahead of the fire.
-    from holon.execution.service import command_resolves, operation_commands
+    from holon.execution.service import command_resolves
     for r in q("SELECT s.id, s.cron, w.title, o.body FROM schedules s "
                "LEFT JOIN tasks p ON p.id = s.template_id LEFT JOIN tasks w ON w.id = p.parent_id "
                "LEFT JOIN outputs o ON o.task_id = p.id WHERE s.kind='recurring' AND s.enabled=1"):
