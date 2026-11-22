@@ -665,3 +665,60 @@ class EveryAdapterTreeIsAnchored(KernelCase):
         for d in sorted((root / "adapters").glob("*/driver.toml")):
             self.assertTrue((d.parent / "README.md").exists(),
                             f"adapters/{d.parent.name} has no README.md")
+
+
+class ASubmissionRefusalIsNotReportedAsSuccess(KernelCase):
+    """`holon_submit` must tell the body the truth about its own hand-in.
+
+    THE DEFECT, measured live 2026-11-23. The plugin wrote `result.json`, called
+    `holon submit --file`, and returned `{submitted: true}` UNCONDITIONALLY -- discarding the
+    response. But `holon submit` answers `{"breach": [...]}` when the kernel refused the envelope:
+    `_contract_breach` marks the run `failed`, the stage is recycled, and the decision is discarded.
+
+    So the body read its own refusal as an acceptance and spent its remaining budget resubmitting to
+    clear an advisory note until the harness killed it with "the run's result was already in" -- which
+    the kernel recorded as `result_landed`. **31 runs in two hours.** The agent's own log says it:
+
+        "the first submission was accepted (submitted: true) but learnings had breaches.
+         I should resubmit with corrected shape"
+
+    It was accepted. It was not accepted. Both were true because the tool said only the first.
+    """
+
+    ADAPTER = Path("adapters") / "deepseek-harness" / "plugin" / "lib" / "tools.js"
+
+    def _tools_js(self) -> str:
+        p = Path(__file__).resolve().parent.parent / self.ADAPTER
+        if not p.is_file():
+            self.skipTest("the deepseek-harness plugin is not in this checkout")
+        return p.read_text()
+
+    def test_the_plugin_checks_the_breach_before_reporting_success(self):
+        src = self._tools_js()
+        self.assertIn("out.breach", src,
+                      "the plugin must read the kernel's refusal out of the submit response")
+        self.assertIn("submitted: false", src,
+                      "and report it as a refusal, not as a hand-in")
+
+    def test_the_refusal_tells_the_body_not_to_resubmit(self):
+        """The one sentence that stops the loop: the run is closed and cannot be submitted twice.
+        A body that only learns this at the deadline has already burned its budget."""
+        src = self._tools_js()
+        self.assertIn("cannot be submitted twice", src,
+                      "a refused hand-in must say the run is closed, or the body resubmits")
+
+    def test_both_plugin_copies_agree(self):
+        """The live instance runs its own copy of the plugin, and the two had already drifted
+        (repo Nov 16, live Nov 6) before this fix. A guard that reads only one of them would pass
+        on a tree whose live half still reports success for a refusal."""
+        live = Path.home() / "holon/adapters/deepseek-harness/plugin/holon-native/lib/tools.js"
+        if not live.is_file():
+            self.skipTest("no live instance here")
+        repo = self._tools_js()
+        for needle in ("out.breach", "submitted: false", "cannot be submitted twice"):
+            self.assertIn(needle, live.read_text(),
+                          f"the LIVE plugin copy is missing the fix ({needle})")
+        # And both must still be valid JavaScript, or the harness cannot load either.
+        for p in (Path(__file__).resolve().parent.parent / self.ADAPTER, live):
+            r = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{p} is not valid JavaScript: {r.stderr[:200]}")

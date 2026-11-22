@@ -2545,3 +2545,58 @@ retry.
 
 Same symptom every time -- correct work recorded as a failure -- and each fix was necessary. That is
 what a defect with three causes looks like from the inside: each fix reveals the next.
+
+## 5al. Round 76: the tool that said "submitted" for a refusal
+
+Rounds 66, 67, 68 and 75 each fixed a layer of *correct work recorded as a failure* -- permission,
+architecture, contract, timing. A fresh cluster of **31 `result_landed` in two hours** on the
+newly-draining plan lane showed the fifth, and the actual source:
+
+    adapters/deepseek-harness/plugin/lib/tools.js   submitResult()
+
+        writeFileSync(target, ...)
+        out = cli.json(['submit', run.runId, '--file', target], ...)
+        return { submitted: true, run_id: run.runId, result_path: target, result: out };
+
+It returned `{submitted: true}` **unconditionally**, discarding `out`. But `holon submit` answers
+`{"breach": [...]}` when the kernel refused the envelope: `_contract_breach` marks the run `failed`,
+the stage is recycled, and the decision is **discarded**.
+
+So the body read its own refusal as an acceptance and spent its remaining budget resubmitting to clear
+an advisory note, until the harness killed it with "the run's result was already in".
+
+### The agent's own log says both halves
+
+> the first submission was accepted (submitted: true) but learnings had breaches.
+> I should resubmit with corrected shape
+
+It was accepted. It was not accepted. Both were true, because the tool said only the first.
+
+### The fix
+
+Read `out.breach`. On a breach, return `submitted: false, accepted: false` with the breach list, plus
+the one sentence that stops the loop:
+
+> The kernel REFUSED this envelope and the run is now closed: … Fix the shape and hand the corrected
+> result in as your FINAL MESSAGE instead of resubmitting -- the run cannot be submitted twice.
+
+### Both copies, because they had drifted
+
+The repo's `plugin/lib/tools.js` (Nov 16) and the live instance's `plugin/holon-native/lib/tools.js`
+(Nov 6) were already different files. A guard that read only the repo copy would have passed on a tree
+whose live half still lied -- so `test_both_plugin_copies_agree` asserts the fix in both and runs
+`node --check` on each.
+
+### Five layers, one symptom
+
+| round | layer | defect |
+|---|---|---|
+| 66 | permission | 97% of `result.json` unreadable by the operator |
+| 67 | architecture | the kernel was the wrong principal to read it |
+| 68 | contract | an annotation's shape voided the whole submission |
+| 75 | timing | the kernel read before the writer finished |
+| 76 | reporting | the submit TOOL reported success for a refusal |
+
+The first four were the kernel's. The fifth was the harness adapter's, and it is the one that made the
+agent waste its budget. Four fixes were necessary and none of them was sufficient: the agent kept
+resubmitting because the one component that talks to it said the wrong thing.

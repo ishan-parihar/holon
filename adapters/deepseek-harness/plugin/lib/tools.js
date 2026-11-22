@@ -266,7 +266,36 @@ function submitResult(cli, run, args) {
   } catch (error) {
     throw new Error(error.message + '\nThe envelope was written to ' + target + '.');
   }
-  return { submitted: true, run_id: run.runId, result_path: target, result: out };
+  // A BREACH IS NOT A SUBMISSION, AND SAYING `submitted: true` FOR ONE COST 31 RUNS IN TWO HOURS.
+  //
+  // `holon submit` returns `{"breach": [...]}` when the kernel refused the envelope: `_contract_breach`
+  // marks the run `failed`, the stage is recycled, and the decision is DISCARDED. This tool used to
+  // report `{submitted: true}` regardless, so the body read its own refusal as an acceptance and spent
+  // its remaining budget resubmitting to clear an advisory note -- measured live 2026-11-23, the
+  // harness then killed it with "the run's result was already in", which the kernel recorded as
+  // `result_landed`. The agent's log says it plainly: "the first submission was accepted
+  // (submitted: true) but learnings had breaches. I should resubmit with corrected shape".
+  //
+  // It was accepted. It was not accepted. Both were true because this line said only the first.
+  const breach = out && Array.isArray(out.breach) ? out.breach.filter(Boolean) : [];
+  if (breach.length) {
+    return {
+      submitted: false,
+      accepted: false,
+      run_id: run.runId,
+      result_path: target,
+      breach,
+      // The one sentence that stops the resubmission loop: the run is closed, and a second hand-in
+      // is refused by design. Saying so here is cheaper than letting a body discover it at the
+      // deadline.
+      error: 'The kernel REFUSED this envelope and the run is now closed: '
+        + breach.join('; ')
+        + '. Fix the shape and hand the corrected result in as your FINAL MESSAGE instead of '
+        + 'resubmitting -- the run cannot be submitted twice.',
+      result: out,
+    };
+  }
+  return { submitted: true, accepted: true, run_id: run.runId, result_path: target, result: out };
 }
 
 function sendMessage(cli, args) {
