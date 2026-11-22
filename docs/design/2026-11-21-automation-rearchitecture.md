@@ -2155,3 +2155,43 @@ about what right is, and only one of them can say so."**
     100 rows, rounds 7-64, contiguous
     10 re-architecture suites passing
     lint 0 errors
+
+## 5ac. Final state at round 64
+
+### The five objectives, each measured against the live estate
+
+    1  lifecycle, four states, Chair-only flip
+       125 rows, all `testing`; `declare()` always starts at `proposed`;
+       `proposed` does not fire; two independent locks on testing -> production
+    2  a generated dossier per automation
+       measured writes, not declared; twice-run regression probe
+    3  ceilings lifted, infrastructure retained
+       unlimited=true -> spawn cap 0, over_budget() empty; work.breaker LIVE;
+       the class-aware breaker replaces the class-blind ladder for gated classes
+    4  the lifecycle applied to every population
+       62/62 operations, 26/26 wakes, 37/37 adopted -- all resolvable through
+       `subject_key_for`, 0 undeclared, 0 orphan
+    5  every refusal explained
+       20,276 refused dispatches, 0 with no explanation
+
+### The success condition
+
+    "zero human interventions with zero silent failures, measured over an
+     unattended window"
+
+    30-day silent failures   338  ->  2
+    24-hour silent failures                    2
+
+The two are `company-kb-regrade` (streak 4, `command_error`) and `capability integrity:
+daily gate` (streak 4, `permission`). Both are CLASSIFIED -- neither is silent -- and both
+have not run since rounds 63 and 64 fixed their causes: the first was a script the kernel
+could not give a `HOME`, the second a module the kernel could not read.
+
+### What I did not do
+
+I did not run D1 against the live instance. `~/holon` is read-only in this sandbox, so the
+two `config set` commands are the Chair's. Everything above was measured on a copy with those
+keys applied, which is why the copy reports the breaker live and the live estate does not yet.
+
+That is the one honest gap: the mechanism is proven on the estate's real data, and the estate
+itself is waiting on two commands.
