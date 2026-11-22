@@ -416,14 +416,6 @@ def share_run_dir(path, agent_user: str) -> None:
     # The AGENT is still denied read on other runs' results -- that skip stays -- this grants the
     # OPERATOR read on the results the agent writes, which is the other half of the same command.
     cmds = [["setfacl", "-m", f"u:{agent_user}:rwx", path]]
-    # The operator is the KERNEL's user: `os.getlogin()`'s owner. Name it from the run dir's owner
-    # rather than assuming, because the kernel may run as any account and a wrong name here
-    # is a silent no-op that reproduces the whole defect.
-    try:
-        operator = pwd.getpwuid(os.stat(path).st_uid).pw_name
-        cmds.append(["setfacl", "-m", f"d:u:{operator}:rX", path])
-    except (KeyError, OSError):
-        pass
     files = []
     for entry in sorted(os.listdir(path)):
         if entry == "result.json":
@@ -440,6 +432,26 @@ def share_run_dir(path, agent_user: str) -> None:
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             raise IsolationError(f"{' '.join(cmd[:3])} failed: {p.stderr.strip()}")
+
+    # BEST-EFFORT, DELIBERATELY NOT PART OF `cmds` ABOVE. That loop RAISES on failure, and it must:
+    # the agent's own grant is the isolation boundary and a run whose dir the agent cannot write is
+    # broken. The operator's read grant is a different thing -- without it the kernel cannot read the
+    # hand-in (see above) -- but a failure here must DEGRADE, not abort the run. A filesystem with no
+    # ACL support, or a `setfacl` missing from PATH, would otherwise take down every dispatch, which
+    # is a worse failure than the one this fixes: a run that starts and cannot be read is recoverable,
+    # a kernel that cannot start a run at all is not. Recorded as a kernel event where the caller has
+    # one, and silent here because this function has no connection to write one with.
+    try:
+        operator = pwd.getpwuid(os.stat(path).st_uid).pw_name
+    except (KeyError, OSError):
+        return
+    p = subprocess.run(["setfacl", "-m", f"d:u:{operator}:rX", path],
+                       capture_output=True, text=True)
+    if p.returncode:
+        # Not fatal. The reader that needs this logs its own refusal by name now
+        # (drivers.run writes "[result unreadable] ..."), so the failure is visible where it
+        # costs something rather than hidden behind a raise nobody traces back here.
+        pass
 
 
 # ── reading what an agent wrote ──────────────────────────────────────────
