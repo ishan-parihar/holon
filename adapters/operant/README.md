@@ -52,6 +52,16 @@ is memory-wire — there is no `[memory] provider` pin, and a personal memory pr
 run is the runtime's own isolation work (operant's R-08); until it lands, this README claims no
 provider-level isolation.
 
+**AND NOT RUN-LEVEL ISOLATION EITHER, WHICH THE CONFIG USED TO CLAIM.** `driver.toml` set
+`OPERANT_MEMORY_DIR = "{run_memory}"` and the kernel dutifully created `<run>/memory` for it --
+but operant never reads that variable. Verified 2026-11-16 against operant's source and again
+2026-11-22 against the installed binary (`strings operant | grep OPERANT_MEMORY_DIR` returns
+nothing; its only memory-adjacent env var is `OPERANT_SESSION_ID`). Its store is one
+`$HERMES_HOME/memory_wire.sqlite`, so **every run on an instance shares ONE bank** and one run's
+notes can surface in another's. The kernel's half and the adapter's half were both correct; the
+boundary they appeared to make together did not exist. The setting is removed. Per-run isolation
+needs an operant-side change -- a memory-dir env it honours, or one memory-wire file per session.
+
 Operant enforces `policy.json` per tool call (roots, commands, budget, deny — and `read_roots`
 for the pooled units a run may only read): a call outside the policy is refused and reported in
 `refusals`. `command_allowlist = ["*"]` in act.toml remains: the policy is the fence, and the

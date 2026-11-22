@@ -27,10 +27,18 @@ read_only_enforced = false
 
 [env]
 HERMES_HOME = "{ohome}"
-# KB-8: the body's working memory is per-run — the kernel formats this at spawn time to the
-# run's own directory (<run>/memory), so each run's memory-wire bank is isolated from every
-# other run's, dies with the run's retention policy, and never leaves one shared bank behind.
-OPERANT_MEMORY_DIR = "{run_memory}"
+# KB-8 IS NOT DONE, and this line is where the claim was hiding. It used to set
+# `OPERANT_MEMORY_DIR = "{run_memory}"`, with the kernel resolving the placeholder and creating
+# <run>/memory as promised — but operant never reads that variable. VERIFIED 2026-11-16 in the
+# operant source and RE-VERIFIED 2026-11-22 against the installed binary on this host:
+# `strings ~/.local/bin/operant | grep OPERANT_MEMORY_DIR` returns ZERO lines, its only
+# memory-adjacent env var is OPERANT_SESSION_ID, and its store is a single memory_wire. So every
+# run on an instance shares ONE bank — silent cross-run context bleed, while the adapter and the
+# kernel both did their halves correctly.
+#
+# The variable is therefore removed rather than left to imply a boundary that does not exist.
+# Per-run isolation needs an operant-side change (a memory-dir env it honours, or one memory-wire
+# file per session); until then the honest statement is README §"Memory".
 # a stage turn is not an interactive one (G1 live day): a research body
 # ran 23 tool calls over ~23 minutes of real work and died on the
 # 20-minute per-TURN default (the grace call came back empty). Bodies
