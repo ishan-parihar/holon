@@ -151,6 +151,91 @@ def file_checksum(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def pending(conn: sqlite3.Connection, db_name: str) -> list[str]:
+    """The migrations this database has not applied, WITHOUT applying them.
+
+    The explicit-migration path needs to say what a migration would do before it does it, and
+    `migrate()` returning `[]` conflates "nothing to do" with "read-only connection" and with
+    "already current". A caller about to take a pre-migration snapshot has to know which.
+    """
+    # READ-ONLY IS NOT "NOTHING PENDING". `migrate()` returns [] for a read-only connection
+    # because it must not write, and that is right; but a caller asking "would this migration
+    # change anything" needs the true answer on either kind of connection, or the read-only door
+    # silently reports a stale schema as current.
+    try:
+        done = {r[0] for r in conn.execute("SELECT name FROM schema_migrations")}
+    except sqlite3.OperationalError:
+        return [f.name for f in migration_files(db_name)]   # no ledger yet: everything is pending
+    return [f.name for f in migration_files(db_name) if f.name not in done]
+
+
+class SchemaBehind(RuntimeError):
+    """The database needs migrations, and only an explicit `holon migrate` may apply them.
+
+    R7. `Kernel.__init__` used to call `migrate()` on every construction, so ANY writable
+    process that opened an instance upgraded it -- measured 2026-11-18, when migration 0032 rode
+    in before its `vocab.py` update and broke every kernel call for hours. Nothing had asked for
+    the migration; opening the database was the request.
+
+    A fresh database is still initialised on construction, because there is nothing to lose and a
+    kernel that cannot create its own schema is not a kernel. The door is on the other case: a
+    database that already holds data.
+    """
+
+
+def check_known(conn: sqlite3.Connection, db_name: str) -> None:
+    """Fail fast when the database was migrated by a checkout NEWER than this one.
+
+    Reading a schema the code does not know is how a migration gets misread, and it fails
+    silently: the unknown rows simply are not in `done`, so every query is against tables this
+    code's assumptions predate. Factored out of `migrate()` so the explicit-refusal path runs it
+    too -- `init_or_check` never calls `migrate()` for an established database, so without this
+    the newer-checkout case was only caught after the refusal.
+    """
+    try:
+        done = {r[0] for r in conn.execute("SELECT name FROM schema_migrations")}
+    except sqlite3.OperationalError:
+        return
+    unknown = sorted(done - {f.name for f in migration_files(db_name)})
+    if unknown:
+        raise RuntimeError(f"this instance was migrated by a newer Holon (unknown {db_name} migrations: "
+                           f"{', '.join(unknown)}); run the checkout that owns it, or upgrade this one")
+
+
+def init_or_check(conn: sqlite3.Connection, db_name: str) -> list[str]:
+    """Migrate a brand-new database; refuse an established one that is behind.
+
+    "Established" means it holds at least one table. A newly created file holds none, so the
+    first construction initialises it exactly as before, and every test that builds a scratch
+    home keeps working. An instance with data in it must be upgraded deliberately.
+    """
+    check_known(conn, db_name)
+    if is_read_only(conn):
+        # A read-only door must not write, and must not pretend either: reading a schema that is
+        # behind returns wrong answers quietly, which is the failure this class exists to end.
+        behind = pending(conn, db_name)
+        if behind:
+            raise SchemaBehind(
+                f"the {db_name} database is behind this checkout ({len(behind)} migration(s) "
+                f"pending: {', '.join(behind[:4])}{'...' if len(behind) > 4 else ''}) and was "
+                f"opened read-only. Run `holon migrate` on a writable connection first: a "
+                f"read-only open of a stale schema answers from tables the code no longer "
+                f"expects")
+        return []
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not tables:
+        return migrate(conn, db_name)          # a new database: nothing to protect
+    behind = pending(conn, db_name)
+    if behind:
+        raise SchemaBehind(
+            f"the {db_name} database holds data and is behind this checkout "
+            f"({len(behind)} migration(s) pending: {', '.join(behind[:4])}"
+            f"{'...' if len(behind) > 4 else ''}). Run `holon migrate` -- it snapshots first. "
+            f"A schema change applied by merely opening the database is how the 2026-11-18 "
+            f"outage happened, and there was no snapshot to go back to")
+    return []
+
+
 def migrate(conn: sqlite3.Connection, db_name: str) -> list[str]:
     """Apply pending migrations in order, each in its own transaction. `.sql` files are scripts;
     `.py` files define `up(conn)` for conversions SQL cannot express. Checksums are recorded so
@@ -174,12 +259,8 @@ def migrate(conn: sqlite3.Connection, db_name: str) -> list[str]:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT)")
     if "checksum" not in {r[1] for r in conn.execute("PRAGMA table_info(schema_migrations)")}:
         conn.execute("ALTER TABLE schema_migrations ADD COLUMN checksum TEXT")
+    check_known(conn, db_name)
     done = {r[0] for r in conn.execute("SELECT name FROM schema_migrations")}
-    shipped = {f.name for f in migration_files(db_name)}
-    unknown = sorted(done - shipped)
-    if unknown:
-        raise RuntimeError(f"this instance was migrated by a newer Holon (unknown {db_name} migrations: "
-                           f"{', '.join(unknown)}); run the checkout that owns it, or upgrade this one")
     # migrations applied before checksums existed: adopt the shipped file as the baseline, once
     unsummed = {r[0] for r in conn.execute("SELECT name FROM schema_migrations WHERE checksum IS NULL")}
     for f in migration_files(db_name):

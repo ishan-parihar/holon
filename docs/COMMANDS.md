@@ -209,6 +209,14 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon automation show` <ref> | any | one AUTOMATION in full, native or adopted: every row the estate records -- Holon schedules AND adopted systemd/timer units -- with its clock, its last outcomes, its event tail and where its log is read from. Use this when the thing that runs may not be a Holon schedule at all; `holon schedule show` is the same read restricted to Holon's own table, and takes the same ref |
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
+| `holon lifecycle dossier` `--probe` `--runs` <ref> | any | one automation's quality dossier: what it actually wrote (measured), its runs by failure class, and how long it ran the last --run |
+| `holon lifecycle gates` | any | every automation the breaker is holding back, with the mode and the reason -- a refusal nothing explains is the failure this surface exists to prevent |
+| `holon lifecycle list` | any | every automation and its lifecycle state: proposed, testing, production or retired |
+| `holon lifecycle promote` `--kind` `--dossier` <ref> | chair | flip an automation from testing to production: grant it full autonomy (Chair only) |
+| `holon lifecycle release` `--stage` <ref> | chair | release a gated automation to ONE probe run: it runs once, and a failure re-locks it |
+| `holon lifecycle retire` `--kind` `--why` <ref> | chair | take an automation out of service, with a reason |
+| `holon lifecycle show` <ref> | any | one automation's lifecycle row, including its dossier and its note |
+| `holon lifecycle testing` `--kind` <ref> | chair | declare an automation, or move it back to testing (which withdraws autonomy) |
 
 ## the two drives' ledger
 
@@ -232,6 +240,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon digest` `--all` | chair | what needs the Chair now, as structured rows: one per item, with the kind (decision/question/incident/notice), the id and the verb that resolves it. A channel renders these; it does not have to parse prose |
 | `holon chair-check` <identity> | chair | is this channel identity the Chair? the seam an inbound channel adapter resolves a sender through (H8) |
+| `holon window` `--hours` | any | what happened while nobody was watching: silent failures and human interventions over a window, with the refusals that explain themselves |
 
 ## communication
 
@@ -251,7 +260,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 
 | Command | Actor | What it does |
 |---|---|---|
-| `holon lint` `--pack` `--strict` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
+| `holon lint` `--pack` `--strict` `--owner` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
 | `holon doctor` `--cold-start` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon gc` `--apply` `--force` | chair | collect what [retention] says is expired: run directories of closed work (a gold standard's and a judged run's result.json and trajectory.json are kept) and old messages. Dry run by default; --apply refuses without a recent backup |
 | `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
@@ -300,3 +309,9 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
+
+## unclassified: migrate
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon migrate` `--to` `--yes` | chair | apply pending schema migrations explicitly, snapshotting first |
