@@ -316,3 +316,145 @@ class ADreamPassThatDiedDoesNotWedgeTheWatermark(KernelCase):
         found = [f for f in doctor.run(self.k) if f["check"] == "dream.stale"]
         self.assertTrue(found, "a reclaimed pass was invisible to the doctor")
         self.assertIn("dream_wedged", found[0]["message"])
+
+
+class TheDreamAnalyzerStaysInItsLane(KernelCase):
+    """M3 (HOLON-MEM v2 Batch 3): the two properties the engine's design rests on, which shipped
+    without a guard. The engine and its doors shipped; these are the tests that hold the line the
+    module's own docstring draws -- analyzers are READ-ONLY on memory.db, and only the organizer's
+    commit writes (law 3).
+
+    The third test here is the one that found a real defect while it was being written: `analyze`
+    builds `evidence` from the body's own summary, and the insert scrubbed `content` but not
+    `evidence`, so a credential a body printed landed unscrubbed in `dream_mutations`. That is the
+    injection path this class exists to close.
+    """
+
+    def test_an_analyzer_cannot_write_to_memory_directly(self):
+        """Stage 3 is pure: `analyze` returns dicts and touches nothing. Only `run`'s commit writes."""
+        from holon.capabilities import dream as dream_mod
+
+        before = self.k.mconn.execute("SELECT COUNT(*) c FROM items").fetchone()["c"]
+        group = [dream_mod.Record(run_id="01JRUN", exit_code=1,
+                                  summary="the deploy shipped successfully", task_id="tsk_1")]
+        proposals = dream_mod.analyze(group, now_items=[])
+        self.assertTrue(proposals, "a claimed-success/exit-1 contradiction must propose")
+        for p in proposals:
+            # an analyzer hands back plain data -- it has no connection to write with.
+            self.assertNotIn("_conn", p)
+            self.assertIn("operation", p)
+        after = self.k.mconn.execute("SELECT COUNT(*) c FROM items").fetchone()["c"]
+        self.assertEqual(before, after,
+                         "analyze() wrote to memory: an analyzer must be read-only (law 3)")
+
+    def test_an_injection_in_a_research_brief_is_scrubbed_and_held_back(self):
+        """A secret the body prints in its summary must not land verbatim in a proposal.
+
+        The body's summary is untrusted: it becomes the proposal's `evidence`. If the evidence is
+        stored unscrubbed, a dream row -- which a reader reviews and may promote into memory --
+        carries the credential forward. Scrubbing happens at the single write choke point so no
+        analyzer has to remember to.
+        """
+        secret = "aws_key AKIAIOSFODNN7EXAMPLE leaked in the brief"
+        _write_run(self.home.root, "01JINJECT0000000000000001", 1,
+                   f"Done -- but note {secret}", task_id="tsk_inj")
+        out = self.k.dream.run()
+        self.assertGreaterEqual(out["mutations"], 1, "the contradiction must be recorded")
+        rows = self.k.mconn.execute(
+            "SELECT content, evidence FROM dream_mutations WHERE run_id=?", (out["run_id"],)).fetchall()
+        self.assertTrue(rows)
+        for r in rows:
+            blob = (r["content"] or "") + (r["evidence"] or "")
+            self.assertNotIn("AKIAIOSFODNN7EXAMPLE",
+                             blob, "a credential from the body's summary reached a dream row unscrubbed")
+            self.assertIn("[REDACTED", blob, "the evidence is kept, with the secret redacted")
+
+    def test_a_second_concurrent_run_fails_on_the_unique_index(self):
+        """The DB, not only the `_active` query, refuses two live passes over one scope.
+
+        `_active`-then-`_start` is two statements, so a race between them is real; `uniq_active_dream`
+        is the backstop that makes it impossible even then. This drives `_start` directly -- if the
+        check above it were ever removed or reordered, the index still holds the line.
+        """
+        import sqlite3
+
+        scope = "memory"
+        self.k.dream._start(None, scope)            # first live pass over this scope
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.k.dream._start(None, scope)        # a second must be refused by the index itself
+
+
+class ADreamRunsOffTheHeartbeat(KernelCase):
+    """The engine had no automatic caller.
+
+    `[dream] enabled` is documented in `service.py` as "the only key that decides whether the
+    LOOP runs it at all" -- and no loop ran it. `Dream.run`, the lease, the reclaim sweep and the
+    mutation gates were all built and tested; the only caller was `holon dream run`, by hand. So
+    a leased engine with no lease-holder was an offline script, and the organization's beliefs
+    could only be revisited by someone remembering to type the command.
+
+    These drive `Kernel.tick`, not `Dream.run`, because a guard that calls the callee passes with
+    the caller still broken -- which is exactly the state this file was in.
+    """
+
+    # helpers writes [healing] already; restating the table is a TOML error
+    config = "[grading]\nnovelty_min_verified = 0\n[dream]\nenabled = true\nlimit = 5\n"
+
+    def _run_dir(self, name: str, summary: str = "did the work") -> Path:
+        d = self.k.home.root / "execution" / "runtime" / "runs" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "BRIEF.md").write_text("do it\n")
+        env = {"summary": summary, "cause": "because", "learnings": [], "decisions": []}
+        (d / "result.json").write_text(json.dumps(env))
+        # `collect` reads driver.log, not result.json: a run with no log is skipped rather than
+        # guessed at, because a missing log is a fact about the run
+        (d / "driver.log").write_text(f"exit 0\n{json.dumps(env)}\n")
+        return d
+
+    def test_a_dream_runs_off_the_heartbeat(self):
+        """The tick runs a pass when `[dream] enabled` is true, and does not when it is false."""
+        self._run_dir("run_hb_1")
+        before = self.k.dream.watermark()
+        out = self.k.tick(foreground=True)
+        self.assertIn("dream", out, "the tick must report whether the dream ran")
+        self.assertIsNotNone(self.k.dream.watermark(),
+                             "a pass ran on the heartbeat and moved the watermark")
+        self.assertNotEqual(before, self.k.dream.watermark())
+
+    def test_the_dream_is_off_by_default(self):
+        """The default is off, and the heartbeat must not run it anyway.
+
+        The heartbeat imports the working tree, so a mechanism that switches itself on when an
+        operator upgrades is a mechanism nobody tested. `enabled = false` is the shipped default.
+        """
+        with self.k.mconn:
+            self.k.mconn.execute("DELETE FROM dream_runs")
+        cfg = dict(self.k.config["dream"])
+        cfg["enabled"] = False
+        self.k.config["dream"] = cfg
+        self._run_dir("run_hb_2")
+        out = self.k.tick(foreground=True)
+        self.assertIsNone(self.k._dream_if_due(),
+                          "a disabled dream must not run, whatever the tick does")
+        self.assertIsNone(self.k.dream.watermark(), "and it must leave no row behind")
+
+    def test_an_exception_in_the_dream_does_not_take_the_tick_down(self):
+        """Best-effort, like every other sweep on this heartbeat.
+
+        The tick is the only thing that fires schedules, sweeps leases and opens incidents. A
+        capability that raises must cost the tick its own work, not the whole loop.
+        """
+        self._run_dir("run_hb_3")
+        k = self.k
+
+        class Boom:
+            def run(self, **kw):
+                raise RuntimeError("the analyzer died")
+
+        saved = k.dream
+        k.dream = Boom()
+        try:
+            out = k.tick(foreground=True)
+        finally:
+            k.dream = saved
+        self.assertNotIn("busy", out, "the tick survived the dream's failure")
