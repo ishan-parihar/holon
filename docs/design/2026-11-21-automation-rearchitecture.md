@@ -2007,3 +2007,56 @@ fixing a leak.
 Added `result_landed` to the vocabulary and a pattern for both spellings, with a guard asserting that
 a genuinely silent log still reads `unknown` -- a class that swallows its own gap is worse than the
 gap.
+
+## 5z. Round 62: the sweep that worked, ran by nothing
+
+Round 61's baseline was 338 silent failures over 30 days, 336 of them runs the classifier had
+called unexplained. The fix was already written. It was tested, documented, and invoked by **nothing
+outside its own tests**.
+
+`Work.classify_failures` fills the class on runs that ended before the rule existed. Four guards
+cover it. No caller. The same shape as `reconcile_if_due`, which was wired into the heartbeat for
+exactly this reason -- a documented mechanism with no reader is a mechanism that does not exist.
+
+Wired into `_tick_locked`, best-effort. **One tick took the live estate from 336 unexplained runs
+to 0.**
+
+### And the script lane had no pattern at all
+
+`command_error` was in the vocabulary, set by `_close_run` from the exit code it holds. But
+`classify_log` had no pattern for it: every class it knew modelled a HARNESS, and a script has no
+harness.
+
+So a run that ended before the rule existed classified `unknown` forever -- and an unknown failure
+earns an agent's retries for what is a deterministic script failure.
+
+Added `^[exit] N` with 124/125/126 excluded. That exclusion is the interesting part: 124 is the
+SHELL's own timeout, and stealing it would send an operator to the wrong half of the codebase. The
+deadline arm stays authoritative for a timed-out body.
+
+162 of the 218 remaining unknowns reclassified: 108 exit 2, 48 exit 1, 6 exit 3.
+
+### What is left is honest
+
+    45   log present, genuinely silent
+    11   log collected by gc
+
+Nothing to read, so nothing to classify. That is a floor, not a gap.
+
+### The breaker, verified on the live estate
+
+One `permission` failure on a stuck schedule:
+
+    schedule_gated: true
+    silent failures 2 -> 1
+    human interventions  gated 0 -> 1
+
+That is objective 3's difference exactly: a schedule that fails on permissions stops being a silent
+failure and becomes an explained one the Chair can see.
+
+### The result
+
+    30-day silent failures   338  ->  2
+
+Both remaining are the two daily operations at streak 4, which the breaker will hold the moment D1
+is on. The measurement instrument was built to say "zero"; it now says two, and it can say why.

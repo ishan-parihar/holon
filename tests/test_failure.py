@@ -357,3 +357,48 @@ class ResultLandedIsNotAFailureCase(unittest.TestCase):
         names a class nobody declared would look like a fix and change nothing."""
         from holon.core import vocab
         self.assertIn("result_landed", vocab.FAILURE_CLASSES)
+
+
+class ScriptLaneFailuresClassifyCase(unittest.TestCase):
+    """A script the kernel ran that exited non-zero is a `command_error`, and the sweep must see it.
+
+    MEASURED LIVE 2026-11-22: 207 failed runs had a present, short log ending with the kernel's own
+    `[exit] N` line and a shell diagnostic -- `company-kb-regrade.sh: line 12: HOME: unbound
+    variable` -- and classified `unknown` forever. Every pattern the classifier had modelled a
+    HARNESS; a script lane has no harness. An unknown failure earns an agent's retries, so a
+    deterministic script failure was retried as if it were a flaky route.
+    """
+
+    def setUp(self):
+        import tempfile
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = self._d.name
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def _log(self, text):
+        p = Path(self.tmp) / "driver.log"
+        p.write_text(text)
+        return str(p)
+
+    def test_a_nonzero_exit_line_is_a_command_error(self):
+        from holon.execution.failure import classify_log
+        log = self._log("$ bash dept/scripts/x.sh\n[cwd] /x\n[exit] 1\n"
+                        "x.sh: line 12: HOME: unbound variable\n")
+        cls, ev = classify_log(log)
+        self.assertEqual(cls, "command_error")
+        self.assertIn("[exit] 1", ev)
+
+    def test_exit_zero_is_not_a_failure(self):
+        """`[exit] 0` is a success and must not be swept into the failure classes."""
+        from holon.execution.failure import classify_log
+        log = self._log("$ bash x.sh\n[exit] 0\nall done\n")
+        self.assertNotEqual(classify_log(log)[0], "command_error")
+
+    def test_a_harness_failure_still_wins_over_the_exit_line(self):
+        """Order matters: a harness that ran and hit a permission fault names the permission, not
+        its own exit status, because that is the repair."""
+        from holon.execution.failure import classify_log
+        log = self._log("[exit] 1\nPermission denied (os error 1)\n")
+        self.assertEqual(classify_log(log)[0], "permission")

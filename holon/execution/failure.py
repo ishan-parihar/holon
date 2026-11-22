@@ -58,6 +58,17 @@ _PATTERNS = (
     # class it sat in the unexplained bucket where nobody could count it.
     ("result_landed", re.compile(
         r"result was already in|flush on a closed handle", re.I)),
+    # A COMMAND THE KERNEL RAN EXITED NON-ZERO. `_close_run` sets this from the exit code it holds,
+    # but a run that ended before that rule existed has no class and the SWEEP had no way to reach
+    # it: every other pattern here models a harness, and a script lane has no harness. Measured
+    # live 2026-11-22: 207 failed runs whose log is present, short, and ends with the kernel's own
+    # `[exit] N` line and a shell diagnostic -- e.g. `company-kb-regrade.sh: line 12: HOME:
+    # unbound variable` -- classified `unknown` forever, which earns an agent's retries for what is
+    # a deterministic script failure.
+    # 124 is the SHELL's own "timed out after Ns" exit, and 125/126 are its own invocation
+    # failures: those are the deadline arm's, and stealing them here would classify a timed-out
+    # BODY as a broken command, which sends the operator to a different half of the codebase.
+    ("command_error", re.compile(r"^\[exit\]\s*(?!124|125|126)[1-9]", re.M)),
 )
 
 # The driver's own sections. A harness that was stopped at its deadline says so in stderr; whether
