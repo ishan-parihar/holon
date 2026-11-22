@@ -1289,6 +1289,45 @@ def run(k) -> list[dict]:
                     f"{r[1]} stage {r[0]}: its task class {r[4]!r} is held by no active employee in reach — "
                     "no one may claim it (give an employee that class, or change the work's class)")
 
+    # A VACANT SLOT IS A DEPARTMENT THAT CANNOT DO ITS OWN WORK, AND `dept roles` HAS SAID SO FOR
+    # DAYS WITH NOBODY READING IT. Measured live 2026-11-23: the executive bylaws declare a
+    # `charter` slot holding `["steward"]`, and `steward` is the ONLY role that performs `repair`
+    # and `retro`. No employee fills it -- Ava is head+planner, Uma researcher, Vik verifier -- and
+    # the estate's own `dept roles executive` answers "profile executive — INCOMPLETE, charter
+    # steward vacant (needs 1)". So every repair stage the organization routes to its head office is
+    # unclaimable forever: 8 of them, all "Recurring finding: Incident: doctor reports X", all raised
+    # on 11-18 and waiting since. One of them is a repair stage for the very `graph.unstaffed`
+    # incident this check reports.
+    #
+    # The signal was complete and automated; the reader was missing. This is the round-73 pattern a
+    # fourth time: a correct, tested mechanism with no automatic caller.
+    try:
+        from holon.execution import bylaws as _bylaws
+        for _d in q("SELECT slug, name FROM departments"):
+            _st = k.org.staffing(_d[0])
+            if _st.get("complete"):
+                continue
+            _vac = [f"{s['slot']} ({'+'.join(s['roles'])}, needs {s['min']})"
+                    for s in _st.get("slots", []) if not s.get("ok")]
+            # Only the vacancy that matters: a vacant slot whose roles perform a stage some ready
+            # work needs. A department with no executor slot and no ready execute work is a profile
+            # choice, not a defect -- and the check above already reports work nobody can claim.
+            _need = {r[1] for r in q("SELECT id, stage FROM tasks WHERE status='ready' AND stage IS NOT NULL")}
+            _lost = sorted({st for s in _st.get("slots", []) if not s.get("ok")
+                            for st in {x for role in s["roles"] for x in __import__("holon.core.vocab", fromlist=["ROLE_STAGES"]).ROLE_STAGES.get(role, [])}
+                            if st in _need})
+            if not _lost:
+                continue
+            add("error", "slots.vacant",
+                f"{_d[1]} ({_d[0]}) cannot perform {', '.join(_lost)}: its profile declares "
+                f"{'; '.join(_vac)} and nobody fills it, so ready work that needs {_lost[0]} is "
+                f"unclaimable forever. `holon dept roles {_d[0]}` reports INCOMPLETE; hire or "
+                f"reassign to fill the slot (`holon hr reassign --roles ...`) — this is a roster "
+                f"gap, not a routing bug, and no code path can make the work move without it")
+            parts["slots"] = parts.get("slots", 0) + 1
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "slots.unreadable", f"slot coverage could not be read: {e}")
+
     # a work's workdir that no longer exists: the driver falls back to the run directory, so the
     # body runs against a directory with none of the inputs its plan names (measured 2026-10-21 on a
     # live instance: a recurring operation pointed at a scratchpad from a retired harness era, its body

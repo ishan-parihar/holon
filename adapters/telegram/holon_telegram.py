@@ -632,7 +632,8 @@ class Bot:
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "done"})
             self.pending.pop(chat, None)
             self._save_pending()
-            self._edit(chat, msg_id, self._act(data), _render._nav_rows())
+            body, keys = self._act(data)
+            self._edit(chat, msg_id, body, keys or _render._nav_rows(), escape=False)
             return
         if ns == "open":
             # A GROUP button: "Open · 85" opens the incidents in one failure class. It has to be
@@ -664,8 +665,8 @@ class Bot:
         # "Press again to confirm -- this changes work" about opening a document.
         if ns == "act" and action == "show":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            self._edit(chat, msg_id, self._act(data),
-                       _render._back_row() + _render._nav_rows())
+            body, keys = self._act(data)
+            self._edit(chat, msg_id, body, keys or _render._nav_rows(), escape=False)
             return
         # A question wants an ANSWER, not a confirmation: the second step is typing it.
         # The renderer emits `act:answer`; this checked `action == "reply"`, a name render.py
@@ -719,15 +720,62 @@ class Bot:
             return
         self.api.send("sendMessage", {"chat_id": chat, "text": f"Cancelled: {wait.get('verb')} {wait.get('id')}"})
 
-    def _act(self, data: str) -> str:
+    def _act(self, data: str) -> tuple[str, list[list[dict]]]:
+        """What a tapped action DOES and what it then SHOWS: a rendered screen, both times.
+
+        The old tail returned `Holon.run` stdout, so a confirmation answered with
+        `{"work": {"cancelled": 13...` cut mid-object -- and `act:show` answered with a raw
+        JSON dump that was the only way to reach an item's real content. Reads and writes now
+        both land in the renderer's item screen, with the body from `task show --json`'s
+        fields rather than a `[:3900]` slice of a JSON blob.
+        """
         parts = data.split(":", 2)
         action = parts[1] if len(parts) > 1 else ""
         rid = parts[2] if len(parts) > 2 else ""
         if action == "approve":
-            return self.k.run("plan", "approve", rid)
-        if action == "reject":
-            return self.k.run("plan", "reject", rid)
-        return self.k.run("task", "show", rid)
+            self.k.run("plan", "approve", rid)
+            return self._item_screen(rid, approved=True)
+        if action in ("reject", "show", ""):
+            return self._item_screen(rid)
+        return (f"I don't know how to {action} that. It is not one of approve, reject or show.",
+                _render._nav_rows())
+
+    def _item_screen(self, rid: str, approved: bool = False) -> tuple[str, list[list[dict]]]:
+        """One item, rendered: its title, the facts a reader acts on, and its id at the end.
+
+        A read (`act:show`) and a write's confirmation use the SAME renderer, so the item a
+        reader opens and the item they just approved look like one surface. A work row the
+        kernel no longer has renders the `gone` absence, which says what happened; a kernel
+        that did not answer renders `kernel_down`, which says nothing was changed.
+        """
+        try:
+            raw = self._k("task", "show", rid, "--json")
+        except _KernelDown:
+            return _render.absence("kernel_down")
+        data = raw if isinstance(raw, dict) else {}
+        work = (data.get("work") or {})
+        if not work.get("id"):
+            return _render.absence("gone", detail=f"{rid} is no longer in the work graph.")
+        # The buttons a reader gets depend on the KIND, and the kind is the open stage: an
+        # approve stage waiting is a decision, everything else is work. The renderer decides
+        # which buttons a kind carries (render.py `_SCREENS`), so this only names the kind.
+        stages = [s for s in (data.get("stages") or []) if isinstance(s, dict)]
+        pending = [s for s in stages if s.get("stage") == "approve"
+                   and s.get("status") in ("ready", "running")]
+        rows = [{"id": work.get("id"),
+                 "kind": _render.DECISION if pending else "work",
+                 "text": work.get("title") or work.get("intent") or rid,
+                 "action": None}]
+        fields = [("status", work.get("status")), ("assignee", work.get("assignee")),
+                  ("dept", work.get("dept_id")), ("risk", work.get("risk")),
+                  ("due", work.get("due")), ("source", work.get("source"))]
+        fields = [(k, v) for k, v in fields if v]
+        body = [l for l in [
+            f"intent: {work.get('intent')}" if work.get("intent") else "",
+            f"acceptance: {work.get('acceptance')}" if work.get("acceptance") else "",
+        ] if l]
+        return _render.screen("item", rows, id=rid, fields=fields, body=body,
+                              subject=work.get("title") or "")
 
     def _screen(self, name: str, page: int = 0, chat_key: int | None = None,
                 **kw) -> tuple[str, list[list[dict]]]:
@@ -809,7 +857,7 @@ class Bot:
                 rows = [r for r in rows
                         if (r.get("department") or "").lower() == str(want).lower()]
                 if not rows:
-                    return _render.absence("gone", f"no one is in {want}.")
+                    return _render.absence("gone", detail=f"no one is in {want}.")
             return _render.screen("people", rows, page=int(page or 0))
         if name == "health":
             # `holon --json doctor` returns {"errors": n, "findings": [...]}. The real seam
