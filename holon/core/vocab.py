@@ -163,6 +163,13 @@ FAILURE_CLASSES = (
     # and nothing modelled the lane that has no harness at all. 80% of the live estate's failures
     # carry no usable class, and this is a large part of why.
     "command_error",
+    # The harness reported that the run's result was ALREADY IN when it tried to stop. Not a
+    # failure at all: the result landed, and what failed is the driver's bookkeeping -- it then
+    # reported the run as failed, so the kernel wrote a failed row for work that SUCCEEDED.
+    # Measured live 2026-11-22: 4 of that day's failures carried this and nothing else, with a
+    # log ending "the run's result was already in" and no evidence field. Named so it can be
+    # counted and cleared rather than sitting in the unexplained bucket forever.
+    "result_landed",
 )
 # HOW A FAILURE IS DISPOSED OF, which is a different question from what broke.
 #

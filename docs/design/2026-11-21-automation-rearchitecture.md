@@ -1953,3 +1953,57 @@ not was an external review.
 
 True of the code since round 30. **Now measured true of the estate**, which is the only version
 that means anything: 125 of 125 rows at `testing`, every key resolvable, zero undeclared.
+
+## 5y. Round 61: running the instrument found the gap the instrument was built to hide
+
+D1 needs two commands against `~/holon`, which is read-only in this sandbox. Rather than wait, the
+round ran the thing the success condition actually depends on -- `holon window`, over a copy of the
+live estate -- expecting a number to quote at the Chair.
+
+It produced a baseline instead:
+
+    24h   2 silent failures, 11 human interventions,  98 runs,  1,977 refusals
+    30d 338 silent failures, 157 human interventions, 1,150 runs, 20,196 refusals
+
+338 silent failures. The instrument worked; the estate did not.
+
+### Where the 338 came from
+
+336 of them were runs the classifier had marked unexplained. So the round re-classified all 641
+unexplained runs against the CURRENT patterns:
+
+    permission              276
+    unknown                 218
+    result_landed            63
+    route_timeout            40
+    missing_dependency       23
+    tools_refused            11
+    deadline / no_output      4 / 4
+    invalid_configuration     2
+
+**423 of 641 had a class all along.** The kernel was not asking -- it had stopped writing the class
+on runs that ended before the classifier existed, and nothing swept them back.
+
+### The sharp one
+
+63 runs failed with `failure_class` NULL whose logs end:
+
+    [stopped: the run's result was already in]
+    dsh: session "...": flush on a closed handle
+
+The agent had **submitted**. The driver stopped, the run was written `failed`, and nothing
+classified it -- so a success sat in the unexplained bucket where nobody could count it.
+
+That is objective 5's failure at its purest, and it is worse than silence: the record does not merely
+fail to explain the run, it records the **opposite** of what happened. An operator reading the ledger
+would go looking for a broken harness and find a finished job.
+
+### Why a *class* is the fix and not a sweep
+
+A sweep would re-label these 641 rows once. A class means the next one is labelled as it happens, and
+the window reports it, and the count is honest. That is the difference between cleaning a floor and
+fixing a leak.
+
+Added `result_landed` to the vocabulary and a pattern for both spellings, with a guard asserting that
+a genuinely silent log still reads `unknown` -- a class that swallows its own gap is worse than the
+gap.
