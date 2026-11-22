@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
-from holon_telegram import (Bot, FakeApi, Holon, render_digest, _fit, _render,  # noqa: E402
+from holon_telegram import (Bot, FakeApi, Holon, render_digest, _render,  # noqa: E402
                             _escape_markdown)
 
 from holon.core import vocab                      # noqa: E402
@@ -328,7 +328,7 @@ class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
         # there. The chunker's job is to keep whatever buttons a screen produced, so drive it
         # with the incidents screen, which does produce them.
         text, keys = _render.screen("incidents", rows)
-        return _fit(text, keys)
+        return _render.fit(text, keys)   # the renderer owns the budget and the split
 
     def test_every_keyboard_entry_is_a_row_of_buttons(self):
         for msg_no, (_body, keyboard) in enumerate(self._pieces(), 1):
@@ -509,7 +509,7 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
     def test_the_command_path_uses_the_same_dialect_and_a_safe_cut(self):
         """The typed commands (/status, /board, /help, /msg) took a second send path: escaped
         text with NO parse_mode and a raw [:3900] slice. The operator read the backslashes on
-        every one of them, and the slice could split a `\X` pair into a 400 on a long status.
+        every one of them, and the slice could split a `\\X` pair into a 400 on a long status.
         This pins the residual: the same mode as deliver, and a cut that cannot bisect an
         escape."""
         bot, api = self._bot()
