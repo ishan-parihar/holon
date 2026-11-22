@@ -2760,3 +2760,35 @@ Restored this ledger's round 77 row. A peer's concurrent write to `docs/REGRESSI
 between my write and my commit, so the row was silently absent and the sequence read
 `... 76, 78`. `test_the_round_sequence_has_no_gaps` caught it -- the guard doing its job on
 the file the guards themselves live in.
+
+## 5ap. Round 79, addendum: the Chair's queue is the authority table, not a routing bug
+
+`awaiting Chair` climbed 1 -> 53 over this session, and it is the number the success condition
+watches. Two hypotheses were worth separating.
+
+**Not a routing bug.** `resolve_approver` walks HOD -> CEO -> Chair and returns the lowest authority
+whose ceiling covers the grade, refusing the author. That is correct and has its own guards.
+
+**The authority table, not the code.** Measured live:
+
+    chair   G4   class=*
+    every employee   G1   class=*        (10 rows, all of them)
+
+So for a grade-2 or grade-3 plan the HOD's ceiling (G1) does not cover it, the CEO has no row
+(`authority_of` returns -1), and the request falls through to the Chair. Every time. The queue is
+53 items because that is what the grants produce.
+
+The plans themselves are mostly grade 2, spread across departments that each have a head:
+
+    Opportunity Recon 12, Tools 9, Executive Office 6, Architectural Leads 6, Platform Ops 8, ...
+
+**This is a Chair decision and I did not make it.** Widening an employee's authority is exactly
+the kind of change the objective reserves to the Chair, and `set_authority`'s own docstring says
+callers decide whether a widening needed approval. Recording it so the decision is visible rather
+than rediscovered:
+
+- to lower the Chair's queue, grant department heads a G2 ceiling for their own class, or
+- to keep the queue as the intended oversight, and accept that interventions scale with throughput
+
+Both are coherent. What is not coherent is the queue growing without anyone having chosen which
+one is in force.
