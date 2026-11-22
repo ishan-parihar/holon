@@ -1,0 +1,19 @@
+{
+ "round": "context-pack-2026-11-21-automation-implementation",
+ "page": 406,
+ "url": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+ "model": "gemini-4-hydrogen/xhigh",
+ "venue": "aistudio",
+ "max_tokens": "",
+ "pack": "PACK-AS-SENT.md",
+ "pack_bytes": 44852,
+ "inline": true,
+ "prompt_bytes": 4044,
+ "response_chars": 31336,
+ "response_bytes": 31670,
+ "response_provenance": "DOM scrape",
+ "account_slot": 0,
+ "account": "Google Account: Ishan Parihar (ishanbestdabang@gmail.com)",
+ "sent_at": "2026-11-21T07:59:43",
+ "timeout": true
+}

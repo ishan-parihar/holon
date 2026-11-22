@@ -1,0 +1,21 @@
+{
+  "round": "2026-11-23-linkedin-profile",
+  "subject": "one person's public LinkedIn profile as a conversion surface",
+  "venue": "manual",
+  "transport": "operator pastes PACK-AS-SENT.md into a fresh reviewer chat",
+  "model": null,
+  "effort": null,
+  "built": "2026-11-23",
+  "pack_bytes": 47905,
+  "pack_tokens_approx": 15900,
+  "slices": [
+    {"name": "B-DELTA", "lines": "1-90", "what": "the live profile, transcribed from the rendered page"},
+    {"name": "A-ASK", "lines": "1-58", "what": "six decisions plus the meta-question"},
+    {"name": "C-LAW", "lines": "1-72", "what": "the operator's binding constraints"},
+    {"name": "E-STATE", "source_lines": "37-320", "what": "current_employment, narrative, eligibility, markets"},
+    {"name": "E-EDU", "source_lines": "180-320", "what": "education and experience"}
+  ],
+  "excluded_private": ["phone", "email", "tax", "ats_sessions", "email_accounts", "blocked_fields", "street_address"],
+  "privacy_sweep": "clean -- python regex sweep over 10 private patterns found 0",
+  "return_path": "research/audits/context-pack-2026-11-23-linkedin-profile/RESPONSE.md"
+}

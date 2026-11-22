@@ -196,3 +196,59 @@ class UnitPortability(ColdStart):
         # the oneshot must not take its dispatches with it (found on the first real heartbeat)
         svc = (units / "holon-tick.service").read_text()
         self.assertIn("KillMode=process", svc, "a spawned dispatch outlives the tick that started it")
+
+
+class AUnitThatCannotLoopForeverCase(unittest.TestCase):
+    """A restart loop must end in `failed`, not spin forever.
+
+    MEASURED LIVE 2026-11-23: `holon-notion.service` had restarted **10,340 times** over ~3.6 days.
+    A data source the Notion integration could not see returned 404 on every pass, `Restart=on-failure`
+    restarted it every 30 seconds, and the unit read `activating (auto-restart)` the whole time.
+    Nothing was broken from systemd's point of view -- it was doing exactly what it was told -- so
+    there was no alert and no failed unit: a service burning a process every 30 seconds while
+    reporting itself as coming up.
+
+    The rule: every unit this repository ships with `Restart=` also carries a start limit, so the
+    loop ends somewhere a reader can see.
+    """
+
+    UNITS = [
+        Path("adapters") / "notion" / "holon-notion.service",
+        Path("adapters") / "systemd" / "holon-tick.service",
+        Path("adapters") / "systemd" / "holon-broker.service",
+    ]
+
+    def _units(self):
+        root = Path(__file__).resolve().parent.parent
+        return [(root / u) for u in self.UNITS if (root / u).is_file()]
+
+    def test_every_restarting_unit_has_a_start_limit(self):
+        for p in self._units():
+            s = p.read_text()
+            if "Restart=" not in s:
+                continue
+            self.assertIn("StartLimitIntervalSec", s,
+                          f"{p.name} restarts on failure with no start limit, so a permanent "
+                          f"failure loops forever instead of ending in `failed`")
+            self.assertIn("StartLimitBurst", s,
+                          f"{p.name} needs a burst count to go with its interval")
+
+    def test_the_start_limit_is_in_the_unit_section(self):
+        """systemd reads `StartLimitIntervalSec` in [Unit]. Placed in [Service] it is ignored, and the
+        unit looks fixed while looping exactly as before."""
+        for p in self._units():
+            s = p.read_text()
+            if "StartLimitIntervalSec" not in s:
+                continue
+            unit_part = s.split("[Service]")[0]
+            self.assertIn("StartLimitIntervalSec", unit_part,
+                          f"{p.name}: the start limit must be in [Unit], not [Service]")
+
+    def test_the_install_template_for_cloudflared_has_one_too(self):
+        """The tunnel is generated inline by install.py, not shipped as a file, so a guard over the
+        shipped units would not see it."""
+        import inspect
+        import install
+        src = inspect.getsource(install)
+        self.assertIn("StartLimitIntervalSec", src,
+                      "install.py's inline cloudflared unit restarts on failure and needs a limit")

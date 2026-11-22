@@ -2,9 +2,22 @@
 # Install: run install.py --systemd (it writes this unit with absolute paths), or cp to
 # ~/.config/systemd/user/, replace <holon-checkout> with your Holon checkout, `systemctl --user
 # enable --now holon-notion`.
+# A CRASH-LOOP IS A FAILURE, NOT A STATE TO LIVE IN. `Restart=on-failure` with no start limit
+# restarts forever, and measured live 2026-11-23 the Notion mirror had been stopped-and-restarted
+# **10,340 times** over ~3.6 days: a data source the integration could not see, a 404 on every
+# pass, and a unit that read `activating (auto-restart)` the whole time. Nothing was broken from
+# systemd's point of view -- it was doing exactly what it was told -- so no alert, no failed unit,
+# and a service burning a process every 30 seconds while reporting itself as coming up.
+#
+# With a limit, the loop ends in `failed`: visible to `systemctl --user list-units`, to the doctor,
+# and to anyone reading the instance. A mirror that cannot reach its data source needs a human to
+# share the page or fix the id, and a unit that stops asking is a unit that says so.
+
 [Unit]
 Description=Holon to Notion mirror
 After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Environment=HOLON_HOME=%h/holon

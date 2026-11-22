@@ -1,6 +1,12 @@
 [Unit]
 Description=Holon broker: the organization, for agents running as [isolation] agent_user
 After=network-online.target
+# A crash-loop must end in `failed`, not spin forever: see
+# adapters/notion/holon-notion.service for the measurement (10,340 restarts).
+# The broker restarts on ANY exit, so an unhandled exception at startup would
+# otherwise loop every 5 seconds indefinitely and read as `activating`.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Environment=HOLON_HOME=%h/holon

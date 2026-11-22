@@ -1,0 +1,124 @@
+{
+ "automation_gates": [],
+ "automation_gates_count": 0,
+ "automation_lifecycle": [
+  {
+   "changed_by": "kernel",
+   "dossier": null,
+   "kind": "operation",
+   "note": "migration 0038: never reviewed, so it runs and is not trusted",
+   "ref": "sch_01M4V0VTYFQY6JKR7136JJPZ1N",
+   "since": "2026-11-21 01:23:07",
+   "state": "testing"
+  },
+  {
+   "changed_by": "kernel",
+   "dossier": null,
+   "kind": "operation",
+   "note": "migration 0038: never reviewed, so it runs and is not trusted",
+   "ref": "sch_01M4VJ7VGWK1DG5FNPVK2SQMES",
+   "since": "2026-11-21 01:23:07",
+   "state": "testing"
+  },
+  {
+   "changed_by": "kernel",
+   "dossier": null,
+   "kind": "operation",
+   "note": "migration 0038: never reviewed, so it runs and is not trusted",
+   "ref": "sch_01M5FNAEN10MY83920PZXG7RXF",
+   "since": "2026-11-21 01:23:07",
+   "state": "testing"
+  },
+  {
+   "changed_by": "kernel",
+   "dossier": null,
+   "kind": "operation",
+   "note": "migration 0038: never reviewed, so it runs and is not trusted",
+   "ref": "sch_01M6NG93Z3T7GCTKDAVNZ0EWRE",
+   "since": "2026-11-21 01:23:07",
+   "state": "testing"
+  },
+  {
+   "changed_by": "kernel",
+   "dossier": null,
+   "kind": "operation",
+   "note": "migration 0038: never reviewed, so it runs and is not trusted",
+   "ref": "sch_01M6NG943V1H72FTSWFKA1ATYK",
+   "since": "2026-11-21 01:23:07",
+   "state": "testing"
+  }
+ ],
+ "automation_lifecycle_count": 125,
+ "db": "/home/ishanp/holon/execution/runtime/work.db",
+ "dirty_paths": 72,
+ "dispatch_outcomes": [
+  {
+   "n": 17334,
+   "outcome": "refused"
+  },
+  {
+   "n": 392,
+   "outcome": "dispatched"
+  },
+  {
+   "n": 6,
+   "outcome": "crashed"
+  }
+ ],
+ "failure_streak_nonzero": 0,
+ "failures_by_class": [
+  {
+   "failure_class": "(null)",
+   "n": 362
+  },
+  {
+   "failure_class": "unknown",
+   "n": 253
+  },
+  {
+   "failure_class": "no_output",
+   "n": 74
+  },
+  {
+   "failure_class": "permission",
+   "n": 69
+  }
+ ],
+ "repo_head": "a787772",
+ "runs_by_status": [
+  {
+   "n": 711,
+   "status": "failed"
+  },
+  {
+   "n": 319,
+   "status": "succeeded"
+  },
+  {
+   "n": 47,
+   "status": "timeout"
+  }
+ ],
+ "schedules": {
+  "enabled": 50,
+  "total": 88
+ },
+ "taken_at": "2026-11-21T02:01:34Z",
+ "worst_template": [
+  {
+   "failed_works": 151,
+   "tmpl": "recurring:tsk_01M7BV8CYTVX08XF2CRWKMDG6G",
+   "works": 286
+  },
+  {
+   "failed_works": 36,
+   "tmpl": "recurring:tsk_01M5QXZ3GC4VNEX6B9SW8HPSA1",
+   "works": 72
+  },
+  {
+   "failed_works": 6,
+   "tmpl": "recurring:tsk_01M5FN9M22SJQZ0JRXCNWY90ZR",
+   "works": 47
+  }
+ ]
+}

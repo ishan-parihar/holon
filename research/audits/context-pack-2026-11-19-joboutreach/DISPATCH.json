@@ -1,0 +1,19 @@
+{
+ "round": "context-pack-2026-11-19-joboutreach",
+ "page": 209,
+ "url": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+ "model": "gemini-4-hydrogen/xhigh",
+ "venue": "aistudio",
+ "max_tokens": "",
+ "pack": "PACK-AS-SENT.md",
+ "pack_bytes": 10592,
+ "inline": true,
+ "prompt_bytes": 3016,
+ "response_chars": 28917,
+ "response_bytes": 29003,
+ "response_provenance": "DOM scrape",
+ "account_slot": 0,
+ "account": "Google Account: Ishan Parihar (ishanbestdabang@gmail.com)",
+ "sent_at": "2026-11-19T07:06:29",
+ "timeout": true
+}
