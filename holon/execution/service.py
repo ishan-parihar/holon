@@ -431,7 +431,7 @@ DEFAULT_CONFIG = {
                 # doctor, and 0 turns it off. Measured cost of leaving it manual, this session: a
                 # schema/vocabulary split, a ledger row naming a test that did not exist, and a
                 # config key with no BYLAWS row all sat in the tree while the heartbeat ran clean.
-                "lint_every_min": 30},
+                "lint_every_min": 30, "dossier_per_tick": 2},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
@@ -2273,6 +2273,45 @@ class Kernel:
                 return n
             n += 1
 
+    def _sweep_dossiers(self, limit: int = 2) -> list[dict]:
+        """Give every automation that has no dossier one, a few per tick.
+
+        A dossier is BUILT from the database -- measured writes, run history, the twice-run
+        regression probe -- so it is only meaningful if something keeps it current. `set_dossier`
+        records the path without changing state: evidence arriving is not a state change, and a Chair
+        flipping to production with no dossier is a decision taken without the evidence R5 exists to
+        produce.
+
+        Only rows with NO dossier are touched. A dossier that exists is the Chair's to refresh or
+        discard, and overwriting it every tick would make the file a function of when the heartbeat
+        last ran rather than of what the automation did.
+        """
+        out: list[dict] = []
+        rows = self.wconn.execute(
+            "SELECT kind, ref FROM automation_lifecycle "
+            "WHERE state IN ('testing','production') AND (dossier IS NULL OR trim(dossier)='') "
+            "ORDER BY since LIMIT ?", (max(0, int(limit)),)).fetchall()
+        if not rows:
+            return out
+        from holon.execution import dossier
+        from holon.execution.lifecycle import Lifecycle
+        lc = Lifecycle(self.wconn)
+        for r in rows:
+            try:
+                from holon.execution.lifecycle import subject_key_for
+                subject = subject_key_for(self.wconn, r["kind"], r["ref"])
+                d = dossier.build(self, subject)
+                path = f"dossier:{r['ref']}"
+                lc.set_dossier(r["kind"], r["ref"], path)
+                out.append({"kind": r["kind"], "ref": r["ref"], "path": path,
+                            "runs": (d.get("runs") or {}).get("total")})
+            except Exception:
+                # One automation that cannot be measured must not stop the sweep. It stays
+                # dossier-less and is retried next tick, which is the same contract as every other
+                # best-effort probe on this heartbeat.
+                continue
+        return out
+
     # Ten of a schedule's own intervals. Past that an open instance is not a firing in progress, it
     # is a jam: the guard that stops two firings overlapping has no other escape, and measured live
     # 2026-11-23 `recon-builtin` had skipped twelve windows on one instance a week old.
@@ -3802,6 +3841,19 @@ class Kernel:
         try:
             from holon.execution import automations
             automations.reconcile_if_due(self)
+        except Exception:
+            pass
+        # THE QUALITY DOSSIER, ON THE SAME HEARTBEAT -- the third mechanism this session found with
+        # no automatic caller. `dossier.build` is tested, `Lifecycle.set_dossier` is written, and the
+        # only caller was `holon lifecycle dossier`, once per automation, by hand. Measured live
+        # 2026-11-23: **0 of 125 automations had one.** Objective 2's whole point is that the
+        # load-bearing parts of a dossier are what the automation actually WROTE, measured rather
+        # than declared -- and a dossier nobody generates measures nothing.
+        #
+        # Bounded: a few per tick, so a 125-row estate is covered over minutes rather than in one
+        # long stall, and `last_tick`'s liveness stamp is never the thing that pays for it.
+        try:
+            self._sweep_dossiers(limit=int(self.config["healing"].get("dossier_per_tick") or 2))
         except Exception:
             pass
         # THE FAILURE-CLASS SWEEP, ON THE SAME HEARTBEAT. `classify_failures` fills the class on

@@ -2422,3 +2422,46 @@ the wakes' first firing.
 
 A count that comes from the collection being appended to is not a measurement. Read it back from
 the system that was changed.
+
+## 5ai. Round 73: objective 2's dossiers existed and measured nothing
+
+Re-verifying all five objectives against the live estate after round 72's wake fix, objective 2 read:
+
+    dossiers present: 0 of 125
+
+`dossier.build` is tested. `Lifecycle.set_dossier` is written and documented -- *"a Chair flipping to
+production with no dossier attached is a decision taken without the evidence R5 exists to produce"*.
+The only caller was `holon lifecycle dossier`, once per automation, by hand.
+
+So the load-bearing parts of a dossier -- which objective 2 says must be what the automation actually
+**wrote**, measured rather than declared -- measured nothing, because nothing generated them.
+
+### The third one this session
+
+| mechanism | status when found | fix |
+|---|---|---|
+| `automations.reconcile_if_due` | adopted rows stale, `automation.unseen` daily | heartbeat (pre-existing) |
+| `classify_failures` | 336 runs unexplained | heartbeat, round 62 |
+| `dossier.build` | 0 of 125 dossiers | heartbeat, this round |
+
+Three mechanisms, all correct, all tested, all with **no automatic caller**. That is the pattern to
+look for first: not a broken rule, but a rule nobody calls.
+
+`_sweep_dossiers(limit)` runs a few per tick through the new `healing.dossier_per_tick` (default 2,
+BYLAWS §6). Only dossier-less rows are touched, so the Chair's evidence is never overwritten, and only
+`testing`/`production` are covered: a `proposed` automation is not in flight and a retired one has no
+future to measure.
+
+On a copy: **2 → 14 dossiers in six ticks**, each carrying measured run counts. At 2/tick the full
+estate is covered in about an hour of heartbeats.
+
+### The guard that failed first, correctly
+
+`subject_key_for` raises for a row with no `schedules` row to name -- by design, since a key built from
+an id alone would name nothing. My first guard declared a fictitious automation and asserted the
+sweep built it a dossier; it found nothing, because the sweep **correctly skips what it cannot
+measure**. The guard was wrong, not the code.
+
+Then `declare()` starts at `proposed`, and a proposed automation is not in flight -- so it correctly
+has no dossier either. The guard now seeds a real schedule and promotes to `testing`, which is what a
+Chair would do.
