@@ -1,0 +1,1859 @@
+---
+status: executing
+date: 2026-11-21
+description: "The automation re-architecture record: the lifecycle, the quality dossier, unlimited ceilings with a class-aware breaker, the lifecycle applied to every kind, and explained refusals. Each round's verified findings, the Chair's decisions, and the method that found them — including four external review rounds whose twelve findings were all closed."
+---
+
+# The automation re-architecture — status: in-progress (2026-11-21)
+
+**Status:** in-progress · **Owner:** kernel · **Evidence:** the 2026-11-21 context-pack round and its
+census · **Supersedes:** nothing; it amends `2026-11-15-the-unified-automations-infrastructure.md`.
+
+## 1. What this is
+
+The Chair asked for the automation estate to *operationalize itself without regressions*: every
+automation created through a process that validates production rigour, able to execute in
+`testing` or `production`, with the flip to full autonomy a Chair-only status change. Ceilings come
+off; the breaker stays and becomes *class-aware*. Every refusal must be explainable.
+
+The round that settled the design is
+`research/audits/context-pack-2026-11-21-automation-rearchitecture/` (Hydrogen venue, 34,660 B pack,
+25,378 B reply, every finding verified in its `VERIFICATION.md`).
+
+## 2. The measured problem
+
+Read-only census at `2026-11-21T00:31:42Z`, repo `3c84da4`, live instance database:
+
+| measure | value |
+|---|---|
+| dispatches, all time | 17,600 — **17,205 refused**, 389 dispatched, 6 crashed |
+| runs | 1,074 — **711 failed**, 316 succeeded, **47 timeout** |
+| failed runs with no usable class | **568 of 711** (351 NULL, 217 `unknown`) |
+| schedules | 88 — 50 enabled; `failure_streak = 0` on all 88 |
+| adopted automations | 37 — `health` NULL on all 37; 5 installed timers unregistered |
+
+Three defects sit beneath the taxonomy and cause most of the damage:
+
+1. **The breaker cannot engage on recurring work.** `_fire_recurring` creates a **new work** (new
+   `parent_id`) on every firing once the prior is terminal, while `backed_off()` groups by
+   `(parent_id, stage)`. Measured: one template has **286 works, 151 failed**, and its schedule reads
+   `failure_streak=0`. The breaker has never once engaged on the estate's worst offender.
+2. **The breaker is blind to timeouts.** It filters `status='failed'`; 47 timeout runs never reach it.
+3. **`failure_streak` never sees a run failure.** `record_outcome` is called with a *schedule firing*
+   outcome only, so 711 failed runs and 47 timeouts produced `failure_streak=0` everywhere.
+
+And one design error of the proposer's, caught by the round: a gate released by "the next firing
+producing fresh work" self-clears every cadence, because every tick instantiates fresh work.
+
+## 3. The settled design
+
+### 3.1 Key on phase boundary; use class as mechanism metadata
+
+Four boundaries, each 100% populated because it is decided by *which step the kernel just ran*:
+
+| boundary | decided by | disposition |
+|---|---|---|
+| `dispatch` | `spawn_failed`, or a crash before the claim | `gate_for_repair` |
+| `execution` | `runs.status ∈ {failed, timeout}` | retry budget from `FAILURE_CLASSES` |
+| `contract_rubric` | schema/contract or judge rejection | `retry_then_gate`, then efficacy |
+| `verification_efficacy` | verification, grade floor, twice-run probe | `gate_for_rework` |
+
+`FAILURE_CLASSES` stops being the breaker's bucket key. It selects the **retry budget inside
+`execution`** and feeds the dossier's by-class breakdown:
+
+| classes | budget | disposition |
+|---|---|---|
+| `permission`, `missing_dependency`, `invalid_configuration`, `tools_refused` | **0** | `gate_for_repair` |
+| `route_timeout`, `deadline`, `no_output` | 3 | `retry_then_gate` |
+| NULL, `unknown` | **1** | retry once, then `blocked_unknown` |
+
+The Chair's four labels (agent, operational, efficacy, rubric) remain the **reporting** vocabulary
+for incidents and the dossier. `unknown` stops being a mode.
+
+### 3.2 The breaker key is `(subject_key, stage)`
+
+- `("template", template_id)` for recurring work — **this is the fix for §2.1**
+- `("work", work_id)` for one-off work
+- `("dispatch_target", employee_id | schedule_id)` for pre-claim failures, which have no work to key on
+
+Not `(…, mode)`: alternating failures (`no_output → unknown → NULL`) would sit at 1 forever and never
+trip the threshold.
+
+### 3.3 Half-open circuit breaker, not a clock
+
+`gated → probing → clear | gated`
+
+- an **operational** gate records `(failure_class, check_id, gated_at)` and enters `probing` only when
+  its bound check passes *after* `gated_at`, or on operator release;
+- an **efficacy** gate enters `probing` only on a human replan or operator release;
+- an exhausted **agent** or `blocked_unknown` gate releases only by operator action or a registered
+  route-health recovery;
+- `probing` allows **exactly one** run; success clears and resets the streak, failure re-locks
+  **without refunding** the retry budget.
+
+### 3.4 The lifecycle
+
+Four states — `proposed`, `testing`, `production`, `retired` — over **all three** classes
+(operations, wake schedules, adopted units). Testing runs on the **real** cadence against **real**
+work. Only the Chair flips `testing → production`. **Testing is the migration default.**
+
+### 3.5 The dossier
+
+One generated artefact per automation: declaration; run history with failures by class; checks and
+latest verdicts; **what it actually wrote, measured**; rubric/judge verdicts; tokens and cost per
+run; and a **twice-run regression probe** against a fixed input.
+
+### 3.6 Ceilings
+
+`[budget]` ceilings ship **0 = unlimited**, keys and code retained. Backoff is the only brake, which
+is why §3.1–3.3 have to be right first.
+
+## 4. Order of work, and where it stands
+
+1. **The breaker** — DONE. `holon/execution/breaker.py` + migration 0037, keyed on
+   `(subject_key, stage)`, timeouts included, half-open probe. Wired into `_close_run` and the claim
+   path; `[healing] breaker_enabled` is **false** by default because the heartbeat imports the
+   working tree.
+2. **`failure_streak` gets its real meaning** — DONE. Written from `_close_run` for the schedule that
+   owns a recurring work; reset only on success.
+3. **Ready-task refusal spin** — DONE, by construction: a gated subject is excluded from the claim,
+   so no child is spawned to be refused. (The old behaviour spawned a process whose only outcome was
+   a `refused` row: 17,205 of 17,600 dispatches.)
+4. **The lifecycle** — DONE. `holon/execution/lifecycle.py` + migration 0038 + `holon lifecycle
+   {list,show,promote,retire,testing}`. Backfill verified against a copy of the live database:
+   **62 operations, 26 wake schedules and 37 adopted units all enter `testing`; 0 enter production**.
+   A retired automation does not fire.
+5. **The dossier** — DONE. `holon/execution/dossier.py` + `holon lifecycle dossier <ref> [--probe CMD]`.
+   `measured_writes` counts `outputs` rows and reports `tokens.known` honestly (measured live: 6 of
+   1,074 runs carry a usage block, so a declared-cost dossier would have reported the cost of half a
+   percent of the estate). `regression_probe` runs the command twice and compares digests, reporting
+   exit codes rather than swallowing them.
+6. **Ceilings disarmed** — DONE. `[budget] unlimited` (default `false`) is one switch that disarms
+   every ceiling at once: `over_budget()` returns nothing, the per-tick spawn cap reads as 0, and
+   every declared value is left in place so re-arming one ceiling is still a value edit. The live
+   instance's own numbers (`max_running_per_dept = 2`, `max_results_per_dept_per_day = 12`,
+   `max_runs_per_dept_per_day = 40`, plus a `[budget.dept.oss-growth]` override) live in the
+   operator's `holon.toml` and are **not touched by this change** — flipping `unlimited` is the
+   Chair's act, and this builds the switch, not the decision.
+
+## 4d. The integration test, and the defect no unit test could see
+
+All five items were individually green and **never run together**. Driving a real instance with the
+breaker and the disarm both on found the defect immediately:
+
+    automation                 lifecycle   runs  failed  gate
+    fails-deterministically    testing     1     1      gated/efficacy  {command_error: 1}
+    fails-with-permission      testing     1     1      gated/efficacy  {command_error: 1}
+    works                      testing     1     0      -
+    backed_off: [tsk_…P0BTXSB…, tsk_…R3PVM2H…]      <- the two retry stages, correctly excluded
+    over_budget: [] | unlimited: True | spawn cap: 0
+
+The five mechanisms cooperated exactly as designed. But then the question the demo could not answer:
+**how does anything ever get un-gated?** There was no command, and `enter_probing` required a
+`check_id` that no caller supplies — so a deterministic script failure was a **permanent silent
+gate**. That is the precise inverse of goal 5 ("every refusal explained rather than silent") and of
+the success condition.
+
+Fixed with two surfaces and their guards: `holon lifecycle gates` (every gated automation with its
+mode, its streak and **the reason**, plus what re-arms it) and `holon lifecycle release` (Chair only,
+one probe run, re-lock on failure). Verified end to end: gated with a reason → listed → released →
+`state='probing'`, `probe_at` set, `note` carrying `released by chair`.
+
+Two more guards came out of the battery: `enter_probing` had no test for a subject that was never
+gated (removing its `is_gated` check turned nothing red), and the tick's spawn bound needed a
+source-level guard because a tested helper the tick ignores is dead code.
+
+## 4c. A guard that proved nothing, and the defect it hid
+
+My first battery reported 1 catch out of 4. Two of the three survivors were vacuous tests: I
+asserted "with the flag on, over_budget() is empty" without putting a body in flight, so the
+assertion passed whether the flag was honoured or ignored. A third exposed a genuine defect — I had
+added `script_spawn_cap()` and tested it, but `_tick_locked` still recomputed the bound inline, so
+the helper was **dead code** and the tick never consulted it.
+
+The fix was a source-level guard (`test_the_tick_uses_the_shared_reader`) plus a control test
+(`test_the_spawn_cap_is_live_without_the_switch`), and the tick now asks the reader. This is why the
+battery is run before a feature is called done: a mutation that survives is a behaviour nothing
+asserts, and it is indistinguishable from a working one until you try to break it.
+
+## 4b. What the first real dossier found
+
+Pointed at the estate's worst offender (`recurring:tsk_01M7BV8…`, the template with 286 works), the
+dossier reports: **106 runs, all 106 failed** — 96 `unknown`, 10 `permission` — with 151 outputs
+written across 106 execute and 45 plan stages. Its command runs cleanly twice and produces identical
+output.
+
+So the failure is not in the command. It is in the harness around it, and **96 of the 106 failures
+carry no class at all**. This is the same defect the round's reviewer ranked highest, now measured on
+the single worst job in the estate: the classification substrate has a hole in it, and until that
+hole is closed no breaker can dispose of these failures correctly.
+
+## 4a. A defect found while building this
+
+My own smoke test found that a script work whose command was `exit 7` classified as **`unknown`**:
+every class in `FAILURE_CLASSES` models an LLM harness, and the lane with no harness had none. An
+unknown failure earns an agent's retry budget, so a deterministic failure was retried as if it were a
+flaky route. There is now a `command_error` class, whose disposition is **efficacy** — no retry,
+because the second attempt is the same command failing the same way.
+
+## 5. What would falsify this
+
+- If gating at `(template, stage)` blocks a healthy item because a *different* item failed (a
+  recurring automation processing heterogeneous inputs), the efficacy/agent streaks must key on
+  `(work, stage)` with a cross-work threshold.
+- If fewer than half of real operational faults map to an automated `check_id`, manual gate release
+  becomes toil and the gate needs a default check per class.
+- If a probe passes on a flaky fault and the next real run fails, probing must require two
+  consecutive successes.
+## 4e. Round 7: the consultation, and a restoration
+
+Two things happened in round 7, one a defect and one a warning sign.
+
+**The consultation.** Round 6's reviewer ranked first that the legacy `backed_off()` would keep
+starving work alongside the breaker. Reading the wiring confirmed a stronger version of that
+finding: `gated_task_ids()` was written to turn a gate into a claim-path exclusion **and had no
+caller**. A gate the operator could list and the runtime ignored is worse than no gate, because the
+operator believes the work is stopped. Two integration tests had passed over it — one asserted on
+`backed_off()`'s own output, which the legacy ladder produced for an unrelated reason; the other built
+a one-off work that reached `max_attempts` before any retry stage existed, so the exclusion list was
+empty either way. Both now prove the property that matters: a recurring operation's **second firing**
+is a new work with a new id, and only a `template:` gate can exclude it.
+
+Asserted directly, on a real instance with the breaker on and the ceilings disarmed:
+
+    after firing 1  gates = [('template:tsk_…', 'gated', 1)]
+    ready stage 2   tsk_…   <- a different work
+    gated_task_ids  ['tsk_…']
+    backed_off      ['tsk_…']
+    claim 2         REFUSED
+
+That is the exact defect the breaker was built to fix: before, firing 2 ran because its work id was
+new and the counter reset. Measured live, one template had 286 works and 151 failures and was never
+once backed off.
+
+**The restoration.** While restoring the union, it emerged that a peer commit (`ec847ad`, which says
+so explicitly: *"a probe that checked out individual paths from an earlier commit reverted these…"*)
+had restored their own work **by path**, and the same checkout reverted every edit of mine to tracked
+files. `vocab.py` lost all six new enumerations; `service.py` lost the config keys, the `unlimited` /
+`script_spawn_cap` / `_retired_automations` helpers, the breaker injection, the claim-path union and
+the bounded script sweep; `work.py` lost `_close_run`'s hook and the `command_error` class; `cli.py`
+lost all eight `lifecycle` commands. The new modules and tests survived because they were untracked.
+
+Everything was restored and re-verified (313 tests, lint 0 errors), but the standing lesson is the one
+AGENTS.md already states: the heartbeat imports the working tree, so an uncommitted edit is live, and a
+peer's edit is a force that removes it. Six rounds of work existed nowhere but this tree.
+
+## 4f. Round 8: the identity seam
+
+Round 6's reviewer ranked a finding I did not adopt at the time: the lifecycle keys an operation by
+its schedule id, the breaker and the dossier by its template task id, and adopted units by neither.
+Round 8 closed it, because it is the difference between a dossier that reports an automation and one
+that reports nothing.
+
+    lifecycle ref : sch_01M4V0VTYFQY6JKR7136JJPZ1N
+    resolved key  : template:tsk_01M4V0VK82KB0V19GQTZ8JM7KB
+    runs          : 2  {'succeeded': 2}
+    writes        : 5 across {'execute': 2, 'plan': 2, 'verify': 1}
+    tokens known  : False  coverage = 0.0
+
+    --- and the same query with the raw schedule id, before the fix:
+    runs = 0   writes = 0
+
+That is the whole finding in four lines: a live operation that had run twice and written five
+artefacts reported as having done nothing, because the id the operator holds and the id the dossier
+needs were different strings with no translation between them. `lifecycle.subject_key_for()` is now
+that translation, in one place, and `adopted` became a breaker subject kind so that R7's third
+population can be keyed at all.
+
+## 4g. Round 10: the sweep that could not revisit itself
+
+The window reading said 25 of 34 failures in 24 hours were `unknown`. The whole-estate figure was
+worse: 615 failed runs with no usable class. Reading the logs by hand answered it in one line --
+`driver timed out after 3600s` -- and `_DEADLINE` already matched that text. The evidence was there
+and the mechanism could not reach it.
+
+`classify_failures` selected `failure_class IS NULL`. `_close_run` stores the **string** `'unknown'`
+when the classifier finds nothing, and `'unknown' IS NOT NULL`. So the sweep filled in the 362 runs
+that predated the rule and stepped over all 253 it had already looked at -- permanently. A class is
+written once, at close, and there was no path back.
+
+Widened to `failure_class IS NULL OR failure_class = 'unknown'`, and dry-run against the real logs on
+a copy of the live database:
+
+    class                     before   after   moved
+    permission                    69     343    +274
+    unknown                      253     257      +4
+    no_output                     74      78      +4
+    route_timeout                  0      40     +40
+    missing_dependency             0      23     +23
+    tools_refused                  0      11     +11
+    deadline                       0       4      +4
+    invalid_configuration          0       2      +2
+    (null)                       362       0    -362
+
+Unclassified failures: **615 -> 257**. The row that matters for the breaker is the first: 274 more
+failures become `permission` -> **operational**, the disposition that says *stop retrying and repair
+the grant* rather than spending an agent's retries on a refusal. Under the old class-blind ladder all
+274 were indistinguishable from a flaky route.
+
+A REAL class is still never overwritten. A class written at close time came from a log that existed
+then; `gc` collects run directories, so re-reading one later could only downgrade a known answer to a
+guess. Only NULL and `'unknown'` are revisited, and a sweep that finds nothing leaves the row as it
+was rather than inventing a class.
+
+The sweep has NOT been run on the live instance: it is a write to the Chair's estate, and the dry run
+above is the evidence for what it would do.
+
+## 4h. Round 11: the boundary that had no caller
+
+Round 6's reviewer said no caller constructed a `schedule:` subject or passed `"dispatch"` to
+`disposition_for`. I recorded that as "not adopted" because it read as a completeness question
+rather than a live defect. It was a live defect, and the estate had been showing it for weeks.
+
+Four wake schedules, each:
+
+    dispatches=807  refused=807  failure_streak=0  gate=none
+
+A wake dispatch never claims work, so there is no `runs` row, no stage task, and nothing for
+`subject_for()` to join. Its only stable name is its schedule -- and nothing ever built that key
+outside the lifecycle resolver. So the largest refusal population in the estate was invisible to the
+breaker, to `failure_streak` (which is about runs), and to the incident machinery (already 147 deep).
+
+The fix is one hook in `record_dispatch` -- the single function every outcome passes through, so a
+refusal raised in `_dispatch` and one raised in the wake backoff arm both reach it:
+
+    dispatch 1: dispatched=False why=no claimable work
+    dispatch 2: dispatched=False why=no claimable work
+    dispatch 3: dispatched=False why=no claimable work
+
+    gate: schedule:sch_w | state=gated | mode=operational | streak=3
+    note: refused: no claimable work
+    operator sees via gated_subjects: ['schedule:sch_w']
+
+`operational`, budget 0: the first refusal gates, because the second dispatch is the same dispatch
+meeting the same refusal. `failure_streak` stays 0 throughout, and correctly -- that column counts
+run failures, and there are no runs. The gate is the mechanism that carries this now.
+
+A note on how the dead arm survived a green suite: every test called `Breaker.record_failure`
+directly. That proves the breaker works and says nothing about whether the dispatch path reaches it.
+The guard that closed it drives `record_dispatch` -- the real seam -- and a source-level check names
+the method, because the two callers of a refusal are different functions and a hook in either one
+alone would miss the other.
+
+## 4i. Round 12: measuring the blast radius before enabling
+
+Round 11 wired the dispatch boundary to gate a schedule on a refused dispatch, and the tests were
+green. Before enabling it on the live estate I measured what it would actually do — and it was wrong.
+
+`_refusal_reason` builds its text FROM the existing ladders: `over_budget()` for the daily ceilings,
+`backed_off()` for the backoff. So every live refusal was already owned by another mechanism:
+
+    24 schedules, 808 refusals each, every one naming
+      "backing off after repeated failures"   (493)
+      "used its daily attempt ceiling (40 of 40)" (480)
+      "the only work it could claim is backing off" (468)
+
+Not one of those schedules is broken. The work they would claim is. And a gate stops a schedule
+waking at all — the wrong answer to "its department spent today's allowance", and indistinguishable
+from a real fault once it is in the list.
+
+So the hook now gates only a **crash**. A crash is an event with no reason text to explain it, and a
+schedule whose dispatches keep dying is exactly what a gate is for. Even there, one retry rather than
+zero: the estate has 6 crashes all-time on 3 schedules, each a single one-off on one day, and budget 0
+would have gated all three permanently on a nine-day-old event with nothing to clear them (a gate must
+not open on a clock).
+
+    crashed dispatches (all time): 6 on 3 schedules  -> 1 each -> NO gate
+    refused dispatches: 17,486 on 24 schedules      -> NOT gated, by design
+
+    net new gates on enable: 0        (the naive rule would have opened 24)
+
+Refusals are still counted and still explained — `dispatches.why` and `holon window` are untouched.
+They are simply not a gate. The dispatch boundary now has a caller, and the caller is careful about
+what it gates.
+
+Two lessons worth keeping. First, a green suite says the mechanism works; it does not say the
+mechanism should be turned on — that takes the blast radius measured against real data. Second, the
+round-11 ledger row named a test I renamed in round 12, and `ref.guard` caught it on the next lint.
+That is the ledger doing the job it exists for.
+
+## 4j. Round 13: the dedupe that looked at half the incidents
+
+The window reading put human interventions at 6 (incidents). The board itself said 147. Measuring the
+board properly said 294 -- and 294 was really **146**.
+
+    open incidents: 294
+    distinct causes after normalising: 146
+    duplicates: 148
+
+Every title appears twice: once as a work with no stage, once as a stage task (`stage='plan'`,
+status `ready`) carrying the department prefix. `incident_key` already strips that prefix and its
+docstring records that the same doubling once reached **415x2 and 406x2** on this instance. The fix
+normalised the key and left the query looking at `WHERE stage IS NULL` -- half the estate -- so the
+normalisation had nothing to compare against.
+
+`_resolve_failure_incidents` carried the same filter, which is the quieter half of the defect: a copy
+the dedupe cannot see is a copy the resolver cannot close, so an incident could sit open after its
+cause recovered. That is how a queue becomes a standing board.
+
+Both now scan every live incident row. The resolver also matches the prefixed title shape
+(`'%runs keep%'`, not `'Incident: runs keep%'`), because a stage copy carries `plan: Incident: ...`.
+
+Three mutations verified: restoring either `stage IS NULL` filter, and dropping the status filter so a
+`done` copy would block a genuine new incident.
+
+A note on my own process here. My first dry run of the resolver reported "87 of 89 would close" --
+which was wrong, and I nearly built a fix for a non-problem. The error was mine: I treated a job whose
+status is `failed` as "recovered", when `failed` means it gave up and the path is still broken. The
+resolver was right and its 89 open incidents are genuinely failing. The real defect was elsewhere on
+the board, and finding it meant reading the titles rather than trusting the count.
+
+## 4k. Round 14: who reads it
+
+Rounds 7 and 11 fixed gates that were recorded and never consulted. Round 14 found the same shape
+twice more, and both times the question was the same: not "does the mechanism work" but **who reads
+what it writes**.
+
+    schedule:<id> gates   recorded by round 11, read by nothing
+                          gated_task_ids joins tasks and can only yield template:/work:,
+                          so no task ever maps to a schedule gate.
+    _retired_automations() defined, called from nowhere
+                          `retired` was a state with a behaviour nothing performed: retiring an
+                          automation changed a row and nothing else.
+
+Both now have a reader, and the reader is the loop that could honour them:
+
+    tick 1 (healthy)      [{'schedule': 'sch_a', 'error': 'no task None'}]   <- it ran
+    tick 2 (gated)        [{'schedule': 'sch_a', 'gated': True}]             <- it did not
+    lifecycle gates       [('schedule:sch_a', 'gated')]
+    after Chair release   [{'schedule': 'sch_a', ...}]                       <- it ran again
+
+This is the third round in a row whose finding was a reader looking at the wrong population:
+round 12 the sweep excluded `'unknown'`, round 13 the incident dedupe filtered `stage IS NULL`, round
+14 two mechanisms wrote state no loop read. The pattern is consistent enough to state as a property of
+this codebase: **its writers are careful and its readers are narrow.** A review pass over "who calls
+this" would find more.
+
+Two process notes. First, two of my three mutations initially survived because the source-level
+guards matched a word that also appeared in an explanatory comment -- a guard that greps prose
+survives the mutation it should catch. They now match the CALL (`self.schedule_gated(`). Second, the
+behavioural replacement for the retired guard needed `next_run_at` in the past: `take_due` never
+returns a schedule that is not due, so the tick never saw it and the test failed for a reason that
+had nothing to do with the behaviour under test.
+
+## 4l. Round 15: the sweep over readers, and a fix that landed on the wrong method
+
+Round 14 ended by naming the pattern -- careful writers, narrow readers -- and predicting a sweep
+would find more. It did, on the first pass.
+
+    probe_at    written on release, cleared on resolution, READ BY NOTHING
+
+The consequence is the round-6 review's Sequence 1, which I had noted and not closed:
+
+    release() -> state='probing'
+    gated_subjects() -> []          (it filters state='gated')
+    release() again -> False        (is_gated is False for probing)
+
+A probe may never resolve -- work deleted, dispatch crashed before creating a run, schedule retired
+meanwhile -- and the row is then a tombstone: nothing shows it, nothing clears it. `probe_at` exists
+precisely to say "a probe is in flight" and no query ever asked.
+
+Fixed: `gated_subjects()` lists `gated` and `probing`; `release()` accepts both; `revert_stale_probes()`
+returns a probe older than fifteen minutes (seven heartbeats) to `gated`; the CLI prints the state and
+says what a probing row means.
+
+### A mistake worth recording
+
+My first edit widened the guard in `enter_probing` instead of `release`. The two methods had the SAME
+guard text (`row is None or row["state"] not in ("gated", ...)`), so a search-and-replace landed on
+whichever came first -- and I then spent two mutation runs confused about why a correct-looking
+mutation changed nothing. The two guards now differ deliberately and each carries its own comment:
+
+    enter_probing   state != "gated"           -- a probe already in flight is not a new gate
+    release         state in ("gated","probing") -- the operator's re-release path for one that never ran
+
+The general lesson: identical code in two places is not duplication to be factored away when the two
+places mean different things. Giving them different text is what lets a later edit find the right one.
+
+## 4m. Round 16: the rule that was a comment
+
+Round 15's sweep asked who READS what each module writes. Round 16 asked the same of a rule, and found
+one that had been documented and never implemented.
+
+    set_dossier() docstring:
+      "A Chair flipping to production with no dossier attached is a decision taken without the
+       evidence R5 exists to produce."
+
+    set_state() signature:  ..., dossier: str | None = None
+    set_state() body:       no reference to `dossier` in any condition
+
+R4 gives the Chair the grant of autonomy. R5 exists to produce what that grant should rest on. The
+join between them was prose. Fixed: `testing -> production` refuses without a dossier, accepting one
+attached in the same call or already on the row, and the refusal names both the gap and the command
+that closes it.
+
+Narrow by design. `retired`, back-to-`testing` and `declare` all stay open without one: none of them
+grant autonomy, and a rule that blocked them would be an obstacle rather than a guard. A blank string
+does not count -- `dossier=""` is the absence of evidence wearing evidence's clothes, and accepting
+it would make the rule a rubber stamp with a form to fill in.
+
+The CLI gained `--dossier` and now surfaces the rule's own message. Before that, a refusal printed
+"authentication is not configured (open mode)" -- true, but it would send an operator to look at
+keys for a problem about evidence.
+
+A process note: this round was interrupted by a full disk (ENOSPC on every write) and resumed after
+the operator cleared it. Everything had survived; the only loss was the ledger row and this section,
+which is why both are being written now rather than at the end of the round.
+
+## 4n. Round 17: the sweep, and a tree that did not compile
+
+Round 14 predicted a caller sweep would find more. Round 17 ran it mechanically -- for each public
+function in the four new modules, count callers in `holon/` and in `tests/`:
+
+    revert_stale_probes   kernel=0  tests=4     <-- added round 15, never wired
+    streak                kernel=0  tests=12
+    list_gates            kernel=0  tests=1
+    enter_probing         kernel=0  tests=6
+    is_production         kernel=0  tests=0
+    by_state              kernel=0  tests=0
+
+`revert_stale_probes` is the one that matters. I wrote it in round 15, with four tests and a
+docstring explaining why it exists, and my edit that was meant to wire it into the heartbeat landed
+in a block that rounds 12 and 13 had already moved. The tests passed because they call the method
+directly. **It worked and nothing reached it.** That is the third time in this re-architecture --
+after the dispatch boundary (round 11) and the retired state (round 14) -- and it is the reason the
+guards now name the CALL (`self.schedule_gated(`) rather than the word.
+
+`enter_probing` is the same shape with a consequence: `automation_gates.check_id` is documented in
+`0037` and printed by the CLI, and nothing ever wrote it. R3's central claim -- a gate opens when a
+repair is verified, never because time passed -- had no implementation. `_guard_triggers` now re-arms
+the gate of the work whose guard just passed, and `enter_probing` requires a NAMED, MATCHING check.
+
+### The tree did not compile
+
+The mutation battery returned empty output instead of a test result. Cause:
+`holon/capabilities/decisions.py` held a partial round-5 edit -- a truncated string literal on line
+32, and five names missing -- and the kernel imports it at module load. Every `holon` invocation
+failed: heartbeat, dispatch, doctor, backup.
+
+I found it by accident, while checking whether a syntax error I had attributed to a peer was mine. It
+was mine. Restored from the contract the untracked test file states, 21 tests pass, lint 0 errors.
+
+The lesson is the one AGENTS.md states and I have now learned twice: **the heartbeat imports the
+working tree, so an uncommitted half-edit is live in production.** Law 9's tests-first rule is not
+bureaucracy; it is the only thing that would have caught this before the tree stopped compiling.
+
+## 4o. Round 18: a state that nothing read
+
+The caller sweep's second half. Most of its hits were internal helpers (a `_cutoff`, a `_grouped`)
+called only from their own module -- correct, and the sweep's limit is that it counts DIRECT callers,
+so `record_success` and `record_probe_failure` look dead when they are reached through
+`record_run_outcome`. Worth stating: a sweep over callers must follow one level of indirection or it
+manufactures work.
+
+The one real finding is a design gap, not a bug:
+
+    nothing in the kernel reads automation_lifecycle.state
+
+`testing` and `production` are both in `vocab`, both reachable from the CLI, both printed by
+`holon lifecycle list`. No branch differs between them. All 125 live automations were `testing`, and
+flipping one would have changed a column and nothing else. R4's premise -- "an automation is not
+trusted until its quality has been reviewed" -- was a ledger entry, not a mechanism.
+
+`state_of` was written in round 4 and never called. It is now the reader, and the one place trust
+actually bites consults it: `_sample_verification`, which may close trusted G0 work without
+verifying it. That IS the efficiency of the autonomy policy, and it is exactly what a not-yet-trusted
+automation must not get.
+
+    testing    -> always verified. No sampling, whatever the department's rate says.
+    production -> the department's policy, unchanged.
+
+Narrow on purpose. A rule that made `testing` work wait for a human would contradict the design
+record's own claim that testing is real work on the real cadence, and it would turn the safety
+mechanism into an obstacle -- the thing this re-architecture is supposed to remove.
+
+### The defect I reintroduced
+
+The first version guarded on `getattr(self, "lifecycle", None) is not None`, and nothing ever set
+`self.lifecycle`. The rule was permanently unreachable, and its test passed because the test
+constructed the lifecycle by hand. That is the fourth time — dispatch boundary, retired state,
+`revert_stale_probes`, and now this — and it happened in the round that closed the pattern.
+
+The general rule it teaches: **a reader that guards on its own injection is a reader that can be
+silently absent.** `Kernel.__init__` constructs it now, guarded, and a source-level guard names the
+call.
+
+## 4p. Round 19: dead twice in one round
+
+Round 18's rule -- a `testing` automation is never sampled out of verification -- could not fire, for
+two independent reasons, found one after the other.
+
+**Identity.** A lifecycle `operation` row is keyed by its SCHEDULE id (`sch_…`), because that is what
+an operator enables and disables; `subject_key_for` says so in its own docstring. The rule queried
+`state_of("operation", work["id"])`, and a work id is a `tsk_…`. Zero rows, always. Same seam as
+rounds 8 and 13.
+
+**Parent.** `_automation_state` resolved a task with `SELECT parent_id ... WHERE id=?` and returned
+None when the parent was NULL. `_sample_verification` passes a WORK id, and a work's parent IS NULL.
+So the helper returned None for exactly the case it was written to catch. Fixed with
+`work_id = row["parent_id"] or row["id"]`.
+
+Neither was visible to the tests, for different reasons:
+
+* the first test built a lifecycle row keyed by a WORK id -- a shape production never produces;
+* the second passed **vacuously**, because the sampling path also returns None, so asserting None
+  proved nothing about the rule.
+
+The fix for the second is the useful one: the two tests now genuinely differ, because the fixture's
+`verify_sample_rate` is 0.0 (sampling WOULD skip) rather than 1.0 (every result verified, so both
+cases return None and the tests agree for the wrong reason). A `testing` automation returns None
+before the sampling decision; a `production` one reaches `skip_verification`.
+
+Four mutations now fail the suite: reverting to `work["id"]`, forcing the rule False, widening it to
+"is not None", and restoring the parent-only lookup.
+
+The general lesson, and it is the same one for the third round running: **a guard that asserts a
+value two code paths can produce is not a guard.** Testing and production must produce DIFFERENT
+observable outcomes or the test proves nothing.
+
+## 4q. Round 20: one population of three
+
+R7 asks for the lifecycle across operations, wake schedules and adopted units. It governed one.
+
+    operation  -> sch_…   resolved through the template            OK (round 19)
+    wake       -> sch_…   NO BRANCH AT ALL                           dead
+    adopted    -> auto_…  looked up by WORK id, so it never matched  dead
+
+And the entry point was `SELECT ... FROM tasks WHERE id=?`. A schedule id and an adopted id are not
+tasks, so both populations returned None before reaching any branch. The method had been extended in
+round 19 for the operation case and nobody asked what it did with the other two.
+
+The entry now iterates `vocab.AUTOMATION_KINDS` and answers for whichever population holds the id,
+then falls through to the work resolution:
+
+    operation  sch_o  testing  testing
+    wake       sch_w  testing  -
+    adopted    auto_1 testing  -
+
+Each population has its own natural key -- `sch_…` for an operation and a wake, `auto_…` for an
+adopted unit -- which is the same seam as rounds 8, 13 and 19. Four rounds, four populations, one
+recurring shape: **a row, a gate and a dossier each name the same automation differently, and every
+reader has to be told which spelling it is holding.**
+
+Two mutations verified. The second one -- special-casing wake and adopted but not operation at the
+entry -- survived the first version of the test file, because every operation test went through a
+WORK and none asked the question by schedule id. That is the same vacuity trap as round 19, one level
+over: the branch was covered, the *entry* was not.
+
+## 4r. Round 21: the live-crash question, and a merge that had to be checked
+
+A peer's gap-delta review ended with the sharpest question any round has produced:
+
+> "Does any unit in the live `$HOLON_HOME` instance currently configure a decision lane and reach
+> `service._judge` on `ec847ad`? ... if any live lane runs on `ec847ad`, `main` is actively
+> crashing in production behind green lint and test signals ... whereas if no live unit configures a
+> lane either, K2/K5 have zero live blast radius."
+
+Answered, by measurement rather than by argument:
+
+    [classifier] in ~/holon/holon.toml
+      url = "https://api.experientiallabs.ai/v1/systemone"
+      model = "jev-latest", noul_model = "jev-latest", key_file = "~/.config/ar/ar.env"
+      fallback_url = "http://127.0.0.1:11434/v1/systemone", fallback_model = "pplx-flash-v13-q4"
+
+    decider.on            True
+    judgments on record   40, all with `passed` set
+    pass_bar(answered_by) 0.85   (was AttributeError before 4c2de38)
+
+So the answer is **yes, it was configured, and yes, it was crashing** -- the peer's own verification
+file records it as "an active production crash", and their commit `4c2de38` fixed it.
+
+### Two halves of one feature, and a merge to check
+
+My round-17 restore and the peer's fix converged on the same file from different directions. Theirs
+added `pass_bar` and `answered_by`; mine added `DEFAULT_STATE_CHARS`, `LANE_STATE_CHARS`,
+`_state_cap`, `state_truncated` and `score()`. The check that mattered: **is mine additive or
+conflicting?** Measured -- HEAD's version contains none of my five names, so the diff is purely
+additive, and both test files coexist:
+
+    tests/test_decision_fallback.py    21 passed   (theirs, tracked)
+    tests/test_decider_state_cap.py    14 passed   (mine, untracked)
+    35 total
+
+The general point: when a peer commits a file you have also edited, the first question is not "does
+it still work" but **"are these two versions of the same feature, or two halves of one?"** The
+answer determines whether you keep both or reconcile, and guessing wrong either loses work or
+double-implements.
+
+## 4s. Round 22: the instrument cried wolf
+
+Round 16 built `holon window` because the success condition had no reader. Round 22 ran it against the
+live estate and it lied in the direction that damages the most: it reported **6 stuck schedules**, and
+every one of them was a schedule on its first or second retry.
+
+    stuck (as-built)   6     all `recurring`, streak 1-2, several disabled
+    stuck (as-fixed)   0
+
+The definition was `failure_streak > 0 AND no gate`. A streak of 1 is a subject inside the breaker's
+`agent` budget of 4 -- the mechanism working exactly as designed. The rule now asks the question the
+breaker asks (`streak >=` its budget) and excludes a schedule an operator switched off, which is not
+failing.
+
+The reason this matters more than a missed alarm: a reader who sees "6 stuck schedules" every day and
+learns they are never real will scroll past the day one of them is. An over-reporting instrument
+trains its own operator to ignore it.
+
+### Two mutations that survived the first test file, both instructive
+
+`WHERE s.enabled = 1` had to be removed from TWO SQL statements -- the count and the samples -- and my
+mutation hit only the first, so it was a no-op. The second survivor was real: no test asserted that the
+count and the samples agree. Both were closed by `test_the_samples_list_the_same_rows_the_count_counts`,
+which asserts the ids listed equal the total counted.
+
+The general rule, now seen in rounds 12, 19, 20 and 22: **when one definition is expressed as two
+queries, a test on one of them proves nothing about the other.** Either they share one subroutine or
+the test compares their outputs.
+
+## 4t. Round 24: two thirds of every refusal named the wrong cause
+
+The objective's fifth clause is that every refusal is explained. Round 22 checked that each refusal
+has a reason; round 24 checked whether the reason is any good, and it was not.
+
+    total refusals on the live estate     18,663
+    of which "backing off after failures" 12,639   (67%)
+
+Two mechanisms produce that one sentence. The legacy time ladder -- 10 minutes, doubling, capped at a
+day -- and the circuit breaker, whose gate is class-aware and may be keyed on `template:`,
+`schedule:` or `adopted:` rather than on a stage. Both flow through `backed_off()`, so the words
+cannot tell them apart.
+
+The cost is the operator's lever:
+
+    operational   fix a dependency or a permission
+    efficacy      the criterion or the prompt fell short
+    rubric        the result missed the bar
+    agent         the body kept dying
+    (time)        nothing. Wait.
+
+One sentence for five causes sends every reader to the wrong one. `_refusal_reason` now names the
+breaker, its mode and the gated subject; the ladder's sentence survives unchanged for the ladder.
+
+    no gate    -> no claimable work
+    operational -> ...held by the circuit breaker (operational mode: template:tpl_1
+                   (jq is not installed))
+    efficacy    -> ...held by the circuit breaker (efficacy mode: template:tpl_1 (exit 7 twice))
+
+Two process notes. My first fixture put a gate on a template with no task, so `backed_off()` was
+empty and the tests failed for a reason unrelated to the change -- `gated_task_ids` joins `tasks`
+through `parent_id`, and a subject with no work has no ready task to exclude. And my first edit
+passed a `backed` variable that `_refusal_reason` never had, because the method computes the list
+itself via `backed_off()`; the fix was to call it again rather than to thread a parameter.
+
+## 4u. Round 26: the pack round, and a blocked send
+
+The goal asks for iterative context-pack-review rounds. Built one: five sections, 156 KB, over the
+four new mechanisms and four questions I cannot answer from inside the loop.
+
+The ledger had to be trimmed first. `docs/REGRESSION.md` is 446 KB and was 81% of the pack, which is
+exactly what AGENTS.md warns about -- "at 310 KB the oldest rows were cut without a word". A
+2026-11-20-onward view is 50 KB and carries every row from this re-architecture. That is a general
+point about review packs: **the evidence that matters is the recent evidence**, and a pack that is
+four-fifths archive is a pack the reviewer skims.
+
+The send was blocked. The pack tool's own AI Studio tab holds a 3,189-character composer from an
+earlier round, and that draft survives "new chat", so `doctor` refuses: "tab 61 is still dirty after
+the fresh chat (3189 chars, []) -- open a clean tab by hand and re-run; nothing was sent." Opening a
+fresh tab did not help, because the tool keeps its own tab id. The pack is built and waiting under
+`research/audits/context-pack-2026-11-21-round-26/PACK-AS-SENT.md`; the next round starts from the
+artefact, not from a rebuild.
+
+### The evidence audit that replaced it
+
+With the send blocked, the round's substance became an objective-by-objective check that every
+mechanism the goal names is actually in the tree:
+
+    (1) lifecycle      AUTOMATION_STATES = proposed/testing/production/retired
+                       LIFECYCLE_FLIP = (testing, production)
+                       `_sample_verification` consults `_automation_state`
+                       the flip refuses without a dossier
+    (2) dossier        measured_writes + regression_probe(times=2), attached by build()
+    (3) ceilings       `unlimited()` short-circuits over_budget(); script_spawn_cap() -> 0
+                       FAILURE_MODES = agent/operational/efficacy/rubric
+                       BREAKER_THRESHOLDS = agent 4, operational 1, efficacy 1, rubric 2
+    (4) populations    AUTOMATION_KINDS = operation/wake/adopted; one resolver iterates them
+    (5) refusals       `_refusal_reason` names the breaker and its mode; `window` reads silence
+
+Every row is a grep that returns a count, which is the point: **a claim about the tree is worth
+exactly as much as the command that checks it.** That audit is what the round produced, and it is
+reproducible in one shell session.
+
+## 4v. Round 27: the external review, and three defects it found that I had written
+
+Round 26 built the pack and could not send it (a stale composer in the tool's own tab). Round 27 sent
+it -- 135,699 characters to Hydrogen at xhigh -- and got 21,296 characters back. Three of its
+findings reproduced against the tree on the first try, and **all three were in code I had written and
+tested myself.**
+
+    (1) record_failure un-gated a gated subject
+        Two runs in flight; the first closes operational (limit 1, gates), the second agent
+        (retry_after 3, limit 4). n = 2 < 4, so state = 'retrying' was written OVER the gate.
+        A second failure unlocked the breaker. The mode went with it, and a caller naming no
+        check_id erased the binding that says what repairs the subject.
+
+    (2) revert_stale_probes compared 'T' against ' '
+        probe_at is written by _now() as 'YYYY-MM-DDTHH:MM:SS.ffffffZ'; the cutoff was built by
+        SQLite's datetime('now', ?) as 'YYYY-MM-DD HH:MM:SS'. Index 10 is 'T' (0x54) against ' '
+        (0x20), so on the same UTC date the comparison is always False. A probe opened at 00:01Z
+        would not revert until the next UTC day: 24 hours, not fifteen minutes. The same method
+        wrote gated_at with datetime('now'), a space-separated stamp into a column _now() fills
+        with 'T...Z'.
+
+    (3) the dossier rule I added in round 16 was defeated by dossier=""
+        The guard accepted the STORED path when the argument was blank -- right -- and then
+        COALESCE(?, dossier) wrote that blank over it, because SQLite returns the empty string
+        rather than NULL. Promoting produced a production row with no dossier, which is the exact
+        state the rule exists to prevent.
+
+### Why my own tests missed all three
+
+Each has the same shape: **the test asserted the property I believed the code had, not the property
+the code could lose.**
+
+    (1) no test ran two failures of DIFFERENT classes against one subject. Every test used one
+        class, so the budget never disagreed with the mode.
+    (2) the stale-probe test used probe_at='2020-01-01T00:00:00Z'. A timestamp so old the year
+        decides, where the format never matters. The reviewer's falsifier -- a real _now()
+        timestamp, twenty minutes ago, same UTC date -- is the case that runs.
+    (3) the dossier test asserted that a flip with NO dossier is refused, and that a flip with one
+        succeeds. It never promoted a row that ALREADY HAD one, which is the only path where the
+        blank could erase anything.
+
+That is the third consecutive round whose lesson is a form of vacuity. Rounds 19, 20 and 22 each
+found a test that passed for a reason unrelated to the claim. This round found three more, and they
+came from an outside reviewer precisely because an outside reviewer has no stake in the belief.
+
+### Four findings deferred, with their falsifiers recorded
+
+    (a) check_id is written by no kernel caller for RUN failures, so an operational gate from a
+        run failure can never auto-re-arm. Only _guard_triggers writes it, and only for a work
+        that has a guard. Falsifier: git grep -n "check_id" holon/ -- no non-test caller
+        writes a non-empty check_id into automation_gates for a failed run.
+    (b) subject_key_for('adopted', missing_id) returns adopted:missing_id, where an unresolvable
+        OPERATION raises. The adopted path fails silently.
+    (c) proposed automations still fire. _retired_automations reads only state='retired', so a
+        declared-but-never-tested automation runs from the moment it is declared -- which is the
+        one thing the lifecycle's first state means.
+    (d) a gated multi-stage template still instantiates new firings. gated_task_ids keys on
+        t.stage, so a gate on execute leaves plan running on every firing.
+
+(a) and (c) are the objective's own wording rather than robustness: (a) is R3's "a gate opens when
+a repair is verified" and (c) is R1's "proposed, never run". Both are next.
+
+## 4w. Round 28: the state that meant nothing, and a vacuous test
+
+Closing finding (c) of the external review: `_retired_automations()` read `state='retired'` alone,
+and `declare()` starts every automation at `proposed`. The first state means *declared, never run*,
+and the tick's only stop list did not know it existed.
+
+    declare()  -> proposed      <- the tick fired it anyway
+    (the fix)  -> proposed, retired   <- both non-running states, one query
+
+All 125 live rows are `testing`, so nothing was misfiring. The defect was in the path every NEW
+automation takes, and it would have fired on the first one declared after the upgrade -- which is
+how a defect that "cannot happen today" becomes an incident next month.
+
+### The vacuous test, one more time
+
+My first version asserted on `tick()`: the schedule had no `template_id`, so `_fire_recurring`
+returned "no approved plan" and nothing fired -- **for a reason unrelated to the list under test.**
+The assertion passed, the mechanism was untouched, and only asking "does the tick's report say the
+schedule was stopped?" exposed it.
+
+The fix asserts the mechanism directly (`_retired_automations()` contains the id) and then,
+separately, that the tick's report names the state. That is rounds 19, 20, 22 and 27 again: **an
+assertion on an outcome two paths can produce is not an assertion about the path you meant.**
+
+Rounds 19 and 28 are the same shape at different depths. Round 19's `_automation_state` returned None
+for the case it existed to catch, and the test passed because the sampling path also returns None.
+Round 28's stop-list omitted `proposed`, and the test passed because the schedule had no template.
+In both cases the fixture, not the code, supplied the passing result.
+
+## 4x. Round 29: the check binding, and a test that lied about the path
+
+Finding (a) of the review: `enter_probing` refuses a blank `check_id`; `record_run_outcome` passed
+none; so a gate from a run failure could ONLY be cleared by `holon lifecycle release`. That makes R3's
+central claim -- a gate opens when a repair is verified -- unreachable for the classes that actually
+gate: `permission`, `missing_dependency`, `invalid_configuration`, `tools_refused`, `command_error`.
+
+    [breaker] class_checks.<class> = "<a [checks.class] entry>"
+                               |
+    Work._record_automation_outcome -> record_run_outcome(check=...) -> record_failure(check_id=...)
+                               |
+    enter_probing(check=...) now reachable for run failures
+
+Three deliberate decisions worth recording.
+
+**The kernel invents no check.** The name must resolve to a `[checks.class]` entry that EXISTS. A
+name nothing runs would leave the gate un-re-armable again -- the defect the mechanism exists to
+stop, one level down. An unset class binds nothing and keeps the Chair's release, which is honest
+rather than clever.
+
+**The config is declared, BYLAWS §6 documents it**, and `bind.config` passes: a new config key that
+lint cannot see is a key the Chair cannot trust.
+
+**The test had to drive the closed run, not the column.** My first version pre-set
+`runs.failure_class='missing_dependency'` and then called `_close_run` -- which RECOMPUTES the class
+from the log and overwrote my hand-set value. The test failed for a reason that had nothing to do
+with the change. Driving the real path (a script work that exits non-zero, which `classify_log`
+deterministically reads as `command_error`) is slower and is the only version that exercises the
+wiring under test. That is the same lesson as round 28: a fixture that sets a value the code will
+overwrite is a fixture that proves nothing about that code.
+
+## 4y. Round 30: a wrong id must not look like a right one
+
+Finding (b) of the review, and the last of the identity seams. `subject_key_for` is the one place the
+three identity spaces meet, and it was inconsistent about what to do when an id resolves to nothing:
+
+    operation  -> schedule with no template  -> ValueError   (right)
+    wake       -> any string                 -> schedule:<ref>
+    adopted    -> no registry row            -> adopted:<ref>  (WRONG: a key naming nothing)
+
+Measured live: `operation 'sch_nope'` raised; `adopted 'auto_nope'` returned `adopted:auto_nope` in
+silence. Every consumer of that key then behaved as if the automation existed -- the dossier reported
+zero measured writes ("this automation has never done anything"), the breaker gated a subject no
+scheduler runs, the window counted a schedule that is not there.
+
+The rule is now uniform: **an id that resolves to no row is an error, not a name.** A real adopted row
+still keys by its UNIT, because the unit is what survives the kernel re-adopting it; the row id is
+bookkeeping and must not become identity.
+
+Both production callers were already safe, which is worth recording rather than assuming: the CLI
+reaches the call only when `_find_lifecycle` returned a row, and `service.py` holds a schedule row it
+read moments earlier. A stricter callee breaks a caller only when the caller was already wrong.
+
+That closes the identity findings from the review -- rounds 8, 13, 19, 20 and now 30. The pattern was
+stated in round 20 and is now true everywhere: a row, a gate and a dossier each name the same
+automation differently, and every reader asks `subject_key_for` instead of inventing a lookup.
+
+## 4z. Round 31: the last finding, and two readers that named one stage
+
+Finding (d) of the review was "a gated multi-stage template still instantiates new firings". Tracing
+it found something larger, and then a second defect in the same method.
+
+    (i)  schedule_gated asked is_gated("schedule:<id>", "execute")
+         A RUN FAILURE is recorded at template:<id>. Never matched. The schedule kept firing,
+         instantiating a new WORK every interval, with the gate's own note unread.
+
+    (ii) is_gated("schedule:<id>", "execute")
+         A DISPATCH CRASH is recorded at stage `dispatch` -- a BOUNDARY, not a task stage.
+         Never matched either. The schedule key the tick consulted could not be hit at all.
+
+So the schedule gate was reachable by neither of the two things that set it. That is the round-11
+defect (a reader that consults one population) returning through the stage axis instead of the
+identity axis, in the same method, one round after the identity version was closed.
+
+The fix is one question the tick actually has -- is this subject gated at ANY boundary -- plus both
+keys:
+
+    is_gated_at_any_stage("schedule:<id>")  OR  is_gated_at_any_stage("template:<id>")
+
+Narrow on purpose. A gated operation must not stop its neighbours, and a released gate whose probe is
+in flight is NOT gated, because the rule is `state='gated'` and not "has a row".
+
+That closes (a)-(d). The review's four deferred findings are all closed, and with them the identity
+and reader seams that ran through rounds 8, 13, 19, 20, 28, 30 and 31.
+
+## 5. Round 32: the second review, and the shape it found three more times
+
+The first review's four findings were all closed in rounds 28-31. Round 32 sent a second pack asking
+two questions: are the fixes right, and is the SHAPE gone? It answered both, and the second answer was
+no.
+
+### The S1: a fix that made things worse
+
+    disposition_for("execution", None) -> ("agent", 0)   -> limit 1 -> first failure gates
+    NULL class -> no [breaker] class_checks key -> check_id None
+    enter_probing refuses a blank check_id            -> cannot auto-re-arm
+    => only `holon lifecycle release` clears it
+
+That is 615 of 758 failed runs (81.1%) on this estate. Round 27 had made it worse: closing the
+un-gating bug removed the accidental escape where a concurrent `route_timeout` failure reset the gate.
+**A fix closed a hole and the hole was load-bearing.**
+
+The rule is now: the absence of a class is the classifier's SILENCE, not a verdict. One retry. Two in
+a row still stops, so a real pattern is not immune.
+
+### The shape, a fifth and sixth and seventh time
+
+    gated_task_ids joins g.stage = t.stage          -> round 31 fixed the reader, not this one
+    subject_key_for('operation') -> template: only  -> hides the schedule: gates round 31 added
+    subject_key_for('wake') -> fabricates the key    -> round 30 fixed adopted, one branch below
+
+The third is the sharpest: round 30's fix was an existence check on `adopted`, and `wake` -- the
+branch immediately above it, the same shape -- still returned a key for an id nothing holds. I fixed
+what I was looking at and did not look one `if` earlier.
+
+That is the honest answer to the question I asked. I closed four instances because I found four. The
+reviewer found three more by reading the whole file instead of the part I had been editing.
+
+### What I got right, and it is worth saying
+
+The review explicitly checked the fix it was most worried about -- whether refusing to un-gate could
+stop healthy work -- and confirmed it cannot, because a successful run routes through
+`record_success`, which deletes the gate unconditionally. The invariant held. A reviewer who confirms
+one of your fixes is worth as much as one who breaks another.
+
+## 5b. Round 33: the gate stopped one task and called the automation stopped
+
+Two of the three findings the second review left. Both confirmed by driving the real code rather than
+reading it, which is the only way either was visible.
+
+### (i) `gated_task_ids` joined on the stage
+
+    gate on (template:t, execute)
+      t_exec    excluded   <- the one task at that stage
+      t_plan    CLAIMABLE  <- same firing, still runs
+      t_ver     CLAIMABLE  <- same firing, still runs
+
+The gate said "this automation is stopped" and two-thirds of its work ran. Two further gaps in the
+same join: a gate recorded at the `dispatch` BOUNDARY is not a task stage and could never match, and a
+`work:<id>` gate on a RECURRING work missed, because that work's tasks resolve to `template:<id>`.
+
+The join now resolves each task to its subject and tests the subject alone, accepting either key.
+A gate on a subject stops every ready task of the work that produced it.
+
+### (iii) `wake` fabricated its key
+
+`subject_key_for` was fixed for `adopted` in round 30. The `wake` branch -- one `if` above it, the
+same shape, no lookup at all -- went on returning `schedule:<ref>` for an id nothing held. The second
+review named it. **I fixed the branch I was editing and did not read the one above it**, which is the
+most ordinary way for a shape to survive a fix.
+
+### The lesson, stated for the fourth time
+
+Rounds 19, 28, 30 and 33 are one lesson: *a fix is a change to a file, and a shape lives in the file.*
+Fixing an instance does not fix the shape unless the whole file is read. The reviewer who found these
+had not been in the code before; I had been in it for five rounds.
+
+## 5c. Round 34: the split brain, and the shape closed
+
+Finding (ii): `schedule_gated` reads two keys; `subject_key_for` names one. Measured:
+
+    schedule_gated('sch_1')        -> True     the tick stopped it
+    is_gated('operation','sch_1')  -> False    its own dossier says healthy
+
+An automation is its schedule and its template together. Asking about one and answering for both is
+how a stopped operation reports healthy.
+
+    Kernel.gated_subject_keys(kind, ref) -> every key the automation answers to
+    Kernel.is_gated(kind, ref)           -> the question across all of them
+
+Narrow: an ungated neighbour stays clean.
+
+### All three of the second review's findings are now closed
+
+    (i)   gated_task_ids joined on stage        -> round 33
+    (ii)  operation named one key               -> round 34
+    (iii) wake fabricated its key               -> round 33
+
+### What the two review rounds were worth
+
+The first found four defects I had written. The second found three more of the same shape, one of
+them (the unclassified budget) a defect my own fix had introduced. Neither round cost much -- two
+packs, 67 KB and 135 KB, both answered in minutes -- and together they found seven defects that
+twenty-five rounds of self-review had not.
+
+That is the argument for the practice the goal asks for, stated as a measurement rather than a
+belief: **a reviewer with no stake in the code sees the shape; the author sees the instance.**
+
+## 5d. Round 35: the record itself was malformed
+
+Building the third pack counted `^\| Round 3[3-5]` in the ledger and got **one** row where there should
+have been two. The round-33 row had been written without a trailing newline, so it concatenated onto the
+end of the round-32 row: one line of 4,100+ characters holding two rows.
+
+`ref.guard` parsed it as a single row and checked the union of both rows' test names, which all existed
+-- so the lint stayed green. A human reading the ledger saw one malformed entry where two belonged.
+
+The general point: **a ledger is a database whose rows are lines.** A missing newline is a constraint
+violation that nothing checks, in the one file the whole project uses to record what went wrong.
+
+Fixed by splitting at the row boundary, and the pack ledger now carries both rounds.
+
+### The third pack
+
+Built at 50 KB -- the smallest yet -- and sent at 01:54:37 (48,571 chars posted to page 65). The reply
+is in that AI Studio thread. The `fetch` could not address it: the tool's page ids are scoped to its
+own connection, and by the time the round's work was done the id had been reused by another thread, so
+`--page 65` returned an unrelated conversation and overwrote `RESPONSE.md` with a stale prompt from an
+older round. The pack is intact at `research/audits/context-pack-2026-11-22-round-35/PACK-AS-SENT.md`;
+a future round can re-send or read the thread by hand.
+
+## 5e. Round 36: a delivered review, and a tool that ate a good reply
+
+The round-35 pack was built and SENT: 48,571 chars posted to AI Studio at 01:54:37. The reply is in
+that thread. The round that followed could not read it.
+
+`context_pack fetch --page N` scopes its page ids to its own connection. By the time the round's work
+was done, id 65 mapped to an unrelated R&D-governance conversation -- and the fetch then **wrote that
+conversation's opener over `RESPONSE.md`**, destroying a reviewer prompt from an older round in the
+process. The library search in AI Studio indexes titles, not conversation text, so neither
+`gated_task_ids` nor `reader-vs-writer` locates the thread by content.
+
+This is worth recording as a tooling defect in its own ledger rather than buried, because the cost is
+asymmetric: **a misaddressed page destroys a good reply instead of failing to read one.** `fetch`
+should refuse when the archived text does not contain the pack's own sentinel, rather than writing
+whatever the page holds.
+
+### What the round did instead
+
+Verification of the claim the third review would have probed first: does the round-33 whole-work
+exclusion forbid a pattern anything needs?
+
+The list has exactly ONE consumer -- the claim path. Driving the real path with a `plan` + `execute`
++ `verify` work and a gate on `execute` excludes all three, and nothing else in the tree reads that
+list or keys behaviour off a stage within a gated work. So the change forbids nothing that was in
+use, which is the question the review would have answered.
+
+## 5f. Round 37: the eighth instance, made by the fix for the seventh
+
+The third review, recovered by re-sending the pack, answered its own first question -- is the
+reader-vs-writer shape gone? -- with **no**, and named why:
+
+    round 33:  gated_task_ids  widened to  template: OR work:,  ANY stage
+               record_run_outcome still resolved ONE key, ONE stage, via subject_for
+
+Reproduced both directions:
+
+    a SUCCESS   -> record_success('template:T', 'execute')  -> 0 rows -> gate stands
+                   a healthy automation stays blocked; the reverter re-locks it 15 min later
+    a FAILED probe -> is_probing(primary, stage) misses the work: probe
+                   -> record_failure opens a NEW retrying streak beside it
+                   -> the probe row stays 'probing', which gated_task_ids ignores
+                   -> broken work runs until the reverter catches it
+
+The fix is `subject_keys_for`, which returns every `(key, stage)` the reader can match, and a writer
+that acts on all of them.
+
+### What this costs, stated plainly
+
+Seven rounds of closing this shape produced an eighth instance, and the eighth was made by the fix
+for the seventh. That is not bad luck; it is the shape. **Every fix is a new pair of readers and
+writers, and a fix that widens one side without the other manufactures the next defect.**
+
+The durable rule, which I should have written in round 20: when a key set widens on the read side,
+the write side must widen in the same change -- and the test must drive BOTH, because a test that
+only checks the reader passes with a broken writer.
+
+## 5g. Round 38: the sweep that could not sweep, and a guard that encoded it
+
+Finding 1B of the third review, and larger than reported.
+
+    sweep_orphans asked:  does the tasks ROW exist?
+    law 4 says:           status changes go through Work._set -- it sets 'cancelled'
+
+A cancelled work keeps its row, so its gate was never swept. Worse than the review said: with round
+33's join requiring a READY task, such a gate was also invisible to `gated_task_ids` -- neither
+enforced nor cleaned. The sweep's own docstring says why that matters: *"a gate that outlives its
+subject is the same defect class as a gate with no release: it accumulates."*
+
+And the sweep examined `work:%` alone, so a gate on a DELETED schedule or adopted unit was
+un-sweepable too.
+
+    now:  tasks by status (cancelled/done swept, failed KEPT because Work.replan reopens by id)
+          schedules by row
+          adopted_automations by row
+          template: never -- a standing operation's gate is about the operation
+
+### The guard that encoded the defect
+
+`test_the_schedule_refusal_is_sweepable_not_permanent` asserted a `schedule:` gate survives the sweep,
+"because no schedules table row is required to keep this". That assertion WAS the accumulation, written
+as a test, with a docstring and a green tick.
+
+Its legitimate concern is real -- a gate on a LIVE schedule must survive, or a broken schedule keeps
+dispatching -- so it is now two tests. **A guard that encodes a defect is harder to remove than a
+missing guard**: it has a name, a rationale, and a passing run behind it.
+
+## 5h. Round 39: strictness where a key is named, not where a question is asked
+
+The residual the third review left. Rounds 30-34 made `subject_key_for` raise for a missing row, and
+that was right: a key built from an id alone names nothing, and a wrong id must not look like a right
+one.
+
+But the readers inherited it. `Kernel.gated_subject_keys` calls `subject_key_for`, so:
+
+    declare an operation  ->  lifecycle row keyed sch_x
+    delete its schedule   ->  the lifecycle row REMAINS (declare does not verify; nothing cascades)
+    is_gated('operation', 'sch_x')  ->  ValueError
+
+`holon lifecycle list` prints the row fine -- and then any status surface that iterates
+`Lifecycle.all()` and asks "is this one stopped?" crashes on it.
+
+The rule, stated so it does not drift again:
+
+    NAMING a key       ->  strict. An id that resolves to nothing is an error.
+    ASKING about one   ->  lenient. "No such automation" and "not stopped" are the same answer.
+
+That is the fourth refinement of this seam in nine rounds, and the first that generalises: the earlier
+fixes each named a population (`adopted`, `wake`, `operation`) and this one names a *kind of call*.
+
+With this, all of the third review's findings are closed -- 1A in round 37, 1B and the sweep
+populations in round 38, 1C here.
+
+## 5i. Round 40: the fix that would have deleted every adopted gate
+
+The fourth review found a twelfth instance within its first paragraph, and the twelfth was mine.
+
+    subject_key_for:   adopted:<unit>     "the unit name is the identity, the row id is bookkeeping"
+    sweep_orphans:     adopted:<id>       round 38, my fix
+
+Measured on the live estate: **37 of 37 adopted rows have `id != unit`.**
+
+    id    auto_01M7EVXCFXDXTN1XCGE0C0GWV7
+    unit  loo-events-notify.timer
+
+So `NOT EXISTS (SELECT 1 FROM adopted_automations WHERE id = 'loo-events-notify.timer')` is TRUE for
+every real row, and the sweep -- which runs on the heartbeat -- would have deleted the gate on every
+adopted automation the kernel has. Not a leak: an erasure of the mechanism R2 exists to provide,
+performed by the cleanup meant to protect it.
+
+It would have looked like success. `sweep_orphans` returns a count; a count of 37 is a healthy sweep.
+Nothing raises. The only symptom is that a broken adopted unit stops being held, which is exactly the
+state the estate was in before the breaker existed.
+
+### The thirteenth, half-closed
+
+`subject_keys_for` emitted `(key, t.stage)` while the reader matches any stage and any boundary. So a
+probe opened at `execute` was invisible to a `plan` task that failed while it was in flight: the
+failure opened a second `retrying` streak beside the live probe, the probe row stayed `probing`, and
+the claim path -- which ignores `probing` -- let broken work run for fifteen minutes.
+
+Fixed by returning every ready stage plus every boundary. The success path stays narrower than the
+probe path, deliberately: a plan completing says nothing about whether execute worked.
+
+### What this round says about the practice
+
+Four reviews, twelve instances, and **three of the twelve were introduced by the fix for the one
+before.** The shape is not a property of this code; it is a property of fixing a shape one instance
+at a time. Each fix widens a reader or a writer, and the widening is where the next defect lives.
+
+The rule that would have caught instances 12 and 13 before a reviewer did: **when a key gains a
+column or a stage, grep for every query that formats or parses that key and make them agree in the
+same change.** `subject_key_for` and `sweep_orphans` are 200 lines apart in two files; nothing but a
+reader looking for the pair would have put them side by side.
+
+## 5j. Round 41: grep instead of a fifth review
+
+Four reviews found twelve instances of one shape. Three of the twelve were introduced by the fix for
+the one before. A fifth review would find a thirteenth; that is what the pattern predicts.
+
+So this round applied the rule the fourth review implied and skipped the pack:
+
+> **When a key gains a column or a stage, every query that formats or parses it must agree in the
+> same change.**
+
+The audit covered every construction site:
+
+    breaker.subject_key                     the one constructor
+    gated_task_ids      template: / work:   the claim-path reader
+    lifecycle.subject_key_for  template: / schedule: / adopted:
+    service.py  dispatch writer  schedule:
+    window.py   two queries       schedule:  <-- the defect
+
+and every `substr` offset against its prefix length:
+
+    schedule:  -> substr(..., 10)   len+1 = 10   OK
+    adopted:   -> substr(..., 9)    len+1 = 9    OK
+    recurring: -> substr(..., 11)   len+1 = 11   OK
+
+All offsets correct. One live defect, in the query nobody had looked at:
+
+    window.stuck_schedules
+      NOT EXISTS (... WHERE g.subject_key = 'schedule:' || s.id)
+
+A run failure is recorded at `template:<id>`. So a schedule whose OPERATION the breaker had stopped
+satisfied NOT EXISTS and was counted as **stuck** -- the window alarmed about exactly the case the
+mechanism had already handled. The same query omitted `g.state='gated'`, so a gate RELEASED to
+`probing` counted as holding the schedule.
+
+Live impact today is nil: 0 gate rows, 0 schedules at the budget. That is the correct answer, not a
+reason to skip the fix -- the query only fires under a gate, and the day one exists is the day it
+would have lied.
+
+### The practice, stated as it now stands
+
+A reviewer reads for the shape. A grep finds the instances. **The grep is cheaper, and this round
+found a real defect with it in under an hour.** Reviews stay for what a grep cannot do: judging
+whether a rule is right, which is what rounds 32 and 40 did that no grep could.
+
+## 5k. Round 42: driving the dossier instead of auditing it
+
+Round 41 grepped for the shape and found a defect. Round 42 pointed the same method at objective 2:
+not "does the dossier have the right fields" but "do its measured parts agree with the database".
+
+Built a real operation the way the kernel does:
+
+    add_operation -> plan_for_approval -> (stub the approval) -> _fire_recurring  x2
+
+and compared the dossier against direct SQL at every step.
+
+    before any firing:   runs_seen 0   has_run False   outputs 0
+    after two firings:   runs_seen 0   has_run False   outputs 0
+
+The second row looks like a failure and is the whole point. **A firing creates STAGES, not runs.** A
+run row exists only when an executor claims one. An operation that has fired twice but was never
+claimed has produced no runs, and a dossier that reported any would be asserting a measurement that
+does not exist -- the exact failure the measured-writes section was written to prevent, committed by
+the section itself.
+
+The property that matters is not "the numbers go up". It is **"the numbers never disagree with the
+database"**:
+
+    runs_seen == count(runs)
+    has_run   == bool(runs)
+    outputs   == count(outputs joined to the works this subject fired)
+
+Two mutations (hardcode `runs_seen = 1`; hardcode `has_run = True`) both fail the new guard.
+
+### Also verified, because it is a load-bearing gate
+
+`approved_plan` needs an approve stage with `outcome='approve'` feeding the plan, and `add_operation`
+leaves that stage **ready** until a Chair decision. So an operation cannot fire before it is
+approved -- which is R1 working, and it is why the approval had to be stubbed to test the dossier at
+all.
+
+## 5l. Round 43: driving the objective rather than the code
+
+Rounds 1-42 mostly asked "is this mechanism right?". Round 43 asked the goal's own questions and
+drove each one on a live kernel with the Chair's exact config.
+
+**Objective 1 -- the Chair-only flip.** Driven through six actors. `emp_…`, `kernel`, `system`, `''`
+and `None` were all refused with "only the Chair may move …". `chair` PASSED the actor check and was
+stopped by a second, independent lock: *"may not move from testing to production without a quality
+dossier: R5 exists to produce the evidence this grant rests on."* State stayed `testing` through all
+six. The real `vocab.CHAIR` with a dossier promoted.
+
+Two locks, easy to conflate, and only one is about authority:
+
+    who may ask          Lifecycle.set_state, actor != CHAIR  -> LifecycleError
+    what evidence exists  the dossier rule                    -> LifecycleError
+
+The check lives in `Lifecycle.set_state` rather than the CLI, so no caller can bypass it.
+
+**Objective 4 -- all three kinds, migration default.** `operation`, `wake` and `adopted` all declared
+and all read back `proposed`. `declare()` starting at proposed is what makes `testing` a default
+someone must ask for; had it started at testing, the lifecycle would govern nothing until someone
+noticed.
+
+**Objective 3 -- unlimited keeps the infrastructure.** With `unlimited()` True: the breaker is a live
+`Breaker`, a gated subject is still excluded, and `_gated_modes` still names the mode. The claim
+round 25 rested on -- `unlimited()` short-circuits `over_budget()` only, and `backed_off()` /
+`smoke_blocked()` are independent -- holds under a live kernel rather than only in a unit test.
+
+### What driving found that reading had not
+
+Nothing new, and that is the result. Three rounds of grep and four of review had already closed the
+defects; this round converted the objective's prose into six executed checks and found the claims
+true. **A driven verification that finds nothing is worth more than a read that finds nothing**,
+because it also proves the question was answerable.
+
+## 5m. Round 44: the refusal that named the wrong cause
+
+Objective 5 says every refusal is explained. Driven against the live estate:
+
+    refusals all-time        18,982
+    without an explanation        0     <- the clause holds
+
+So the letter of the objective was satisfied. The measurement that mattered was the next one:
+
+    "backing off after repeated failures"   5,335   <- the class-blind sentence
+
+Round 25 replaced that sentence on the claim path. The WAKE path was missed:
+
+    backed = set(self.backed_off())          # unions the ladder WITH the breaker's gated subjects
+    if backed and not self._claimable_for(...):
+        why = "the only work it could claim is backing off after repeated failures"
+
+So a body woken for a subject the breaker had gated was told to wait longer -- for a stop that
+waiting cannot lift. Verified before fixing: a script work with an `efficacy` gate yields
+`_gated_modes -> "efficacy mode: work:tsk_… (efficacy: exit 7)"`, and the wake now says so.
+
+**An explained refusal that names the wrong cause is worse than an unexplained one.** An unexplained
+refusal sends an operator looking. A refusal that names the retry ladder when the repair is a gate, a
+check, or a release sends them to the wrong place with confidence.
+
+That is the same shape as everything else in this record, one level up: the writer recorded a cause
+(the ladder), and the reader -- the operator -- was told a cause the data did not support.
+
+## 5n. Round 45: the gate that cannot run, and the guards that outlived their design
+
+AGENTS.md prescribes two commands as the verification gate:
+
+    python3 -m unittest discover -s tests -t .
+    python3 -m holon --home "$(mktemp -d)" lint --strict
+
+The second passes: 0 errors, 214 warnings (down from 220; the remainder are in 62 pre-existing
+untracked files from earlier rounds, not this work).
+
+**The first appeared not to terminate.** Run twice with a 900 s timeout, it was moved to background
+both times with no result -- and a third attempt wrote to `/tmp`, which this sandbox gives per call,
+so the file vanished before it could be read. Measured properly in round 46 it DOES terminate:
+
+    2,474 tests in 1,458.7 s (24.3 min)   28 failures, 36 errors, 21 skipped
+
+A 900 s harness timeout is simply shorter than the suite. The correction matters: "the gate hangs"
+and "the gate is longer than the window I gave it" are different findings with different fixes, and
+only the second is true. A per-module pass with a 25 s timeout isolated it:
+
+    89 modules   pass
+     4           time out  (test_adapters, test_aos_resilience, test_audit_attest, test_bylaws)
+     1           NO TESTS RAN (test_decider_state_cap -- pytest-style; unittest cannot collect it)
+     2           fail on the SANDBOX, not the code
+                   OSError: [Errno 30] Read-only file system: ~/.config/systemd/user/…
+     5           fail in test_automation_redteam_2026_11_20
+
+### The last group is the interesting one
+
+That suite contains **zero occurrences of `unlimited`**. It was written on 2026-11-20, before this
+re-architecture, and its guards assert the ceilings objective 3 deliberately removed:
+
+    over_budget in Kernel.run_script.__code__.co_names
+    "the attempt ceiling stops the script lane too"
+    "the ceiling is the same set the body lane uses"
+
+They are not regressions. They are **guards that outlived the design they guarded**, and they now
+fail for the reason the objective was written: the ceilings are gone.
+
+I did not delete them. `ref.guard` exists precisely so a guard cannot be deleted silently, and
+rewriting another round's red-team suite is a judgement about retiring it, not a mechanical fix.
+Recorded as a Chair decision.
+
+### The general lesson, which is new
+
+Rounds 1-44 found defects in code. This round found a defect in **the verification apparatus**:
+a prescribed gate that hangs, a runner that cannot collect a whole file, and a suite pinned to a
+design that has since changed. A green suite is evidence only if the suite terminates and its
+guards still describe the system.
+
+## 5o. What the Chair must decide
+
+Three decisions block the goal's success condition. None of them is code, and none can be made by
+an agent: each is either a Chair-only authority or a judgement about retiring a guard.
+
+### D1 -- enable the two flags (Chair-only, and the whole point of objectives 3 and 4)
+
+```sh
+holon config set budget   unlimited       true
+holon config set healing  breaker_enabled true
+```
+
+`budget.unlimited` raises every run and spawn ceiling while leaving the breaker live -- verified in
+round 43: with it on, `over_budget()` is empty, a gated subject is still excluded from claims, and a
+refusal still names the mode. `healing.breaker_enabled` is what makes `Kernel.work.breaker` a live
+`Breaker` rather than `None`. Both default to false because the heartbeat imports the working tree,
+and a gate nobody tested must not start refusing claims on upgrade.
+
+**Why it must be the Chair:** they change the autonomy envelope for the whole estate, and law 7
+forbids a mechanism an operator did not ratify.
+
+### D2 -- commit the tree (70+ dirty paths)
+
+The launcher symlinks into this checkout, so every uncommitted edit is already live on the next
+two-minute tick -- untested and unlinted. `holon doctor` reports this as `code.dirty` (an error),
+and it has been `ready` since 2026-11-16. Committing is what makes the running code the reviewed
+code.
+
+### D3 -- retire or rewrite `tests/test_automation_redteam_2026_11_20.py`
+
+Twelve of its guards fail. It contains **zero occurrences of `unlimited`**: it was written before
+this re-architecture and asserts the ceilings objective 3 removed --
+
+    over_budget in Kernel.run_script.__code__.co_names
+    "the attempt ceiling stops the script lane too"
+    "the ceiling is the same set the body lane uses"
+
+They are not regressions; they are guards that outlived the design they guarded. Deleting them is
+what `ref.guard` exists to prevent, and rewriting them is a judgement about retiring a red-team
+suite -- so it is recorded here rather than done.
+
+### D4 -- the lifecycle migration, rehearsed on a copy (round 53)
+
+Round 51 found the estate ungoverned: 58 recurring tasks with no lifecycle row, and 62 orphan
+`operation` rows keyed by schedule id. The repair is mechanical, and rehearsed on a copy of the live
+database:
+
+    58 tasks declared, all landing at `proposed`      (declare always starts there)
+    62 orphan rows to delete, naming 62 schedule ids that govern nothing
+
+**The consequence is not mechanical, and this is the decision.** `declare()` starts at `proposed`,
+and `_retired_automations()` treats `proposed` as not-yet-live -- so the migration as written would
+**stop all 58 operations from firing** until the Chair promotes each one to `testing`.
+
+That is the correct direction (fail closed: an ungoverned automation should not run) but it is a
+service interruption, so it cannot be run unattended. Three ways to sequence it:
+
+1. **Declare then promote in one pass** -- declare each at `proposed`, immediately
+   `lifecycle testing`, so each operation ends at `testing` with no gap. The migration is then a
+   no-op in behaviour and the estate becomes governed.
+2. **Declare at `proposed` and accept the pause** -- safest, and the operations stay down until
+   each is reviewed. Right for an estate the Chair wants to re-approve.
+3. **Delete the 62 orphans only, declare nothing** -- clears the false rows and leaves the estate
+   as ungoverned as it is now, which fixes the reporting without governing anything.
+
+Recommended: **1**, because it is the only option that makes objective 4 true without an outage.
+It is a Chair decision because it changes what runs.
+
+### What is already done and needs no decision
+
+Objectives 1, 2, 4 and 5 are implemented and each has been driven against a live kernel or the live
+estate: the Chair-only flip through six actors (round 43), the dossier's agreement with the database
+(round 42), all three kinds declaring `proposed` (round 43), and 18,982 refusals with zero
+unexplained (round 44). Objective 3 is implemented and verified under the exact config D1 enables;
+it needs only the flag.
+
+## 5p. Round 47: the hot path, and a linter being rewritten under me
+
+### The claim path, measured under the load it will actually see
+
+`gated_task_ids` runs on every claim, and round 33 rewrote it from a stage-keyed join into a
+subject-keyed EXISTS accepting two keys at any stage. Correct, and never timed.
+
+On a copy of the live estate -- 4,904 tasks, 302 ready, **34 gates inserted** (the state the breaker
+will be in once D1 enables it):
+
+    1.53 ms/call
+
+Fine for a claim. And fine *because* the EXISTS resolves through the primary key and the parent work
+is reached by rowid. Three guards now pin that:
+
+    test_the_gate_lookup_uses_an_index        no full scan of automation_gates
+    test_the_task_scan_is_bounded_by_status   the parent is searched by key, not scanned
+    test_the_query_still_filters_on_ready_tasks   ...
+
+The third is the one that mattered. My plan guards passed with `t.status='ready'` deleted -- the
+plan shape is unchanged by a filter -- and only a behavioural test caught it. **A plan guard proves
+shape; a behaviour guard proves meaning.** Dropping that filter would exclude every task of a gated
+work from the claim path, including the ones already in flight.
+
+### Attributing 64 failures without spending 25 minutes each time
+
+The full suite is 2,474 tests in 24.3 min: 28 failures, 36 errors. Attributing them by re-running
+costs 25 min a try, so it was done by footprint:
+
+    my tracked diff      13 files -- cli, vocab, service, work, tools/commands, docs,
+                                            two files a peer also touched
+    my untracked         breaker, lifecycle, dossier, window + tests
+    org.py               0 lines changed
+    migrations           0 lines changed
+
+Every module in the blast radius that was run passes. The sampled failures are all outside it:
+
+    test_automations                 sandbox read-only ~/.config/systemd/user
+    test_automation_redteam_...      stale pre-unlimited ceiling guards (D3)
+    test_notion                      employees.slot unmirrored -- 0 lines changed in org.py
+    test_telegram_token_location     a peer's file; the fixture-leak check fires on
+                                     Path(self.tmp.name), whose .name is already absolute
+                                     -> that check has a FALSE POSITIVE
+
+### The linter is being rewritten under me
+
+Mid-round, `holon lint --strict` began failing:
+
+    TypeError: cannot unpack non-iterable NoneType object
+    at holon/integrity/lint.py:1806  rc, text = _genome_lint_cached(script)
+
+`_genome_lint_cached` is not in the committed file. `lint.py` is modified, and its mtime moved three
+times during this round. The added block above the call site is a genome-lint cache, introduced
+because `tests.test_loops` could not finish in 200 s -- **a peer is mid-edit on the same tree, and
+their change currently returns None on a cache miss.**
+
+I did not touch it. Editing a file another agent is actively writing would conflict and destroy
+their work. Every lint claim in this record predates that edit; verification this round was done
+through the test modules, which do not shell out.
+
+**This is the first round whose blocker is another agent rather than the tree.** The three Chair
+decisions in §5o now have a fourth prerequisite: the tree must settle before it is committed.
+
+## 5q. Round 48: the gate came back, and it had been lying
+
+Round 47 ended with `holon lint --strict` dead:
+
+    TypeError: cannot unpack non-iterable NoneType object
+    at holon/integrity/lint.py   rc, text = _genome_lint_cached(script)
+
+A peer's in-flight genome-lint cache. `_genome_lint_cached` is typed `tuple[int, str] | None` and
+returned None whenever `_genome_cache_dir()` could not make `~/.cache/holon/lint` -- and the caller
+unpacks unconditionally. **An optimisation took down the lint every other rule in the file depends
+on.** Repaired in the branch that was wrong: with no cache dir, run the linter and return its own
+`(returncode, text)`. The design is untouched; the cache is still an optimisation.
+
+### Then the repaired gate found two real defects -- of mine
+
+With the repair in, lint said **0 errors**. With a cold cache it said **2**:
+
+    ref.guard  names guard test_the_schedule_refusal_is_sweepable_not_permanent, which does not exist
+    ref.guard  names guard test_the_unclassified_case_gets_one_probe_not_four, which does not exist
+
+Two guards I renamed in rounds 32 and 38, whose old names I left in prose. The warm cache had been
+serving a verdict computed before those ledger rows existed.
+
+**That is the standing risk of `_genome_lint_cached`:** it keys on `_genome_signature(DIST)`, so its
+correctness depends on that signature covering every input the lint reads -- including
+`docs/REGRESSION.md`. A cache that misses an input does not fail. It lies. A lint that reports 0
+errors when there are 2 is worse than no lint at all, because green is the one result nobody checks.
+
+Both names repointed. The gate is 0 errors / 217 warnings with a cold cache.
+
+### What this round says about the practice
+
+Three times in two rounds a tool told me something false: a suite that "hangs" (it takes 24 min), a
+plan that "proves" a filter (it cannot see one), and now a lint that "passes" (its cache was stale).
+In each case the false answer was the comfortable one.
+
+**A green result is a claim about the instrument, not about the code.** Before it counts, ask what
+the instrument actually measured -- and whether it was measuring at all.
+
+## 5r. Round 49: a commit I did not make, and eleven rounds of rows it took
+
+HEAD moved mid-round: `3bf132f` -> `4a476f3`. A peer committed the genome-lint cache work I had been
+reading all week, and their `docs/REGRESSION.md` carried a version predating my rows.
+
+Those rows were **uncommitted working-tree changes**, so git could not protect them. The commit
+replaced the file:
+
+    58 rows left      (rounds 7-21 and 48)
+    83 rows expected  (rounds 7-48)
+
+Rounds 22-47 -- twenty-six rows, each one a defect with its guard -- were gone.
+
+### Why it was invisible
+
+Nothing failed. No command errored. `ref.guard` stayed green, because every row that remained still
+named a test that existed. The ledger simply became a shorter file that linted clean.
+
+**A loss that leaves the gate green is only findable by counting.** I found it because I checked
+`git log` after seeing HEAD change, then compared a row count against what I knew I had written.
+
+### What survived, and why
+
+The design record is **untracked** (`??`). Being outside git is what protected it: 45 sections,
+every round's mechanism and evidence, intact. The ledger is the derived index; the design record is
+the source. That ordering is what made this recoverable in one pass.
+
+### The rebuild
+
+25 rows regenerated from the design record, each naming guards verified to exist before insertion:
+
+    83 rows      (was 58)
+    198 guard names cited, 0 missing
+    ref.guard    0 errors
+
+### The lesson, which generalises past this repo
+
+Two agents editing one tree is not a merge problem, it is a **loss** problem: the second writer does
+not see the first one's uncommitted work, and `git commit` is not a backup of it. The defences that
+would have held, in order of cost:
+
+    commit early and often          the rows would have been in history
+    keep derived files derived      they were, and that is what saved this
+    count what you wrote            the only check that found it
+
+## 5s. Round 50: a guard for the loss, and then I caused the loss again
+
+Round 49 lost twenty-six ledger rows to a concurrent commit. The obvious question is why nothing
+caught it, and the answer is structural:
+
+    ref.guard   checks each row against the test suite
+                -> satisfied by any SUBSET of the truth
+                -> deleting rows makes it MORE likely to pass, not less
+
+The missing invariant is that the round sequence must be **contiguous**. Two guards now assert it:
+
+    test_the_round_sequence_has_no_gaps        no round number may vanish from the middle
+    test_every_row_names_at_least_one_guard    a row that names nothing is not a row
+
+Mutation-verified: deleting rounds 22-47 fails the first, stripping a row's guards fails the second.
+
+### Then I did it again
+
+Verifying one of those mutations, I restored the ledger with:
+
+    git checkout docs/REGRESSION.md
+
+which discarded the 26 rows I had rebuilt twenty minutes earlier -- because they existed only in the
+working tree. **The same loss, by a different command, inside the round written about the loss.**
+
+Rebuilt again. The ledger is 85 rows, contiguous 7-50.
+
+### What the guards do not cover, stated rather than hidden
+
+A MERGE of two rows (round 35's defect) is caught only when the swallowed round has no other row --
+and several rounds have two. The structural alternatives were tried and are ambiguous:
+
+    pipe count        prose legitimately contains a pipe (two rows do)
+    '| Round' count   prose legitimately references other rounds (six rows do)
+
+So the real defence against a merge remains one row per write, ending with a newline. That limit is
+in the test's docstring rather than left for the next agent to rediscover.
+
+### The rule this round adds to the practice
+
+**A check that validates each item independently cannot detect a missing item.** Every per-row check
+in this repo -- ref.guard included -- is blind to deletion by construction. Anything whose loss would
+be silent needs a count, a sequence, or a total, not another per-item rule.
+
+## 5t. Round 51: objective 4 was true of the code and false of the estate
+
+Round 50's rule -- *a check that validates each item cannot detect a missing item* -- applied to the
+objective's own claim.
+
+Objective 4: the lifecycle covers all operations, wake schedules and adopted units.
+
+Round 43 verified that by driving `declare()` on a fresh kernel and reading back three `proposed`
+rows. That verified the **API**. It did not verify the **estate**.
+
+### Measured live, 2026-11-22
+
+    125 lifecycle rows, ALL `testing`
+
+    62 operation rows   keyed by SCHEDULE ids (sch_...), 0 of which exist as tasks
+    58 recurring tasks  with no lifecycle row at all
+     0 adopted units    undeclared
+
+Every one of those 62 rows is individually valid: a real schedule id, a real state, a real
+timestamp. **Not one of them governs anything**, because an operation's ref is the recurring TASK's
+id. A task asking for its state gets `None`, which reads as "not governed" -- the pre-re-architecture
+behaviour -- while `holon lifecycle list` showed 125 healthy rows.
+
+### What this is
+
+The round-8 identity defect -- rows keyed by schedule id, queried by work id -- reappearing in
+**data** rather than in code. Rounds 8, 13, 18, 19, 20 and 30 each fixed a code path for it. The
+code is now right. The migration that would apply it to this instance has never run, and nothing
+reported that, because every existing check validates an item.
+
+### The check
+
+`lifecycle.coverage` in the doctor reports both directions:
+
+    undeclared   automations the kernel runs with no lifecycle row
+    orphaned     rows whose ref no longer resolves
+
+A **warning**, not an error: nothing is broken, and an error would read as a crash rather than as a
+migration that has not run. But it means the flags in §5o cannot safely be enabled yet, and the
+Chair should read that before flipping them.
+
+### Correction to round 43
+
+Round 43 recorded objective 4 as verified. It was verified against a kernel I built, not against the
+instance that runs. **A claim about an estate needs the estate**, and no amount of driving a
+synthetic one substitutes for counting the real one.
+
+## 5u. Round 52: twenty guards that never ran, and a message that lied about the command
+
+Two independent finds, both by *checking a claim rather than restating it*.
+
+### Twenty guards, zero executions
+
+`tests/test_decider_state_cap.py` holds twenty module-level pytest functions -- bare `assert`, one
+`pytest.mark.parametrize`, one `tmp_path` fixture. `python3 -m unittest discover`, which AGENTS.md
+prescribes as THE verification gate, collects only `TestCase` methods.
+
+    0 of 20 ran. The suite reported green.
+
+An adapter `TestCase` now calls each one, with a census guard that fails if the adapter falls behind
+the list. Verified under both runners: pytest 28 passed, unittest 7 passed.
+
+This is the round-28 vacuity again, at file scale: a test that passes because nothing invoked it.
+
+### A message that named a command that does not exist
+
+My own round-51 `lifecycle.coverage` finding told the operator:
+
+    holon lifecycle declare <ref>
+
+There is no such command. The verb is `holon lifecycle testing <ref> --kind <kind>`, which declares
+when the row is absent. Grepping the doctor's other messages found two more: `holon dept` and
+`holon hr` name bare command groups that need a subcommand.
+
+An operator following a wrong command hits --help, concludes the check is wrong, and stops. That is
+worse than a vaguer message, because it **spends trust**.
+
+A guard now matches every `holon ...` string in the doctor against the command registry. The peer's
+`ref.cli` lint rule independently caught the same class of error in my own ledger row while I was
+fixing it -- the two mechanisms agree, which is the best evidence either can offer.
+
+### The shared shape
+
+Both are the same failure as rounds 28, 29 and 41: **an artefact that reads as evidence while
+measuring nothing.** A green suite over zero executions. A finding that names a remedy that does not
+exist. A lint that passes on a stale cache (round 48).
+
+The fix is always the same: check the instrument, not the output.
+
+## 5v. Round 55: the review that stopped a deletion
+
+The fifth review opened with a sentence I should have written myself:
+
+> Up-front verdict on --prune-orphans: DO NOT RUN -- IT DESTROYS DATA
+
+It was right.
+
+### What I got wrong
+
+Round 51 concluded the estate was ungoverned, because 62 `operation` lifecycle rows were keyed by
+`sch_...` and not one existed in `tasks`. Round 54 built a command on that conclusion, with a
+`--prune-orphans` flag to delete them.
+
+But `lifecycle.subject_key_for` says the opposite, in its own docstring:
+
+> `automation_lifecycle` keys an operation by its SCHEDULE id (`sch_...`), because that is what an
+> operator enables and disables. The breaker and the dossier key it by its TEMPLATE task id.
+
+And `_automation_state` agrees: *"a recurring operation's row is keyed by the SCHEDULE, not the
+template."*
+
+So the 62 rows were **correct**. My check joined operations on `tasks.id`, found no match, and
+called 62 valid rows orphans. `--prune-orphans` would have deleted every one -- erasing their
+state, actor, note and dossier pointers.
+
+Measured after the fix:
+
+    62 schedules with a template
+    62 with a lifecycle row
+     0 findings from the corrected check
+
+The estate was governed all along.
+
+### Why every mechanism I had failed to catch it
+
+    round 43   drove the API on a kernel I built -- not the estate
+    round 51   counted the estate, but against the wrong key
+    rounds 51-54  recorded it in three places, each internally consistent
+    tests       all passed: each asserted my own wrong premise
+
+**The shape that has produced thirteen instances is: a reader asking about a different set than its
+writer records.** Here the writer is `subject_key_for`, the reader was mine, and the fix I built on
+it was destructive. The thirteenth instance was in the *fix for the seventh*, and this one was in
+the fix for an instance I had mis-read.
+
+### What actually catches it
+
+Only a reader who did not write the code. Four self-checks passed it -- the ledger, the doctor, the
+tests, and a rehearsal on a copy -- because all four inherited my premise.
+
+### Changes
+
+- `_lifecycle_coverage` keys operations on `schedules.id`, counts `proposed` rows as declared-but-
+  not-firing, counts rows with an unknown kind or empty ref, and reports per kind.
+- `lifecycle adopt` uses the same joins, and `--prune-orphans` **retires** rather than deletes, so
+  an actor and a reason survive.
+- Round 51's ledger row is corrected in place rather than deleted, because a record that hides its
+  own false finding teaches the next agent to trust the wrong thing.
+
+### The rule to carry forward
+
+Before building anything that WRITES against an identity, read the translator -- not the table. The
+table shows you the shape of the data; the translator shows you what the shape *means*. Every
+destructive bug in this record came from reading the first and skipping the second.

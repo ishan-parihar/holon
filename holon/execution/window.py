@@ -1,0 +1,266 @@
+"""The unattended-window reading: what happened while nobody was watching.
+
+WHY THIS EXISTS. The re-architecture's success condition is "zero human interventions with zero
+silent failures, measured over an unattended window". Every clause of that is a measurement, and
+none of them had a surface. `holon status` counts points in time; `holon doctor` gates; the
+refusal ledger was a column nobody read. A condition that cannot be read cannot be met, and an
+estate that cannot say whether it was silent is silent about its own silence.
+
+This module is the reading. It is deliberately NOT a gate: it returns a dict and never raises for a
+missing table, because a report that fails takes the question down with it, and the question is the
+whole point. `doctor` is the gate; this is the instrument.
+
+WHAT COUNTS AS SILENT, in three shapes the reading names separately rather than lumping:
+
+  1. `unexplained_runs` -- a failed or timed-out run carrying neither a `failure_class` nor any
+     `failure_evidence`. It failed and nothing was recorded about why. Note that `unknown` is NOT
+     this: `unknown` is the classifier saying "the log does not say", which is a recorded answer
+     and a different finding.
+  2. `unexplained_refusals` -- a dispatch the heartbeat declined, whose `why` is NULL or blank.
+     The estate measured 2026-11-21 had 17,334 refusals, all of them explained; the day one is
+     not, this is the number that moves.
+  3. `stuck_schedules` -- an ENABLED schedule whose `failure_streak` is AT OR PAST the breaker's
+     `agent` budget, with no gate holding it. A streak below the budget is a subject on a retry,
+     which is the breaker working; counting it would alarm on every first failure and teach the
+     reader to ignore the number.
+
+WHAT COUNTS AS A HUMAN. Approvals awaiting the Chair, gates only a release can clear, and
+incidents opened in the window. These are the interventions the condition says must be zero; the
+reading puts a number on them and leaves the judgement to whoever asked.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from holon.core import vocab
+
+# How many sample rows to carry per finding. Enough to act on, few enough that the reading stays a
+# reading rather than a second transcript.
+SAMPLES = 5
+
+# The timestamp format the kernel writes everywhere. SQLite's `strftime` with `%f` emits three
+# fractional digits while Python emits six, so the cutoff is built in SQL rather than in Python:
+# comparing a 3-digit fraction against a 6-digit one is a lexical accident waiting to happen.
+_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _cutoff(hours: float, column: str) -> str:
+    """The SQL fragment selecting rows at or after the window's start.
+
+    The bound is computed in Python and passed as a parameter rather than by SQLite's `strftime`.
+    SQLite's `%f` emits SECONDS plus a 3-digit fraction, so `...%S.%fZ` renders as
+    `03:19:33.33.701Z` -- malformed, and not the format the kernel writes
+    (`db.now()` uses 6-digit microseconds). Both sort correctly, which is exactly why the bug
+    would have survived: nothing breaks, the timestamp is simply wrong for a reader.
+    """
+    if hours <= 0:
+        raise ValueError("a window must be a positive number of hours")
+    return f"{column} >= ?"
+
+
+def _scalar(conn, sql: str, params: tuple = ()) -> int:
+    try:
+        row = conn.execute(sql, params).fetchone()
+    except Exception:
+        return 0
+    if row is None:
+        return 0
+    return int(row[0] or 0)
+
+
+def _rows(conn, sql: str, params: tuple = ()) -> list:
+    try:
+        return conn.execute(sql, params).fetchall()
+    except Exception:
+        return []
+
+
+def _grouped(conn, sql: str, params: tuple = ()) -> dict:
+    """`{value: count}` from a two-column grouping query, `None` rendered as `(none)`.
+
+    A NULL key is rendered rather than dropped: a group that silently loses its empty-keyed rows is
+    how a refusal reason goes missing from a report about refusals.
+    """
+    out: dict[str, int] = {}
+    for row in _rows(conn, sql, params):
+        key = row[0]
+        out["(none)" if key is None or key == "" else str(key)] = int(row[1] or 0)
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+
+def _row_dicts(conn, sql: str, params: tuple = ()) -> list[dict]:
+    try:
+        cur = conn.execute(sql, params)
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+    except Exception:
+        return []
+
+
+def read(k, hours: float = 24) -> dict:
+    """The reading for the last `hours` of this instance's life."""
+    # Validate before touching the connection: a caller passing a bad window must get ValueError,
+    # not an AttributeError about a kernel it never reached.
+    if hours <= 0:
+        raise ValueError("a window must be a positive number of hours")
+    conn = k.wconn
+    # The same instant for every table, in the kernel's own timestamp format.
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime(_FMT)
+    rc, rp = _cutoff(hours, "r.ended_at"), (since,)
+    dc, dp = _cutoff(hours, "d.spawned_at"), (since,)
+
+    total_runs = _scalar(conn, f"SELECT count(*) FROM runs r WHERE {rc}", rp)
+    by_status = _grouped(conn, f"SELECT r.status, count(*) FROM runs r WHERE {rc} GROUP BY 1", rp)
+    by_class = _grouped(
+        conn,
+        "SELECT coalesce(r.failure_class,'(none)'), count(*) FROM runs r "
+        f"WHERE {rc} AND r.status IN ('failed','timeout') GROUP BY 1", rp)
+
+    # 1. a failed run that recorded nothing about why.
+    unexplained = _row_dicts(
+        conn,
+        "SELECT r.id, r.task_id, r.status, r.ended_at, r.exit_code FROM runs r "
+        f"WHERE {rc} AND r.status IN ('failed','timeout') "
+        "AND (r.failure_class IS NULL OR r.failure_class = '') "
+        "AND (r.failure_evidence IS NULL OR r.failure_evidence = '') "
+        "ORDER BY r.ended_at DESC LIMIT ?", rp + (SAMPLES,))
+    unexplained_total = _scalar(
+        conn,
+        "SELECT count(*) FROM runs r "
+        f"WHERE {rc} AND r.status IN ('failed','timeout') "
+        "AND (r.failure_class IS NULL OR r.failure_class = '') "
+        "AND (r.failure_evidence IS NULL OR r.failure_evidence = '')", rp)
+
+    # 2. a refusal with nothing to read.
+    unexplained_ref = _row_dicts(
+        conn,
+        "SELECT d.id, d.spawned_at, d.stage, d.schedule_id, d.run_id FROM dispatches d "
+        f"WHERE {dc} AND d.outcome = 'refused' "
+        "AND (d.why IS NULL OR trim(d.why) = '') ORDER BY d.spawned_at DESC LIMIT ?",
+        dp + (SAMPLES,))
+    unexplained_ref_total = _scalar(
+        conn,
+        "SELECT count(*) FROM dispatches d "
+        f"WHERE {dc} AND d.outcome = 'refused' AND (d.why IS NULL OR trim(d.why) = '')", dp)
+
+    # 3. a schedule that keeps failing while nothing has noticed.
+    stuck = _row_dicts(
+        conn,
+        "SELECT s.id, s.failure_streak, s.enabled FROM schedules s "
+        "WHERE s.enabled = 1 AND s.failure_streak >= ? AND NOT EXISTS ("
+        "  SELECT 1 FROM automation_gates g WHERE g.state='gated' AND ("
+        "    g.subject_key = 'schedule:' || s.id"
+        "    OR g.subject_key = 'template:' || s.template_id)) "
+        "ORDER BY s.failure_streak DESC LIMIT ?",
+        (vocab.BREAKER_THRESHOLDS["agent"], SAMPLES))
+
+    return {
+        "window": {"hours": hours, "since": since},
+        "runs": {"total": total_runs, "by_status": by_status, "failures_by_class": by_class},
+        "dispatches": {
+            "total": _scalar(conn, f"SELECT count(*) FROM dispatches d WHERE {dc}", dp),
+            "refused": _scalar(
+                conn, f"SELECT count(*) FROM dispatches d WHERE {dc} AND d.outcome='refused'", dp),
+            "dispatched": _scalar(
+                conn, f"SELECT count(*) FROM dispatches d WHERE {dc} AND d.outcome='dispatched'", dp),
+            "crashed": _scalar(
+                conn, f"SELECT count(*) FROM dispatches d WHERE {dc} AND d.outcome='crashed'", dp),
+            "refusals_by_reason": _grouped(
+                conn, f"SELECT d.why, count(*) FROM dispatches d WHERE {dc} "
+                "AND d.outcome='refused' GROUP BY 1", dp),
+        },
+        "silent": {
+            "unexplained_runs": unexplained_total,
+            "unexplained_refusals": unexplained_ref_total,
+            # A STREAK IS A RETRY BUDGET, NOT AN ALARM. `streak > 0` called every first retry
+            # stuck -- measured against the live estate, all 6 reported rows were at streak 1-2,
+            # inside the agent budget of 4, several of them disabled. An instrument that alarms on
+            # every retry is worse than one that misses some: a reader learns to ignore the count.
+            # The rule asks what the breaker asks -- is the streak AT OR PAST its budget? -- and
+            # excludes a gated subject (the mechanism noticed) and a disabled one (switched off).
+            #
+            # BOTH KEYS, BECAUSE A RECURRING OPERATION IS GATED AT ITS TEMPLATE. A run failure is
+            # recorded at `template:<id>`, and the schedule that fires it is what this counts -- so
+            # checking only `schedule:` reported a GATED schedule as STUCK. The window then alarmed
+            # about exactly the case the breaker had already handled, which is the one thing this
+            # counter must never do. Found by the round-40 audit of every subject-key query.
+            "stuck_schedules": _scalar(
+                conn, "SELECT count(*) FROM schedules s WHERE s.enabled = 1 "
+                "AND s.failure_streak >= ? AND NOT EXISTS ("
+                "SELECT 1 FROM automation_gates g WHERE g.state='gated' AND ("
+                "  g.subject_key = 'schedule:' || s.id"
+                "  OR g.subject_key = 'template:' || s.template_id))",
+                (vocab.BREAKER_THRESHOLDS["agent"],)),
+            "samples": {"unexplained_runs": unexplained, "unexplained_refusals": unexplained_ref,
+                        "stuck_schedules": stuck},
+        },
+        "human": {
+            # Asked through the kernel's own reader, not restated as SQL: "what needs the Chair" is
+            # one rule with one home, and a second copy of it drifts the moment the first changes.
+            "awaiting_chair": _len(getattr(k.work, "awaiting_approval", lambda *_: [])(
+                *( (vocab.CHAIR,) if _wants_chair(k) else () ))),
+            "gated": _scalar(conn, "SELECT count(*) FROM automation_gates WHERE state='gated'"),
+            "incidents": _scalar(
+                conn,
+                "SELECT count(*) FROM tasks WHERE task_class='incident' AND status='open' "
+                "AND created_at >= ?", (since,)),
+            "samples": {
+                "awaiting_chair": [
+                    {"id": r.get("id"), "title": r.get("work_title"), "status": r.get("status")}
+                    for r in _awaiting(k)][:SAMPLES],
+                "gated": _row_dicts(
+                    conn, "SELECT subject_key, stage, mode, streak, note FROM automation_gates "
+                    "WHERE state='gated' ORDER BY gated_at DESC LIMIT ?", (SAMPLES,)),
+            },
+        },
+        "automations": {"by_state": _grouped(
+            conn, "SELECT state, count(*) FROM automation_lifecycle GROUP BY 1")},
+    }
+
+
+def _len(rows) -> int:
+    return len(rows) if rows is not None else 0
+
+
+def _awaiting(k) -> list:
+    """The Chair's approval queue, or empty when the kernel cannot answer."""
+    try:
+        return list(k.work.awaiting_approval(vocab.CHAIR) or [])
+    except Exception:
+        return []
+
+
+def _wants_chair(k) -> bool:
+    return True
+
+
+def _count(conn, sql: str) -> int:
+    try:
+        row = conn.execute(sql).fetchone()
+    except Exception:
+        return 0
+    return int(row[0] or 0) if row else 0
+
+
+def brief(reading: dict) -> str:
+    """The reading in the two lines a person will actually read.
+
+    A report nobody reads is not a report, and the two numbers that decide whether the success
+    condition holds are the silent count and the human count. Everything else is evidence for
+    whoever wants to act on those two.
+    """
+    s = reading.get("silent", {})
+    h = reading.get("human", {})
+    silent = int(s.get("unexplained_runs", 0)) + int(s.get("unexplained_refusals", 0)) + \
+        int(s.get("stuck_schedules", 0))
+    human = int(h.get("awaiting_chair", 0)) + int(h.get("gated", 0)) + int(h.get("incidents", 0))
+    runs = reading.get("runs", {}).get("total", 0)
+    refused = reading.get("dispatches", {}).get("refused", 0)
+    return (f"silent failures: {silent} (unexplained runs {s.get('unexplained_runs', 0)}, "
+            f"unexplained refusals {s.get('unexplained_refusals', 0)}, "
+            f"stuck schedules {s.get('stuck_schedules', 0)}) -- "
+            f"human interventions: {human} (awaiting Chair {h.get('awaiting_chair', 0)}, "
+            f"gated {h.get('gated', 0)}, incidents {h.get('incidents', 0)}) -- "
+            f"{runs} runs, {refused} refusals in the window")

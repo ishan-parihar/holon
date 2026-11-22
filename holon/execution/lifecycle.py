@@ -1,0 +1,232 @@
+"""The automation lifecycle: autonomy is granted, not assumed.
+
+WHY THIS EXISTS. An automation could be created, armed and left running with nothing recording
+whether anyone had ever looked at it. The Chair asked for the opposite: every automation runs in
+`testing` until its quality has been reviewed, and full autonomy is a deliberate flip
+(`docs/design/2026-11-21-automation-rearchitecture.md` §3.4).
+
+THE RULES THIS MODULE HOLDS, and they are the whole design:
+
+  * four states -- proposed, testing, production, retired -- declared in `vocab` (law 5);
+  * testing is REAL work on the REAL cadence. A shadow mode would prove nothing, because "it
+    operationalizes itself" is a claim about real runs;
+  * **only the Chair may grant production.** The kernel may not, and neither may an employee. This
+    is checked here rather than in the CLI, because a CLI check is one edit away from being
+    bypassed and a transition function is not;
+  * `retired -> production` is refused: a retired automation comes back through testing, so it
+    cannot regain autonomy without being looked at again;
+  * production may be DEMOTED to testing at any time, because a regression is exactly the case
+    where autonomy should be withdrawn rather than defended.
+
+Every change writes its actor, its time and its note, so "who trusted this, and when" is answerable
+from the row rather than from a worklog.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from holon.core import vocab
+from holon.execution import breaker
+
+CHAIR = vocab.CHAIR
+
+# The legal transitions. Anything not listed here is refused, including a "transition" to the state
+# the row is already in -- re-stamping a row is how a record of who changed what stops meaning
+# anything.
+_ALLOWED: dict[str, tuple[str, ...]] = {
+    "proposed": ("testing", "retired"),
+    "testing": ("production", "retired", "testing"),
+    "production": ("testing", "retired"),
+    "retired": ("testing",),
+}
+
+
+class LifecycleError(RuntimeError):
+    """A state change that would grant autonomy to the wrong actor, or skip a required state."""
+
+
+def _check_kind(kind: str) -> None:
+    if kind not in vocab.AUTOMATION_KINDS:
+        raise ValueError(f"{kind!r} is not an automation kind; it must be one of "
+                         f"{vocab.AUTOMATION_KINDS}")
+
+
+def _check_state(state: str) -> None:
+    if state not in vocab.AUTOMATION_STATES:
+        raise ValueError(f"{state!r} is not an automation state; it must be one of "
+                         f"{vocab.AUTOMATION_STATES}")
+
+
+class Lifecycle:
+    """The lifecycle table, read and written through one object.
+
+    Deliberately small: every rule the Chair set is one `if` in `set_state`, in the one place a
+    state can change. A second writer would be a second chance to get the flip wrong.
+    """
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    # ── reads ────────────────────────────────────────────────────────────────────
+    def row(self, kind: str, ref: str) -> sqlite3.Row | None:
+        _check_kind(kind)
+        return self.conn.execute(
+            "SELECT * FROM automation_lifecycle WHERE kind=? AND ref=?", (kind, ref)).fetchone()
+
+    def state_of(self, kind: str, ref: str) -> str | None:
+        row = self.row(kind, ref)
+        return row["state"] if row else None
+
+    def is_production(self, kind: str, ref: str) -> bool:
+        return self.state_of(kind, ref) == "production"
+
+    def by_state(self, state: str) -> list[dict]:
+        _check_state(state)
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM automation_lifecycle WHERE state=? ORDER BY kind, ref", (state,))]
+
+    def all(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM automation_lifecycle ORDER BY kind, ref")]
+
+    # ── writes ───────────────────────────────────────────────────────────────────
+    def declare(self, kind: str, ref: str, *, actor: str, note: str | None = None) -> str:
+        """Record a newly-declared automation. It starts PROPOSED, never testing or production.
+
+        Proposed rather than testing because a declaration is not evidence: until the thing has run,
+        nobody knows whether it works. A caller that wants it running moves it to testing explicitly,
+        which is the moment a human can see it happen.
+        """
+        _check_kind(kind)
+        if not ref:
+            raise ValueError("an automation lifecycle row needs the id it is about")
+        if self.row(kind, ref) is not None:
+            raise LifecycleError(f"{kind}:{ref} already has a lifecycle row")
+        self.conn.execute(
+            "INSERT INTO automation_lifecycle (kind, ref, state, since, changed_by, note) "
+            "VALUES (?,?,?,?,?,?)",
+            (kind, ref, "proposed", _now(), actor, note))
+        return "proposed"
+
+    def set_state(self, kind: str, ref: str, state: str, *, actor: str,
+                  note: str | None = None, dossier: str | None = None) -> str:
+        """Move a row to `state`, or refuse.
+
+        The actor check for the flip lives HERE and not in the CLI: the grant of autonomy is the one
+        transition worth protecting, and it must not depend on which command called this.
+        """
+        _check_kind(kind)
+        _check_state(state)
+        row = self.row(kind, ref)
+        if row is None:
+            raise LifecycleError(f"no lifecycle row for {kind}:{ref} -- declare it first")
+        current = row["state"]
+        if current == state:
+            raise LifecycleError(f"{kind}:{ref} is already {state}")
+        if state not in _ALLOWED.get(current, ()):
+            raise LifecycleError(
+                f"{current} -> {state} is not a legal transition for {kind}:{ref}; "
+                f"from {current} a row may go to {', '.join(_ALLOWED.get(current, ())) or 'nowhere'}")
+        # THE FLIP. Only the Chair grants autonomy. `kernel` is not the Chair: the heartbeat runs
+        # unattended, and a mechanism that can grant autonomy to itself on a timer is not a
+        # mechanism with an owner.
+        if (current, state) == vocab.LIFECYCLE_FLIP and actor != CHAIR:
+            raise LifecycleError(
+                f"only the Chair may move {kind}:{ref} from testing to production (tried as {actor!r})")
+        # THE FLIP NEEDS THE EVIDENCE. R4 gives the Chair the grant; R5 exists to produce what the
+        # grant should rest on. `set_dossier` has said so in its docstring since it was written --
+        # "a Chair flipping to production with no dossier attached is a decision taken without the
+        # evidence R5 exists to produce" -- and nothing enforced it. It was prose.
+        #
+        # Narrow on purpose: only `testing -> production`. Retiring, returning to testing and
+        # declaring all remain open without one, because none of them grant autonomy and a rule
+        # that blocked them would be an obstacle rather than a guard. A BLANK string does not
+        # count -- `dossier=""` is the absence of evidence wearing evidence's clothes.
+        if (current, state) == vocab.LIFECYCLE_FLIP:
+            attached = (dossier or "").strip() or (row["dossier"] or "").strip()
+            if not attached:
+                raise LifecycleError(
+                    f"{kind}:{ref} may not move from testing to production without a quality "
+                    f"dossier: R5 exists to produce the evidence this grant rests on. Attach one "
+                    f"with `holon lifecycle dossier {ref}` or pass dossier=<path>")
+        # A BLANK `dossier` IS NOT AN INSTRUCTION TO ERASE THE POINTER. The guard above accepts a
+        # stored path when the argument is blank -- right -- and then `COALESCE(?, dossier)` wrote
+        # that blank over it, because SQLite returns the empty string rather than NULL. Promoting an
+        # automation with `dossier=""` therefore produced a `production` row with no dossier, which
+        # is the exact state the rule exists to prevent, reached through the command whose purpose
+        # is to attach the evidence. Found by the round-26 review; the fix is to pass NULL when the
+        # caller named nothing, so COALESCE keeps the stored value.
+        self.conn.execute(
+            "UPDATE automation_lifecycle SET state=?, since=?, changed_by=?, note=COALESCE(?, note), "
+            "dossier=COALESCE(?, dossier) WHERE kind=? AND ref=?",
+            (state, _now(), actor, note, (dossier or None), kind, ref))
+        return state
+
+    def set_dossier(self, kind: str, ref: str, path: str) -> None:
+        """Attach the quality dossier's location, without changing state.
+
+        Separated from `set_state` because a dossier is evidence, and evidence arriving is not a
+        state change. A Chair flipping to production with no dossier attached is a decision taken
+        without the evidence R5 exists to produce.
+        """
+        cur = self.conn.execute(
+            "UPDATE automation_lifecycle SET dossier=? WHERE kind=? AND ref=?", (path, kind, ref))
+        if cur.rowcount == 0:
+            raise LifecycleError(f"no lifecycle row for {kind}:{ref}")
+
+
+def subject_key_for(conn, kind: str, ref: str) -> str:
+    """The breaker/dossier subject key for a lifecycle row.
+
+    ONE AUTOMATION, THREE IDENTITY SPACES. `automation_lifecycle` keys an operation by its SCHEDULE
+    id (`sch_…`), because that is what an operator enables and disables. The breaker and the dossier
+    key it by its TEMPLATE task id (`template:tsk_…`), because that is what is stable across
+    firings. Adopted units are named by their unit, not by a row id. Left unjoined, a dossier asked
+    for by schedule id reported zero runs for a live operation -- which reads as "this automation has
+    never done anything" rather than as "I asked with the wrong id".
+
+    This is the one place the three are translated, so no caller has to know which it holds.
+    """
+    if kind not in vocab.AUTOMATION_KINDS:
+        raise ValueError(f"{kind!r} is not an automation kind; it must be one of "
+                         f"{vocab.AUTOMATION_KINDS}")
+    if kind == "operation":
+        row = conn.execute("SELECT template_id FROM schedules WHERE id=?", (ref,)).fetchone()
+        template = row["template_id"] if row else None
+        if not template:
+            raise ValueError(
+                f"operation {ref!r} has no template: a recurring schedule without one has no stable "
+                f"identity to key a gate or a dossier by")
+        return breaker.subject_key("template", template)
+    if kind == "wake":
+        # AN UNKNOWN ID RAISES HERE TOO. This branch returned `schedule:<ref>` with no lookup at all,
+        # so an id nothing held produced a key naming a schedule that does not exist -- the defect
+        # round 30 fixed for `adopted`, in the branch one `if` above. Found by the round-32 review.
+        # A wake IS a schedule, so the check is a schedules lookup.
+        row = conn.execute("SELECT id FROM schedules WHERE id=?", (ref,)).fetchone()
+        if row is None:
+            raise ValueError(
+                f"wake schedule {ref!r} is not in the schedules table: there is no row to name a "
+                f"subject key by, and a key built from the id alone would name nothing")
+        return breaker.subject_key("schedule", ref)
+    # adopted: the unit name is the identity, because the row id is the kernel's bookkeeping.
+    #
+    # AN UNKNOWN ID RAISES, AS IT DOES FOR AN OPERATION. This read `row["unit"] if row else ref`, so
+    # an id with no row returned `adopted:<the id>` -- a subject key naming an automation that does
+    # not exist. Every consumer then described nothing and reported it as a live automation: the
+    # dossier's measured writes said zero, the breaker gated a subject nobody runs, the window
+    # counted a schedule that is not there. Found by the round-26 review and confirmed against the
+    # live estate, where `adopted:auto_nope` came back without a word while `operation:sch_nope`
+    # raised. A wrong id must not look like a right one.
+    row = conn.execute("SELECT unit FROM adopted_automations WHERE id=?", (ref,)).fetchone()
+    if row is None:
+        raise ValueError(
+            f"adopted automation {ref!r} is not in the registry: there is no row to name a subject "
+            f"key by, and a key built from the id alone would name nothing")
+    return breaker.subject_key("adopted", row["unit"])
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")

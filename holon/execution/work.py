@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from holon.core import contract, vocab
 from holon.core.db import log_event, now, write_txn
-from holon.execution import failure
+from holon.execution import breaker, failure
 from holon.core.ids import new_id
 from holon.execution.staleness import fingerprint
 
@@ -137,6 +137,11 @@ class Work:
         # kernel-applied decisions: a proposal's plan output carries {"apply": {"kind": k, ...}}; approving
         # it calls appliers[k](payload) inside the approval transaction, so decision and effect commit together
         self.appliers: dict[str, Callable[[dict], None]] = {}
+        # The breaker, or None when the mechanism is off. It is injected rather than constructed
+        # here because `Work` is also built by tests and tools that must not gate claims, and
+        # because the heartbeat runs the working tree: switching a new gate on has to be a
+        # deliberate config act, not a side effect of importing a module.
+        self.breaker = None
 
     # ── primitives ────────────────────────────────────────────────────────
     def _event(self, entity: str, entity_id: str, frm: str | None, to: str | None, note: str | None = None,
@@ -606,10 +611,74 @@ class Work:
             # directory of closed work, so the class outlives the log it was read from, and from
             # then on the class is an assertion nobody can check. Bounded to 2000 characters: it is
             # a diagnostic pointer, not a second transcript.
+            # THE SCRIPT LANE HAD NO CLASS. `classify_log` reads a harness's log, and every class it
+            # knows models a harness: a command the kernel ran with no body produced `unknown` for
+            # a plain non-zero exit. Measured 2026-11-21: a script work whose command was `exit 7`
+            # classified as `unknown`, and an unknown failure earns an agent's retries -- so a
+            # deterministic failure was retried as if it were a flaky route.
+            if cls == "unknown" and run.get("driver") == "script" and exit_code not in (0, None):
+                cls = "command_error"
             self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
                               (cls, (evidence or "")[:2000] or None, run_id))
         self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None)
+        # AFTER the class is written: `_record_automation_outcome` reads `runs.failure_class`, so
+        # it has to run second.
+        self._record_automation_outcome(run, status)
         return run
+
+    def _record_automation_outcome(self, run: dict, status: str) -> None:
+        """Tell the breaker how a run ended, and give `schedules.failure_streak` its real meaning.
+
+        WHY THIS EXISTS. `failure_streak` was only ever written with a SCHEDULE FIRING outcome
+        (`schedules.record_outcome`), so it answered "did the wake succeed?" and never "did the work
+        succeed?". Measured live 2026-11-21: 711 failed runs and 47 timeouts produced
+        `failure_streak=0` on all 88 schedules, while one template had 286 works and 151 failures.
+        The column that is supposed to carry "this job keeps failing" was structurally blind to runs.
+
+        A run that ended tells us two things at once: which SUBJECT keeps failing (the breaker's
+        key, stable across firings), and which SCHEDULE owns it (the operator's column). Both are
+        written here, in the transaction that already closed the run, so neither can drift.
+        """
+        # THE SCHEDULE'S COLUMN FIRST, AND UNCONDITIONALLY. This used to sit BEHIND
+        # `if self.breaker is None: return`, which meant the fix for "`failure_streak` is blind to
+        # run failures" only worked on an instance that had also switched on the breaker -- and
+        # `breaker_enabled` defaults to false, so on the live estate the column stayed 0 through
+        # every failure. Two mechanisms, one writer, no coupling: the operator's column is
+        # maintained whether or not the breaker is live.
+        # `template_id` is the plan task, and `requested_by = 'recurring:<template_id>'` is what
+        # `_fire_recurring` writes; `_add_stage` copies it onto the child stage, so a run's own
+        # task carries it too.
+        row = self.conn.execute("SELECT requested_by FROM tasks WHERE id=?", (run["task_id"],)).fetchone()
+        req = (row["requested_by"] if row else None) or ""
+        if req.startswith("recurring:"):
+            ok = status == "succeeded"
+            self.conn.execute(
+                "UPDATE schedules SET failure_streak=CASE WHEN ? THEN 0 ELSE failure_streak+1 END "
+                "WHERE template_id=?", (1 if ok else 0, req[len("recurring:"):]))
+        # THE BREAKER IS SEPARATE AND OPTIONAL.
+        if self.breaker is None:
+            return
+        subject = breaker.subject_for(self.conn, run["task_id"])
+        if subject is None:
+            return
+        # The class is read back rather than re-derived: `_close_run` writes it for a failed run,
+        # and a second call to `classify_log` would read the log twice for one answer.
+        cls = None
+        if status in ("failed", "timeout"):
+            r = self.conn.execute("SELECT failure_class FROM runs WHERE id=?", (run["id"],)).fetchone()
+            cls = r["failure_class"] if r else None
+        # The check that repairs this class, if the Chair named one: without it a gate from a run
+        # failure has no `check_id`, `enter_probing` refuses a blank one, and the only way out is
+        # `holon lifecycle release`. Found by the round-26 review.
+        check = None
+        if cls and self.rules is not None:
+            getter = getattr(self.rules, "breaker_check_for", None)
+            if getter:
+                try:
+                    check = getter(cls)
+                except Exception:
+                    check = None
+        breaker.record_run_outcome(self.conn, run["task_id"], status, cls, check)
 
     def classify_failures(self) -> dict:
         """Classify the failed runs' logs and write the cause on their rows.
@@ -624,8 +693,19 @@ class Work:
         Only rows with no class are touched, so the sweep never overwrites a class the kernel
         wrote when the run ended, and running it twice changes nothing.
         """
+        # BOTH KINDS OF UNCLASSIFIED. `failure_class IS NULL` alone selected only the runs that
+        # ended before the rule existed -- 362 of them -- and skipped every run the classifier had
+        # looked at and failed to explain, because `_close_run` stores the STRING 'unknown' and
+        # `'unknown' IS NOT NULL`. Measured live 2026-11-21: 253 such rows, all recent, 604 of the
+        # unclassified failures still holding a non-empty log whose dominant signature was
+        # `driver timed out after 3600s` -- which `_DEADLINE` matches. The evidence was there and
+        # the sweep could not reach it.
+        #
+        # A REAL class is still never revisited: a class written at close time came from a log that
+        # existed then, and `gc` may have collected it since, so re-reading could only downgrade.
         rows = [dict(r) for r in self.conn.execute(
-            "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') AND failure_class IS NULL"
+            "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') "
+            "AND (failure_class IS NULL OR failure_class = 'unknown')"
         ).fetchall()]
         counts: dict[str, int] = {}
         with write_txn(self.conn):

@@ -694,12 +694,13 @@ halves land and the four security gaps close on both sides.
 6. The README of the adapter you touch (`adapters/<name>/README.md`), which records what the real
    harness does.
 
-<!-- genome:zone goal-pipeline-counts sha=68477d56d10c -->
+<!-- genome:zone goal-pipeline-counts sha=f0ef2bc51562 -->
 | state | count |
 |---|---|
 | chartered | 4 |
 | proposed | 1 |
-| **total** | 5 |
+| retired | 1 |
+| **total** | 6 |
 <!-- genome:end goal-pipeline-counts -->
 
 <!-- genome:zone goal-pipeline-vector-counts sha=46144734f440 -->
