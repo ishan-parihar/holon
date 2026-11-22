@@ -2372,3 +2372,53 @@ department's cause is still unknown, and that is the honest state.
 
 `test_push_and_schedules::test_dispatch_through_driver_end_to_end` fails here. Verified by stashing:
 it fails on the parent commit too. Pre-existing, not mine, and left alone.
+
+## 5ah. Round 72: the round that fixed a false success committed one
+
+Round 71 reported, in its own ledger row:
+
+    52 wake schedules added;  10 -> 0 nowake findings
+
+Verifying a round later:
+
+    26 wake schedules in the live database, newest created 2026-11-18
+
+**The writes had never happened.** The script appended to its own list
+(`added.append((e["name"], st, n))`) and printed `len(added)` as the count of schedules added --
+so it reported success while writing nothing.
+
+This is the same shape as every finding in this ledger -- a reader consulting a different population
+than the writer records -- except here the two populations were *the script's intent* and *the
+database*. The ledger exists to catch exactly this, and the round written to close a false-success
+finding committed one.
+
+### What re-running with a DB-checked count showed
+
+    79 wake schedules         (was 26)
+    11 of them stage='plan'   all enabled=1
+    next_run_at 21:30 UTC, last_run_at None      -- created, not yet fired
+
+And a direct claim through the kernel's own path:
+
+    claimant()  Ava, Executive Office, head+planner, stages shape/plan/approve
+    work.claim(c, ["plan"], "full")
+    -> tsk_01M6QWH...  plan      a stage that had been ready since before 11-20
+
+So round 71's *fix* was right; only its *report* was false. The backlog is unblocked and drains on
+the wakes' first firing.
+
+### Two false leads from this session, recorded so nobody re-runs them
+
+    key_hash IS NULL on 29/29 employees
+        looks like "nobody can authenticate". 0 of 29 have keys and 206 runs happened in 24h:
+        per-run tokens are the mechanism, employee keys are an optional second path.
+
+    "Incident: doctor reports X" + "research: Incident: doctor reports X"
+        looks like the dedupe failing. It is ONE incident work with a research STAGE; the stage
+        carries the parent's title prefixed with its own name. incident_key collapses both to the
+        same key and the dedupe works.
+
+### The rule
+
+A count that comes from the collection being appended to is not a measurement. Read it back from
+the system that was changed.
