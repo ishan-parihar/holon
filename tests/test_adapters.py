@@ -456,13 +456,16 @@ class Operant(KernelCase):
         """KB-8: a driver's [env] may name {run_memory}; at spawn it becomes the run's own bank
         dir under the run's directory — one run's body memory never bleeds into another's."""
         from holon.execution.drivers import driver_env
-        d = Driver.from_toml((ADAPTERS / "operant" / "driver.toml").read_text().replace(
-            "{ohome}", str(self.home.root / "adapters" / "operant" / "home")), "operant")
+        # A FIXTURE DRIVER, NOT OPERANT'S. This asserts the KERNEL's `{run_memory}` resolution, and
+        # it used operant's real driver.toml as the vehicle -- so when operant turned out never to
+        # read `OPERANT_MEMORY_DIR` (verified 2026-11-22), a correct kernel mechanism lost its
+        # guard. A test about the kernel must not ride on one adapter's config.
+        d = Driver(name="fixture", command="true", env={"MEM": "{run_memory}"})
         brief = {"run_id": "run_1", "task_id": "t1", "stage": "execute", "brief_md":
                  str(self.home.root / "execution" / "runtime" / "runs" / "run_1" / "BRIEF.md"),
                  "workdir": "/tmp", "holon": "holon"}
         env = driver_env(d, brief)
-        self.assertEqual(env["OPERANT_MEMORY_DIR"],
+        self.assertEqual(env["MEM"],
                          str(self.home.root / "execution" / "runtime" / "runs" / "run_1" / "memory"),
                          "the bank is the run's own memory/ dir")
         with self.assertRaises(Exception):
