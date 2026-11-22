@@ -151,3 +151,41 @@ decisions, and building it first means rebuilding it.
   comfortable shape — but it is also the row most likely to be deferred because it "works
   today." It works today on committed code; the day it does not is the day an untested edit
   reaches dispatch. That is the row to do first, not last.
+
+---
+
+> ## EXECUTION RECORD — 2026-11-23
+>
+> **Two WORK rows are done and landed. The rest of the plan is unchanged and still open.**
+> This block is appended, not edited in place (dated-frozen); the rows above stay as written so
+> the plan remains the record of what was proposed, and this records what happened.
+>
+> | row | outcome |
+> |---|---|
+> | **W-3** | **Done.** `stray.db` added to `holon/integrity/doctor.py` (the file half of `scope.stray`): a `*.db`/`-wal`/`-shm` at the instance root that no kernel path declares is a warning. Guard in `tests/test_integrity.py`, **mutation-verified** (narrow the glob to a non-matching suffix → the guard fails; restore → it passes). Landed in `ec76dee`. |
+> | **W-5 / M3** | **Done, and it found a real defect.** Tests-first on the three missing guards caught a live bug: `analyze` puts the body's own `summary` into a proposal's `evidence`, and the insert scrubbed `content` but **not** `evidence` — so a credential a run printed landed unscrubbed in `dream_mutations.evidence`. Fixed at the single write choke point (`dream.py`), mutation-verified. The three tests ship in `tests/test_dream.py::TheDreamAnalyzerStaysInItsLane`; the suite is 29 green. The M3 config-table half needed no work — the four `[dream]` keys were renamed during implementation and are all documented in BYLAWS §6 (`bind.config` clean). Register **M3 closed**. |
+>
+> **What the execution changed about the plan's own premises, recorded honestly:**
+>
+> - **HEAD was briefly red, and it was this plan's O-2 hazard made real.** The concurrent M3
+>   commit (`5b8ee28`) landed the `test_dream.py` additions **without** the `dream.py`
+>   evidence-scrub that makes them pass — a test and its fix in separate commits. The
+>   evidence-scrub landed in `ec76dee`, so HEAD is green again. This is exactly what O-2 ("point
+>   the launcher at a release, or refuse to tick a dirty tree") exists to prevent: a half-landed
+>   change is live on the next tick. **O-2 is now the most urgent row, not merely the heaviest.**
+> - **The plan-overlap tripwire fired once, as designed.** `NoTwoLiveRecordsAnswerOneQuestion`
+>   pins the set of "what is left" plan pairs; this plan added one pair (with
+>   `2026-11-20-outline-plan.md`). The baseline was updated with the acknowledged pair rather
+>   than resolving it by deletion (law 3) — the C-1 row's own subject-split is the resolution.
+>
+> **Still open, unchanged, and still accurately described by the rows above:** A-1 (token
+> recoverable in instance git history — re-verified this session, still 67 bytes at `57c6fa3`),
+> A-2 (agent read-reach into kernel `.git` — still granted in the live `holon.toml`), A-3 (the
+> scrub law still cannot fire on the one published repo — `is_overlay()` still keys on the
+> retired overlay markers), O-1 (127 chair keys, re-counted this session), O-2 (launcher still
+> resolves to the working tree, re-verified), O-3/C-3, O-4, and the Chair-DECIDE rows A-4/W-4.
+>
+> **No new plan is minted for these.** They are already owned here and in
+> [`2026-11-23-operate-runbook.md`](2026-11-23-operate-runbook.md); a second "what is left"
+> file would be the fifth rival this plan's C-1 row names, not a resolution of it. The next
+> session resumes from this block, not from a new plan.

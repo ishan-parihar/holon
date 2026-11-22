@@ -4131,3 +4131,44 @@ class TheKernelCanReadItsOwnCodeCase(unittest.TestCase):
                              "and must go quiet when it is readable again")
         finally:
             probe.unlink(missing_ok=True)
+
+
+class AStaleBrokerIsAWrongAnswerCase(unittest.TestCase):
+    """Reachability is not currency: a broker up since before a code change serves the old code.
+
+    MEASURED LIVE 2026-11-23. The broker had been running since 11-17. `repair` entered
+    `contract.SPECS` on 11-18. So for 5.6 days every `repair` submission came back
+    `unknown stage 'repair'`, `_contract_breach` marked the run `failed`, and the estate recorded a
+    cluster of `result_landed` incidents. The doctor's broker check tested REACHABILITY and passed
+    the whole time, and nine rounds of file-level fixes did not clear it because nothing in the tree
+    was wrong -- the PROCESS was old.
+
+    The rule: a long-lived process must report the code it is running, and the doctor must compare it.
+    """
+
+    def test_the_broker_answers_a_version_probe(self):
+        from holon.execution import isolation
+        import inspect
+        src = inspect.getsource(isolation.handle_broker)
+        self.assertIn("__holon_broker_version__", src,
+                      "the broker must answer a reserved argv with the code it is running")
+
+    def test_the_probe_asks_for_the_annotation_repair_too(self):
+        """A broker older than round 68's repair still voids a whole submission over a malformed
+        `learnings` entry, and the STAGE LIST alone would not show it -- the stage existed, the
+        repair inside it did not."""
+        from holon.execution import isolation
+        import inspect
+        src = inspect.getsource(isolation.handle_broker)
+        self.assertIn("annotation_repair", src,
+                      "the broker's reply must say whether it has the annotation repair, not only "
+                      "which stages it knows")
+
+    def test_the_doctor_compares_the_broker_to_the_vocabulary(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor._isolation)
+        self.assertIn("isolation.broker_stale", src,
+                      "the doctor must report a broker whose code predates a stage")
+        self.assertIn("vocab.STAGES", src,
+                      "and compare against the vocabulary, not against a constant")

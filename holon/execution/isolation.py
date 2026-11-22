@@ -114,6 +114,28 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
             return
         if req is None:
             return
+        # A BROKER THAT HAS BEEN RUNNING SINCE BEFORE A CODE CHANGE ANSWERS WITH THE OLD CODE,
+        # AND NOTHING SAID SO. Measured live 2026-11-23: the broker had been up since 11-17, and
+        # `repair` entered `contract.SPECS` on 11-18 -- so for 5.6 days every repair submission
+        # came back `unknown stage 'repair'`, the run was marked failed, and the estate recorded a
+        # cluster of `result_landed` incidents whose cause was a stale PROCESS rather than a wrong
+        # file. The doctor's broker check tested reachability, which passed the whole time.
+        #
+        # This answers what code the broker is actually running, so a reader can compare it to the
+        # tree. A reserved argv that cannot collide with a real command, answered before the
+        # ordinary dispatch and with no database access at all.
+        if list(req.get("argv") or [])[:1] == ["__holon_broker_version__"]:
+            from holon.core import contract as _contract
+            from holon.core import vocab as _vocab
+            _send(conn, {"code": 0, "stderr": "", "stdout": json.dumps({
+                "stages": sorted(_contract.SPECS),
+                "vocab_stages": sorted(_vocab.STAGES),
+                # Round 68's fix is a function, not a stage: a broker older than it still voids a
+                # whole submission over a malformed annotation, and the stage list would not show it.
+                "annotation_repair": hasattr(_contract, "_drop_malformed_annotations"),
+                "pid": os.getpid(),
+            })})
+            return
         out, err = io.StringIO(), io.StringIO()
         stdin = sys.stdin
         sys.stdin = io.StringIO(req.get("stdin") or "")
@@ -136,6 +158,27 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
         finally:
             sys.stdin = stdin
         _send(conn, {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
+
+
+def broker_code_version(address: str, timeout: float | None = 10) -> dict:
+    """What code the RUNNING broker answers with: its stage list, and whether it has the repairs.
+
+    The doctor's reachability check passed for 5.6 days while the broker served a contract that
+    predated the `repair` stage, so every repair submission was refused and every one of those runs
+    was recorded as a failed hand-in. Reachability is not currency. This asks.
+    """
+    import json as _json
+    with connect(address, timeout=timeout) as conn:
+        _send(conn, {"argv": ["__holon_broker_version__"], "cwd": "/", "env": {},
+                     "timeout_s": 10, "token": None, "key": None, "files": {}})
+        f = conn.makefile("rb")
+        reply = _recv(f) or {}
+    if reply.get("code") != 0:
+        raise IsolationError(f"broker answered {reply.get('code')}: {reply.get('stderr', '')[:200]}")
+    try:
+        return _json.loads(reply.get("stdout") or "{}")
+    except ValueError as e:
+        raise IsolationError(f"broker's version reply was not JSON: {e}") from None
 
 
 def serve_broker(home: str, address: str, allowed_uids: set[int], stop: threading.Event | None = None,

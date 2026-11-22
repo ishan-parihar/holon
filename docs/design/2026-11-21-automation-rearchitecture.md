@@ -2657,3 +2657,60 @@ lint` saw the transient file and reported it as a real finding. Twice, reading e
 
 Moved to `tests/`, which the scrub pack scans and `depth.doc` does not. The probe must be inside the
 tree to be scannable; it does not have to be inside `docs/`.
+
+## 5an. Round 78: the process was old, not the file
+
+Nine rounds (66, 67, 68, 75, 76 among them) chased one symptom: correct work recorded as a failure.
+Each found a real defect and fixed it. `result_landed` kept climbing -- 31, then 41 in two hours.
+
+Round 76's plugin fix *was* live. The agent's transcript quotes the new refusal text verbatim:
+
+> The kernel refused: "unknown stage 'repair'". The run is closed; I must hand in the corrected
+> result as my FINAL MESSAGE instead of resubmitting.
+
+So the resubmission loop was fixed, and something else was still failing the runs.
+
+### The audit trail names it
+
+    result contract breach: unknown stage 'repair'      x8 in two hours
+
+But `contract.SPECS` in the repo contains `repair`, and `contract.validate('repair', ...)` succeeds.
+The kernel is a fresh process every tick. The **broker** is not:
+
+    holon-broker.service   up since 2026-11-17 14:07
+    commit a680c97         "repair" enters contract.SPECS   2026-11-18 06:49
+
+**Sixteen hours later.** The long-lived process every agent submits *through* was serving a contract
+that predated the stage. Every repair hand-in came back `unknown stage 'repair'`, `_contract_breach`
+marked the run `failed`, and the estate recorded a cluster of incidents.
+
+The same staleness hid round 68's annotation repair (2026-11-23 02:22) from the submit path.
+
+The doctor's broker check tested **reachability**. It passed the whole time.
+
+### The fix, and the detector
+
+Restarted the broker: all 8 stages, `annotation_repair` true.
+
+Then made it detectable, because a restart is a one-time fix and this will happen again on every
+upgrade:
+
+    broker     answers a reserved argv `__holon_broker_version__` with its SPECS keys,
+               its vocab stages, whether it has `_drop_malformed_annotations`, and its pid
+    client     isolation.broker_code_version(address)
+    doctor     isolation.broker_stale -- names the restart command and says plainly that
+               the tree is correct and the PROCESS is old
+
+### A false lead worth recording
+
+`build/lib/holon/core/contract.py` is a stale build artifact with **no `repair` stage**, and it does
+shadow the package when `build/lib` reaches `sys.path`. Real, reproducible, and not the live cause:
+`bin/holon` sets `PYTHONPATH` to the repo root, and the stale-code route was the broker.
+
+Recorded so nobody spends a round on it.
+
+### The shape, one more time
+
+A **reader** consulted a different population than the **writer** recorded -- and here the two
+populations were the same file at two different times. Fifteenth instance, and the first where the
+gap was not in the tree at all but between a process's start time and a commit's.
