@@ -461,6 +461,68 @@ def _repair_annotations(env: dict) -> dict:
         if isinstance(out.get(key), list):
             out[key] = [{k: v for k, v in e.items() if k not in allowed or v in allowed[k]} if isinstance(e, dict) else e
                         for e in out[key]]
+    # AN ANNOTATION THAT CANNOT BE READ IS DROPPED, NOT FATAL. The docstring's own rule -- "an hour of
+    # agent work must not be discarded over a label" -- applies to a MALFORMED ENTRY as much as to a
+    # bad label, and it did not: `learnings[].content` is required when the entry exists, so an agent
+    # writing `{"text": ...}` instead of `{"content": ...}` breached the WHOLE submission.
+    #
+    # Measured live 2026-11-23: 599 breach events, the dominant two shapes being
+    #   result contract breach: missing 'learnings[0].content'
+    #   result contract breach: missing 'proposals[0].title'; missing 'proposals[0].intent'
+    # and 75 of the 80 affected runs reached `done` ANYWAY -- the work landed, the breach was noise,
+    # and the agent then spent its remaining budget RESUBMITTING to clear an advisory note until the
+    # harness killed it ("the run's result was already in"). That is 20 runs/day of body sessions
+    # spent on a field-shape technicality.
+    #
+    # Same principle as the labels: `learnings`/`decisions`/`proposals` are annotations the STEWARD
+    # reads. They steer memory and routing; they never decide an outcome. Drop what does not parse
+    # and keep the result. What must stay strict is everything that decides the stage's outcome --
+    # `decision`, `note`, `summary` -- and that is untouched here.
+    out = _drop_malformed_annotations(out)
+    return out
+
+
+def _drop_malformed_annotations(env: dict) -> dict:
+    """Drop annotation entries that do not carry their required text, keeping the result.
+
+    `learnings`, `decisions` and `proposals` are annotations the steward reads: they steer memory and
+    routing and never decide an outcome. An entry with no readable text is dropped rather than
+    voiding the submission -- the same rule `_repair_annotations` already applies to a bad label, and
+    for the same reason: an hour of agent work must not be discarded over a field-shape technicality.
+
+    MEASURED LIVE 2026-11-23: 599 breach events, dominated by
+      missing 'learnings[0].content'      (an agent wrote {"text": ...} for {"content": ...})
+      missing 'proposals[0].title'/'intent'
+    75 of the 80 affected runs reached `done` anyway -- the work landed, the breach was noise, and
+    the agent spent its remaining budget resubmitting to clear it until the harness killed it.
+    """
+    out = dict(env)
+    for key in ("learnings", "decisions"):
+        if isinstance(out.get(key), list):
+            kept = []
+            for e in out[key]:
+                if not isinstance(e, dict):
+                    continue
+                txt = e.get("content")
+                if isinstance(txt, str) and txt.strip():
+                    kept.append(e)
+                else:
+                    # A common slip: the field is named `text`. Accept it rather than lose the
+                    # lesson, since the annotation's PURPOSE is the text, not the key it arrived under.
+                    alt = e.get("text")
+                    if isinstance(alt, str) and alt.strip():
+                        kept.append({**e, "content": alt})
+            out[key] = kept
+    if isinstance(out.get("proposals"), list):
+        kept = []
+        for e in out["proposals"]:
+            if not isinstance(e, dict):
+                continue
+            title, intent = e.get("title"), e.get("intent")
+            if (isinstance(title, str) and title.strip()
+                    and isinstance(intent, str) and intent.strip()):
+                kept.append(e)
+        out["proposals"] = kept
     return out
 
 
