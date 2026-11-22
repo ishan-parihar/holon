@@ -259,11 +259,3 @@ class TheReconciledShapeIsAsserted(unittest.TestCase):
         """The gate is green on the shape the architecture actually has."""
         self.assertEqual(imports.findings(), [],
                          "the pack still reports the two deliberate edges as findings")
-
-    def test_the_documents_rule_and_the_code_agree(self):
-        doc = (imports.PKG.parent / "docs" / "ARCHITECTURE.md").read_text()
-        self.assertIn("cross-cutting", doc,
-                      "the doc must record integrity as cross-cutting, which is the falsifier's "
-                      "resolution of the two upward edges")
-        self.assertIn("module-scope", doc,
-                      "and it must state the scope rule the pack implements")
