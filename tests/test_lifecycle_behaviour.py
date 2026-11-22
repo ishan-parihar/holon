@@ -47,7 +47,7 @@ def _lifecycle_migrations(mig_dir):
 class EveryLifecycleMigrationIsAppliedInThisSuiteCase(unittest.TestCase):
     """The same guard as test_lifecycle's: a fixture that names migrations cannot see a new one."""
 
-    def test_the_fixture_covers_0039(self):
+    def test_the_fixture_applies_every_lifecycle_migration(self):
         mig = Path("holon/migrations/work")
         found = _lifecycle_migrations(mig)
         self.assertIn("0038_automation_lifecycle.sql", found)

@@ -2714,3 +2714,49 @@ Recorded so nobody spends a round on it.
 A **reader** consulted a different population than the **writer** recorded -- and here the two
 populations were the same file at two different times. Fifteenth instance, and the first where the
 gap was not in the tree at all but between a process's start time and a commit's.
+
+## 5ao. Round 79: a crash-loop is a failure, not a state to live in
+
+The doctor's `notion.mirror` error led somewhere larger than Notion.
+
+    holon-notion.service   activating (auto-restart)
+    NRestarts              10,340
+    window                 ~3.6 days
+
+A data source the Notion integration could not see returned 404 on every pass.
+`Restart=on-failure` with **no start limit** restarted it every 30 seconds. The unit read
+`activating (auto-restart)` the whole time, which means systemd was doing exactly what it was
+told: nothing was `failed`, nothing alerted, and a service burned a process every 30 seconds
+while reporting itself as coming up.
+
+Checking the other units found the same shape on `holon-broker.service` -- `Restart=always`,
+no limit. That is the service round 78 had just found serving stale code for 5.6 days. Its
+failure mode is identical: a permanent condition presented as a transient one.
+
+### The fix
+
+    StartLimitIntervalSec=300
+    StartLimitBurst=5
+
+in `[Unit]` -- **not** `[Service]`, where systemd ignores it, and a guard asserts the section,
+because a limit in the wrong section is a limit that looks present and does nothing.
+
+Applied to the templates (`adapters/notion/`, `adapters/systemd/holon-broker.service`,
+and install.py's inline cloudflared unit) and to the live units, then reloaded.
+
+With a limit the loop ends in `failed`: visible to `systemctl --user list-units`, to the
+doctor, and to anyone reading the instance. A mirror that cannot reach its data source needs
+a human to share the page or fix the id, and a unit that stops asking is a unit that says so.
+
+### The rule
+
+A restart policy without a start limit converts a permanent failure into an infinite
+transient one. Every unit this repository ships must be able to reach a terminal state a
+reader can see.
+
+### Also this round
+
+Restored this ledger's round 77 row. A peer's concurrent write to `docs/REGRESSION.md` landed
+between my write and my commit, so the row was silently absent and the sequence read
+`... 76, 78`. `test_the_round_sequence_has_no_gaps` caught it -- the guard doing its job on
+the file the guards themselves live in.

@@ -189,3 +189,96 @@ decisions, and building it first means rebuilding it.
 > [`2026-11-23-operate-runbook.md`](2026-11-23-operate-runbook.md); a second "what is left"
 > file would be the fifth rival this plan's C-1 row names, not a resolution of it. The next
 > session resumes from this block, not from a new plan.
+
+---
+
+> ## ADDENDUM — 2026-11-23: the Telegram interaction layer
+>
+> **Why this is an addendum and not a fifth plan.** C-1 names the rival-plan problem and
+> `NoTwoLiveRecordsAnswerOneQuestion` pins the set; a second "what is left" record would fail
+> that gate rather than resolve it. The Telegram work therefore joins this plan, in this plan's
+> own classes, with this plan's own rule per row: **evidence, gate, class**.
+>
+> **Evidence base.** `research/audits/context-pack-2026-11-23-telegram-surface/` — a
+> fresh-context review of the two bot surfaces, verified finding by finding at `3dac5dc`:
+> **13 of 16 findings confirmed, 1 refuted, 1 law citation refuted**, and three claims in the
+> pack itself corrected (`CORRECTION.md`). The measurements are re-derivable
+> (`measure_surface.py`, `E-MEASURED.txt`); the per-finding verdicts are in `VERIFICATION.md`.
+>
+> **Every row here is stack A** (law 10): the adapter in this repo and the instance's units. The
+> gateway's own Telegram adapter is stack B and is touched only as a boundary contract (D-T1).
+>
+> **Every code row is tests-first** (law 9): a change under `adapters/` or `holon/` that brings
+> no change under `tests/` fails CI (`tools/tests_first_gate.py`), and each row names its guard.
+
+### Gate B (continued) · WORK — the Telegram rows, in the order they unblock each other
+
+| # | task | size | evidence / gate |
+|---|---|---|---|
+| **T-0** | **Stop `_telegram_surface` returning before it checks anything.** It resolves the token from the instance only, then returns when it finds none — so on this instance `telegram.buttons`, `telegram.serve` and `telegram.contract` never execute. | **3 lines + 1 test** | evidence: `doctor.py:534-537` appends `~/.config/holon` only when it *is* the instance home; `:547-551` raises `telegram.token` and returns; `$HOLON_HOME/telegram.json` is absent. The live instance has already opened `Incident: doctor reports telegram.token` (a `research` node, ready). gate: a home with no `telegram.json` but a populated `~/.config/holon/telegram.json` must reach the `telegram.buttons` probe; mutation-verified by restoring the scoping. |
+| **T-1** | **Keep the keyboard on the first tap.** The confirm edit omits `reply_markup`, which removes the inline keyboard from the message it just told the reader to press again. Every mutating path (approve, reject, answer) dead-ends here. | **1 line + 1 test** | evidence: `holon_telegram.py:659-660`. gate: a fake-API test asserts the confirm edit carries `reply_markup` and the second tap executes; then one real two-tap on the restarted unit (O-T1). |
+| **T-2** | **One token resolver; the environment stops deciding the bot.** Resolution becomes `--token-file`/`HOLON_TELEGRAM_TOKEN_FILE` → `$HOLON_HOME/telegram.json` → `~/.config/holon/telegram.json` → fail closed; `getMe` asserts the expected username; `deliver` refuses on mismatch. | **small** | evidence: `:949-953` assigns `TELEGRAM_BOT_TOKEN` last, so it wins; the only live clock is the gateway's and it exports the other bot's token, so the digest leaves on `@ip_holon_bot` while `telegram.token` verifies `@ip_holonc_bot`. gate: a test injecting a bogus `TELEGRAM_BOT_TOKEN` proves it is ignored; a test proves `deliver` refuses a mismatched username. **Depends on D-T1 for which bot wins** — the code shape is the same either way. |
+| **T-3** | **Give the long-poll a socket timeout longer than its own wait.** The requested 25 s is overwritten with the socket's 30 s, so a quiet cycle always ends in `read operation timed out` — the exact 31-second cadence in the unit's journal. | **1 line + 1 test** | evidence: `:490` asks 25 s; `:181-184` overwrites it with `self.timeout`; `:159-165` passes the same value to `urlopen`. gate: a test asserting the socket timeout exceeds the poll timeout by a margin. |
+| **T-4** | **Make "the surface is up" mean something, and end the waivers.** A `[checks.class.telegram-surface]` entry backed by an adapter-owned `probe --json`: identity (`getMe` username + no webhook), a heartbeat file written each poll (age, pid, consecutive errors, `conflict`), code freshness across **both** `holon_telegram.py` and `render.py`, and the renderer contract. A stale poller also puts one warning line on the digest. | **medium** | evidence: `telegram.buttons` reads only `systemctl is-active`; `telegram.serve` compares only the adapter's mtime; **no check asserts that a consumer exists** — both pollers were dead ~43 h while 2,116 `notify` rows recorded `sent`; the two `telegram.serve` incidents were waived because no `[checks.class]` entry existed. The mechanism already exists in the live config (`[checks.class.<name>]` with `commands`/`timeout`/`why`). gate: a planted stale heartbeat and a planted fresh one; `code_fresh` fires on a `render.py` mtime newer than the serve; a unit with no consumer raises an error, not a warning. |
+| **T-5** | **Make the taps land where they say.** Route `nav:<screen>:page:<n>` and `nav:people:dept:<slug>` to the screen they name; carry `emp:<id>`/`dept:<slug>` in the people rows so a person can be addressed. | **small** | evidence: `render.py:181-188` and `:669` emit those callbacks; `holon_telegram.py:590-595` calls `self._screen(action, chat_key=chat)`, discarding both `page` and the id; `:739-756` builds people rows without ids. gate: `nav:approvals:page:1` renders page 1; a department tap renders that department; every screen past 12 rows is reachable. |
+| **T-6** | **Render a heartbeat that ages.** `_iso_or_text` passes the timestamp's own epoch as `now`, so every stamp reads "just now"; and Home never passes one, so it reads "never". | **2 lines + 1 test** | evidence: `render.py:201-219`; `holon_telegram.py:803-805` passes no `heartbeat=`. gate: a two-hour-old stamp renders "2 hours ago". |
+| **T-7** | **Say the kernel is down instead of "Nothing needs you."** | **small** | evidence: `absence("kernel_down")` exists at `render.py:433` and has **zero callers**; `Holon.json` returns `{}` on any failure, and every screen's `{} or []` renders an empty organisation. This is the 2026-11-20 audit's A1, still open. gate: a stubbed kernel that raises renders `kernel_down` on every screen. |
+| **T-8** | **Budget buttons by button, and bound `callback_data`.** `_fit` counts button *rows* against a 90-button cap, then appends the 6-button nav outside the budget; `open:incidents:<class>` and the department slugs are unbounded against Telegram's 64-byte `callback_data`. | **small** | evidence: `:369` `row_buttons = len(row_keys)`; `:374` the comparison; `:358` `cur_keys + nav`; no clipping in `render.py`. gate: a 3-button-per-row screen budgets 3; a long failure class and a long slug produce a callback under 64 bytes (hash or clip). |
+| **T-9** | **Let the phone originate a staff message or a work request.** Preview card → confirm tap → `holon msg send emp:<id>\|dept:<slug>` / `holon msg request <dept> <title> --intent …`. | **medium** | evidence: the kernel already has all five `msg` verbs under the `employee` actor class, which includes the Chair (`cli.py:2608-2670`); the phone exposes one of them. gate: nothing writes before the confirm tap; a non-Chair sender is refused; an ambiguous name renders disambiguation, not a guess. **Gated on D-T2.** |
+| **T-10** | **Answer plain text with a routing card instead of a dead end.** | **small** | evidence: `:534-538` answers "Send /help to see what I can do." gate: plain text performs zero kernel writes until a target and a confirm; the card offers message / request / search / discard. **Follows T-9.** |
+| **T-11** | **Show the backlog honestly and make it navigable.** Board grouped by stage with working paging; approvals defaulting to Chair-owed with an "all" toggle; `/window`; messages grouped by target with threads. | **medium** | evidence: `:812-820` caps the board at 15 ready rows; there is no `window` and no `messages` screen; the instance holds 339 ready, 279 failed, 1,367 proposals, 489 unacknowledged in `dept:executive` alone. gate: stage grouping renders 133 plan / 88 retro / 54 research / 31 approve; the approvals toggle changes the set; `window` and `thread` render. No bulk mutation. |
+
+### Gate C (continued) · CONSOLIDATE — the redundancies this round surfaced
+
+| # | redundancy | evidence | action |
+|---|---|---|---|
+| **K-1** | **Two token resolvers that disagree.** The adapter resolves env → instance → shared config; `doctor` resolves instance-only and then stops. This is T-0 and T-2 seen from one angle. | `holon_telegram.py:904-954` vs `doctor.py:513-551` | **one resolver**, called by both; the adapter owns it (law 2's direction), the kernel calls it. |
+| **K-2** | **One send path, six dialects.** 23 `api.send` sites; `parse_mode` on two; six ad-hoc `[:3900]` cuts; escaped text on one path and raw kernel stdout on five. | `:479`, `:576` carry the mode; `_act`, `_second_tap`, `/msg`, the nav edit and the answer prompt do not | **one `_send()`/`_edit()` helper** — escape, mode, budget, buttons. Folds into T-1 and T-5 rather than a separate row. |
+| **K-3** | **A dead chunker beside the live one.** `render.chunk` is 64 lines with no caller in the adapter, and five tests exercise it instead of the live `_fit`. | `render.py:346-409`; `tests/test_tg_render.py` calls `R.chunk` in five places | **port its two guards into `_fit`, migrate those tests, then delete it.** T-8 is the same change from the other side. |
+| **K-4** | **A non-redundancy, recorded so nobody re-opens it.** The duplicate `--json` on four `digest` fetches is harmless: `GLOBAL_ARGS` are applied to every subparser. | `cli.py:4633`; measured `digest --all --json` → exit 0 | **no action.** Listed because the review raised it and a later reader will too. |
+
+### Gate A (continued) · DECIDE — two Telegram rows, both the Chair's
+
+| # | decision | what it unblocks | cost of leaving it |
+|---|---|---|---|
+| **D-T1** | **The bot split (R1).** Which bot carries stack A's outbound digest: the conversational bot in the instance's own config, or the agenticos bot the gateway currently exports? The recommendation is a strict split — one bot per stack, permanently — with the display title renamed so the phone shows one identity per stack. | T-2's direction; the liveness contract's `expected_username`; the operator's "two surfaces, never whole" complaint | the digest's destination is decided by whichever process happens to tick, which is not a decision at all |
+| **D-T2** | **Phone-originated writes (R4).** May a tap on the phone write into an employee's inbox or open work in a department? The recommendation is yes, behind preview + confirm, using the authority the kernel already grants the Chair. | T-9, T-10 | the phone stays a read-only surface while the kernel supports delegation, and "operationalize the agent-level interaction" stays unanswerable |
+
+### Gate D (continued) · OPERATE — two Telegram rows, added to the runbook
+
+| # | action | evidence | done when |
+|---|---|---|---|
+| **O-T1** | **Restart the inbound unit and prove a poller exists.** Both bots currently have no consumer; the dashboard unit's journal ends 2026-11-21 09:43 with no restart since, despite `Restart=always`. | `measure_surface.py`: no `409 Conflict` on either token; `telegram-offset` mtime 2026-11-21 08:56 | a `getUpdates` probe answers `409 Conflict` (a consumer is polling), and the offset advances within a minute of a message |
+| **O-T2** | **Confirm which bot receives the digest** before D-T1 is ruled, so the change is a decision rather than a surprise. | `~/.operant/.env` holds the other bot's token and the gateway runs the only clock organ | the operator names the bot they see the digest in, and it matches `expected_username` once T-2 lands |
+
+### The sequence
+
+```
+T-0 (doctor stops returning early)  ──► T-4's liveness contract can execute at all
+T-1 (confirm keyboard)              ──► T-5, T-9 are testable on a real phone
+D-T1 (bot split) ──► T-2 (one resolver) ──► O-T2 (confirm) ──► O-T1 (restart, poller alive)
+T-3 (poll timeout) ──► a quiet cycle stops looking like a failure
+T-6, T-7, T-8 ──► the screens stop lying (heartbeat, kernel-down, budgets)
+D-T2 ──► T-9 ──► T-10
+T-11 (honest backlog) ── independent of D-T2, blocked only by T-5's paging
+K-1/K-2/K-3 land inside T-0/T-1/T-5/T-8, not beside them
+```
+
+**Critical path:** `T-0 → T-1 → T-2 → O-T1`. The first two are small enough to land in one
+sitting and are the difference between "a surface that answers" and "a surface that exists".
+`T-0` is first because while it returns early, every other Telegram check — including the ones
+this plan adds — is dead code on the live instance.
+
+### What this addendum does not own
+
+- **The gateway's Telegram adapter** (stack B, law 10). D-T1 is a boundary contract with it, not
+  a change to it. `telegram_dm_topics_enabled` (the old B12) and the gateway's own poll loop stay
+  stack B's.
+- **O-1..O-4, A-1..A-4, W-1/W-2/W-4** — unchanged and owned above. A-1 (token rotation) touches
+  the same file as T-2 and should be done **before** it, so the resolver is written against the
+  token that will survive.
+- **The three refuted or downgraded review claims** — the duplicate `--json` (K-4), and the
+  "Law 2 breach" reading of `doctor.py` (the tree's own precedent is `_notion_mirror`; the real
+  defect is K-1's duplication).
+- **Delivery receipts.** No Bot API surface proves a phone read anything; R3 accepts that silence
+  explicitly and this plan does not invent a mechanism for it.
