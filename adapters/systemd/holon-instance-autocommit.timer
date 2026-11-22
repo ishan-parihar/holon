@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly git commit of the Holon instance's declared surface
+
+[Timer]
+OnCalendar=*:17:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=holon-instance-autocommit.service
+
+[Install]
+WantedBy=timers.target

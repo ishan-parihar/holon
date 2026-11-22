@@ -2060,3 +2060,54 @@ failure and becomes an explained one the Chair can see.
 
 Both remaining are the two daily operations at streak 4, which the breaker will hold the moment D1
 is on. The measurement instrument was built to say "zero"; it now says two, and it can say why.
+
+## 5aa. Round 63: the live kernel could not read my own code
+
+Chasing the last two silent failures found a defect I introduced, and the suite could not see it.
+
+### What was wrong
+
+The four core modules of the re-architecture, and both of its migrations, were written with
+**mode 600** -- owner-only. The live kernel runs from this checkout through a symlink, so:
+
+    holon: not allowed: [Errno 13] Permission denied:
+        '.../holon/execution/breaker.py'
+
+on a clock, for hours, on every `capability doctor` firing. The class-aware breaker -- objective 3's
+whole mechanism -- was silently absent from the running instance.
+
+### Why every check I had said fine
+
+    git ls-files -s          100644, every one of them
+    the test suite           passes -- it runs as the owner
+    the owner                 can always read a 600 file
+
+Git ignores the umask bit: it records the mode it *would* create, not the mode on disk. So the
+repository looked correct and the RUNNING TREE did not.
+
+**A check that reads the repository cannot see the working tree.** That is a new instance of the
+record's oldest shape, with the two populations being *files* rather than rows.
+
+### The fix, and the second defect inside it
+
+Added `code.readable`: a rule that reads working-tree modes over `holon/` and `adapters/`.
+
+The first cut fired on **79 pre-existing files** across the whole checkout -- the peer's scratch
+homes, collected databases, the operator's own notes. Narrowed to the code tree, because a noise
+rule teaches the reader to ignore the rule.
+
+It then found **six more pre-existing files** at 650 under exactly the same exposure:
+
+    holon/integrity/metrics.py
+    holon/migrations/memory/0007_usage_log.sql
+    holon/skills/holon-steward/briefs/repair.md
+    adapters/instance/gitignore
+    adapters/systemd/README.md
+    adapters/telegram/render.py
+
+And the rule's own first version had the defect it exists to catch: a `try` dedented outside the
+file loop, scanning nothing, reporting clean. Caught by a guard that drives the rule against a real
+probe file instead of trusting it -- which is the same lesson as round 54's `--apply` default, and
+round 43's rehearsal.
+
+Eleven files are now 644 and `capability doctor` runs to completion.
