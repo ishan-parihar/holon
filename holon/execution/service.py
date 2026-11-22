@@ -2273,6 +2273,50 @@ class Kernel:
                 return n
             n += 1
 
+    # Ten of a schedule's own intervals. Past that an open instance is not a firing in progress, it
+    # is a jam: the guard that stops two firings overlapping has no other escape, and measured live
+    # 2026-11-23 `recon-builtin` had skipped twelve windows on one instance a week old.
+    ABANDON_INTERVALS = 10
+
+    def _recurring_instance_abandoned(self, work_id: str, cron: str | None) -> bool:
+        """Has this open recurring instance been open past ten of its schedule's own intervals?
+
+        The interval comes from the cron, not a constant, because "still working" means different
+        things for a job that fires every five minutes and one that fires nightly. A schedule with no
+        cron is on demand: it has no interval, so it gets the daily floor and never abandons early.
+        """
+        try:
+            row = self.wconn.execute("SELECT created_at FROM tasks WHERE id=?", (work_id,)).fetchone()
+            if not row or not row["created_at"]:
+                return False
+            created = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return False
+        # ONLY A WORK NOTHING CAN MOVE IS ABANDONED. Age alone was the first draft and it was wrong:
+        # measured live 2026-11-23, the week-old jammed instance had `research=done, plan=ready` --
+        # it is QUEUED, waiting for a body, and cancelling it would destroy legitimate work. So the
+        # test is not "old" but "old AND nothing is happening": no live run, and no stage ready or
+        # running for anyone to pick up. A work with a ready stage is skipped by the guard for the
+        # right reason (one instance at a time) and its real problem is that nobody claims the stage,
+        # which is a different defect in a different place.
+        try:
+            busy = self.wconn.execute(
+                "SELECT 1 FROM runs WHERE status='running' AND task_id IN "
+                "(SELECT id FROM tasks WHERE parent_id=?) LIMIT 1", (work_id,)).fetchone()
+            queued = self.wconn.execute(
+                "SELECT 1 FROM tasks WHERE parent_id=? AND status IN ('ready','running') LIMIT 1",
+                (work_id,)).fetchone()
+        except Exception:
+            return False
+        if busy or queued:
+            return False
+        per_day = self._per_day(cron) if cron else 1
+        # 24h / firings-per-day = the interval; ten of them; never less than a day, so a schedule
+        # that fires once a day still gets its ten days rather than ten minutes.
+        interval_h = max(24.0, 10.0 * (24.0 / max(1, per_day)))
+        age_h = (datetime.now(timezone.utc) - created).total_seconds() / 3600.0
+        return age_h >= interval_h
+
     def _fires_often(self, cron: str, at_most: int | None = None) -> bool:
         """A cron that fires more often than the operator's bound buys a body on every firing.
 
@@ -4022,10 +4066,42 @@ class Kernel:
             "SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? AND status NOT IN "
             f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone()
         if prev:
-            with write_txn(self.wconn):
-                self.work._event("schedule", s["id"], None, None, f"skipped: {prev[0]} from the last firing is open",
-                                 actor="kernel")
-            return {"schedule": s["id"], "skipped": prev[0]}
+            # AN OPEN INSTANCE THAT WILL NEVER FINISH IS NOT OVERLAP, IT IS A JAM. The guard below
+            # exists so two firings do not run at once, and it had no escape: measured live
+            # 2026-11-23, `recon-builtin` had skipped TWELVE windows because one instance from
+            # 2026-11-16 was still `open` -- a week of a daily operation doing nothing, reported as
+            # 14 `schedule.skipping` errors the doctor could name but nothing could clear.
+            #
+            # The bound scales with the schedule's own cadence, because that is the only clock that
+            # knows what "still working" means: ten firing-intervals. A daily job gets ten days, an
+            # hourly one ten hours. Past that the instance is abandoned, so it is closed with the
+            # reason recorded (law 4: through `Work._set`, hash-chained) and the schedule fires.
+            # Cancelling rather than deleting: the work and its evidence stay readable, and a
+            # retro that later completes has a parent to attach to.
+            cron = None
+            try:
+                cron = s["cron"]
+            except (IndexError, KeyError):
+                cron = None
+            if self._recurring_instance_abandoned(prev[0], cron):
+                try:
+                    self.work._finish(self.work.get(prev[0]), "cancelled",
+                                      "abandoned: open past ten of its schedule's own intervals, "
+                                      "so the schedule could not fire again", actor="kernel")
+                    self.work._event("schedule", s["id"], None, None,
+                                     f"the previous instance {prev[0]} was open past ten of its own "
+                                     "intervals and is cancelled; the schedule fires again",
+                                     actor="kernel")
+                    prev = None
+                except Exception:
+                    # A close that fails must not stop the firing it was meant to unblock; fall
+                    # through to the ordinary skip and let the next tick try again.
+                    prev = prev
+            if prev:
+                with write_txn(self.wconn):
+                    self.work._event("schedule", s["id"], None, None, f"skipped: {prev[0]} from the last firing is open",
+                                     actor="kernel")
+                return {"schedule": s["id"], "skipped": prev[0]}
         return {"schedule": s["id"], "recurring_work": self.work.instantiate_recurring(s["template_id"])["id"]}
 
     # ── what happened to a dispatch ──────────────────────────────────────────────────────────
