@@ -1626,3 +1626,68 @@ class AnOpenInstanceNothingCanMoveIsAbandonedCase(unittest.TestCase):
         src = inspect.getsource(Kernel._fire_recurring)
         self.assertIn('"cancelled"', src,
                       "abandonment closes the work as cancelled; it does not remove it")
+
+
+class AHandInIsReadSettledNotPartialCase(unittest.TestCase):
+    """The kernel must not read a result the agent is still writing.
+
+    MEASURED LIVE 2026-11-23, run `run_01M82JQR3...`: the agent wrote `result.json` at 03:03:20 and
+    the driver read it at 03:03:21 -- one second later, mid-write. It parsed as invalid JSON, became
+    an `EnvelopeError`, and `_contract_breach` recorded the run `failed` for a submission the agent
+    had made CORRECTLY. The harness had already said "the run's result was already in"; the kernel
+    simply read too early, and the agent then spent its remaining budget resubmitting.
+
+    A read that returns whatever bytes exist is not a read of the result; it is a read of the write.
+    """
+
+    def setUp(self):
+        import tempfile
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._d.name)
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def test_a_settled_file_is_returned_at_once(self):
+        import time
+        from holon.execution.isolation import read_agent_file
+        p = self.tmp / "result.json"
+        p.write_text('{"decision":"approve"}')
+        t0 = time.time()
+        got = read_agent_file(str(p), settle_s=2.0)
+        self.assertEqual(got, '{"decision":"approve"}')
+        self.assertLess(time.time() - t0, 1.0,
+                        "a complete file must not pay the settle window")
+
+    def test_a_partial_write_is_waited_for(self):
+        import threading
+        import time
+        from holon.execution.isolation import read_agent_file
+        p = self.tmp / "result.json"
+        p.write_text('{"decision": "appr')
+
+        def finish():
+            time.sleep(0.3)
+            p.write_text('{"decision": "approve"}')
+
+        threading.Thread(target=finish, daemon=True).start()
+        got = read_agent_file(str(p), settle_s=2.0)
+        self.assertEqual(got, '{"decision": "approve"}',
+                         "a file still being written must be waited for, not read partial")
+
+    def test_genuinely_malformed_json_is_still_returned(self):
+        """The other half: the caller's breach path must still run and still name the cause. A settle
+        that swallowed a malformed file would hide a real defect behind a retry."""
+        from holon.execution.isolation import read_agent_file
+        p = self.tmp / "result.json"
+        p.write_text("not json at all")
+        self.assertEqual(read_agent_file(str(p), settle_s=0.2), "not json at all")
+
+    def test_the_default_does_not_wait(self):
+        """`refusals.jsonl` is JSON *lines*: it never parses as one document, so a default-on settle
+        would stall that reader for the whole window on every call."""
+        import inspect
+        from holon.execution.isolation import read_agent_file
+        sig = inspect.signature(read_agent_file)
+        self.assertEqual(sig.parameters["settle_s"].default, 0.0,
+                         "the settle must be opt-in; the JSONL readers share this function")

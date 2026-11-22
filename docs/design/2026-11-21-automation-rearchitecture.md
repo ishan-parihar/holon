@@ -2502,3 +2502,46 @@ The success condition measures interventions over an unattended window. Six appr
 because the pipeline moved is the system working; one approval arriving because nothing was moving is
 the jam this whole session was chasing. The instrument cannot tell those apart, which is why the
 *plan-run count* and the *queue depth* have to be read alongside it.
+
+## 5ak. Round 75: the third layer of the same defect -- reading the write, not the result
+
+Rounds 66 and 67 fixed, respectively, the permission that stopped the kernel reading an agent's
+hand-in and the architecture that made the kernel the wrong principal to read it. A fresh
+`result_landed` on the newly-draining plan lane showed a third layer.
+
+    result.json written      03:03:20
+    driver read              03:03:21      one second later, mid-write
+    driver log written       03:03:33
+    run ended                03:03:21 UTC
+
+It parsed as invalid JSON, became an `EnvelopeError`, and `_contract_breach` recorded the run
+`failed` for a submission the agent had made **correctly**. The harness had already said "the run's
+result was already in"; the kernel simply read too early.
+
+`read_agent_file` returned whatever bytes existed, with no completeness check. **A read that returns
+the write is not a read of the result.**
+
+### The fix, and why it is opt-in
+
+It now settles: if the text is not valid JSON, wait for the writer and try again, up to `settle_s`.
+
+Off by default, and that matters -- the same function reads `refusals.jsonl`, which is JSON *lines*
+and therefore never parses as one document. A default-on settle would stall that reader for the whole
+window on every call, which is a real performance regression hidden inside a correctness fix. The two
+single-JSON readers pass `settle_s` explicitly.
+
+A file still malformed after the window is returned **as-is**, so the caller's breach path still runs
+and still names the cause. A settle that swallowed a malformed file would hide a real defect behind a
+retry.
+
+### Four rounds, one symptom
+
+| round | layer | defect |
+|---|---|---|
+| 66 | permission | 97% of `result.json` unreadable by the operator |
+| 67 | architecture | the kernel was the wrong principal to read it |
+| 68 | contract | an annotation's shape voided the whole submission |
+| 75 | timing | the kernel read before the writer finished |
+
+Same symptom every time -- correct work recorded as a failure -- and each fix was necessary. That is
+what a defect with three causes looks like from the inside: each fix reveals the next.

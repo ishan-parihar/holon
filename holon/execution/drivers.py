@@ -318,7 +318,10 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     envelope = None
     try:
         from holon.execution.isolation import read_agent_file
-        text = read_agent_file(brief["result_path"])
+        # settle_s: the agent may still be writing. Measured live 2026-11-23, a result.json
+        # written at 03:03:20 was read at 03:03:21, parsed as invalid JSON, and the run was
+        # recorded failed for a submission the agent had made correctly.
+        text = read_agent_file(brief["result_path"], settle_s=2.0)
         envelope = json.loads(text) if text is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         # Name the cause in the log: a permission refusal and an absent file are different repairs.
