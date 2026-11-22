@@ -51,6 +51,13 @@ _PATTERNS = (
     # corpus as the refusals file beside the log (33 runs carry one) and in 5 logs directly.
     ("tools_refused", re.compile(
         r"neither an allow entry nor a standing grant|lockdown", re.I)),
+    # THE RESULT LANDED AND THE DRIVER SAID SO. Measured live 2026-11-22: four runs failed with
+    # no class, whose logs end with the harness reporting that the run's result was already in --
+    # the agent submitted, the driver stopped, and the run was written `failed`. A silent failure
+    # that is not a failure: it is a success the kernel recorded as a failure, and until it had a
+    # class it sat in the unexplained bucket where nobody could count it.
+    ("result_landed", re.compile(
+        r"result was already in|flush on a closed handle", re.I)),
 )
 
 # The driver's own sections. A harness that was stopped at its deadline says so in stderr; whether

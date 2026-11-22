@@ -1,0 +1,85 @@
+"""The dashboard bot's token lives in the operator's config dir, not in a git tree.
+
+THE DEFECT (2026-11-22). `$HOLON_HOME/telegram.json` was a TRACKED file in the instance's git
+repository, committed in `57c6fa3`: mode 0600 in the working copy is not 0600 in history, and
+`git log -S` recovers it from any clone. The token was moved to `~/.config/holon/telegram.json`
+(0600), untracked with `git rm --cached`, and gitignored.
+
+That move breaks three readers that were written against the old path -- the dashboard adapter,
+`doctor`'s `telegram.token` check, and the backup's carry step -- and each of them fails SILENTLY
+when it cannot find the token: the adapter sends nowhere, the doctor reports "no bot token", and
+the backup stops carrying the credential. So the fallback is a load-bearing part of the move, not
+a convenience.
+"""
+
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+class AdapterFallbackCase(unittest.TestCase):
+    """The adapter resolves the token from the config dir when the instance has none."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self._old_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(self.home)
+        (self.home / ".config" / "holon").mkdir(parents=True)
+
+    def tearDown(self):
+        if self._old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._old_home
+        self.tmp.cleanup()
+
+    def _adapter(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "holon_telegram_test", REPO / "adapters" / "telegram" / "holon_telegram.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_the_config_dir_is_read_when_the_instance_has_no_token(self):
+        (self.home / ".config" / "holon" / "telegram.json").write_text(
+            json.dumps({"bot_token": "from-config"}))
+        cfg = self._adapter()._config(str(self.home / "instance"))
+        self.assertEqual(cfg.get("bot_token"), "from-config")
+
+    def test_an_instances_own_token_still_wins(self):
+        # A fallback, not an override: an instance that carries its own token keeps it.
+        inst = self.home / "instance"
+        inst.mkdir()
+        (inst / "telegram.json").write_text(json.dumps({"bot_token": "from-instance"}))
+        (self.home / ".config" / "holon" / "telegram.json").write_text(
+            json.dumps({"bot_token": "from-config"}))
+        cfg = self._adapter()._config(str(inst))
+        self.assertEqual(cfg.get("bot_token"), "from-instance")
+
+    def test_neither_present_resolves_to_nothing_rather_than_raising(self):
+        cfg = self._adapter()._config(str(self.home / "instance"))
+        self.assertEqual(cfg.get("bot_token"), "")
+
+
+class ReaderGuardCase(unittest.TestCase):
+    """The other two readers must look in the config dir too, or they report a false empty."""
+
+    def test_the_doctor_scans_the_config_dir(self):
+        src = (REPO / "holon" / "integrity" / "doctor.py").read_text()
+        self.assertIn('Path.home() / ".config" / "holon"', src,
+                      "doctor's telegram.token would report 'no bot token' on an instance that has one")
+
+    def test_the_backup_carries_the_config_dir_copy(self):
+        src = (REPO / "holon" / "integrity" / "backup.py").read_text()
+        self.assertIn('Path.home() / ".config" / "holon" / "telegram.json"', src,
+                      "the backup would silently stop carrying the credential")
+
+
+if __name__ == "__main__":
+    unittest.main()

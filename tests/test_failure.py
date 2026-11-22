@@ -306,3 +306,54 @@ console.log(JSON.stringify({ found: Boolean(row), cause: row && row.failure_clas
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResultLandedIsNotAFailureCase(unittest.TestCase):
+    """A run the harness says SUCCEEDED must not be written down as an unexplained failure.
+
+    MEASURED LIVE 2026-11-22: four runs failed with `failure_class` NULL, whose logs end with the
+    harness reporting `[stopped: the run's result was already in]` and `[flush on a closed handle]`.
+    The agent had submitted; the driver stopped; the run was recorded `failed`. That is a success
+    the kernel wrote down as a failure, and because nothing classified it, it sat in the
+    unexplained bucket where nobody could count it -- the exact shape objective 5 exists to remove.
+    """
+
+    def setUp(self):
+        import tempfile
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = self._d.name
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def _log(self, text):
+        p = Path(self.tmp) / "driver.log"
+        p.write_text(text)
+        return str(p)
+
+    def test_the_harness_saying_the_result_landed_is_a_class(self):
+        from holon.execution.failure import classify_log
+        log = self._log("some work\n\n[stopped: the run's result was already in]\n")
+        cls, ev = classify_log(log)
+        self.assertEqual(cls, "result_landed")
+        self.assertIn("already in", ev)
+
+    def test_the_closed_handle_form_is_the_same_class(self):
+        from holon.execution.failure import classify_log
+        log = self._log(
+            'dsh: session "s1": flush on a closed handle\n'
+                        "[stopped: the run's result was already in]\n")
+        self.assertEqual(classify_log(log)[0], "result_landed")
+
+    def test_a_genuinely_silent_log_stays_unknown(self):
+        """The class must not swallow the case it cannot explain -- an unknown that reads as a
+        success would be worse than the gap it closes."""
+        from holon.execution.failure import classify_log
+        log = self._log("I am thinking about it\n\n")
+        self.assertEqual(classify_log(log)[0], "unknown")
+
+    def test_the_class_is_in_the_vocabulary(self):
+        """A class the vocab does not carry is normalised back to unknown, so a pattern that
+        names a class nobody declared would look like a fix and change nothing."""
+        from holon.core import vocab
+        self.assertIn("result_landed", vocab.FAILURE_CLASSES)
