@@ -69,9 +69,11 @@ cycle-breaker — every `from holon.cli import …` site in the kernel is lazy f
 and a module-scope import is a real dependency the layers must honour. A first version of the pack
 walked the AST without tracking scope, so it reported 15 reverse edges including three lazy `cli`
 imports this document calls acceptable. Measured after the fix, 2026-11-19:
-`capabilities → execution` ×1 (`context.py` imports `Work` for its type) and `integrity → execution`
-×1 (`doctor.py` opens the Kernel, because a checker that reads what it checks is the point). The
-remaining `integrity → execution` sites are function-local and are not edges.
+`capabilities → execution` ×1 (`context.py` imports `Work` for its type) and
+`integrity → execution` ×2 (`doctor.py` opens the Kernel AND its `service` module -- because a
+checker that reads what it checks is the point, and it needs the commands an operation declares),
+both named in `imports.DELIBERATE_UPWARD`. The remaining `integrity → execution` sites are
+function-local and are not edges.
 
 The rule the pack enforces is narrower and truer than a chain:
 **a module-scope import of the interface layer (`cli`/`mcp`) from outside it is an error** — that is
