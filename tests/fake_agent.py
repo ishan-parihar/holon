@@ -78,7 +78,10 @@ elif stage == "verify":
     ok = (workdir / "hello.txt").exists() or (workdir / "conformance.txt").exists()
     env = {"verdict": "pass" if ok else "fail", "note": "the file " + ("exists" if ok else "is missing")}
 else:  # retro
-    env = {"summary": "a write failed", "cause": "the disk was full", "learnings": ["check disk space first"],
+    # a MEMORY_ENTRY is `{content}` (contract.py:41). The conformance agent is the example every
+    # adapter author reads, so it models the contract rather than a shape the drop pass discards.
+    env = {"summary": "a write failed", "cause": "the disk was full",
+           "learnings": [{"content": "check disk space first"}],
            "actions": [{"title": "Add a disk check", "intent": "fail fast when the disk is full"}]}
 
 if "env-probe" in modes and stage == "execute":   # G8: prove a dept secret reached the body
