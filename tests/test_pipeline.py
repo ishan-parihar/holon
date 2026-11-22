@@ -446,7 +446,7 @@ class CollectiveMemory(KernelCase):
     def test_planner_and_verifier_learn_too(self):
         t = self.add(dept="eng", task_class="demo")
         c = self.k.claim("plan", self.hod, task_id=t["id"])
-        self.k.submit(c.run["id"], self.plan_env(learnings=["plans here need a rollback line"]))
+        self.k.submit(c.run["id"], self.plan_env(learnings=[{"content": "plans here need a rollback line"}]))
         self.assertTrue(any("rollback line" in i["content"] for i in self.k.memory.live_items([f"emp:{self.hod}"])))
 
     def test_successor_inherits_memory(self):
