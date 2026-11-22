@@ -74,7 +74,7 @@ def _dept_scripts(k, slug: str) -> list[str]:
 # module constant because the rule and its guard must read one source of truth: a copy in the
 # test is a tautology, and the 2026-10-24 entropy audit found two fences over one registry that
 # disagreed for exactly this reason.
-ENV_NAMES = r"\b(HOLON_[A-Z_]+|HOLON|PYTHONUNBUFFERED|PYTHONPATH|PATH)\b"
+ENV_NAMES = r"\b(HOLON_[A-Z_]+|HOLON|PYTHONUNBUFFERED|PYTHONPATH|PATH|HOME)\b"
 DOC_FILES = ("README.md", "AGENTS.md")
 # The workspace instruction budget: the harness truncates a workspace instruction file at this
 # size, so a file over it loses its tail without a word. AGENTS.md is read by every agent that

@@ -121,8 +121,15 @@ def kernel_env(home: Home) -> dict[str, str]:
     # No credentials: the kernel's own `HOLON_CHAIR_KEY`/`HOLON_KEY` never reach a harness (the
     # run() isolated branch drops them explicitly, and the non-isolated one drops them here).
     safe_path = os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+    # HOME IS NOT A CREDENTIAL, AND A SCRIPT WITHOUT ONE CANNOT FIND ITSELF. Measured live
+    # 2026-11-22: `company-kb-regrade.sh` begins `set -uo pipefail` and then `cd "$HOME/holon/..."`
+    # on the next line, so the script lane -- which hands a command this allowlist and nothing
+    # else -- killed it with `HOME: unbound variable` on a daily clock, at streak 4, for days. The
+    # script was right to fail loudly; the environment was wrong to omit a variable every shell
+    # user takes for granted. It is not a secret, it does not widen the trust boundary, and the
+    # allowlist's purpose -- keeping CREDENTIALS out of a command's reach -- is untouched by it.
     return {"HOLON_HOME": str(home.root), "PYTHONPATH": pythonpath, "HOLON": holon_command(home),
-            "PATH": safe_path}
+            "PATH": safe_path, "HOME": os.environ.get("HOME") or str(Path.home())}
 
 
 def build(home: Home, run: dict, node: dict, context_md: str, library: Library | None = None,
