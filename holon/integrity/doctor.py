@@ -87,6 +87,31 @@ def _isolation(k, add) -> dict:
     except isolation.IsolationError as e:
         add("error", "isolation.broker", f"{e}: agents cannot reach the organization (systemctl --user start "
             "holon-broker)")
+        return parts
+    # REACHABLE IS NOT CURRENT. The check above passed for 5.6 days while the broker served a
+    # contract that predated the `repair` stage -- it had been running since 11-17 and `repair`
+    # entered `contract.SPECS` on 11-18 -- so every repair submission came back
+    # `unknown stage 'repair'`, the run was marked failed, and the estate recorded a cluster of
+    # `result_landed` incidents whose cause was a stale PROCESS rather than a wrong file. Nothing
+    # in the tree was wrong, which is why nine rounds of file-level fixes did not clear it.
+    try:
+        running = isolation.broker_code_version(k.isolation["broker"], timeout=10)
+    except (isolation.IsolationError, OSError):
+        return parts          # the reachability check already said what is wrong
+    parts["broker_stages"] = running.get("stages") or []
+    missing = sorted(set(vocab.STAGES) - set(running.get("stages") or []))
+    if missing:
+        add("error", "isolation.broker_stale",
+            f"the broker is running code that does not know the stage(s) {', '.join(missing)}: it has "
+            f"been up since before they existed, so every {missing[0]} submission is refused with "
+            f"'unknown stage' and the run is recorded as a failed hand-in. Restart it "
+            f"(`systemctl --user restart holon-broker`) -- the tree is correct, the PROCESS is old"
+            + (f"; pid {running.get('pid')}" if running.get("pid") else ""))
+    if running.get("stages") and not running.get("annotation_repair"):
+        add("error", "isolation.broker_stale",
+            "the broker predates the annotation repair: a malformed `learnings` or `proposals` entry "
+            "still voids the whole submission rather than being dropped. Restart it "
+            "(`systemctl --user restart holon-broker`)")
     return parts
 
 
