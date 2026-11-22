@@ -1885,6 +1885,26 @@ def run(k) -> list[dict]:
                 "root, no kernel vocabulary. Declare it (a [scope] root, or a work's workdir) or "
                 "remove it — an undeclared directory is where placement discipline goes to die")
 
+    # The FILE half of scope.stray. `paths.py` derives every path from HOLON_HOME: work.db is
+    # `execution/runtime/work.db`, memory.db is `capabilities/memory/memory.db`, and nothing the
+    # kernel opens lives at the instance root. A `*.db` (and its -wal/-shm sidecars) sitting at
+    # the root is therefore an undeclared database -- measured live 2026-11-23, an empty 8 KB
+    # `work.db` beside the real 41 MB one, left by a probe that built a Kernel at the wrong home.
+    # The cost is quiet: a tool or a reader that globs for `work.db` can open the empty one, and
+    # the layout rule that keeps an instance legible ("every path derives from HOLON_HOME") is
+    # broken with no signal. A stray directory is fenced above; this is the same rule for files.
+    if k.home.root.is_dir():
+        for f in sorted(k.home.root.iterdir()):
+            if not f.is_file():
+                continue
+            name = f.name
+            if name.endswith((".db", ".db-wal", ".db-shm")):
+                add("warning", "stray.db",
+                    f"{name} sits at the instance root: no kernel path opens a database there "
+                    "(work.db is execution/runtime/work.db, memory.db is capabilities/memory/"
+                    "memory.db). Remove it — a second database at the root is where a reader opens "
+                    "the wrong file and the one-path-per-database rule stops holding")
+
     # separation of duties, in history
     for r in q("SELECT a.id, a.decided_by FROM tasks a JOIN task_needs n ON n.task_id=a.id JOIN outputs o "
                "ON o.task_id=n.needs_id WHERE a.stage='approve' AND a.decided_by IS NOT NULL"):

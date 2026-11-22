@@ -363,12 +363,20 @@ class Dream:
             for g in groups:
                 proposals.extend(analyze(g, now_items=items))
             for p in proposals:
+                # The summary is the BODY'S OWN WORDS -- untrusted. It reaches the row through
+                # `evidence` (analyze puts `summary[:400]` there), so the evidence is scrubbed at
+                # this single write choke point exactly as the content is: a dream row a reader
+                # reviews and may promote must not carry a credential the body printed forward.
+                # Measured while writing test_an_injection_in_a_research_brief_is_scrubbed: the
+                # content was scrubbed and the evidence was not, so an `AKIA…` in a summary landed
+                # verbatim in `dream_mutations.evidence`.
+                evidence_json = scrub_text(json.dumps(p.get("evidence") or {}))
                 with write_txn(self.conn):
                     self.conn.execute(
                         "INSERT INTO dream_mutations (mutation_id, run_id, operation, node_id, content,"
                         " rationale, evidence, state, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                         (new_id("mut"), rid, p["operation"], p.get("node_id"), scrub_text(p["content"]),
-                         p["rationale"], json.dumps(p.get("evidence") or {}), "proposed", now()))
+                         p["rationale"], evidence_json, "proposed", now()))
             last = records[-1].run_id if records else wm
             committed = self._commit(rid) if auto_commit else 0
             self._finish(rid, STATUS_COMMITTED if auto_commit else STATUS_PROPOSED,

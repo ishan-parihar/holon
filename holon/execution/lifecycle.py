@@ -110,7 +110,8 @@ class Lifecycle:
         return "proposed"
 
     def set_state(self, kind: str, ref: str, state: str, *, actor: str,
-                  note: str | None = None, dossier: str | None = None) -> str:
+                  note: str | None = None, dossier: str | None = None,
+                  probed: bool = False) -> str:
         """Move a row to `state`, or refuse.
 
         The actor check for the flip lives HERE and not in the CLI: the grant of autonomy is the one
@@ -150,6 +151,24 @@ class Lifecycle:
                     f"{kind}:{ref} may not move from testing to production without a quality "
                     f"dossier: R5 exists to produce the evidence this grant rests on. Attach one "
                     f"with `holon lifecycle dossier {ref}` or pass dossier=<path>")
+            # A dossier that measured the history but never PROVED the automation still works is a
+            # real and useful artefact -- it is what the heartbeat's sweep builds, and it cannot do
+            # otherwise -- but it is not what objective 2 asks the grant to rest on. Objective 2
+            # names both load-bearing parts: what it actually wrote, AND a twice-run regression
+            # probe. A flip that accepted the first without the second would ratify the weaker
+            # evidence while reading as if it had the stronger.
+            #
+            # `probed` defaults to 0 for every row written before migration 0039, so this refuses
+            # the flip for the whole existing estate until each dossier is regenerated with a probe
+            # command. That is deliberate: a Chair who wants the grant should run
+            #     holon lifecycle dossier <ref> --probe '<its command>'
+            # which is one command, and is the same command that produces the evidence worth having.
+            if not (probed or row["probed"]):
+                raise LifecycleError(
+                    f"{kind}:{ref} has a dossier attached but its twice-run regression probe never "
+                    f"ran, so the grant would rest on measured history without proof the automation "
+                    f"still works. Run `holon lifecycle dossier {ref} --probe '<its command>'` "
+                    f"(twice, and compare) and try again")
         # A BLANK `dossier` IS NOT AN INSTRUCTION TO ERASE THE POINTER. The guard above accepts a
         # stored path when the argument is blank -- right -- and then `COALESCE(?, dossier)` wrote
         # that blank over it, because SQLite returns the empty string rather than NULL. Promoting an
@@ -159,19 +178,27 @@ class Lifecycle:
         # caller named nothing, so COALESCE keeps the stored value.
         self.conn.execute(
             "UPDATE automation_lifecycle SET state=?, since=?, changed_by=?, note=COALESCE(?, note), "
-            "dossier=COALESCE(?, dossier) WHERE kind=? AND ref=?",
-            (state, _now(), actor, note, (dossier or None), kind, ref))
+            "dossier=COALESCE(?, dossier), probed=MAX(probed, ?) WHERE kind=? AND ref=?",
+            (state, _now(), actor, note, (dossier or None), 1 if probed else 0, kind, ref))
         return state
 
-    def set_dossier(self, kind: str, ref: str, path: str) -> None:
+    def set_dossier(self, kind: str, ref: str, path: str, *, probed: bool = False) -> None:
         """Attach the quality dossier's location, without changing state.
 
         Separated from `set_state` because a dossier is evidence, and evidence arriving is not a
         state change. A Chair flipping to production with no dossier attached is a decision taken
         without the evidence R5 exists to produce.
+
+        `probed` records whether the dossier's twice-run regression probe actually RAN (migration
+        0039). The distinction is the whole of objective 2's second clause: a dossier can measure
+        what an automation wrote without ever proving it still works, and the heartbeat's sweep does
+        exactly that -- it cannot probe, because re-running an operation's own command could have
+        side effects. So a swept dossier is attached-but-unproved, which is a truthful state, and the
+        flip gate below treats it differently from a proved one.
         """
         cur = self.conn.execute(
-            "UPDATE automation_lifecycle SET dossier=? WHERE kind=? AND ref=?", (path, kind, ref))
+            "UPDATE automation_lifecycle SET dossier=?, probed=? WHERE kind=? AND ref=?",
+            (path, 1 if probed else 0, kind, ref))
         if cur.rowcount == 0:
             raise LifecycleError(f"no lifecycle row for {kind}:{ref}")
 

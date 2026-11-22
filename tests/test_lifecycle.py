@@ -21,8 +21,28 @@ from pathlib import Path
 from holon.core import vocab
 from holon.execution import lifecycle
 
-MIGRATION = (Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
-             / "0038_automation_lifecycle.sql")
+_MIG_DIR = Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
+
+
+def _lifecycle_migrations(mig_dir=None):
+    """Every migration file whose text touches `automation_lifecycle`, in name order.
+
+    Derived from the files rather than listed. A hand-kept list is a place where a new migration is
+    silently forgotten -- which is what happened when 0039 added `probed`: this suite failed with
+    "no such column: probed" instead of testing the new rule, because the fixture built the table
+    from one named file and the others were invisible.
+    """
+    d = Path(mig_dir) if mig_dir else _MIG_DIR
+    return [f"{p.name}" for p in sorted(d.glob("*.sql"))
+            if "automation_lifecycle" in p.read_text()] + [
+            f"{p.name}" for p in sorted(d.glob("*.py"))
+            if "automation_lifecycle" in p.read_text()]
+
+
+def _apply_lifecycle_migrations(conn, mig_dir=None):
+    for name in _lifecycle_migrations(mig_dir):
+        conn.executescript((Path(mig_dir or _MIG_DIR) / name).read_text())
+
 
 
 # The migration backfills from these two tables, so a test database needs the shapes they have in a
@@ -38,7 +58,7 @@ def db() -> sqlite3.Connection:
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.executescript(_PREREQ)
-    c.executescript(MIGRATION.read_text())
+    _apply_lifecycle_migrations(c)
     return c
 
 
@@ -57,7 +77,7 @@ class TransitionCase(unittest.TestCase):
     def test_the_happy_path_is_proposed_testing_production(self):
         self.l.declare("operation", "tsk_1", actor="chair")
         self.l.set_state("operation", "tsk_1", "testing", actor="chair")
-        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d", probed=True)
         self.assertEqual(self.l.state_of("operation", "tsk_1"), "production")
 
     def test_only_the_chair_may_grant_production(self):
@@ -75,15 +95,15 @@ class TransitionCase(unittest.TestCase):
 
     def test_a_proposed_row_may_not_skip_testing(self):
         with self.assertRaises(lifecycle.LifecycleError):
-            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d", probed=True)
 
     def test_retired_is_terminal_for_autonomy(self):
         self.l.declare("operation", "tsk_1", actor="chair")
         self.l.set_state("operation", "tsk_1", "testing", actor="chair")
-        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d", probed=True)
         self.l.set_state("operation", "tsk_1", "retired", actor="chair")
         with self.assertRaises(lifecycle.LifecycleError):
-            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d", probed=True)
 
     def test_a_retired_row_may_be_revived_into_testing_not_production(self):
         self.l.declare("operation", "tsk_1", actor="chair")
@@ -95,7 +115,7 @@ class TransitionCase(unittest.TestCase):
     def test_production_may_be_demoted_to_testing_on_a_regression(self):
         self.l.declare("operation", "tsk_1", actor="chair")
         self.l.set_state("operation", "tsk_1", "testing", actor="chair")
-        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d", probed=True)
         self.l.set_state("operation", "tsk_1", "testing", actor="chair")
         self.assertEqual(self.l.state_of("operation", "tsk_1"), "testing")
 
@@ -137,7 +157,7 @@ class BackfillCase(unittest.TestCase):
         INSERT INTO adopted_automations VALUES ('u1','systemd-user','holon-tick.timer','heartbeat',
                                                 'active','2026-11-21T00:00:00Z','chair','2026-11-15T00:00:00Z');
         """)
-        self.conn.executescript(MIGRATION.read_text())
+        _apply_lifecycle_migrations(self.conn)
 
     def tearDown(self):
         self.conn.close()
@@ -155,8 +175,17 @@ class BackfillCase(unittest.TestCase):
         self.assertEqual(n, 0, "no automation has been reviewed, so none is trusted")
 
     def test_the_backfill_is_idempotent(self):
+        """Re-run the BACKFILL, which is what this case is about.
+
+        Deliberately 0038 alone. Re-applying every lifecycle migration would re-run
+        `0039_lifecycle_probed.sql`'s `ALTER TABLE ... ADD COLUMN`, and SQLite has no
+        `ADD COLUMN IF NOT EXISTS` -- so the second application raises `duplicate column name`.
+        That is a property of a one-shot DDL script, not of the backfill this asserts on, and
+        folding the two together would make the case fail for a reason unrelated to its subject.
+        """
         before = self.conn.execute("SELECT count(*) FROM automation_lifecycle").fetchone()[0]
-        self.conn.executescript(MIGRATION.read_text())
+        mig = _MIG_DIR / "0038_automation_lifecycle.sql"
+        self.conn.executescript(mig.read_text())
         after = self.conn.execute("SELECT count(*) FROM automation_lifecycle").fetchone()[0]
         self.assertEqual(before, after, "a re-run must not duplicate or re-stamp the backfill")
 
@@ -205,7 +234,12 @@ class ActorDefaultCase(unittest.TestCase):
         l = lifecycle.Lifecycle(self.conn)
         l.declare("operation", "t1", actor="chair")
         l.set_state("operation", "t1", "testing", actor="chair")
-        self.assertEqual(l.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1"), "production")
+        # probed=True: this case is about WHO may flip, not what evidence the flip rests on. The
+        # evidence rule is migration 0039's and has its own case; marking this row proved keeps the
+        # case measuring the actor check it was written to measure.
+        self.assertEqual(
+            l.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1",
+                        probed=True), "production")
 
     def test_declare_does_not_default_to_the_chair_either(self):
         import inspect
@@ -314,26 +348,29 @@ class DossierBeforeAutonomyCase(unittest.TestCase):
     def test_the_flip_succeeds_with_a_dossier(self):
         self._testing()
         state = self.lc.set_state("operation", "t1", "production", actor="chair",
-                                  dossier="dossier:t1")
+                                  dossier="dossier:t1", probed=True)
         self.assertEqual(state, "production")
 
     def test_an_attached_dossier_counts(self):
         """The evidence may have arrived earlier via `set_dossier`; the flip must see it."""
         self._testing()
-        self.lc.set_dossier("operation", "t1", "dossier:t1")
+        self.lc.set_dossier("operation", "t1", "dossier:t1", probed=True)
         self.assertEqual(
-            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1"), "production")
+            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1",
+                          probed=True), "production")
 
     def test_a_dossier_attached_in_the_same_call_counts(self):
         self._testing()
         self.assertEqual(
-            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:x"),
+            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:x",
+                              probed=True),
             "production")
 
     def test_returning_to_testing_needs_no_dossier(self):
         """A demotion is not a grant, and requiring evidence for it would be an obstacle."""
         self._testing()
-        self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1")
+        self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1",
+                          probed=True)
         self.assertEqual(self.lc.set_state("operation", "t1", "testing", actor="chair"), "testing")
 
     def test_retiring_needs_no_dossier(self):
@@ -354,6 +391,23 @@ class DossierBeforeAutonomyCase(unittest.TestCase):
         self._testing()
         with self.assertRaises(lifecycle.LifecycleError):
             self.lc.set_state("operation", "t1", "production", actor="chair", dossier="")
+
+
+class EveryLifecycleMigrationIsAppliedCase(unittest.TestCase):
+    """A fixture that names migrations by hand is a fixture a new migration can miss.
+
+    MEASURED: when 0039 added `probed`, this suite failed with `sqlite3.OperationalError: no such
+    column: probed` -- not because the rule was wrong, but because the fixture built the table from
+    two named files and the third was invisible. That is the round-50 rule in a new place: a check
+    that validates each item it knows about cannot detect an item it does not.
+    """
+
+    def test_the_fixture_applies_every_lifecycle_migration(self):
+        mig = Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
+        found = _lifecycle_migrations(mig)
+        self.assertIn("0038_automation_lifecycle.sql", found)
+        self.assertIn("0039_lifecycle_probed.sql", found,
+                      "the fixture must apply 0039, or `probed` is missing and the gate cannot read it")
 
 
 class ABlankDossierDoesNotEraseCase(unittest.TestCase):
@@ -382,12 +436,23 @@ class ABlankDossierDoesNotEraseCase(unittest.TestCase):
             "enabled INTEGER);"
             "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose"
             " TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
-        for f in ("0037_automation_gates.sql", "0038_automation_lifecycle.sql"):
+        # APPLY EVERY MIGRATION THAT TOUCHES THIS TABLE, not a hand-kept list. A list is a place
+        # where a new migration is silently forgotten -- which is exactly what happened when 0039
+        # added `probed`: the suite failed with "no such column: probed" instead of testing the new
+        # rule, because the fixture built the table from two named files and the third was invisible.
+        # The guard below (test_every_lifecycle_migration_is_applied) keeps this honest.
+        applied_here = _lifecycle_migrations(mig)
+        for f in applied_here:
             self.conn.executescript((mig / f).read_text())
         self.lc = lifecycle.Lifecycle(self.conn)
         self.lc.declare("operation", "sch_1", actor="chair")
         self.lc.set_state("operation", "sch_1", "testing", actor="chair")
-        self.lc.set_dossier("operation", "sch_1", "/tmp/real-dossier.json")
+        # probed=True: this case tests DOSSIER MECHANICS -- which pointer survives a blank argument,
+        # and whether a real one replaces it. It is not testing the evidence rule, and migration 0039
+        # added one: a flip now needs a dossier whose twice-run regression probe RAN. Marking this
+        # fixture's dossier proved keeps the case measuring what it was written to measure. The new
+        # rule has its own case (test_a_flip_needs_a_proved_dossier_case), so nothing is lost.
+        self.lc.set_dossier("operation", "sch_1", "/tmp/real-dossier.json", probed=True)
 
     def tearDown(self):
         self.conn.close()
@@ -400,6 +465,27 @@ class ABlankDossierDoesNotEraseCase(unittest.TestCase):
     def test_a_real_dossier_replaces_the_old_one(self):
         self.lc.set_state("operation", "sch_1", "production", actor="chair", dossier="/tmp/new.json")
         self.assertEqual(self.lc.row("operation", "sch_1")["dossier"], "/tmp/new.json")
+
+    def test_a_flip_needs_a_proved_dossier_case(self):
+        """Migration 0039's rule, at this layer: a dossier that measured history but never PROVED
+        the automation still works does not carry a grant of autonomy.
+
+        Objective 2 names both load-bearing parts -- what it actually wrote, AND a twice-run
+        regression probe. Before this, any attached dossier carried the flip, including every one the
+        heartbeat's sweep builds, which cannot probe and says so.
+        """
+        lc = lifecycle.Lifecycle(self.conn)
+        lc.declare("operation", "sch_3", actor="chair")
+        lc.set_state("operation", "sch_3", "testing", actor="chair")
+        lc.set_dossier("operation", "sch_3", "/tmp/measured-but-unproved.json", probed=False)
+        with self.assertRaises(lifecycle.LifecycleError) as cm:
+            lc.set_state("operation", "sch_3", "production", actor="chair")
+        self.assertIn("probe", str(cm.exception).lower(),
+                      "the refusal must name the missing proof, not just say no")
+        # And the proved form carries it, so the rule is not an obstacle.
+        lc.set_dossier("operation", "sch_3", "/tmp/proved.json", probed=True)
+        self.assertEqual(lc.set_state("operation", "sch_3", "production", actor="chair"),
+                         "production")
 
     def test_the_flip_still_refuses_with_no_dossier_at_all(self):
         """The round-16 rule is untouched: a row with none and none supplied is still refused."""

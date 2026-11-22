@@ -1,0 +1,25 @@
+-- The flip's second lock: a dossier that was PROVED, not merely attached.
+--
+-- WHY. Objective 2 asks for a dossier whose load-bearing parts are what the automation actually
+-- wrote -- measured, not declared -- AND a twice-run regression probe. Migration 0038 gave the
+-- table a `dossier` pointer, and `lifecycle.set_state` refuses a `testing -> production` flip
+-- without one. But the pointer records only that a dossier EXISTS, not that its probe ever ran.
+--
+-- Measured live 2026-11-23: the heartbeat's dossier sweep attaches `dossier:<ref>` to every
+-- dossier-less row, and every dossier it builds carries
+--     "probe": {"ran": false, "reason": "no probe command was supplied"}
+-- because a probe needs a command, and re-running an operation's own command automatically could
+-- have side effects (a digest that sends, a posting that publishes). So the sweep is right not to
+-- probe, and the pointer is right to be attached -- and together they let a Chair flip an
+-- automation to production on a dossier that measured its history but never proved it still works.
+--
+-- The evidence was one boolean away from being checkable and nothing stored it. This column is
+-- that boolean. `set_dossier` takes it, the CLI records it when `--probe` was supplied and the
+-- probe ran twice, and the flip gate reads it. A NULL or 0 means "attached, not proved", which is
+-- a truthful and useful state: it is what the sweep produces, and it says the Chair is being asked
+-- to trust measured history without a live regression check.
+--
+-- WHY NOT A NEW TABLE. One boolean per row, read only by the gate that already reads the row. A
+-- table would be a join to answer a question about a column that is already there.
+
+ALTER TABLE automation_lifecycle ADD COLUMN probed INTEGER NOT NULL DEFAULT 0;
