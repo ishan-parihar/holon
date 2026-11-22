@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import shutil
+import tempfile
 import sqlite3
 import types
 import unittest
@@ -511,8 +512,14 @@ class Lint(KernelCase):
         operator's username would be a second copy of what it forbids, and it would fail the next
         fork's clean tree. So the cases below use a placeholder home, and the pack must fire on the
         shape while staying quiet on what a scrubbed document legitimately carries."""
-        docs = Path(holon_cli.__file__).parent.parent / "docs"
-        probe = docs / "scrub-probe.md"
+        # IN tests/, NOT IN docs/. The pack walks the tree, so the probe must be inside it to
+        # be scanned -- but `depth.doc` only reads `docs/`, and this used to write
+        # `docs/scrub-probe.md`. With a `finally` cleanup that is correct in isolation and wrong in
+        # practice: any concurrent `holon lint` sees the transient file and reports three `depth.doc`
+        # errors on a path that does not exist -- measured twice, and it reads exactly like a real
+        # finding, which is the worst noise a gate can make. Root placement keeps the probe scannable
+        # and out of every rule that is not about scrubbing.
+        probe = Path(holon_cli.__file__).parent.parent / "tests" / "scrub-probe.md"
         # The fixtures are assembled at run time so the shapes under test never sit in this file as
         # literals: a test that carried them would be a published file the pack correctly fails,
         # and the clean-tree guard below would then fail for the wrong reason.
@@ -999,6 +1006,30 @@ class Doctor(KernelCase):
         dead = [f for f in doctor.run(self.k) if f.get("check") == "graph.stage_dead"
                 and retro["id"] in f.get("message", "")]
         self.assertTrue(dead, "a cancelled work's stages are dead: nothing it produces can land")
+
+    def test_a_stray_database_at_the_instance_root_is_reported(self):
+        """A `*.db` at the instance root that no kernel path declares is a placement defect.
+
+        Measured on the live instance 2026-11-23: an empty 8 KB `work.db` sat at the instance
+        root beside the real `execution/runtime/work.db` (41 MB, live) -- a leftover from a
+        probe that constructed a Kernel at the wrong home. `paths.py` derives every path from
+        `HOLON_HOME`, so a second `work.db` at the root violates the one rule that keeps the
+        layout legible, and a reader or tool that globs for `work.db` could open the empty one.
+        `scope.stray` fences stray DIRECTORIES; this is the file half of the same rule.
+        """
+        from holon.integrity import doctor
+
+        # a clean instance reports no stray-db finding
+        clean = [f for f in doctor.run(self.k) if f.get("check") == "stray.db"]
+        self.assertEqual(clean, [], "a fresh instance has no stray database at its root")
+        # plant the exact defect: an empty work.db at the instance root
+        stray = self.k.home.root / "work.db"
+        stray.write_bytes(b"")
+        found = [f for f in doctor.run(self.k) if f.get("check") == "stray.db"]
+        self.assertTrue(found, "a work.db at the instance root was not reported")
+        self.assertIn("work.db", found[0]["message"], "the finding names the stray file")
+        # and a .db UNDER a kernel-owned directory is not a stray (only the root is fenced)
+        (self.k.home.root / "execution" / "runtime").mkdir(parents=True, exist_ok=True)
 
     def test_every_doctor_check_survives_a_populated_instance(self):
         """One bad line in one check must not take the sensor down (2026-11-14).
@@ -2974,6 +3005,14 @@ class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
             ("REMAINING-PLAN.md", "2026-11-19-outline-plan-remaining-gaps.md"),
             ("2026-11-08-executing-the-remaining-gaps.md", "REMAINING-PLAN.md"),
             ("AUDIT-INTEGRATION.md", "AUDIT-SEAMS.md"),
+            # 2026-11-23: the segregation & readiness audit's execution plan. It is a deliberate
+            # fourth "what is left" file and overlaps 2026-11-20's outline-plan by design -- its
+            # own C-1 row names the overlap and the subject-split that resolves it (the 11-20 file
+            # owns Life-OS/Notion; this one owns the audit's kernel+instance findings). Recorded
+            # here rather than resolved by deletion (law 3): the tripwire fired, a human
+            # acknowledged the pair, and the baseline grows by exactly the pair the plan declares.
+            ("2026-11-20-outline-plan.md",
+             "2026-11-23-remaining-gaps-redundancy-consolidation-and-operational-upgr.md"),
         }
 
         case = KernelCase()

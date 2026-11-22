@@ -29,9 +29,30 @@ would prove nothing.
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from tests.helpers import KernelCase
 
+
+
+def _lifecycle_migrations(mig_dir):
+    """Every migration file whose text touches `automation_lifecycle`, in name order."""
+    d = Path(mig_dir)
+    return [f"{p.name}" for p in sorted(d.glob("*.sql"))
+            if "automation_lifecycle" in p.read_text()] + [
+            f"{p.name}" for p in sorted(d.glob("*.py"))
+            if "automation_lifecycle" in p.read_text()]
+
+
+class EveryLifecycleMigrationIsAppliedInThisSuiteCase(unittest.TestCase):
+    """The same guard as test_lifecycle's: a fixture that names migrations cannot see a new one."""
+
+    def test_the_fixture_covers_0039(self):
+        mig = Path("holon/migrations/work")
+        found = _lifecycle_migrations(mig)
+        self.assertIn("0038_automation_lifecycle.sql", found)
+        self.assertIn("0039_lifecycle_probed.sql", found,
+                      "without 0039 the `probed` column is absent and the flip gate cannot read it")
 
 class TestingIsAlwaysVerifiedCase(KernelCase):
     """A `testing` automation's results are never sampled out of verification."""
@@ -59,6 +80,10 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
         # shape `tests/test_lifecycle.py` uses. A full kernel instance would test the install.
         import sqlite3
         from pathlib import Path as _P
+        # Derived from the FILES, not a hand-kept list: a named list is exactly where a new
+        # migration is silently forgotten, which is what 0039 proved -- this fixture built the table
+        # from two files and every case here failed with "no such column: probed" rather than
+        # exercising the rule. test_every_lifecycle_migration_is_applied_in_this_suite guards it.
         mig = _P("holon/migrations/work")
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
@@ -66,7 +91,7 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
             "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, enabled INTEGER);"
             "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT,"
             " purpose TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
-        for f in ("0037_automation_gates.sql", "0038_automation_lifecycle.sql"):
+        for f in _lifecycle_migrations(mig):
             self.conn.executescript((mig / f).read_text())
 
     def tearDown(self):
@@ -95,7 +120,7 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
         lc = lifecycle.Lifecycle(self.conn)
         lc.declare("operation", "t1", actor="chair")
         lc.set_state("operation", "t1", "testing", actor="chair")
-        lc.set_state("operation", "t1", "production", actor="chair", dossier="d")
+        lc.set_state("operation", "t1", "production", actor="chair", dossier="d", probed=True)
         self.assertTrue(lc.is_production("operation", "t1"))
 
     def test_by_state_groups_rows(self):
@@ -177,7 +202,7 @@ class TheRuleUsesTheRightIdentityCase(unittest.TestCase):
         k.lifecycle.set_state("operation", "sch_1", "testing", actor="chair")
         self.assertEqual(k._automation_state(stage["id"]), "testing",
                          "a tsk_… stage of a sch_… operation must resolve to that row")
-        k.lifecycle.set_state("operation", "sch_1", "production", actor="chair", dossier="d")
+        k.lifecycle.set_state("operation", "sch_1", "production", actor="chair", dossier="d", probed=True)
         self.assertEqual(k._automation_state(stage["id"]), "production",
                          "and follow it across the flip")
 
@@ -264,7 +289,7 @@ class TheRuleIsNotSampledOutCase(unittest.TestCase):
         firing, stage = self._trusted_work(k, "sch_p", plan["id"])
         k.lifecycle.declare("operation", "sch_p", actor="chair")
         k.lifecycle.set_state("operation", "sch_p", "testing", actor="chair")
-        k.lifecycle.set_state("operation", "sch_p", "production", actor="chair", dossier="d")
+        k.lifecycle.set_state("operation", "sch_p", "production", actor="chair", dossier="d", probed=True)
         work = dict(k.work.get(firing["id"]))
         run = {"id": "r2", "employee_id": k.hod}
         env = {"outcome": "success", "blockers": None}
@@ -360,7 +385,7 @@ class EveryPopulationIsGovernedCase(unittest.TestCase):
                 "VALUES ('sch_w','wake','*/15 * * * *',1,0,?)", (now(),))
         k.lifecycle.declare("wake", "sch_w", actor="chair")
         k.lifecycle.set_state("wake", "sch_w", "testing", actor="chair")
-        k.lifecycle.set_state("wake", "sch_w", "production", actor="chair", dossier="d")
+        k.lifecycle.set_state("wake", "sch_w", "production", actor="chair", dossier="d", probed=True)
         self.assertEqual(k._automation_state("sch_w"), "production")
 
 
@@ -1137,3 +1162,70 @@ class EveryAutomationGetsADossierCase(unittest.TestCase):
         src = inspect.getsource(Kernel._sweep_dossiers)
         self.assertIn("state IN ('testing','production')", src,
                       "the sweep must exclude retired and proposed rows")
+
+
+class AFlipNeedsAProvedDossierCase(unittest.TestCase):
+    """A dossier that measured the history but never PROVED the automation is half the evidence.
+
+    OBJECTIVE 2 names two load-bearing parts: what the automation actually wrote, measured rather
+    than declared, AND a twice-run regression probe. Migration 0038 gave the lifecycle a `dossier`
+    pointer and `set_state` refused a flip without one -- so the gate checked that evidence EXISTED,
+    not that it proved anything.
+
+    MEASURED LIVE 2026-11-23: the heartbeat's sweep attaches `dossier:<ref>` to every dossier-less
+    row, and every dossier it builds carries
+
+        "probe": {"ran": false, "reason": "no probe command was supplied"}
+
+    because a probe needs a command and re-running an operation's own command automatically could
+    have side effects. So the sweep is right not to probe, the pointer is right to attach -- and
+    together they let a Chair flip an automation to production on a dossier that never proved it
+    still works. The evidence was one boolean away from checkable and nothing stored it.
+    """
+
+    def _kernel(self):
+        from tests.test_lifecycle_behaviour import _instance
+        return _instance()
+
+    def _declare_and_test(self, k):
+        from holon.execution.lifecycle import Lifecycle
+        from holon.core.db import now, write_txn
+        with write_txn(k.wconn):
+            k.wconn.execute(
+                "INSERT INTO schedules (id, kind, cron, enabled, failure_streak, created_at) "
+                "VALUES ('sch_probe2','wake','*/15 * * * *',1,0,?)", (now(),))
+        lc = Lifecycle(k.wconn)
+        lc.declare("wake", "sch_probe2", actor="chair", note="probe")
+        lc.set_state("wake", "sch_probe2", "testing", actor="chair")
+        return lc
+
+    def test_a_dossier_without_a_probe_does_not_carry_the_flip(self):
+        k = self._kernel()
+        lc = self._declare_and_test(k)
+        lc.set_dossier("wake", "sch_probe2", "dossier:sch_probe2", probed=False)
+        try:
+            # No probed=True here: that is the whole point of the case.
+            lc.set_state("wake", "sch_probe2", "production", actor="chair")
+        except Exception as e:
+            self.assertIn("probe", str(e).lower(),
+                          "the refusal must name the missing probe, not just say no")
+        else:
+            self.fail("a dossier whose probe never ran must not carry a testing->production flip")
+
+    def test_a_proved_dossier_does_carry_the_flip(self):
+        """The other half: the gate must not become an obstacle. One command produces the proof."""
+        k = self._kernel()
+        lc = self._declare_and_test(k)
+        lc.set_dossier("wake", "sch_probe2", "dossier:sch_probe2", probed=True)
+        self.assertEqual(lc.set_state("wake", "sch_probe2", "production", actor="chair", probed=True),
+                         "production",
+                         "a dossier whose probe ran twice must carry the flip")
+
+    def test_the_sweep_records_its_dossiers_as_unproved(self):
+        """The sweep measures history and cannot probe. If it ever claimed `probed`, the gate above
+        would read a proof that never happened."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._sweep_dossiers)
+        self.assertIn("probed=False", src,
+                      "the sweep must say explicitly that its dossiers are unproved")

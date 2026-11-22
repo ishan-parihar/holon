@@ -2600,3 +2600,60 @@ whose live half still lied -- so `test_both_plugin_copies_agree` asserts the fix
 The first four were the kernel's. The fifth was the harness adapter's, and it is the one that made the
 agent waste its budget. Four fixes were necessary and none of them was sufficient: the agent kept
 resubmitting because the one component that talks to it said the wrong thing.
+
+## 5am. Round 77: the flip accepted evidence that proved nothing
+
+Verifying objective 2's *substance* rather than its machinery. A dossier on the live estate does
+carry real measurements:
+
+    measured_writes: outputs 5, by_kind {execute:2, plan:2, verify:1}, runs_seen 2
+    runs:            total 2, by_status {succeeded: 2}
+    tokens:          known: FALSE -- "no run in this population reported a usage block,
+                     so the cost is UNKNOWN rather than zero"
+
+That last line is the discipline objective 2 asks for, kept: a fabricated zero would have been
+worse than an admitted unknown.
+
+But the same dossier reads:
+
+    probe: {"ran": false, "reason": "no probe command was supplied"}
+
+because the heartbeat's sweep cannot probe -- re-running an operation's own command automatically
+could have side effects (a digest that sends, a posting that publishes). So the sweep is right not
+to probe, and attaching the pointer is right, and **together they let a Chair flip an automation to
+production on a dossier that never proved it still works.** `set_state` checked that a dossier
+EXISTS, not that its twice-run regression probe RAN.
+
+Objective 2 names both load-bearing parts. The gate was ratifying the weaker one while reading as if
+it had the stronger.
+
+### Migration 0039: one boolean
+
+    probed INTEGER NOT NULL DEFAULT 0
+
+`set_dossier` and `set_state` take it. The CLI records it only when the probe actually ran **twice**
+-- one run shows the command works, two show it works the same way twice. The flip refuses without
+it, naming the one command that produces the proof:
+
+    holon lifecycle dossier <ref> --probe '<its command>'
+
+Defaults to 0 for every pre-0039 row, so the whole existing estate must be proved before it is
+promoted. That is deliberate and it is one command per automation.
+
+### The breakage that was more useful than the fix
+
+Two fixtures broke on the new column, and *why* they broke is the lesson: both named their
+migrations by hand, so 0039 was invisible to them. They failed with "no such column: probed" rather
+than exercising the rule at all.
+
+Round 50's rule, in a new place: **a check that validates each item it knows about cannot detect an
+item it does not.** Both now derive the list from the files, with a guard per suite.
+
+### And a gate making noise about nothing
+
+Three `depth.doc` errors on `docs/scrub-probe.md` -- a file that does not exist. `test_integrity`
+wrote it into the repo's own `docs/` with a correct `finally` cleanup, so any concurrent `holon
+lint` saw the transient file and reported it as a real finding. Twice, reading exactly like a defect.
+
+Moved to `tests/`, which the scrub pack scans and `depth.doc` does not. The probe must be inside the
+tree to be scannable; it does not have to be inside `docs/`.

@@ -2548,10 +2548,15 @@ def cmd_lifecycle_dossier(args, k):
     if row is not None:
         subject = subject_key_for(k.wconn, kind, args.ref)
         d = dossier.build(k, subject, probe_command=args.probe)
+        # A dossier is only PROVED if the probe actually ran, and twice is what "twice-run" means:
+        # one run shows the command works, two show it works the same way twice. migration 0039
+        # stores that, and the flip gate reads it.
+        probed = False
         if args.probe:
             times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
             d["probe"] = dossier.regression_probe(k, args.probe, times=times)
-        lc.set_dossier(kind, args.ref, f"dossier:{args.ref}")
+            probed = bool(d["probe"].get("ran")) and (d["probe"].get("runs") or 0) >= 2
+        lc.set_dossier(kind, args.ref, f"dossier:{args.ref}", probed=probed)
         d["automation"]["ref"] = args.ref
         _out(args, d)
         return
