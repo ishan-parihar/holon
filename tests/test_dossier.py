@@ -317,6 +317,14 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
         h = Home(root / "home"); h.root.mkdir(parents=True)
         h.config_file.write_text('[pipeline]\nresearch="never"\nshape="never"\nretro="never"\n'
                                  '[healing]\ndoctor_every_min=0\nbackup_every_h=0\nlint_every_min=0\n')
+        # RESTORE IT. This module has no tearDown at all, so whatever `setUp` writes into the
+        # process environment outlives the test -- and `test_integrity.KeyHygiene` reads that env
+        # to prove the suite never left a real chair key set. Leaving it pointed at this temp key
+        # made that guard's verdict depend on WHICH module ran first, which is the order-dependent
+        # failure this whole audit keeps finding in a new place.
+        prior = os.environ.get("HOLON_CHAIR_KEY_FILE")
+        self.addCleanup(lambda: os.environ.__setitem__("HOLON_CHAIR_KEY_FILE", prior)
+                        if prior is not None else os.environ.pop("HOLON_CHAIR_KEY_FILE", None))
         os.environ["HOLON_CHAIR_KEY_FILE"] = str(root / "chair.key")
         k = Kernel(h); o = k.org
         o.hire(name="Ada", title="CEO", dept="executive", job_description="x", slot="ceo",

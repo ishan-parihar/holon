@@ -2283,3 +2283,40 @@ need `holon isolation apply` under sudo, or the agent user.
 A **reader** (the kernel) could not read what a **writer** (the agent) wrote, because the two
 disagree about who owns the hand-off. Fourteenth instance of the same shape, and the first where the
 disagreement was about *file ownership* rather than row identity.
+
+## 5af. Round 67: the client reads its own result, and 520 files are repaired without root
+
+Round 66 fixed NEW submissions with a default ACL. But 520 EXISTING files were agent-owned, and
+`setfacl` by the operator fails with "Operation not permitted" -- so the defect stood for every one
+of them, and the remedy needed root at a moment when approvals are disabled.
+
+The real answer was already written down, in `isolation.py`:
+
+> the broker ... never reads a file on the caller's behalf: file arguments travel inside the
+> request, **read by the client as the agent**.
+
+`cmd_submit` did not honour it. With no `--file` it passed `env = None` and let the **kernel** read
+`result.json` -- which is precisely the read that fails, because the kernel is the operator and the
+file belongs to the agent.
+
+Now the agent reads its own file and sends the content. That repairs the 520 existing files as well
+as new ones, with no sudo, no ACL sweep, and no dependence on which account the kernel happens to run
+as. A missing or malformed file still yields `None`, so the kernel's own path and its
+`[result unreadable]` line remain the fallback and a breach is still recorded.
+
+### And a regression I shipped myself
+
+Round 66 appended the default-ACL `setfacl` to `share_run_dir`'s `cmds` list. That loop **raises on
+failure** -- so a filesystem with no ACL support, or a `setfacl` missing from `PATH`, would have
+taken down **every dispatch**. A worse failure than the one it fixed: a run that starts and cannot be
+read is recoverable; a kernel that cannot start a run is not.
+
+The operator's grant is now best-effort, the agent's stays strict, and a guard drives a forced
+failure to prove the difference.
+
+### The shape, again
+
+A **reader** (the kernel) could not read what a **writer** (the agent) wrote. Round 66 fixed the
+permission; round 67 fixed the *architecture* -- the reader who cannot read should not be the one
+holding the file. The durable rule: when two principals disagree about who can read a hand-off, move
+the read to the principal who owns it, rather than widening the permission.

@@ -1874,6 +1874,13 @@ class ARunFailureNamesItsCheckCase(unittest.TestCase):
             for cls, name in class_checks.items():
                 lines.append(f'class_checks.{cls} = "{name}"')
         h.config_file.write_text("\n".join(lines) + "\n")
+        # RESTORE IT. `_kernel()` runs per test and this class's tearDown closes the connection
+        # but never the environment, so `HOLON_CHAIR_KEY_FILE` stayed pointed at this temp key --
+        # and `test_integrity.KeyHygiene` reads it to prove the suite left no real chair key set.
+        # That guard's verdict therefore depended on module order.
+        prior = os.environ.get("HOLON_CHAIR_KEY_FILE")
+        self.addCleanup(lambda: os.environ.__setitem__("HOLON_CHAIR_KEY_FILE", prior)
+                        if prior is not None else os.environ.pop("HOLON_CHAIR_KEY_FILE", None))
         os.environ["HOLON_CHAIR_KEY_FILE"] = str(root / "chair.key")
         k = Kernel(h); o = k.org
         o.hire(name="Ada", title="CEO", dept="executive", job_description="x", slot="ceo",

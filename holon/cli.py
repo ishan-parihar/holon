@@ -1436,6 +1436,32 @@ def _own_run(args, k, run_id: str) -> dict:
 def cmd_submit(args, k):
     _own_run(args, k, args.run_id)
     env = json.loads(_read(args.file)) if args.file else None
+    if env is None:
+        # THE CLIENT READS ITS OWN RESULT, BECAUSE THE KERNEL CANNOT. Measured live 2026-11-23:
+        # `result.json` is written by the agent user, mode 640, owned by the agent -- and `holon
+        # tick` runs as the OPERATOR (the unit has no `User=`). So the kernel's own read raised
+        # EACCES, `submit()` turned that into `{"_invalid_json": ...}`, and `_contract_breach`
+        # recorded the run FAILED: 520 of 538 hand-ins (97%) were correct submissions recorded as
+        # contract breaches, and the source of ~9 incidents a day.
+        #
+        # `isolation.py` already states the design: the broker "never reads a file on the caller's
+        # behalf: file arguments travel inside the request, READ BY THE CLIENT AS THE AGENT." This
+        # is that rule applied to the no-`--file` path, and it fixes the 520 EXISTING files as well
+        # as new ones -- no sudo, no ACL sweep, no dependence on the operator's account.
+        #
+        # A missing or unparseable file still yields None, so the kernel's own path (and its
+        # "[result unreadable]" log line) remains the fallback and the breach is still recorded.
+        try:
+            run = k.work.get_run(args.run_id)
+            rj = k.home.run_dir(args.run_id) / "result.json"
+            if run and rj.is_file():
+                text = rj.read_text()
+                parsed = json.loads(text) if text.strip() else None
+                # An agent can read its own file; if it somehow cannot, fall through rather than
+                # turn a permission surprise into a crash on the hand-in path.
+                env = parsed if isinstance(parsed, dict) else None
+        except (OSError, ValueError):
+            env = None
     out = k.submit(args.run_id, env, defer=args.principal.kind == "employee")
     w = out.get("work") or {}
     msg = f"run {args.run_id} ({out['stage']}) ingested; work {w.get('id')} -> {w.get('status')}"

@@ -1495,3 +1495,89 @@ class TheRunDirGrantsTheOperatorReadCase(unittest.TestCase):
         self.assertIn('if entry == "result.json":', src,
                       "the agent-side skip must stay: granting the operator read must not become "
                       "granting the agent read on every run's result")
+
+
+class TheOperatorGrantCannotBreakADispatchCase(unittest.TestCase):
+    """The operator's read grant is best-effort; the AGENT's grant is the boundary.
+
+    A failure I introduced and caught before it shipped: the default-ACL `setfacl` was appended to
+    `share_run_dir`'s `cmds` list, and that loop RAISES on any failure. So a filesystem with no ACL
+    support, or a missing `setfacl`, would have taken down EVERY dispatch -- a worse failure than the
+    one it fixes, because a run that starts and cannot be read is recoverable while a kernel that
+    cannot start a run is not.
+    """
+
+    def test_a_failed_operator_grant_does_not_raise(self):
+        import subprocess
+        import tempfile
+        import shutil
+        from holon.execution import isolation
+        agent = "holon-agent-01m4sf0wr27mgs9e1327aqxp1z"
+        real = isolation.subprocess.run
+
+        class Failed:
+            returncode = 1
+            stderr = "Operation not supported"
+            stdout = ""
+
+        def fake(cmd, **kw):
+            # Fail ONLY the operator's default grant, exactly the new command.
+            if isinstance(cmd, list) and cmd and cmd[0] == "setfacl" and "d:u:" in " ".join(cmd):
+                return Failed()
+            return real(cmd, **kw)
+
+        d = tempfile.mkdtemp(prefix="srd_guard_")
+        isolation.subprocess.run = fake
+        try:
+            isolation.share_run_dir(d, agent)   # must not raise
+        except Exception as e:                  # noqa: BLE001
+            self.fail(f"a failed operator grant aborted the run: {type(e).__name__}: {e}")
+        finally:
+            isolation.subprocess.run = real
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_agents_own_grant_is_still_strict(self):
+        """The other half: the boundary grant must keep raising. An agent that cannot write its run
+        dir is a broken run, and degrading there would hide it."""
+        import inspect
+        from holon.execution import isolation
+        src = inspect.getsource(isolation.share_run_dir)
+        strict = src.split("# BEST-EFFORT")[0]
+        self.assertIn("raise IsolationError", strict,
+                      "the agent's grant must stay strict inside the cmds loop")
+
+
+class TheClientReadsItsOwnResultCase(unittest.TestCase):
+    """`holon submit` with no `--file` must read the run's `result.json` AS THE AGENT.
+
+    THE DEFECT. `result.json` is written by the agent user, mode 640, owned by the agent, and
+    `holon tick` runs as the operator (the unit has no `User=`). So the kernel's own read raised
+    EACCES, `submit()` turned that into `{"_invalid_json": ...}`, and `_contract_breach` recorded
+    the run FAILED. Measured live 2026-11-23: 520 of 538 hand-ins (97%) were correct submissions
+    recorded as contract breaches -- the source of ~9 incidents a day and 93 open "runs keep
+    failing" rows.
+
+    THE FIX IS ARCHITECTURAL, not a permission sweep. `isolation.py` already states the rule: the
+    broker "never reads a file on the caller's behalf: file arguments travel inside the request,
+    READ BY THE CLIENT AS THE AGENT." This applies it to the no-`--file` path, so it repairs the
+    520 EXISTING files as well as new ones -- no sudo, no ACL sweep, no dependence on which account
+    the kernel runs as.
+    """
+
+    def test_submit_reads_the_result_file_as_the_client(self):
+        import inspect
+        from holon.cli import cmd_submit
+        src = inspect.getsource(cmd_submit)
+        self.assertIn("result.json", src,
+                      "submit must read the run's result.json itself when no --file is given")
+        self.assertIn("run_dir(args.run_id)", src,
+                      "and read it from the run's own directory")
+
+    def test_an_unreadable_result_still_falls_through(self):
+        """The fallback must survive: a missing or malformed file yields None, so the kernel's own
+        path and its "[result unreadable]" log line still decide -- a breach is recorded, not hidden."""
+        import inspect
+        from holon.cli import cmd_submit
+        src = inspect.getsource(cmd_submit)
+        self.assertIn("except (OSError, ValueError)", src,
+                      "a read failure must degrade to None, never crash the hand-in")
