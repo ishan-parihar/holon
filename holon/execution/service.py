@@ -73,6 +73,43 @@ _INTERPRETERS = frozenset({"python", "python2", "python3", "sh", "bash", "zsh", 
                            "node", "deno", "bun", "ruby", "perl", "php", "lua", "Rscript"})
 
 
+def operation_commands(body) -> list[str]:
+    """Every command the KERNEL will run for a body, from either shape an operation takes.
+
+    ONE EXTRACTOR, BOTH PRE-FLIGHTS: the kernel's own pre-flight and the doctor's must read the
+    same list, or an operation refused by one runs under the other -- which is how a
+    `cd`-prefixed command was measured live, refused before it ran and repeating on a clock
+    with the row reading healthy.
+
+    The commands are those with an interpreter the kernel supplies. An `agent` step's command is
+    a BODY's work, not the kernel's: refusing the operation for it would take the whole job down
+    for text no pre-flight runs. A `sleep` step is a wait, not a program, and it is named as one
+    so the doctor can find it in the schedule's text.
+    """
+    if not body:
+        return []
+    out: list[str] = []
+    cmd = body.get("command")
+    if isinstance(cmd, str) and cmd.strip():
+        out.append(cmd.strip())
+    for step in body.get("operation_steps") or []:
+        if not isinstance(step, dict):
+            continue
+        kind = step.get("kind")
+        if kind in ("agent",):
+            continue        # the body runs this, not the kernel
+        if kind == "sleep":
+            try:
+                out.append(f"sleep {int(step.get('seconds') or 0)}")
+            except (TypeError, ValueError):
+                continue
+            continue
+        text = step.get("command")
+        if isinstance(text, str) and text.strip():
+            out.append(text.strip())
+    return out
+
+
 def command_resolves(cmd: str) -> bool:
     """Does this command resolve on this machine — its program, and its interpreter's script?
 
@@ -385,7 +422,7 @@ DEFAULT_CONFIG = {
                # and the default holds -- the heartbeat imports the working tree, so a flag nobody
                # tested must not start lifting ceilings on the next tick.
                "unlimited": False,
-               "max_script_spawns_per_tick": 0},   # 0 = no cap
+               "max_script_spawns_per_tick": 8},   # 8 by default; 0 = unbounded
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
                                                         # command prints when it had nowhere to deliver,
@@ -2868,7 +2905,13 @@ class Kernel:
         """Run a ready script stage: the operation's approved command, in its workdir, by the kernel (no agent).
         Its exit code is the outcome; the result goes through checks and the rubric judge like any other."""
         token, token_hash = security.new_token()
-        got = self.work.claim(Claimant(), ["execute"], "script", stage_id, token_hash, kernel=True)
+        # THE SCRIPT LANE HONOURS THE DEPARTMENT CEILINGS THE BODY LANE HONOURS. It claimed with
+        # NO `exclude_depts` at all, so NEITHER ceiling bound it: an instance could declare
+        # `max_runs_per_dept_per_day` and the script lane would run every queued stage regardless.
+        # Measured by the red-team suite -- four stages started under a ceiling of two.
+        got = self.work.claim(Claimant(), ["execute"], "script", stage_id, token_hash,
+                              kernel=True,
+                              exclude_depts=self.over_budget() + self.smoke_blocked())
         if got is None:
             return None
         node, run = got
@@ -3625,13 +3668,16 @@ class Kernel:
         notified = self.notify()
         delivered = self._deliver()
         fired = []
+        # Read ONCE, here, so both the schedule loop and the script sweep below honour the same
+        # number. Recomputing it per loop is how a bound came to apply to one lane and not the
+        # other -- and a bound that binds one lane is a bound an operator cannot reason about.
+        spawn_cap = self.script_spawn_cap()
+        spawned = 0
         for s in self.schedules.take_due():
             # THE SPAWN CEILING IS READ ONCE, FROM THE SHARED READER. A bound the tick recomputes
             # is a bound that can disagree with what the reader reports -- and the first version of
             # this feature had exactly that: a tested `script_spawn_cap()` the tick ignored, so the
             # cap was 8 on paper and unbounded in fact.
-            spawn_cap = self.script_spawn_cap()
-            spawned = 0
             retired_refs = set(self._retired_automations())
             # A RETIRED OR PROPOSED AUTOMATION DOES NOT FIRE, and the tick SAYS so. `retired` is
             # the state whose only behaviour is not running; a `proposed` one is declared and
@@ -3718,15 +3764,33 @@ class Kernel:
             else:
                 self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "post-execute", wid])
                 fired.append({"post_execute": wid, "spawned": True})
+        # THE SCRIPT SWEEP HONOURS THE SPAWN BOUND, and the bound counts SCRIPT STAGES. This is
+        # the sweep that spends them -- the recurring branch above can only reach a script stage
+        # through a plan, and an instance that declares the bound must have it enforced where the
+        # spawning actually happens.
+        deferred_scripts = []
         for (sid,) in self.wconn.execute("SELECT id FROM tasks WHERE status='ready' AND stage='execute' AND "
                                          "lane='script' ORDER BY priority, created_at").fetchall():
             if sid in self.backed_off():
                 continue
+            if spawn_cap and spawned >= spawn_cap:
+                # The stage stays READY: it is deferred, not consumed. A cap that ran the stage
+                # out of existence would silently drop work rather than hold it for the next tick.
+                deferred_scripts.append(sid)
+                continue
             if foreground:
                 res = self.run_script(sid)
+                # COUNT WHAT WAS CLAIMED, NOT WHAT WAS OFFERED. `run_script` returns None when the
+                # department ceiling refuses the claim -- and incrementing on a refusal let the
+                # bound run past its own number while reporting every refused stage as work.
+                if res is None:
+                    fired.append({"script": sid, "claimed": False})
+                    continue
+                spawned += 1
                 fired.append({"script": sid, "work": (res or {}).get("work", {}).get("status")})
             else:
                 self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "run-script", sid])
+                spawned += 1
                 fired.append({"script": sid, "spawned": True})
         # The heartbeat's liveness stamp: the last successful tick's unix seconds, at
         # .clock/last_tick — the file the gateway's clock organ and the kernel's own
@@ -3739,6 +3803,10 @@ class Kernel:
         except OSError:
             pass
         return {"swept": swept, "orphaned": len(orphaned), "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
+                # A TICK THAT RAN OUT OF ROOM SAYS SO. Before, `fired` held only the ones it
+                # reached and nothing said there were more -- a drained board and a full one read
+                # the same, which is the silence this whole record is about.
+                "script_deferred": len(deferred_scripts),
                 "salvaged": salvaged,
                 # how many feedback loops RAISED. The summary line said how many fired and never
                 # whether any had stopped: a tick with every loop broken read the same as a clean one.
@@ -3785,7 +3853,6 @@ class Kernel:
         """Does this command resolve on this machine? The module-level rule, kept as a method
         because `_fire_recurring` and `run_script` both call it on the kernel."""
         return command_resolves(cmd)
-        return shutil.which(token) is not None
 
     def _fire_recurring(self, s: dict) -> dict:
         """A fresh instance of the recurring plan, unless its work was cancelled (the schedule is turned off),
@@ -3818,16 +3885,21 @@ class Kernel:
         if approved is None:
             self.schedules.set_enabled(s["id"], False)
             return {"schedule": s["id"], "disabled": f"its work {source['id']} has no approved plan"}
-        cmd = ((approved.get("output") or {}).get("body") or {}).get("command") or ""
-        if cmd and not self._command_resolves(cmd):
-            missing = cmd.split(" ")[0]
-            self.schedules.set_enabled(s["id"], False)
-            with write_txn(self.wconn):
-                self.work._event("schedule", s["id"], None, None,
-                                 f"disabled: its command does not resolve on this machine "
-                                 f"({missing}); a schedule that cannot run is not a schedule",
-                                 actor="kernel")
-            return {"schedule": s["id"], "disabled": f"its command does not resolve: {missing}"}
+        # ONE EXTRACTOR FOR BOTH PRE-FLIGHTS. Reading only `body.command` missed an operation
+        # whose steps carried the command, so a schedule whose step named a program that no longer
+        # exists ran, failed, and repeated on a clock -- which is the exact shape the pre-flight
+        # exists to catch. `operation_commands` reads both shapes.
+        body = (approved.get("output") or {}).get("body") or {}
+        for cmd in operation_commands(body):
+            if cmd and not self._command_resolves(cmd):
+                self.schedules.set_enabled(s["id"], False)
+                with write_txn(self.wconn):
+                    self.work._event("schedule", s["id"], None, None,
+                                     f"disabled: its command does not resolve on this machine "
+                                     f"({cmd.split(' ')[0]}); a schedule that cannot run is not a schedule",
+                                     actor="kernel")
+                return {"schedule": s["id"],
+                        "disabled": f"its command does not resolve: {cmd.split(' ')[0]}"}
         prev = self.wconn.execute(
             "SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? AND status NOT IN "
             f"({','.join('?' * len(vocab.TERMINAL))})", (f"recurring:{plan['id']}", *vocab.TERMINAL)).fetchone()
@@ -4510,7 +4582,10 @@ class Kernel:
         """
         if self.unlimited():
             return 0
-        cap = self.config.get("budget", {}).get("max_script_spawns_per_tick", 0)
+        # DEFAULT 8, NOT 0. `0` is the operator's explicit "unbounded", so a default of 0 would
+        # mean an instance that declares nothing silently loses the bound -- the fail-open
+        # direction this must not go. The default is a real number.
+        cap = self.config.get("budget", {}).get("max_script_spawns_per_tick", 8)
         try:
             return max(0, int(cap))
         except (TypeError, ValueError):
