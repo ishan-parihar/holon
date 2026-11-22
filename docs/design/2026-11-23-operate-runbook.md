@@ -166,3 +166,77 @@ old token is rejected by the provider.
 - **Destructive history rewrite** (A-1 purge option) — a separate Chair decision.
 - **W-1 / W-2 / W-4** (kernel WORK rows) — W-4 = register H27 `holon onboard` (Chair-gated on
   D1–D3); W-1/W-2 depend on A-3/A-2. W-3 and W-5/M3 are done in code (see the plan's execution note).
+
+---
+
+## ADDENDUM — O-T1 / O-T2: the Telegram inbound surface
+
+These two rows are the Gate D (continued) Telegram rows of the plan's addendum of this date. They
+are here rather than in the plan because they are commands, not code — and because the first one
+is the difference between "the phone answers" and "the phone is a speaker".
+
+### O-T1 · Restart the inbound unit, then prove a poller exists
+
+**Evidence (read-only, 2026-11-23 03:58 IST):** neither bot has a consumer. Telegram answers
+`409 Conflict` to a second `getUpdates` while one is long-polling; a probe with an offset past
+every update returns empty with **no** conflict on both `@ip_holonc_bot` and `@ip_holon_bot`
+(`measure_surface.py`). The dashboard unit's journal ends `Nov 21 09:43:47` — fifteen
+consecutive `getUpdates failed: The read operation timed out` — and there is no restart after it,
+despite `Restart=always`. `$HOLON_HOME/telegram-offset` last moved `2026-11-21 08:56:45`.
+
+**Commands:**
+```sh
+# 1. what the unit is doing now (read-only)
+systemctl --user status holon-telegram-dashboard.service --no-pager
+journalctl --user -u holon-telegram-dashboard.service -n 30 --no-pager
+
+# 2. start it (this is the mutation)
+systemctl --user start holon-telegram-dashboard.service
+
+# 3. prove a consumer exists: a poller answers 409, an idle bot does not
+python3 - <<'PY'
+import json, os, pathlib, urllib.request, urllib.error
+tok = json.loads((pathlib.Path.home()/".config/holon/telegram.json").read_text())["bot_token"]
+req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/getUpdates",
+        data=json.dumps({"offset": 2_000_000_000, "timeout": 0, "limit": 1}).encode(),
+        headers={"Content-Type": "application/json"})
+try:
+    print("no poller:", urllib.request.urlopen(req, timeout=10).read()[:120])
+except urllib.error.HTTPError as e:
+    print("poller alive (409):", e.code, e.read()[:160])
+PY
+```
+
+**Done when:** the probe prints **`poller alive (409)`**, `$HOLON_HOME/telegram-offset` advances
+within a minute of a message sent to the bot, and the unit's journal shows no
+`getUpdates failed` after the restart. If the journal *does* keep showing read timeouts, that is
+**T-3** in the plan (the socket timeout equals the poll timeout) and not a reason to stop here.
+
+### O-T2 · Confirm which bot receives the digest
+
+**Evidence (read-only):** the adapter resolves `TELEGRAM_BOT_TOKEN` from the environment **first**
+(`holon_telegram.py:949-953`), and the only live clock organ is the gateway's, whose environment
+carries the *other* bot's token (`~/.operant/.env`). So the digest currently leaves on the
+agenticos bot while `doctor`'s `telegram.token` verifies the conversational one.
+
+**Command (read-only):**
+```sh
+# which bot does each location name?
+python3 - <<'PY'
+import json, pathlib, re, urllib.request
+for label, tok in (
+    ("instance config", json.loads((pathlib.Path.home()/".config/holon/telegram.json").read_text())["bot_token"]),
+    ("gateway env", re.search(r"^TELEGRAM_BOT_TOKEN=(.*)$",
+        (pathlib.Path.home()/".operant/.env").read_text(), re.M).group(1).strip()),
+):
+    d = json.loads(urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/getMe", timeout=10).read())
+    print(f"{label:16} -> @{d['result']['username']} ({d['result']['first_name']})")
+PY
+```
+
+**Done when:** the operator names the bot they actually see the digest in, and it matches the
+`expected_username` that **T-2** writes once **D-T1** is ruled. Until then this row is a
+measurement, not a fix — the fix is the ruling.
+
+**Not in this addendum:** the bot split itself (D-T1) and phone-originated writes (D-T2) — both
+are Chair decisions, recorded in the plan, and neither is a command.
