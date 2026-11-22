@@ -2249,6 +2249,202 @@ def cmd_schedule_disable(args, k):
     _out(args, k.schedules.set_enabled(args.schedule_id, False), f"{args.schedule_id} disabled")
 
 
+# ── the automation lifecycle ──────────────────────────────────────────────
+#
+# An automation earns autonomy; it is not assumed it (R4). These commands are the whole surface:
+# list what exists and what state it is in, move one, retire one. The flip to production is a Chair
+# command because only the Chair may grant it -- and the check lives in `lifecycle.set_state`, not
+# here, so a second caller cannot grant what this one refuses.
+
+def _lifecycle(k):
+    from holon.execution.lifecycle import Lifecycle
+    if getattr(k, "lifecycle", None) is None:
+        k.lifecycle = Lifecycle(k.wconn)
+    return k.lifecycle
+
+
+def _lifecycle_error():
+    """The exception type, imported where it is caught rather than at module scope.
+
+    `holon/cli.py` imports lazily throughout so a cold `--help` does not pull the kernel in; the
+    lifecycle is one more, and the `except` below names it through this.
+    """
+    from holon.execution.lifecycle import LifecycleError
+    return LifecycleError
+
+
+def _find_lifecycle(lc, ref: str):
+    for kind in vocab.AUTOMATION_KINDS:
+        row = lc.row(kind, ref)
+        if row is not None:
+            return kind, row
+    return None, None
+
+
+@command("window", "any",
+         "what happened while nobody was watching: silent failures and human interventions over "
+         "a window, with the refusals that explain themselves",
+         arg("--hours", type=float, default=24.0, help="the window to read (default 24)"),
+         mutates=False)
+def cmd_window(args, k):
+    """The instrument the re-architecture's success condition is measured with.
+
+    "Zero human interventions with zero silent failures, measured over an unattended window" is
+    three measurements, and until this existed none of them had a surface: `status` counts points
+    in time, `doctor` gates, and the refusal ledger was a column nobody read. A condition that
+    cannot be read cannot be met.
+    """
+    from holon.execution import window as win
+    reading = win.read(k, hours=args.hours)
+    _out(args, reading, win.brief(reading))
+
+
+@command("lifecycle list", "any",
+         "every automation and its lifecycle state: proposed, testing, production or retired")
+def cmd_lifecycle_list(args, k):
+    rows = _lifecycle(k).all()
+    _out(args, rows, "\n".join(
+        f"{r['state']:<11} {r['kind']:<10} {r['ref']}  (since {r['since'][:19]}"
+        + (f", by {r['changed_by']}" if r.get("changed_by") else "") + ")"
+        for r in rows) or "no automations are declared")
+
+
+@command("lifecycle show", "any", "one automation's lifecycle row, including its dossier and its note",
+         arg("ref"), mutates=False)
+def cmd_lifecycle_show(args, k):
+    lc = _lifecycle(k)
+    kind, row = _find_lifecycle(lc, args.ref)
+    if row is None:
+        raise SystemExit(f"no automation {args.ref!r}")
+    _out(args, dict(row),
+         f"{row['state']:<11} {row['kind']:<10} {row['ref']}\n"
+         f"since {row['since']} by {row['changed_by'] or 'unknown'}"
+         + (f"\ndossier: {row['dossier']}" if row["dossier"] else "\ndossier: none")
+         + (f"\nnote: {row['note']}" if row["note"] else ""))
+
+
+@command("lifecycle promote", "chair",
+         "flip an automation from testing to production: grant it full autonomy (Chair only)",
+         arg("ref"), arg("--kind", choices=list(vocab.AUTOMATION_KINDS)),
+         arg("--dossier", help="path to the quality dossier this grant rests on (required by R5)"))
+def cmd_lifecycle_promote(args, k):
+    if not args.kind:
+        kind, _ = _find_lifecycle(_lifecycle(k), args.ref)
+        if kind is None:
+            raise SystemExit(f"no automation {args.ref!r}; pass --kind to declare one")
+        args.kind = kind
+    try:
+        row = _lifecycle(k).set_state(args.kind, args.ref, "production", actor=vocab.CHAIR,
+                                      note="promoted by the Chair", dossier=args.dossier)
+    except _lifecycle_error() as e:
+        # The rule's own message is the useful one -- it names the missing dossier and the command
+        # that produces one. Letting it surface as a bare "authentication is not configured" would
+        # send the operator to look at keys for a problem that is about evidence.
+        raise SystemExit(str(e))
+    _out(args, {"kind": args.kind, "ref": args.ref, "state": row},
+         f"{args.ref} is now {row}: fully autonomous")
+
+
+@command("lifecycle retire", "chair", "take an automation out of service, with a reason",
+         arg("ref"), arg("--kind", choices=list(vocab.AUTOMATION_KINDS)), arg("--why"))
+def cmd_lifecycle_retire(args, k):
+    if not args.kind:
+        kind, _ = _find_lifecycle(_lifecycle(k), args.ref)
+        if kind is None:
+            raise SystemExit(f"no automation {args.ref!r}")
+        args.kind = kind
+    row = _lifecycle(k).set_state(args.kind, args.ref, "retired", actor=vocab.CHAIR, note=args.why)
+    _out(args, {"kind": args.kind, "ref": args.ref, "state": row}, f"{args.ref} is now {row}: {args.why}")
+
+
+@command("lifecycle testing", "chair",
+         "declare an automation, or move it back to testing (which withdraws autonomy)",
+         arg("ref"), arg("--kind", choices=list(vocab.AUTOMATION_KINDS)))
+def cmd_lifecycle_testing(args, k):
+    if not args.kind:
+        kind, _ = _find_lifecycle(_lifecycle(k), args.ref)
+        if kind is None:
+            raise SystemExit(f"no automation {args.ref!r}; pass --kind to declare one")
+        args.kind = kind
+    lc = _lifecycle(k)
+    state = (lc.declare(args.kind, args.ref, actor=vocab.CHAIR)
+             if lc.row(args.kind, args.ref) is None
+             else lc.set_state(args.kind, args.ref, "testing", actor=vocab.CHAIR))
+    _out(args, {"kind": args.kind, "ref": args.ref, "state": state}, f"{args.ref} is now {state}")
+
+
+@command("lifecycle dossier", "any",
+         "one automation's quality dossier: what it actually wrote (measured), its runs by failure "
+         "class, and how long it ran the last --run",
+         arg("ref"), arg("--probe", help="a command to run twice, to see whether the output moves"),
+         arg("--runs", type=int, default=2, help="probe repetitions (default 2)"))
+def cmd_lifecycle_dossier(args, k):
+    """Accept the id the operator HOLDS -- a schedule id, a work id, or a `template:`/`work:` key.
+
+    The lifecycle keys an operation by its schedule id and the dossier keys it by its template id.
+    Before this resolved the two, `holon lifecycle dossier sch_…` fell through to a query on an
+    empty parent id and printed a dossier reporting zero runs for a live operation, which reads as
+    "this automation has never done anything".
+    """
+    from holon.execution import dossier
+    from holon.execution.lifecycle import subject_key_for
+    lc = _lifecycle(k)
+    kind, row = _find_lifecycle(lc, args.ref)
+    if row is not None:
+        subject = subject_key_for(k.wconn, kind, args.ref)
+        d = dossier.build(k, subject, probe_command=args.probe)
+        if args.probe:
+            times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
+            d["probe"] = dossier.regression_probe(k, args.probe, times=times)
+        lc.set_dossier(kind, args.ref, f"dossier:{args.ref}")
+        d["automation"]["ref"] = args.ref
+        _out(args, d)
+        return
+    # Not a lifecycle row: accept a raw subject key, so a dossier is reachable for an automation
+    # nobody has declared yet.
+    if ":" in args.ref:
+        d = dossier.build(k, args.ref, probe_command=args.probe)
+        if args.probe:
+            times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
+            d["probe"] = dossier.regression_probe(k, args.probe, times=times)
+        _out(args, d)
+        return
+    raise SystemExit(f"no automation {args.ref!r}")
+
+
+@command("lifecycle gates", "any",
+         "every automation the breaker is holding back, with the mode and the reason "
+         "-- a refusal nothing explains is the failure this surface exists to prevent",
+         mutates=False)
+def cmd_lifecycle_gates(args, k):
+    from holon.execution.breaker import Breaker
+    b = getattr(k.work, "breaker", None) or Breaker(k.wconn)
+    rows = b.gated_subjects()
+    _out(args, rows, "\n".join(
+        f"{r['mode']:<12} {r['subject_key']:<28} {r['stage']:<10} {r['state']:<9} "
+        f"streak={r['streak']:<3} since {str(r['gated_at'])[:19]}"
+        + (f"\n{'':<12} reason: {r['note']}" if r.get("note") else "")
+        + (f"\n{'':<12} NOTE: probing -- one run is allowed through; it re-locks if it fails"
+           if r["state"] == "probing" else "")
+        + (f"\n{'':<12} re-arms when: {r['check_id']} passes" if r.get("check_id") else
+           f"\n{'':<12} re-arms when: the Chair releases it (`holon lifecycle release "
+           f"--stage {r['stage']} {r['subject_key']}`)")
+        for r in rows) or "nothing is gated")
+
+
+@command("lifecycle release", "chair",
+         "release a gated automation to ONE probe run: it runs once, and a failure re-locks it",
+         arg("ref"), arg("--stage", default="execute", help="the stage the gate is on"))
+def cmd_lifecycle_release(args, k):
+    from holon.execution.breaker import Breaker
+    b = getattr(k.work, "breaker", None) or Breaker(k.wconn)
+    ok = b.release(args.ref, args.stage, by=vocab.CHAIR)
+    if not ok:
+        raise SystemExit(f"{args.ref} is not gated at {args.stage}; nothing to release")
+    _out(args, {"ref": args.ref, "stage": args.stage, "state": "probing"},
+         f"{args.ref} released to one probe run at {args.stage}")
+
+
 # ── communication ─────────────────────────────────────────────────────────
 def _sender(args, k) -> str:
     me = _me(args, k, required=False)
@@ -2316,6 +2512,56 @@ def cmd_msg_request(args, k):
 
 
 # ── knowledge ─────────────────────────────────────────────────────────────
+@command("migrate", "chair", "apply pending schema migrations explicitly, snapshotting first",
+         arg("--to", metavar="DB", choices=["work", "memory", "both"], default="both",
+             help="which database to migrate (default: both)"),
+         arg("--yes", action="store_true",
+             help="apply without the pre-migration snapshot prompt (NOT recommended: the snapshot "
+                  "is the only way back if a migration is wrong)"))
+def cmd_migrate(args, k):
+    """R7: a schema change is a deliberate act, not a side effect of opening a database.
+
+    `Kernel.__init__` used to call `db.migrate` on every construction, so any writable process
+    that opened an instance upgraded it. MEASURED 2026-11-18: migration 0032 rode in before its
+    `vocab.py` update, and every kernel call broke for hours -- `RuntimeError: this instance was
+    migrated by a newer Holon`. Nothing had asked for the migration; opening the database was
+    the request.
+
+    The pre-migration snapshot is not optional ceremony. A migration is a one-way door on the
+    data, and until the snapshot exists there is no door back at all.
+    """
+    from holon.core import db
+    from holon.integrity import backup as backup_mod
+    home = k.home
+    targets = {"work": [(k.wconn, "work", home.work_db)],
+               "memory": [(k.mconn, "memory", home.memory_db)]}
+    todo = []
+    for key, entries in targets.items():
+        if args.to not in ("both", key):
+            continue
+        for conn, name, path in entries:
+            pending = db.pending(conn, name)
+            if pending:
+                todo.append((conn, name, path, pending))
+    if not todo:
+        print("nothing to migrate: every shipped migration is applied")
+        return
+    for conn, name, path, pending in todo:
+        print(f"{name}: {len(pending)} pending -- {', '.join(pending)}")
+    snap = None
+    if not args.yes:
+        dest = home.root / "backups"
+        snap = backup_mod.backup(k, str(dest))
+        print(f"snapshot: {snap.get('dest') or snap}")
+    else:
+        print("WARNING: --yes skips the snapshot; a wrong migration is then unrecoverable")
+    for conn, name, path, pending in todo:
+        applied = db.migrate(conn, name)
+        print(f"{name}: applied {', '.join(applied) if applied else '(nothing)'}")
+    if snap:
+        print(f"rollback if needed: holon restore {snap.get('dest') or ''}")
+
+
 @command("memory add", "employee", "add to institutional memory",
          AS, arg("--scope", required=True, help="emp:<id> | dept:<slug> | org | <project ref> | class:<name>"),
          arg("--kind", required=True, choices=list(vocab.MEMORY_KINDS)), arg("--content", required=True, text=True),

@@ -169,6 +169,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[pilot]` | `depts` | [] | pilot departments: anything the grade floor puts at G3 (outside reach) floors at G4 instead — the Chair approves each job, one by one; imported outside-reach operations also start disabled (I1) |
 | `[secrets.dept.<slug>]` | `<ENV VAR>` = path | (none) | a department's secrets (G8): each key names an environment variable and points at a 0600 key file, resolved into the run's environment at claim — the value never lives in config; a key file that cannot be read refuses the run, never runs it with an empty string |
 | `[intake.dept.<slug>]` | `grade_floor`, `task_classes` | G1, any | G4, the Chair-key-free external intake: a department's intake key may file work into **that department only**, at or below `grade_floor` (G0–G4) and only in the named `task_classes`. The key is issued by `holon intake key <dept>` and lives with the scanner; only its hash is stored. It can file and nothing else: it never approves, never decides, and reaches no other command |
+| `[breaker]` | `class_checks.<failure_class>` | *(unset)* | the `[checks.class]` entry whose passing re-arms a gate for that failure class. `enter_probing` refuses a row with a blank `check_id`, and a gate a RUN failure creates has none, so without this every operational gate could only be cleared by `holon lifecycle release` — which makes R3's "a gate opens when a repair is verified, never because time passed" unreachable for the classes that actually gate (`permission`, `missing_dependency`, `invalid_configuration`, `tools_refused`, `command_error`). The name must resolve to a `[checks.class]` entry that EXISTS: the heartbeat runs it, and a name nothing runs would leave the gate un-re-armable again. An unset class binds nothing and keeps the Chair's release as the path |
 | `[healing]` | `breaker_enabled` | `false` | whether the per-subject circuit breaker is live. It keys on the SUBJECT (`template:`/`work:`/`employee:`/`schedule:`) rather than on the work, because recurring work gets a new work id on every firing — measured live 2026-11-21, one template had 286 works and 151 failed runs while its schedule read `failure_streak=0`, so a breaker keyed on the work could never engage. Off by default because the heartbeat imports the working tree: a gate that starts refusing claims on upgrade is a gate nobody tested. Thresholds live in `vocab.BREAKER_THRESHOLDS` (law 5), not here |
 | `[healing]` | `run_failures_for_incident` | 3 | runs of one stage that ended without a valid result before an incident opens; past it the stage waits 10 min before the next try, doubling per failure (at most a day) |
 | `[cadence]` | `dept_retro_days` | 7 | how often a department retro may run over pending proposals |
@@ -239,6 +240,16 @@ department's archive (`holon dept export`/`import`).
 backup), with a checksum manifest; `holon restore PATH --force` puts it back after verifying the
 checksums. Neither touches secrets: the Chair key lives outside the instance. Take a backup before
 upgrading the kernel, since migrations are forward-only.
+
+**A migration is a command, not a construction.** `holon migrate` applies pending schema
+migrations and snapshots the instance first, unless `--yes` skips the snapshot. Merely OPENING a
+database never migrates it: a new database is initialised on first construction (there is nothing
+to lose, and a kernel that cannot create its own schema is not a kernel), but a database that
+already holds data refuses to open while it is behind, naming the command that fixes it. That is
+the 2026-11-18 outage's shape reversed -- migration 0032 rode in before its `vocab.py` update,
+every writable process that opened the instance upgraded it, and there was no snapshot to go back
+to. A read-only open of a stale schema refuses too, because reading tables the code does not
+expect is the same failure quietly.
 
 **What a backup carries.** The instance's own trees (`config`, `skills`, `bylaws`, `adapters`,
 `kb`), plus every instance-relative path a work names as its `workdir`: a workdir the instance

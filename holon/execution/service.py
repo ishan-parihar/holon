@@ -34,6 +34,7 @@ from holon.capabilities.skills import Library
 from holon.core import contract, vocab
 from holon.core.contract import EnvelopeError
 from holon.bylaws import units
+from holon.core import db
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
 from holon.core.ids import new_id
 from holon.core.paths import Home
@@ -768,8 +769,13 @@ class Kernel:
         # get a no-op (that is `db.migrate`'s guard), and a Kernel that KNOWS it is read-only
         # must not call it at all.
         if not readonly:
-            migrate(self.wconn, "work")
-            migrate(self.mconn, "memory")
+            # R7: a NEW database is initialised here; an ESTABLISHED one that is behind REFUSES.
+            # This call was `migrate(...)`, so any writable process that opened an instance upgraded
+            # it -- measured 2026-11-18, when 0032 rode in before its `vocab.py` update and broke
+            # every kernel call for hours, with no snapshot to go back to. Opening the database was
+            # the request; nothing had asked for the migration.
+            db.init_or_check(self.wconn, "work")
+            db.init_or_check(self.mconn, "memory")
         self.config = load_config(home)
         autonomy.policy(self.config)  # fail fast on a bad [autonomy] section
         self.work = Work(self.wconn, actor, KernelRules(self))
