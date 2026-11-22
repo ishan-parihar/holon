@@ -1062,3 +1062,78 @@ class AdoptResumesWhatItStrandedCase(unittest.TestCase):
         text = " ".join(a[2] for a in hit)
         self.assertNotIn("sch_gone", text,
                          "a retired row whose subject is gone is deliberate history")
+
+
+class EveryAutomationGetsADossierCase(unittest.TestCase):
+    """A dossier nobody generates measures nothing.
+
+    MEASURED LIVE 2026-11-23: `dossier.build` was tested, `Lifecycle.set_dossier` was written, and the
+    ONLY caller was `holon lifecycle dossier` -- once per automation, by hand. **0 of 125** automations
+    had one. Objective 2's whole point is that the load-bearing parts of a dossier are what the
+    automation actually WROTE, measured rather than declared; a dossier nobody builds is a promise.
+
+    This is the third mechanism this session found with no automatic caller (`reconcile_if_due`,
+    `classify_failures`), which is why the sweep lives on the heartbeat beside them.
+    """
+
+    def _kernel(self):
+        from tests.test_lifecycle_behaviour import _instance
+        return _instance()
+
+    def test_the_sweep_builds_a_dossier_for_an_automation_without_one(self):
+        k = self._kernel()
+        self.assertTrue(hasattr(k, "_sweep_dossiers"),
+                        "the heartbeat must have a dossier sweep")
+        # A test instance has no automations until one is declared, and a sweep over an empty estate
+        # proves nothing -- the same trap as validating items instead of counting them.
+        self._declare(k)
+        before = k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle "
+            "WHERE dossier IS NOT NULL AND trim(dossier)<>''").fetchone()[0]
+        k._sweep_dossiers(limit=2)
+        after = k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle "
+            "WHERE dossier IS NOT NULL AND trim(dossier)<>''").fetchone()[0]
+        self.assertGreater(after, before,
+                           "the sweep must attach dossiers to rows that had none")
+
+    def _declare(self, k):
+        """Declare a REAL automation: a wake schedule for a body in the scratch instance.
+
+        `subject_key_for` raises for a row with no schedule to name -- by design, since a key built
+        from the id alone would name nothing -- and the sweep correctly skips what it cannot measure.
+        A test that declared a fictitious row would be asserting the skip, not the dossier.
+        """
+        from holon.execution.lifecycle import Lifecycle
+        from holon.core.db import now, write_txn
+        with write_txn(k.wconn):
+            k.wconn.execute(
+                "INSERT INTO schedules (id, kind, cron, enabled, failure_streak, created_at) "
+                "VALUES ('sch_probe','wake','*/15 * * * *',1,0,?)", (now(),))
+        Lifecycle(k.wconn).declare("wake", "sch_probe", actor="chair", note="a probe automation")
+        # `declare` always starts at `proposed`, and a proposed automation is not yet one in flight --
+        # so it has no dossier. Moving it to testing is the Chair's act, which is what this models.
+        Lifecycle(k.wconn).set_state("wake", "sch_probe", "testing", actor="chair")
+        return "sch_probe"
+
+    def test_an_existing_dossier_is_never_overwritten(self):
+        """A dossier is the Chair's evidence. Rewriting it every tick would make the file a function
+        of when the heartbeat last ran rather than of what the automation did."""
+        k = self._kernel()
+        self._declare(k)
+        k.wconn.execute(
+            "UPDATE automation_lifecycle SET dossier='dossier:keep-me' "
+            "WHERE rowid=(SELECT rowid FROM automation_lifecycle LIMIT 1)")
+        k._sweep_dossiers(limit=50)
+        kept = k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE dossier='dossier:keep-me'").fetchone()[0]
+        self.assertEqual(kept, 1, "an existing dossier must survive the sweep")
+
+    def test_a_retired_automation_is_not_given_one(self):
+        """Only testing and production are automations in flight; a retired one has no future to
+        measure, and building it a dossier would report on work that will not happen."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._sweep_dossiers)
+        self.assertIn("state IN ('testing','production')", src,
+                      "the sweep must exclude retired and proposed rows")
