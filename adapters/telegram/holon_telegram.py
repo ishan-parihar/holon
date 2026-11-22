@@ -927,6 +927,18 @@ def _config(home: str) -> dict:
             cfg = json.loads(CFG.read_text() or "{}")
         except ValueError:
             cfg = {}
+    # 2b. the operator's instance config dir, where every other credential lives
+    # (`~/.config/holon/loo.env`, `keys/`, `notion.token`). The token was moved OUT of the
+    # instance tree on 2026-11-22 because that tree is a git repository and the file was
+    # tracked: mode 0600 in the working copy is not 0600 in history. This is a FALLBACK, not an
+    # override -- it is read BEFORE the instance so an instance that keeps its own telegram.json
+    # keeps its own token, and only an instance with none reads the shared one.
+    instance_cfg = Path.home() / ".config" / "holon" / "telegram.json"
+    if instance_cfg.exists():
+        try:
+            cfg.update(json.loads(instance_cfg.read_text() or "{}"))
+        except ValueError:
+            pass
     # 2. the instance's own config
     instance_cfg = Path(home).expanduser() / "telegram.json"
     if instance_cfg.exists():

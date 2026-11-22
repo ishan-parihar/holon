@@ -208,6 +208,98 @@ def _aos_up(k, add, parts: dict, work: dict) -> None:
             "the AOS is not whole: " + "; ".join(down) + ". A reboot that comes back half-up is "
             "indistinguishable from one that came back whole until a person notices the work stopped.")
 
+def _lifecycle_coverage(k, add) -> None:
+    """Every automation this instance runs has a lifecycle row -- and every row's ref resolves.
+
+    THE IDENTITY SPACES, BECAUSE GETTING THIS WRONG DESTROYS DATA. `automation_lifecycle` keys:
+
+        operation   by the SCHEDULE id (sch_...), because that is what an operator enables and
+                    disables. `lifecycle.subject_key_for` translates it to `template:<template_id>`
+                    through the schedules row -- so a schedule id is the CORRECT ref, and treating
+                    it as an orphan deletes every valid operation row.
+        wake        by the schedule id, and a wake IS a schedule.
+        adopted     by the adopted row's id, which subject_key_for translates to `adopted:<unit>`.
+
+    The first version of this check joined operations on `tasks.id` and reported 62 of 62 valid
+    schedule-keyed rows as orphans, with a companion `--prune-orphans` that would have deleted them.
+    The round-55 review caught it before it ran. The rule it broke is the oldest one in this record:
+    **a reader must ask what its writer records**, and here the writer is `subject_key_for`.
+
+    A WARNING, not an error: the estate is fully declared, and a warning that cried wolf over 62
+    valid rows would be worse than silence. This fires when the estate is genuinely ungoverned.
+    """
+    conn = getattr(k, "wconn", None)
+    if conn is None:
+        return
+    try:
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "automation_lifecycle" not in tables:
+            return
+        undeclared: dict[str, int] = {}
+        orphaned: dict[str, int] = {}
+        if "schedules" in tables:
+            # An operation is declared by its SCHEDULE. A recurring schedule with no row is the
+            # real gap; a recurring TASK with no row is not, because tasks are not what is keyed.
+            # Cancelled/disabled schedules are skipped: law 4 cancels rather than deletes.
+            undeclared["operation"] = conn.execute(
+                "SELECT count(*) FROM schedules s "
+                "WHERE s.template_id IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM automation_lifecycle l "
+                "  WHERE l.kind='operation' AND l.ref=s.id)").fetchone()[0]
+            undeclared["wake"] = conn.execute(
+                "SELECT count(*) FROM schedules s WHERE s.kind='wake' AND NOT EXISTS ("
+                "  SELECT 1 FROM automation_lifecycle l "
+                "  WHERE l.kind='wake' AND l.ref=s.id)").fetchone()[0]
+            # A wake row naming a NON-wake schedule is a row naming the wrong thing, which is the
+            # same defect as a missing one.
+            orphaned["wake"] = conn.execute(
+                "SELECT count(*) FROM automation_lifecycle l JOIN schedules s ON s.id=l.ref "
+                "WHERE l.kind='wake' AND s.kind <> 'wake'").fetchone()[0]
+            orphaned["wake"] += conn.execute(
+                "SELECT count(*) FROM automation_lifecycle l WHERE l.kind='wake' "
+                "AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.id=l.ref)").fetchone()[0]
+            orphaned["operation"] = conn.execute(
+                "SELECT count(*) FROM automation_lifecycle l WHERE l.kind='operation' "
+                "AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.id=l.ref)").fetchone()[0]
+        if "adopted_automations" in tables:
+            undeclared["adopted"] = conn.execute(
+                "SELECT count(*) FROM adopted_automations a WHERE NOT EXISTS ("
+                "  SELECT 1 FROM automation_lifecycle l "
+                "  WHERE l.kind='adopted' AND l.ref=a.id)").fetchone()[0]
+            orphaned["adopted"] = conn.execute(
+                "SELECT count(*) FROM automation_lifecycle l WHERE l.kind='adopted' "
+                "AND NOT EXISTS (SELECT 1 FROM adopted_automations a WHERE a.id=l.ref)"
+                ).fetchone()[0]
+        # A row with a kind nobody reads, or an empty ref, is invisible to every per-kind count.
+        # That is the point of counting it here rather than trusting the three queries above.
+        orphaned["unknown"] = conn.execute(
+            "SELECT count(*) FROM automation_lifecycle l "
+            "WHERE l.kind NOT IN ('operation','wake','adopted') OR l.ref IS NULL OR trim(l.ref)=''"
+            ).fetchone()[0]
+        # A declared row at `proposed` is declared but NOT RUNNING: `declare()` starts there and a
+        # proposed automation does not fire. Counting only NOT EXISTS calls an estate of stopped
+        # automations perfectly clean.
+        stopped = conn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state='proposed'").fetchone()[0]
+    except Exception:
+        return          # a read that cannot run is not this check's finding
+    parts = []
+    if any(undeclared.values()):
+        detail = ", ".join(f"{v} {k}" for k, v in undeclared.items() if v)
+        parts.append(f"{sum(undeclared.values())} automation(s) with no lifecycle row ({detail})")
+    if any(orphaned.values()):
+        detail = ", ".join(f"{v} {k}" for k, v in orphaned.items() if v)
+        parts.append(f"{sum(orphaned.values())} row(s) naming a subject that no longer exists "
+                     f"({detail})")
+    if stopped:
+        parts.append(f"{stopped} row(s) at proposed, which is declared but NOT firing")
+    if parts:
+        add("warning", "lifecycle.coverage",
+            "; ".join(parts)
+            + ". The lifecycle governs code, not this instance -- declare them "
+              "(`holon lifecycle adopt` reports, then --apply --then-testing writes) before "
+              "enabling the flags in the design record")
 def _code_dirty(add) -> None:
     """The running kernel is a git working tree with uncommitted changes (2026-11-14).
 
@@ -648,14 +740,14 @@ def cold_start(k) -> list[dict]:
     if not depts or not depts[0]:
         add("error", "coldstart.departments",
             "no active department: nothing to dispatch to. Import or create one "
-            "(`holon dept` / `holon venture import`)")
+            "(`holon dept create` / `holon venture import`)")
 
     # 3. people: a stage nobody performs fires into a void
     emps = one("SELECT count(*) FROM employees WHERE status IN ('active','probation')")
     if not emps or not emps[0]:
         add("error", "coldstart.employees",
             "no active employee: every claim is refused for want of a body. Hire one "
-            "(`holon hr`), or the schedules will fire into nothing")
+            "(`holon hr hire`), or the schedules will fire into nothing")
 
     # 4. the timer: a kernel nobody ticks does nothing
     if not (k.home.root / "execution" / "runtime").is_dir():
@@ -909,6 +1001,7 @@ def run(k) -> list[dict]:
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _code_dirty(add)
+    _lifecycle_coverage(k, add)
     _smoke_findings(k, add)
     _notion_mirror(k, add)
     _telegram_surface(k, add)

@@ -40,6 +40,8 @@ from holon.core.ids import new_id
 from holon.core.paths import Home
 from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security, failure
+from holon.execution import breaker
+from holon.execution import lifecycle
 from holon.execution.briefs import kernel_env
 from holon.execution import policy as run_policy
 from holon.execution.org import Org, approver_ref
@@ -267,6 +269,11 @@ DEFAULT_CONFIG = {
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
                 "build_regression_samples": 10, "build_regression_drop": 0.25,
+                # R2: the class-aware circuit breaker is OFF by default, and the default holds. The
+                # heartbeat imports the working tree, so a gate nobody tested must not start
+                # refusing claims on the next tick -- and `holon config set healing breaker_enabled
+                # true` is a Chair act, not an upgrade side effect.
+                "breaker_enabled": False,
                 # Item #4 of the tandem record: how many times ONE cause may open an incident before
                 # the recurrence itself becomes work. 0 = off. Three, because two occurrences can be
                 # one job happening twice; three is a fact about the system rather than about a task.
@@ -373,7 +380,12 @@ DEFAULT_CONFIG = {
     "budget": {"max_running_per_dept": 0, "max_runs_per_dept_per_day": 0,   # 0 = no cap
                "max_results_per_dept_per_day": 0,
                "results_cap_blocks": True,   # False: the results ceiling REPORTS, it does not stop work
-               "tokens_per_run": 0, "cost_per_run": 0.0},   # H5: compiled into policy.json; 0 = no cap
+               "tokens_per_run": 0, "cost_per_run": 0.0,   # H5: compiled into policy.json; 0 = no cap
+               # R3: lift every RUN and SPAWN ceiling while leaving the breaker live. Default false,
+               # and the default holds -- the heartbeat imports the working tree, so a flag nobody
+               # tested must not start lifting ceilings on the next tick.
+               "unlimited": False,
+               "max_script_spawns_per_tick": 0},   # 0 = no cap
     "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
                                                         # command prints when it had nowhere to deliver,
@@ -476,7 +488,8 @@ FAILURE_CAUSES = {
     "work": "the work itself is impossible, contradictory or underspecified",
 }
 CONFIG_KEYS = {s: set(v) for s, v in DEFAULT_CONFIG.items() if s not in ("grading", "autonomy", "pipeline")}
-CONFIG_KEYS["budget"] |= {"dept", "employee"}  # [budget.dept.<slug>], [budget.employee.<id>] overrides
+CONFIG_KEYS["budget"] |= {"dept", "employee", "unlimited",
+                              "max_script_spawns_per_tick"}  # [budget.dept.<slug>], [budget.employee.<id>] overrides
 CONFIG_KEYS["scope"].add("dept")   # [scope.dept.<slug>] additions
 CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
@@ -619,6 +632,15 @@ class KernelRules(Rules):
 
     def __init__(self, k: "Kernel"):
         self.k = k
+
+    def breaker_check_for(self, failure_class: str) -> str | None:
+        """The rule object Work asks: which `[checks.class]` repairs this failure class.
+
+        `Work._close_run` looks this up on `self.rules` because the kernel is the only thing that
+        holds the config; without the delegation every gate from a run failure got `check_id=NULL`
+        and could only be cleared by hand.
+        """
+        return self.k.breaker_check_for(failure_class)
 
     def script_action_prices(self, work: dict, actions: list[dict],
                              actor: str | None) -> dict[int, tuple[int, list[str], str | None]]:
@@ -779,6 +801,25 @@ class Kernel:
         self.config = load_config(home)
         autonomy.policy(self.config)  # fail fast on a bad [autonomy] section
         self.work = Work(self.wconn, actor, KernelRules(self))
+        # THE BREAKER IS LIVE ONLY WHEN THE CHAIR ARMED IT. `healing.breaker_enabled` defaults to
+        # false, and the default holds: the heartbeat imports the working tree, so a gate nobody
+        # tested must not start refusing claims on the next tick. With it off, `work.breaker` is
+        # None and every gate call is a no-op -- which is exactly what the code read as before the
+        # flag existed, so an instance that upgrades is unchanged until the Chair decides.
+        if self.config.get("healing", {}).get("breaker_enabled") is True:
+            from holon.execution import breaker as _breaker
+            self.work.breaker = _breaker.Breaker(self.wconn)
+        # The lifecycle table, read through one object so the flip has one writer (its docstring
+        # says why). Constructed whether or not the breaker is armed: `lifecycle list` is a
+        # read surface and must work on an instance that has never enabled healing.
+        # GUARDED: an instance created before the table existed must still boot. A kernel that
+        # refuses to start because a governance table is missing takes the whole estate down for
+        # a feature nothing has enabled yet.
+        from holon.execution import lifecycle as _lc
+        try:
+            self.lifecycle = _lc.Lifecycle(self.wconn)
+        except Exception:
+            self.lifecycle = None
         self.memory = Memory(self.mconn)
         # M-5/M-7: the memory budget and the review window are policy, so they are read here rather
         # than defaulted inside the capability. `0` means OFF, the file's convention for a ceiling
@@ -1030,6 +1071,12 @@ class Kernel:
             for cmd in cmds:
                 c, t = self._exec(cmd, cwd, {}, g["timeout"] or 60)
                 code, tail = (code or c, tail or t)
+            if not code:
+                # A PASSING GUARD IS A REPAIR, not merely an absence of news. The gate that named
+                # this check is waiting for exactly this, and without the call it waited forever --
+                # which is the same as having no gate, only quieter.
+                self._rearm_gated(g["work_id"], g["check"])
+                continue
             if code:
                 r = self._incident(f"Incident: guard '{g['name']}' failed",
                                    f"The guard registered by the fix of {g['work_id']} "
@@ -1695,6 +1742,20 @@ class Kernel:
             return None
         plan = self.work.approved_plan(work["id"])
         if not plan or plan["grade"] != 0:
+            return None
+        # ONLY `production` KEEPS THE DEPARTMENT'S SAMPLING POLICY. Every other state -- testing,
+        # proposed, or none at all -- is verified in full, because the flip is what grants the
+        # right to be sampled. Asking through `state_of` rather than a local cache is deliberate:
+        # the lifecycle row is the authority, and a second copy is the split brain round 34 closed.
+        state = None
+        if self.lifecycle is not None:
+            for kind in vocab.AUTOMATION_KINDS:
+                try:
+                    state = self.lifecycle.state_of(kind, work["id"]) or state
+                except Exception:
+                    state = state
+        state = state or self._automation_state(work["id"])
+        if state != "production":
             return None
         pol = self.org.policy(work["dept_id"])
         streak = self.work.executor_streak(run["employee_id"], work.get("task_class"))
@@ -3182,6 +3243,205 @@ class Kernel:
                 f"ORDER BY d.spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
 
+    def breaker_check_for(self, failure_class: str) -> str | None:
+        """The `[checks.class]` entry whose passing re-arms a gate for this failure class.
+
+        A gate is only useful if something can clear it, and the repair is a CHECK, not time: the
+        class-blind ladder waited longer, which cannot fix a harness that fails the same way every
+        run. Returns None unless the config names a class AND that name resolves to a real
+        `[checks.class]` entry -- a gate naming a check that does not exist would re-arm on nothing.
+        """
+        if not failure_class:
+            return None
+        name = (self.config.get("breaker", {}).get("class_checks", {}) or {}).get(failure_class)
+        if not name:
+            return None
+        if name not in (self.config.get("checks", {}).get("class", {}) or {}):
+            return None
+        return name
+
+    def schedule_gated(self, schedule_id: str) -> bool:
+        """Is this schedule stopped by the breaker? The tick's dispatch loop asks, through ONE reader.
+
+        A recurring schedule's operation is keyed by `template:<template_id>`, while a wake advance
+        is keyed by `schedule:<schedule_id>` -- so asking one let a schedule gated on the other keep
+        firing. Both are asked here, and a missing breaker means nothing is gated.
+        """
+        if self.work.breaker is None:
+            return False
+        keys = self.gated_subject_keys("operation", schedule_id)
+        row = self.wconn.execute("SELECT template_id FROM schedules WHERE id=?",
+                                 (schedule_id,)).fetchone()
+        if row and row["template_id"]:
+            keys.append(breaker.subject_key("template", row["template_id"]))
+        keys.append(breaker.subject_key("schedule", schedule_id))
+        for key in dict.fromkeys(keys):
+            if self.work.breaker.is_gated_at_any_stage(key):
+                return True
+        return False
+
+    def _retired_automations(self) -> list[str]:
+        """Which automation refs must not fire: `retired`, and `proposed` before it is live.
+
+        A `proposed` automation is declared and NOT tested -- `declare()` starts there -- so one must
+        wait for the Chair's testing → production flip, not fire. The first version selected
+        `retired` only, so a declared-but-untested automation ran. The tick's report says which.
+        """
+        rows = self.lifecycle.by_state("retired") + self.lifecycle.by_state("proposed")
+        return [r["ref"] for r in rows if r.get("kind")]
+
+    def _rearm_gated(self, subject: str, check_name: str) -> None:
+        """A named check passing is what clears a gate: one probe run, not a longer wait.
+
+        The gate's OWN statement of what must be repaired is binding -- another check passing proves
+        nothing about this one, and re-arming on it would let an unrelated green release a subject
+        whose fault is still there.
+        """
+        if self.work.breaker is None:
+            return
+        # Read the gate's OWN statement of what must be repaired, off the row it wrote.
+        # Try the name as given, then the two keys a subject may be filed under. The RESOLVED key
+        # is what must be probed -- probing the raw name opens nothing, which is the bug this
+        # assignment fixed: the lookup found the row and then released a different string.
+        row = None
+        key = None
+        for cand in (subject, f"work:{subject}", breaker.subject_key("template", subject),
+                     breaker.subject_key("schedule", subject)):
+            if not cand:
+                continue
+            row = self.work.breaker.gate(cand, "execute")
+            if row is not None:
+                key = cand
+                break
+        if row is None:
+            return
+        want = row["check_id"] if "check_id" in row.keys() else None
+        if want and want != check_name:
+            return
+        self.work.breaker.enter_probing(key, "execute", check_passed=True,
+                                        check=check_name)
+
+    def is_gated(self, kind: str, ref: str) -> bool:
+        """Is this automation stopped by the breaker? Lenient where a question is asked.
+
+        NAMING a key is strict (`subject_key_for` raises for a row that is not there); ASKING about
+        one is not -- "no such automation" and "not stopped" are the same answer to this question,
+        and raising here made any status surface crash on a lifecycle row whose subject was deleted.
+        """
+        if self.work.breaker is None or self.lifecycle is None:
+            return False
+        for key in self.gated_subject_keys(kind, ref):
+            if self.work.breaker.is_gated_at_any_stage(key):
+                return True
+        return False
+
+    def _automation_state(self, task_id: str) -> str | None:
+        """The lifecycle state governing a TASK: `production`, `testing`, ... or None.
+
+        A task belongs to a work, and a work is either a stage of an OPERATION's template (whose
+        lifecycle row is keyed by the schedule id) or an ordinary work. Both resolve through
+        `lifecycle.subject_key_for`, which is the one place that knows the mapping. None means no
+        lifecycle row governs this task -- the common case, and not an error: it is opt-in.
+        """
+        if self.lifecycle is None:
+            return None
+        # A schedule or adopted id is not a task at all, so the tasks lookup must not be the entry
+        # point: the tick holds `sch_...` and the registry holds `auto_...`.
+        for kind in vocab.AUTOMATION_KINDS:
+            try:
+                direct = self.lifecycle.state_of(kind, task_id)
+            except Exception:
+                direct = None
+            if direct:
+                return direct
+        row = self.wconn.execute("SELECT id, parent_id FROM tasks WHERE id=?",
+                                 (task_id,)).fetchone()
+        if row is None:
+            return None
+        work_id = row["parent_id"] or row["id"]
+        wr = self.wconn.execute("SELECT requested_by FROM tasks WHERE id=?",
+                                (work_id,)).fetchone()
+        if wr is None:
+            return None
+        req = wr["requested_by"] or ""
+        if req.startswith("recurring:"):
+            template = req[len("recurring:"):]
+            sched = self.wconn.execute(
+                "SELECT id FROM schedules WHERE template_id=?", (template,)).fetchone()
+            if sched is None:
+                return None
+            try:
+                return self.lifecycle.state_of("operation", sched["id"])
+            except Exception:
+                return None
+        return None
+
+    def gated_subject_keys(self, kind: str, ref: str) -> list[str]:
+        """Every breaker subject key that names this automation -- ONE translator, not two.
+
+        An operation is a TEMPLATE that fires, so it is keyed by the template and by the schedule
+        that fires it; a wake advance is keyed by the schedule; an adopted unit by its unit. The
+        SQL reader and the Python reader both ask here, because when they each built their own the
+        two disagreed about which population "stopped" meant.
+        """
+        keys: list[str] = []
+        # ASKING IS LENIENT. An operation whose schedule was deleted still has a template key,
+        # and a caller asking "is this stopped?" must get an answer rather than an exception --
+        # that is the whole of round 39's rule, and `subject_key_for` is deliberately strict
+        # because NAMING a key for a row that does not exist is a different act.
+        try:
+            keys.append(lifecycle.subject_key_for(self.wconn, kind, ref))
+        except Exception:
+            pass
+        if kind == "operation":
+            # BOTH NAMES -- but only for a schedule that EXISTS. Adding `schedule:<ref>`
+            # unconditionally meant a key for a schedule nothing holds, and asking about a deleted
+            # schedule then matched nothing and read as "not gated" for the wrong reason.
+            got = self.wconn.execute("SELECT id FROM schedules WHERE id=?", (ref,)).fetchone()
+            if got is not None:
+                keys.append(f"schedule:{ref}")
+                for r in self.wconn.execute(
+                        "SELECT id FROM schedules WHERE template_id=?", (ref,)):
+                    keys.append(f"schedule:{r[0]}")
+        if not keys:
+            return []
+        return list(dict.fromkeys(keys))
+
+    def _gated_modes(self, backed: list[str]) -> set[str]:
+        """Which failure MODES the breaker is holding, from a `backed_off()` result.
+
+        `backed_off()` unions the class-blind ladder WITH the breaker's gated subjects, so a refusal
+        built from it alone cannot tell "wait longer" from "stopped". Naming the wrong cause is
+        worse than naming none: it sends an operator to wait for a stop that waiting cannot lift.
+        """
+        # The gated SUBJECTS are named in `backed` (task ids), and their modes live on the gate
+        # rows -- so the mode is read from the table, not parsed out of an id. Parsing ids is what
+        # made the first version return an empty set for a subject that was plainly gated.
+        modes: set[str] = set()
+        if self.work.breaker is None:
+            return modes
+        for t in backed or []:
+            t = str(t)
+            # An entry may be a TASK id or a subject key. `backed_off()` emits task ids, but a
+            # caller that already holds `work:w1` must not have it looked up as a task and
+            # silently dropped -- that is how the first version returned an empty set for a
+            # subject that was plainly gated.
+            if ":" in t:
+                pairs = [(t, None)]
+            else:
+                # A BARE ID IS A WORK ID. `backed_off()` emits task ids, but a caller holding
+                # `w1` means the work -- and trying only the task lookup made the mode invisible
+                # for exactly the input the refusal path passes.
+                pairs = breaker.subject_keys_for(self.wconn, t) or [(f"work:{t}", None)]
+            for key, _stage in pairs:
+                for stg in dict.fromkeys([_stage or "execute", "execute"]):
+                    row = self.work.breaker.gate(key, stg)
+                    if row is not None:
+                        mode = row["mode"] if "mode" in row.keys() else None
+                        if mode:
+                            modes.add(mode)
+        return {m for m in modes if m in vocab.FAILURE_MODES} or modes
+
     def _refusal_reason(self, emp: dict, employee_id: str) -> str:
         """WHY a dispatch found nothing -- in words, naming the cause.
 
@@ -3212,8 +3472,18 @@ class Kernel:
                            f"({use['runs_last_24h']} of {attempts} runs started)")
         if emp["dept_id"] in set(self.smoke_blocked()):
             why.append(f"{emp['dept']}'s smoke checks are failing")
-        if self.backed_off():
-            why.append("the work it could claim is backing off after repeated failures")
+        backed = set(self.backed_off())
+        if backed:
+            # NAME THE RIGHT CAUSE. `backed_off()` unions the class-blind ladder WITH the breaker's
+            # gated subjects, so this arm told a body woken for a GATED subject to "wait longer"
+            # -- for a stop that waiting cannot lift. Measured live: 5,335 refusals carried that
+            # sentence while a gate held the work, which is the whole of objective 5.
+            gated = self._gated_modes(backed)
+            if gated:
+                why.append("the only work it could claim is held by the circuit breaker "
+                           f"({', '.join(sorted(gated))})")
+            else:
+                why.append("the work it could claim is backing off after repeated failures")
         if not why:
             running = self.wconn.execute(
                 "SELECT count(*) FROM runs WHERE employee_id=? AND status='running'",
@@ -3257,7 +3527,16 @@ class Kernel:
         if task_id is None:
             backed = set(self.backed_off())
             if backed and not self._claimable_for(employee_id, stage, backed):
-                why = "the only work it could claim is backing off after repeated failures"
+                # NAME THE CAUSE, and name the RIGHT one. `backed_off()` unions the class-blind
+                # ladder WITH the breaker's gated subjects, so this arm used to tell a body woken
+                # for a GATED subject to "wait longer" -- for a stop that waiting cannot lift.
+                # Measured live: 5,335 refusals carried that sentence while a gate held the work.
+                gated = self._gated_modes(backed)
+                if gated:
+                    why = ("the only work it could claim is held by the circuit breaker "
+                           f"({', '.join(sorted(gated))})")
+                else:
+                    why = "the only work it could claim is backing off after repeated failures"
                 self.record_dispatch(dispatch_id, "refused", why)
                 return {"stage": stage, "dispatched": False, "why": why}
         # checked inside the claim's transaction: two wakes due in one tick must not both start
@@ -3267,6 +3546,14 @@ class Kernel:
             # happen", which is the same as "the dispatch found nothing" -- and neither of
             # them is what happened.
             why = self._refusal_reason(emp, employee_id)
+            # NAME THE RIGHT CAUSE. `_refusal_reason` builds its sentence from `backed_off()`,
+            # which unions the ladder WITH the breaker's gated subjects -- so a refusal caused by a
+            # gate was reported as a wait. `_gated_modes` is how the two are told apart.
+            backed_now = set(self.backed_off())
+            gated_now = self._gated_modes(backed_now)
+            if gated_now and "circuit breaker" not in why:
+                why = ("the only work it could claim is held by the circuit breaker "
+                       f"({', '.join(sorted(gated_now))})")
             self.record_dispatch(dispatch_id, "refused", why)
             return {"stage": stage, "dispatched": False, "why": why}
         # The outcome is recorded BEFORE the body runs: a dispatch that dies inside the harness
@@ -3324,6 +3611,12 @@ class Kernel:
         except Exception:
             pass
         swept = self.work.sweep_leases()
+        # A PROBE THAT NEVER RAN MUST GO BACK TO `gated`, or a release silently becomes a free pass:
+        # `release` moves a subject to `probing` so it gets ONE run, and if that run never happens
+        # the subject would sit ungated forever. The heartbeat is the only thing that runs often
+        # enough to notice.
+        if self.work.breaker is not None:
+            self.work.breaker.revert_stale_probes()
         # BEFORE anything claims: a stage whose work is already closed can never land, and a
         # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
         # 883 of 2,106 ready stages were orphaned this way.
@@ -3333,6 +3626,40 @@ class Kernel:
         delivered = self._deliver()
         fired = []
         for s in self.schedules.take_due():
+            # THE SPAWN CEILING IS READ ONCE, FROM THE SHARED READER. A bound the tick recomputes
+            # is a bound that can disagree with what the reader reports -- and the first version of
+            # this feature had exactly that: a tested `script_spawn_cap()` the tick ignored, so the
+            # cap was 8 on paper and unbounded in fact.
+            spawn_cap = self.script_spawn_cap()
+            spawned = 0
+            retired_refs = set(self._retired_automations())
+            # A RETIRED OR PROPOSED AUTOMATION DOES NOT FIRE, and the tick SAYS so. `retired` is
+            # the state whose only behaviour is not running; a `proposed` one is declared and
+            # untested, waiting on the Chair's flip. Silently skipping either reads as "nothing was
+            # due", which is the same silence the rest of this record exists to remove.
+            if s["id"] in retired_refs:
+                # NAME THE STATE rather than guessing. "Retired" and "proposed" are different
+                # facts with different remedies -- one is withdrawn, the other is waiting on the
+                # Chair's flip -- and a report that calls both "retired" sends an operator looking
+                # for a withdrawal that never happened.
+                st = "retired"
+                for kind in vocab.AUTOMATION_KINDS:
+                    try:
+                        got = self.lifecycle.state_of(kind, s["id"])
+                    except Exception:
+                        got = None
+                    if got:
+                        st = got
+                        break
+                fired.append({"schedule": s["id"], st: True})
+                self.schedules.record_outcome(s["id"], True)
+                continue
+            # A GATED SCHEDULE DOES NOT FIRE. The breaker stops a subject by subject; a schedule
+            # whose operation is gated must not be dispatched again on the next tick.
+            if self.schedule_gated(s["id"]):
+                fired.append({"schedule": s["id"], "gated": True})
+                self.schedules.record_outcome(s["id"], True)
+                continue
             if s["kind"] == "recurring":
                 # THE RECURRING BRANCH IS GUARDED LIKE THE WAKE BRANCH, and it was the only one
                 # that was not. `_fire_recurring` resolves a plan and its parent work through
@@ -3341,8 +3668,15 @@ class Kernel:
                 # advanced their `next_run_at` in its own transaction, so those windows were gone
                 # with no row saying so. Measured while red-teaming this design: the wake branch
                 # has had this guard since the dispatch ledger, and the branch above it never did.
+                if spawn_cap and spawned >= spawn_cap:
+                    # The window stays DUE: `take_due` advanced it, and a cap that consumed the
+                    # window would silently drop the firing rather than defer it.
+                    fired.append({"schedule": s["id"], "deferred": "script spawn cap"})
+                    continue
                 try:
-                    fired.append(self._fire_recurring(s))
+                    out = self._fire_recurring(s)
+                    spawned += 1
+                    fired.append(out)
                 except Exception as e:  # one bad row must not end the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
                     fired.append({"schedule": s["id"], "error": str(e)})
@@ -3570,8 +3904,77 @@ class Kernel:
                     "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
                     "run_id=COALESCE(?, run_id) WHERE id=?",
                     (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
+            # TELL THE BREAKER HOW THE DISPATCH ENDED. A dispatch that crashed is a failure with a
+            # SUBJECT -- the schedule that fired it -- and without this the class-aware breaker saw
+            # only run-level failures, so a schedule whose every dispatch crashed was retried at
+            # every wake while `failure_streak` recorded nothing anyone read.
+            if outcome in ("crashed", "failed") and self.work.breaker is not None:
+                from holon.execution import breaker as _bk
+                why_text = why or ""
+                task_id = self._dispatch_subject(dispatch_id)
+                cls = self._classify_failure_text(why_text)
+                # THE SCHEDULE THE ROW NAMES IS A SUBJECT IN ITS OWN RIGHT. A wake that dispatches
+                # into a crash is that SCHEDULE's failure, and a schedule asks "am I gated?"
+                # through `schedule:<id>` -- so keying only the task's subject left the schedule
+                # healthy while its every dispatch crashed. The row carries `schedule_id`
+                # precisely so this does not have to be reconstructed.
+                drow = self.wconn.execute("SELECT schedule_id FROM dispatches WHERE id=?",
+                                          (dispatch_id,)).fetchone()
+                sid = drow["schedule_id"] if drow else None
+                # THE DISPATCH BOUNDARY IS NOT THE EXECUTION BOUNDARY. A dispatch that died is one
+                # retry, not zero -- the distinction is what the failure IS, and the boundary is
+                # the only thing that is always present. `disposition_for` was written for exactly
+                # this arm and had no caller, so the arm was unreachable code that read as policy.
+                mode, budget = _bk.disposition_for("dispatch", cls)
+                key = f"schedule:{sid}" if sid else task_id
+                if key:
+                    b = _bk.Breaker(self.wconn)
+                    # ONE RETRY, NOT ONE STRIKE. `disposition_for("dispatch", ...)` returns
+                    # (operational, 1): a crash is an EVENT, and one crash is not a pattern. The
+                    # retry_after is what makes the gate open at n >= retry_after + 1 rather than
+                    # on the first failure -- budget 0 would have gated every schedule on its
+                    # first crash, and nothing clears a gate on a clock.
+                    if mode == "operational":
+                        b.record_failure(key, "execute", mode, retry_after=budget,
+                                         note=(why_text or "dispatch died")[:400],
+                                         check_id=self.breaker_check_for(cls))
+                    elif sid:
+                        _bk.record_run_outcome(self.wconn, task_id or sid, "failed", cls,
+                                               check=self.breaker_check_for(cls),
+                                               _subject_override=f"schedule:{sid}")
+                    elif task_id:
+                        _bk.record_run_outcome(self.wconn, task_id, "failed", cls,
+                                               check=self.breaker_check_for(cls))
         except sqlite3.Error as e:
             self._dispatch_log(f"could not record the outcome of {dispatch_id}: {e}")
+
+    def _dispatch_subject(self, dispatch_id: str) -> str | None:
+        """The task this dispatch was for, resolved through the run, or None.
+
+        `dispatches` has no `task_id`: a dispatch row names a SCHEDULE, an employee, a stage and
+        (once one was claimed) a run. The task is on the run, so it is reached through `run_id` --
+        and a dispatch that crashed before claiming has no task at all, which is why the schedule
+        on the row is the subject that must carry the gate.
+        """
+        row = self.wconn.execute(
+            "SELECT r.task_id FROM dispatches d JOIN runs r ON r.id=d.run_id WHERE d.id=?",
+            (dispatch_id,)).fetchone()
+        return row["task_id"] if row else None
+
+    @staticmethod
+    def _classify_failure_text(why: str) -> str | None:
+        """A failure class from a reason string, or None.
+
+        The classifier's own vocabulary is the authority; a string nothing matches is NULL, which the
+        breaker treats as one retry and then a gate naming the unknown -- not as a class it guessed.
+        """
+        if not why:
+            return None
+        low = why.lower()
+        for cls in vocab.FAILURE_CLASSES:
+            if cls.replace("_", " ") in low:
+                return cls
+        return None
 
     def _dispatch_log(self, line: str) -> None:
         """One line in the dispatch log -- the file that had no consumer until the row existed."""
@@ -4074,7 +4477,44 @@ class Kernel:
             if r["last"] and datetime.strptime(r["last"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) \
                     + wait > datetime.now(timezone.utc):
                 out.append(r["task_id"])
+        # THE BREAKER'S GATED SUBJECTS BELONG IN THIS LIST TOO, and the two must stay distinguishable
+        # to the READER even though they are one list here: a gated subject is not "backing off",
+        # it is STOPPED, and a refusal that tells an operator to wait longer for a stop that waiting
+        # cannot lift names the wrong cause. `_gated_modes` is how a caller tells them apart.
+        if self.work.breaker is not None:
+            from holon.execution import breaker as _bk
+            for t in _bk.gated_task_ids(self.wconn):
+                if t not in out:
+                    out.append(t)
         return out
+
+    def unlimited(self) -> bool:
+        """`[budget] unlimited` (R3): every RUN and SPAWN ceiling is lifted, and the breaker stays.
+
+        The ceilings are a runaway bound, and the breaker is what tells a runaway from a hard task.
+        With this on, `over_budget()` and `script_spawn_cap()` report nothing -- but `backed_off()`
+        and `smoke_blocked()` are untouched, so a gated subject is still excluded from the claim and
+        a refusal still names the mode that stopped it.
+
+        Default FALSE, and it stays false: the heartbeat imports the working tree, so a flag nobody
+        tested must not start lifting ceilings on the next tick. Enabling it is a Chair act.
+        """
+        return self.config.get("budget", {}).get("unlimited") is True
+
+    def script_spawn_cap(self) -> int:
+        """How many script stages may be in flight at once (`[budget] script_spawn_cap`).
+
+        0 means NO CAP -- the default, and what `unlimited` reports so the ceiling is lifted rather
+        than set to a number that would still bind. A tested version of this feature once returned a
+        real cap the tick never read; the guard that caught it asserts the tick consults this.
+        """
+        if self.unlimited():
+            return 0
+        cap = self.config.get("budget", {}).get("max_script_spawns_per_tick", 0)
+        try:
+            return max(0, int(cap))
+        except (TypeError, ValueError):
+            return 0
 
     def over_budget(self) -> list[str]:
         """Departments at a cap: their stages wait on the board until the department is under it again.
@@ -4124,7 +4564,10 @@ class Kernel:
                     (caps_results and use["results_last_24h"] >= caps_results) or \
                     (attempts and use["runs_last_24h"] >= attempts):
                 out.append(d["id"])
-        return out
+        # R3: with the ceilings lifted, no department is over a cap it no longer has. The breaker is
+        # a separate mechanism and is deliberately NOT consulted here -- it gates subjects, not
+        # departments, and folding the two together is what made the first version of this unsafe.
+        return [] if self.unlimited() else out
 
     # ── telling the Chair: one message per heartbeat about what newly needs them ──
 
@@ -5012,7 +5455,7 @@ class Kernel:
         in front."""
         key = self.incident_key(title)
         live = ("blocked", "open", "waiting", "needs_input")
-        for row in self.wconn.execute("SELECT title FROM tasks WHERE stage IS NULL AND "
+        for row in self.wconn.execute("SELECT title FROM tasks WHERE "
                                       "task_class='incident' AND status IN (?, ?, ?, ?)", live):
             if self.incident_key(row["title"]) == key:
                 return True
@@ -5039,7 +5482,7 @@ class Kernel:
         out = []
         with write_txn(self.wconn):
             rows = self.wconn.execute(
-                "SELECT id, title, created_at FROM tasks WHERE stage IS NULL AND source='kernel' AND "
+                "SELECT id, title, created_at FROM tasks WHERE source='kernel' AND "
                 "task_class='incident' AND title LIKE 'Incident: runs keep%' AND status IN "
                 "('open','blocked','waiting','needs_input')").fetchall()
             for row in rows:

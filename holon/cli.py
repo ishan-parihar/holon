@@ -2373,6 +2373,135 @@ def cmd_lifecycle_testing(args, k):
     _out(args, {"kind": args.kind, "ref": args.ref, "state": state}, f"{args.ref} is now {state}")
 
 
+@command("lifecycle adopt", "chair",
+         "declare every automation the kernel runs that has no lifecycle row, and report the rows "
+         "whose subject no longer exists. Dry-run unless --apply: declaring starts an automation at "
+         "proposed, and a proposed automation does not fire",
+         arg("--apply", action="store_true",
+             help="actually declare (default reports only). Each declared automation lands at "
+                  "proposed and will NOT fire until it is moved to testing"),
+         arg("--then-testing", action="store_true",
+             help="with --apply, move each newly declared automation straight to testing so nothing "
+                  "stops firing, AND promote rows an earlier run left at proposed. This is the only "
+                  "form that changes no behaviour"),
+         arg("--prune-orphans", action="store_true",
+             help="with --apply, retire lifecycle rows whose ref no longer resolves (destructive: "
+                  "the row's note and dossier pointer go with it)"))
+def cmd_lifecycle_adopt(args, k):
+    """R1/R4: the lifecycle governs what the kernel RUNS, and nothing counted.
+
+    THE IDENTITY SPACES, BECAUSE GETTING THIS WRONG DELETES DATA. An `operation` lifecycle row is
+    keyed by its SCHEDULE id -- `lifecycle.subject_key_for` translates that to `template:<id>`
+    through the schedules row. An earlier version joined operations on `tasks.id`, classified all
+    62 valid schedule-keyed rows as orphans, and would have deleted them. The round-55 review
+    caught it. Anything that writes here must read `subject_key_for` first.
+
+    Dry-run by default, because the naive form STOPS every declared automation: `declare()` starts
+    at `proposed`, and a proposed automation does not fire. `--then-testing` also promotes rows an
+    earlier interrupted run stranded there, because the run meant to RESUME a migration must not be
+    the one that skips it (round 56).
+    """
+    lc = _lifecycle(k)
+    pending: list[tuple[str, str]] = []
+    for r in k.wconn.execute(
+            "SELECT s.id FROM schedules s WHERE s.template_id IS NOT NULL AND NOT EXISTS ("
+            "  SELECT 1 FROM automation_lifecycle l "
+            "  WHERE l.kind='operation' AND l.ref=s.id) ORDER BY s.id"):
+        pending.append(("operation", r[0]))
+    for r in k.wconn.execute(
+            "SELECT a.id FROM adopted_automations a WHERE NOT EXISTS ("
+            "  SELECT 1 FROM automation_lifecycle l "
+            "  WHERE l.kind='adopted' AND l.ref=a.id) ORDER BY a.id"):
+        pending.append(("adopted", r[0]))
+    for r in k.wconn.execute(
+            "SELECT s.id FROM schedules s WHERE s.kind='wake' AND NOT EXISTS ("
+            "  SELECT 1 FROM automation_lifecycle l "
+            "  WHERE l.kind='wake' AND l.ref=s.id) ORDER BY s.id"):
+        pending.append(("wake", r[0]))
+    orphans: list[tuple[str, str]] = []
+    for r in k.wconn.execute(
+            "SELECT l.kind, l.ref FROM automation_lifecycle l WHERE l.kind='operation' "
+            "AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.id=l.ref)"):
+        orphans.append(("operation", r[1]))
+    for r in k.wconn.execute(
+            "SELECT l.kind, l.ref FROM automation_lifecycle l WHERE l.kind='wake' "
+            "AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.id=l.ref)"):
+        orphans.append(("wake", r[1]))
+    for r in k.wconn.execute(
+            "SELECT l.kind, l.ref FROM automation_lifecycle l WHERE l.kind='adopted' "
+            "AND NOT EXISTS (SELECT 1 FROM adopted_automations a WHERE a.id=l.ref)"):
+        orphans.append(("adopted", r[1]))
+    # A ROW ALREADY AT `proposed` IS NOT PENDING -- AND THAT STRANDED THEM. `--apply` puts every
+    # new row at proposed (declared, but not firing), so a second `--apply --then-testing` found
+    # NOT EXISTS false, declared nothing, and left the fleet stopped.
+    resuming = []
+    if args.then_testing:
+        for r in k.wconn.execute(
+                "SELECT kind, ref FROM automation_lifecycle WHERE state='proposed'"):
+            resuming.append((r[0], r[1]))
+    if not args.apply:
+        _out(args, {"pending": [{"kind": kd, "ref": rf} for kd, rf in pending],
+                    "orphans": [{"kind": kd, "ref": rf} for kd, rf in orphans],
+                    "would_stop": len(pending) if not args.then_testing else 0},
+             "\n".join(
+                 [f"{len(pending)} automation(s) have no lifecycle row:"]
+                 + [f"  {kd} {rf}" for kd, rf in pending]
+                 + ([""] if pending else [])
+                 + [f"{len(orphans)} lifecycle row(s) name a subject that no longer exists:"]
+                 + [f"  {kd} {rf}" for kd, rf in orphans]
+                 + ["", "Nothing was changed. --apply declares them; add --then-testing so they do "
+                      "not stop firing; --prune-orphans removes the rows above (destructive)."]))
+        return
+    declared = []
+    for kd, rf in pending:
+        try:
+            state = lc.declare(kd, rf, actor=vocab.CHAIR,
+                               note="adopted by lifecycle adopt (round 51 coverage repair)")
+            if args.then_testing and state == "proposed":
+                state = lc.set_state(kd, rf, "testing", actor=vocab.CHAIR)
+            declared.append({"kind": kd, "ref": rf, "state": state})
+        except Exception as e:
+            declared.append({"kind": kd, "ref": rf, "error": str(e)})
+    pruned = 0
+    if args.prune_orphans:
+        for kd, rf in orphans:
+            # Retire rather than delete: the row is audit history, and law 7 wants an actor and a
+            # reason on anything that changes governance. A DELETE erases all three.
+            try:
+                lc.set_state(kd, rf, "retired", actor=vocab.CHAIR,
+                             note="pruned by lifecycle adopt: no such subject")
+                pruned += 1
+            except Exception:
+                # A fallback for a row that cannot be retired (an unknown kind, an empty ref).
+                cur = k.wconn.execute(
+                    "DELETE FROM automation_lifecycle WHERE kind=? AND ref=?", (kd, rf))
+                pruned += max(cur.rowcount, 0)
+    # ONE PARTITION, so the summary and the error list cannot disagree. Two expressions over the
+    # same list is how a summary says "declared 58" while 58 declarations failed.
+    bad = [d for d in declared if "error" in d]
+    ok = [d for d in declared if "error" not in d]
+    promoted = []
+    for kd, rf in resuming:
+        try:
+            promoted.append({"kind": kd, "ref": rf,
+                             "state": lc.set_state(kd, rf, "testing", actor=vocab.CHAIR)})
+        except Exception as e:
+            promoted.append({"kind": kd, "ref": rf, "error": str(e)})
+    failed = bad + [d for d in promoted if "error" in d]
+    _out(args, {"declared": declared, "promoted": promoted, "pruned": pruned,
+                "errors": failed},
+         f"declared {len(ok)} of {len(declared)}"
+         + (f" ({sum(1 for d in ok if d.get('state') == 'testing')} at testing)" if ok else "")
+         + (f", promoted {sum(1 for d in promoted if 'error' not in d)} of {len(promoted)} "
+            f"already-proposed row(s)" if resuming else "")
+         + f", pruned {pruned} orphan(s)"
+         + (f" -- {len(failed)} FAILED"
+            + (": " + "; ".join(d.get("error", "") for d in failed[:3]) if failed else "")
+            if failed else "")
+         + ("" if args.then_testing else
+            " -- they are at PROPOSED and will not fire until moved to testing"))
+
+
 @command("lifecycle dossier", "any",
          "one automation's quality dossier: what it actually wrote (measured), its runs by failure "
          "class, and how long it ran the last --run",

@@ -1,0 +1,509 @@
+"""The automation lifecycle: who may grant autonomy, and what a state change leaves behind.
+
+Guards for the 2026-11-21 automation re-architecture
+(`docs/design/2026-11-21-automation-rearchitecture.md` §3.4).
+
+THE RULE BEING GUARDED. R4: testing runs on the real cadence against real work, and ONLY the Chair
+flips `testing -> production`. R7: every existing automation enters `testing`, because none has
+been reviewed. So the two things that must never happen are a non-Chair granting production, and a
+new row arriving in production by default.
+
+Mutation-verified: letting a non-Chair flip, defaulting new rows to production, or allowing
+`retired -> production` each turn a test red.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import unittest
+from pathlib import Path
+
+from holon.core import vocab
+from holon.execution import lifecycle
+
+MIGRATION = (Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
+             / "0038_automation_lifecycle.sql")
+
+
+# The migration backfills from these two tables, so a test database needs the shapes they have in a
+# real instance even when the test only cares about the lifecycle.
+_PREREQ = """
+CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, enabled INTEGER);
+CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose TEXT,
+                                  last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);
+"""
+
+
+def db() -> sqlite3.Connection:
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(_PREREQ)
+    c.executescript(MIGRATION.read_text())
+    return c
+
+
+class TransitionCase(unittest.TestCase):
+    def setUp(self):
+        self.conn = db()
+        self.l = lifecycle.Lifecycle(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_a_new_automation_is_proposed_and_never_production(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.assertEqual(self.l.state_of("operation", "tsk_1"), "proposed")
+
+    def test_the_happy_path_is_proposed_testing_production(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.assertEqual(self.l.state_of("operation", "tsk_1"), "production")
+
+    def test_only_the_chair_may_grant_production(self):
+        # R4: the flip is the Chair's.
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.l.set_state("operation", "tsk_1", "production", actor="emp:emp_1", dossier="d")
+
+    def test_the_kernel_may_not_grant_production_either(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="kernel")
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.l.set_state("operation", "tsk_1", "production", actor="kernel", dossier="d")
+
+    def test_a_proposed_row_may_not_skip_testing(self):
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+
+    def test_retired_is_terminal_for_autonomy(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.l.set_state("operation", "tsk_1", "retired", actor="chair")
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+
+    def test_a_retired_row_may_be_revived_into_testing_not_production(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_1", "retired", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.assertEqual(self.l.state_of("operation", "tsk_1"), "testing")
+
+    def test_production_may_be_demoted_to_testing_on_a_regression(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_1", "production", actor="chair", dossier="d")
+        self.l.set_state("operation", "tsk_1", "testing", actor="chair")
+        self.assertEqual(self.l.state_of("operation", "tsk_1"), "testing")
+
+    def test_the_three_kinds_are_independent(self):
+        for kind in vocab.AUTOMATION_KINDS:
+            self.l.declare(kind, "r1", actor="chair")
+        self.l.set_state("operation", "r1", "testing", actor="chair")
+        self.assertEqual(self.l.state_of("operation", "r1"), "testing")
+        self.assertEqual(self.l.state_of("wake", "r1"), "proposed")
+        self.assertEqual(self.l.state_of("adopted", "r1"), "proposed")
+
+    def test_an_unknown_kind_or_state_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.l.set_state("nonsense", "r1", "testing", actor="chair")
+        self.l.declare("operation", "tsk_1", actor="chair")
+        with self.assertRaises(ValueError):
+            self.l.set_state("operation", "tsk_1", "sideways", actor="chair")
+
+    def test_a_change_records_who_and_when(self):
+        self.l.declare("operation", "tsk_1", actor="chair")
+        self.l.set_state("operation", "tsk_1", "testing", actor="emp:emp_9",
+                         note="first firing clean")
+        row = self.l.row("operation", "tsk_1")
+        self.assertEqual(row["changed_by"], "emp:emp_9")
+        self.assertIn("first firing clean", row["note"])
+        self.assertTrue(row["since"])
+
+
+class BackfillCase(unittest.TestCase):
+    """R7: every automation that already existed enters testing, not production."""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(_PREREQ)
+        self.conn.executescript("""
+        INSERT INTO schedules VALUES ('sch_a','recurring','0 7 * * *',1);
+        INSERT INTO schedules VALUES ('sch_b','wake','*/15 * * * *',1);
+        INSERT INTO adopted_automations VALUES ('u1','systemd-user','holon-tick.timer','heartbeat',
+                                                'active','2026-11-21T00:00:00Z','chair','2026-11-15T00:00:00Z');
+        """)
+        self.conn.executescript(MIGRATION.read_text())
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_every_existing_automation_lands_in_testing(self):
+        rows = {r["kind"]: r["state"] for r in self.conn.execute(
+            "SELECT kind, state FROM automation_lifecycle")}
+        self.assertEqual(rows["operation"], "testing")
+        self.assertEqual(rows["wake"], "testing")
+        self.assertEqual(rows["adopted"], "testing")
+
+    def test_nothing_lands_in_production(self):
+        n = self.conn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state='production'").fetchone()[0]
+        self.assertEqual(n, 0, "no automation has been reviewed, so none is trusted")
+
+    def test_the_backfill_is_idempotent(self):
+        before = self.conn.execute("SELECT count(*) FROM automation_lifecycle").fetchone()[0]
+        self.conn.executescript(MIGRATION.read_text())
+        after = self.conn.execute("SELECT count(*) FROM automation_lifecycle").fetchone()[0]
+        self.assertEqual(before, after, "a re-run must not duplicate or re-stamp the backfill")
+
+
+class VocabCase(unittest.TestCase):
+    def test_the_states_and_kinds_are_declared_in_one_place(self):
+        self.assertEqual(set(vocab.AUTOMATION_STATES),
+                         {"proposed", "testing", "production", "retired"})
+        self.assertEqual(set(vocab.AUTOMATION_KINDS), {"operation", "wake", "adopted"})
+        self.assertEqual(vocab.LIFECYCLE_FLIP, ("testing", "production"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class ActorDefaultCase(unittest.TestCase):
+    """A default actor of CHAIR is a default GRANT of autonomy.
+
+    Fourth-ranked finding of the implementation round (Hydrogen, 2026-11-21):
+    `Lifecycle.set_state(..., actor: str = CHAIR)` meant any caller that omitted `actor` -- a
+    future CLI command, a repair path, a test -- could move `testing -> production` with no Chair
+    behind it. R4 says only the Chair grants autonomy, and a default is not an authorization: it is
+    the absence of one, spelled so that it reads as one.
+    """
+
+    def setUp(self):
+        self.conn = db()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_the_signature_does_not_default_to_the_chair(self):
+        import inspect
+        sig = inspect.signature(lifecycle.Lifecycle.set_state)
+        self.assertIs(sig.parameters["actor"].default, inspect.Parameter.empty,
+                      "a caller must say who is acting; defaulting to the Chair is a default grant")
+
+    def test_a_caller_that_omits_the_actor_is_refused(self):
+        l = lifecycle.Lifecycle(self.conn)
+        l.declare("operation", "t1", actor="chair")
+        l.set_state("operation", "t1", "testing", actor="chair")
+        with self.assertRaises(TypeError):
+            l.set_state("operation", "t1", "production")  # no actor at all
+
+    def test_the_chair_still_flips_when_named(self):
+        l = lifecycle.Lifecycle(self.conn)
+        l.declare("operation", "t1", actor="chair")
+        l.set_state("operation", "t1", "testing", actor="chair")
+        self.assertEqual(l.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1"), "production")
+
+    def test_declare_does_not_default_to_the_chair_either(self):
+        import inspect
+        sig = inspect.signature(lifecycle.Lifecycle.declare)
+        self.assertIs(sig.parameters["actor"].default, inspect.Parameter.empty,
+                      "declaring an automation is also an act with an actor")
+
+
+class IdentitySeamCase(unittest.TestCase):
+    """One automation, three identity spaces — now joined.
+
+    Fifth-ranked finding of the implementation round (Hydrogen, 2026-11-21), not adopted at the
+    time: `automation_lifecycle` keys an operation by its SCHEDULE id (`sch_…`), the breaker and the
+    dossier key it by its TEMPLATE task id (`template:tsk_…`), and adopted units by neither. So
+    `holon lifecycle dossier sch_…` fell through `_subject_parts` to the `else` branch and queried
+    `t.parent_id = ''` — a dossier reporting zero runs for a live operation, which reads as "this
+    automation has never done anything" rather than as "I asked with the wrong id".
+
+    R7 requires the lifecycle across all three classes, so the three spaces have to be resolvable
+    into one another rather than merely coexisting.
+    """
+
+    def setUp(self):
+        self.conn = db()
+        self.conn.executescript(
+            "ALTER TABLE schedules ADD COLUMN template_id TEXT;"
+            "ALTER TABLE schedules ADD COLUMN event TEXT;")
+        self.conn.executescript(
+            "INSERT INTO schedules (id,kind,cron,template_id,enabled) "
+            "VALUES ('sch_1','recurring','0 7 * * *','tsk_tpl',1),"
+            "       ('sch_2','wake','*/15 * * * *',NULL,1);"
+            "INSERT INTO adopted_automations (id,backend,unit,purpose,last_seen,last_seen_at,adopted_by,adopted_at) "
+            "VALUES ('auto_1','systemd-user','holon-tick.timer','heartbeat','active','2026-11-21T00:00:00Z','chair','2026-11-01T00:00:00Z');")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_an_operation_resolves_to_its_template_subject(self):
+        from holon.execution import lifecycle as lc
+        self.assertEqual(lc.subject_key_for(self.conn, "operation", "sch_1"), "template:tsk_tpl",
+                         "the lifecycle's schedule id and the breaker's template id are one thing")
+
+    def test_a_wake_schedule_resolves_to_its_schedule_subject(self):
+        from holon.execution import lifecycle as lc
+        self.assertEqual(lc.subject_key_for(self.conn, "wake", "sch_2"), "schedule:sch_2")
+
+    def test_an_adopted_unit_resolves_to_its_unit_subject(self):
+        from holon.execution import lifecycle as lc
+        self.assertEqual(lc.subject_key_for(self.conn, "adopted", "auto_1"),
+                         "adopted:holon-tick.timer",
+                         "an adopted unit is the kernel watching someone else's timer")
+
+    def test_an_unknown_kind_is_refused(self):
+        from holon.execution import lifecycle as lc
+        with self.assertRaises(ValueError):
+            lc.subject_key_for(self.conn, "nonsense", "x")
+
+    def test_every_lifecycle_kind_resolves(self):
+        from holon.execution import lifecycle as lc
+        from holon.core import vocab
+        for kind in vocab.AUTOMATION_KINDS:
+            with self.subTest(kind=kind):
+                ref = {"operation": "sch_1", "wake": "sch_2", "adopted": "auto_1"}[kind]
+                self.assertTrue(lc.subject_key_for(self.conn, kind, ref))
+
+    def test_the_resolver_output_is_a_valid_breaker_subject(self):
+        from holon.execution import lifecycle as lc, breaker
+        for kind, ref in (("operation", "sch_1"), ("wake", "sch_2"), ("adopted", "auto_1")):
+            key = lc.subject_key_for(self.conn, kind, ref)
+            with self.subTest(kind=kind):
+                # must be constructible through the breaker's own validator, not a lookalike string
+                self.assertEqual(breaker.subject_key(*key.split(":", 1)), key)
+
+
+class DossierBeforeAutonomyCase(unittest.TestCase):
+    """The flip to production needs the evidence R5 exists to produce.
+
+    `set_state` takes a `dossier` argument and `set_dossier` documents the rule in its own docstring
+    -- "a Chair flipping to production with no dossier attached is a decision taken without the
+    evidence R5 exists to produce" -- and nothing enforced it. R4 gives the Chair the flip; R5 gives
+    the dossier. This is the join between them, and it was prose.
+
+    The rule is narrow on purpose: it gates `testing -> production` only. A row may still be
+    `retired`, returned to `testing`, or declared without a dossier, because none of those grant
+    autonomy and a rule that blocked them would be an obstacle rather than a guard.
+    """
+
+    def setUp(self):
+        self.conn = db()
+        self.lc = lifecycle.Lifecycle(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _testing(self, ref="t1"):
+        self.lc.declare("operation", ref, actor="chair")
+        self.lc.set_state("operation", ref, "testing", actor="chair")
+
+    def test_the_flip_is_refused_without_a_dossier(self):
+        self._testing()
+        with self.assertRaises(lifecycle.LifecycleError) as cm:
+            self.lc.set_state("operation", "t1", "production", actor="chair")
+        self.assertIn("dossier", str(cm.exception).lower(),
+                      "the refusal must name what is missing, not just say no")
+
+    def test_the_flip_succeeds_with_a_dossier(self):
+        self._testing()
+        state = self.lc.set_state("operation", "t1", "production", actor="chair",
+                                  dossier="dossier:t1")
+        self.assertEqual(state, "production")
+
+    def test_an_attached_dossier_counts(self):
+        """The evidence may have arrived earlier via `set_dossier`; the flip must see it."""
+        self._testing()
+        self.lc.set_dossier("operation", "t1", "dossier:t1")
+        self.assertEqual(
+            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1"), "production")
+
+    def test_a_dossier_attached_in_the_same_call_counts(self):
+        self._testing()
+        self.assertEqual(
+            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:x"),
+            "production")
+
+    def test_returning_to_testing_needs_no_dossier(self):
+        """A demotion is not a grant, and requiring evidence for it would be an obstacle."""
+        self._testing()
+        self.lc.set_state("operation", "t1", "production", actor="chair", dossier="dossier:t1")
+        self.assertEqual(self.lc.set_state("operation", "t1", "testing", actor="chair"), "testing")
+
+    def test_retiring_needs_no_dossier(self):
+        self._testing()
+        self.assertEqual(
+            self.lc.set_state("operation", "t1", "retired", actor="chair", note="done"),
+            "retired")
+
+    def test_a_non_chair_is_still_refused_even_with_a_dossier(self):
+        """The two rules are independent: the evidence does not buy the authority."""
+        self._testing()
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.lc.set_state("operation", "t1", "production", actor="kernel",
+                              dossier="dossier:t1")
+
+    def test_a_blank_dossier_does_not_count(self):
+        """An empty string is not evidence; treating it as such would be a rubber stamp."""
+        self._testing()
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.lc.set_state("operation", "t1", "production", actor="chair", dossier="")
+
+
+class ABlankDossierDoesNotEraseCase(unittest.TestCase):
+    """`dossier=""` must not wipe the pointer that says where the evidence is.
+
+    FOUND BY THE ROUND-26 EXTERNAL REVIEW, confirmed against the tree. Round 16 made the flip
+    require a dossier and checked `attached = (dossier or "").strip() or (row["dossier"] or
+    "").strip()` -- correct as a *test* for presence. But the UPDATE below it writes
+    `dossier=COALESCE(?, dossier)`, and SQLite's COALESCE returns the empty string, not NULL, so
+    promoting with `dossier=""` passes the guard using the STORED path and then blanks the column.
+
+    The result is an automation in `production` with no dossier, which is exactly what the rule
+    exists to prevent -- reached by the command whose whole purpose is to attach the evidence.
+    """
+
+    def setUp(self):
+        import sqlite3
+        from pathlib import Path
+        mig = Path("holon/migrations/work")
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(
+            "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, template_id TEXT,"
+            "enabled INTEGER);"
+            "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose"
+            " TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
+        for f in ("0037_automation_gates.sql", "0038_automation_lifecycle.sql"):
+            self.conn.executescript((mig / f).read_text())
+        self.lc = lifecycle.Lifecycle(self.conn)
+        self.lc.declare("operation", "sch_1", actor="chair")
+        self.lc.set_state("operation", "sch_1", "testing", actor="chair")
+        self.lc.set_dossier("operation", "sch_1", "/tmp/real-dossier.json")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_promoting_with_a_blank_dossier_keeps_the_stored_one(self):
+        self.lc.set_state("operation", "sch_1", "production", actor="chair", dossier="")
+        self.assertEqual(self.lc.row("operation", "sch_1")["dossier"], "/tmp/real-dossier.json",
+                         "a blank argument is not an instruction to erase the pointer")
+
+    def test_a_real_dossier_replaces_the_old_one(self):
+        self.lc.set_state("operation", "sch_1", "production", actor="chair", dossier="/tmp/new.json")
+        self.assertEqual(self.lc.row("operation", "sch_1")["dossier"], "/tmp/new.json")
+
+    def test_the_flip_still_refuses_with_no_dossier_at_all(self):
+        """The round-16 rule is untouched: a row with none and none supplied is still refused."""
+        lc = lifecycle.Lifecycle(self.conn)
+        lc.declare("operation", "sch_2", actor="chair")
+        lc.set_state("operation", "sch_2", "testing", actor="chair")
+        with self.assertRaises(lifecycle.LifecycleError):
+            lc.set_state("operation", "sch_2", "production", actor="chair", dossier="")
+
+
+class AnUnknownAdoptedIdRaisesCase(unittest.TestCase):
+    """An adopted id with no row must raise, exactly as a missing operation id does.
+
+    FINDING (b) OF THE ROUND-26 EXTERNAL REVIEW, confirmed against the live estate. `subject_key_for`
+    raises for an operation whose schedule has no template, and for a kind that is not an automation
+    kind -- but for `adopted` it falls back to the id it was handed:
+
+        return breaker.subject_key("adopted", (row["unit"] if row else ref))
+
+    So `subject_key_for(conn, 'adopted', 'auto_nope')` returns `adopted:auto_nope`, a subject key
+    naming an automation that does not exist. Every consumer -- the dossier's measured writes, the
+    breaker's gate, the window reading -- then describes nothing and reports it as a live automation.
+
+    The rule is the one the operation path already follows: an id that resolves to no row is an
+    error, not a name. `adopted:<unit>` is still the identity for a REAL row; what changes is that a
+    wrong id stops looking like a right one.
+    """
+
+    def _conn(self):
+        import sqlite3
+        from pathlib import Path
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        c.executescript(
+            "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, template_id TEXT,"
+            "enabled INTEGER);"
+            "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, "
+            "purpose TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
+        return c
+
+    def test_a_missing_adopted_row_raises(self):
+        from holon.execution import lifecycle
+        with self.assertRaises(ValueError) as cm:
+            lifecycle.subject_key_for(self._conn(), "adopted", "auto_nope")
+        self.assertIn("auto_nope", str(cm.exception),
+                      "the error names the id, so the caller can see what it got wrong")
+
+    def test_a_real_adopted_row_still_keys_by_its_unit(self):
+        """The identity is the unit, not the row id -- the thing that does not change when the
+        kernel re-adopts the same unit."""
+        from holon.core.db import now
+        from holon.execution import lifecycle
+        c = self._conn()
+        c.execute("INSERT INTO adopted_automations (id,backend,unit,purpose,last_seen,last_seen_at,"
+                  "adopted_by,adopted_at) VALUES ('auto_1','systemd-user','x.timer','p','active',?,"
+                  "'chair',?)", (now(), now()))
+        self.assertEqual(lifecycle.subject_key_for(c, "adopted", "auto_1"), "adopted:x.timer")
+
+    def test_a_missing_operation_still_raises(self):
+        """Unchanged: the operation path was already right, and the two must agree."""
+        from holon.execution import lifecycle
+        with self.assertRaises(ValueError):
+            lifecycle.subject_key_for(self._conn(), "operation", "sch_nope")
+
+    def test_an_unknown_kind_still_raises(self):
+        from holon.execution import lifecycle
+        with self.assertRaises(ValueError):
+            lifecycle.subject_key_for(self._conn(), "nonsense", "x")
+
+
+class AnUnknownWakeIdRaisesCase(unittest.TestCase):
+    """`wake` fabricates `schedule:<ref>` for an id nothing holds. Round 30 fixed `adopted` and
+    walked straight past this branch, one `if` above it.
+
+    FOUND BY THE ROUND-32 REVIEW as Shape #7, confirmed. The wake branch reads:
+
+        if kind == "wake":
+            return breaker.subject_key("schedule", ref)
+
+    with no lookup at all, so `subject_key_for(conn, "wake", "sch_nope")` returns `schedule:sch_nope`
+    -- a subject key naming a schedule that does not exist. Same defect round 30 fixed for `adopted`,
+    in the branch directly above the fix.
+
+    The rule is now uniform across all three kinds: an id that resolves to no row is an error, not a
+    name. A wake is a schedule, so the check is a schedules lookup.
+    """
+
+    def _conn(self):
+        import sqlite3
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        c.executescript(
+            "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, template_id TEXT,"
+            " enabled INTEGER);"
+            "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT,"
+            " purpose TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
+        return c
+
+    def test_a_missing_wake_row_raises(self):
+        from holon.execution import lifecycle
+        with self.assertRaises(ValueError) as cm:
+            lifecycle.subject_key_for(self._conn(), "wake", "sch_nope")
+        self.assertIn("sch_nope", str(cm.exception))
+
+    def test_a_real_wake_row_still_keys_by_its_schedule_id(self):
+        from holon.execution import lifecycle
+        c = self._conn()
+        c.execute("INSERT INTO schedules (id,kind,cron,enabled) VALUES ('sch_1','wake','*/15 * * * *',1)")
+        self.assertEqual(lifecycle.subject_key_for(c, "wake", "sch_1"), "schedule:sch_1")

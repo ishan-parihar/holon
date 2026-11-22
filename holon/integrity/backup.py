@@ -305,8 +305,17 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
     # machine therefore produced an instance whose digest had nowhere to go: the adapter found no
     # token, every send failed, and the Chair received nothing. `doctor`'s telegram.token check
     # names it now, but a backup that cannot restore the surface is the defect, not the message.
-    if (k.home.root / "telegram.json").exists():
-        shutil.copy2(k.home.root / "telegram.json", out / "telegram.json")
+    #
+    # 2026-11-22: the token MOVED to `~/.config/holon/telegram.json`, because the instance tree is
+    # a git repository and the file had been committed there. A backup that only looked at the
+    # instance root would have silently stopped carrying the credential -- the exact failure this
+    # block exists to prevent, wearing a different hat. The instance path is still read first, so
+    # an instance that keeps its own token keeps its own backup.
+    for token_src in (k.home.root / "telegram.json",
+                      Path.home() / ".config" / "holon" / "telegram.json"):
+        if token_src.exists():
+            shutil.copy2(token_src, out / "telegram.json")
+            break
     trees = _trees(k, with_runs)
     carried, failures = [], []
     for t in trees:

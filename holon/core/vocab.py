@@ -157,7 +157,57 @@ FAILURE_CLASSES = (
     "no_output",             # the harness wrote nothing before it was stopped
     "deadline",              # it spoke, and was stopped at its deadline anyway
     "unknown",               # the log does not say
+    # A command the KERNEL ran (the script lane) exited non-zero. Not a harness fault and not a
+    # route fault: the command ran, and reported failure. Measured 2026-11-21: a script work whose
+    # command was `exit 7` classified as `unknown`, because every class above models an LLM harness
+    # and nothing modelled the lane that has no harness at all. 80% of the live estate's failures
+    # carry no usable class, and this is a large part of why.
+    "command_error",
 )
+# HOW A FAILURE IS DISPOSED OF, which is a different question from what broke.
+#
+# `FAILURE_CLASSES` above names a MECHANISM -- what broke, and therefore who repairs it. This names
+# a DISPOSITION -- what the kernel should DO about it. They are orthogonal, and for a long time only
+# the mechanism existed: the breaker keyed on neither, so a job that failed 151 times was retried
+# 151 times. Measured 2026-11-20: 17,205 refused dispatches against 389 dispatched, one template with
+# 286 works and 151 failures, and `failure_streak=0` on every row in the estate.
+#
+#   agent         -- the harness or the route died. Nothing about the work is wrong: retry it.
+#   operational   -- the ENVIRONMENT refused. Retrying spends tokens to be refused again: wait for a
+#                    repair, and say so loudly enough that someone makes the repair.
+#   efficacy      -- it ran, and the result did not achieve the goal. A retry is the same approach:
+#                    no retry, a rework.
+#   rubric        -- it ran, and the result is malformed or judged short. Retry with feedback, then
+#                    it becomes efficacy.
+FAILURE_MODES = ("agent", "operational", "efficacy", "rubric")
+
+# WHERE the failure was observed. This -- not the class -- is the breaker's primary key, because a
+# boundary is populated on 100% of attempts (the kernel knows which step it just ran), while
+# `runs.failure_class` is NULL or 'unknown' on 568 of 711 failed runs. A breaker keyed on the class
+# column would be blind on four failures in five.
+BREAKER_BOUNDARIES = ("dispatch", "execution", "contract_rubric", "verification_efficacy")
+
+# How many consecutive failures each mode permits before the subject is gated. One, not three, for
+# operational: a permission fault does not become transient on the second attempt. Efficacy is one
+# because the second attempt is the first approach again.
+BREAKER_THRESHOLDS = {"agent": 4, "operational": 1, "efficacy": 1, "rubric": 2}
+
+# THE AUTOMATION LIFECYCLE. An automation earns autonomy; it is not assumed it.
+#
+#   proposed   -- declared, never run
+#   testing    -- runs on the REAL cadence against REAL work, marked unproven (R4). A shadow mode
+#                 would prove nothing: "it operationalizes itself" is a claim about real runs.
+#   production -- fully autonomous. Only the Chair may put a row here (R4).
+#   retired    -- out of service, with a reason
+AUTOMATION_STATES = ("proposed", "testing", "production", "retired")
+
+# What KIND of automation a lifecycle row describes. Three populations carry them, in two
+# different tables: recurring schedules are operations, wake schedules are wakes, and the
+# adopted-registry's rows are units the kernel watches rather than runs.
+AUTOMATION_KINDS = ("operation", "wake", "adopted")
+
+# The only transition that grants autonomy, and who may make it.
+LIFECYCLE_FLIP = ("testing", "production")
 
 # How a DISPATCH ended. A dispatch is the heartbeat's child process: it is spawned, it does the
 # claiming, and it reports what happened. The four words are the whole vocabulary, because the

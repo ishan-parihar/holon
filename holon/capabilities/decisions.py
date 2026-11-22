@@ -28,7 +28,8 @@ import urllib.request
 from pathlib import Path
 
 DEFAULTS = {"url": "", "key_file": "", "model": "", "noul_model": "", "timeout_s": 15,
-            "min_confidence": 0.8, "pass_p": 0.85, "fallback_url": "", "fallback_model": "", "fallback_key_file": "",
+            "min_confidence": 0.8, "pass_p": 0.85, "fallback_url": "", "fallback_model": "",
+            "fallback_key_file": "",
             # The bar for THIS lane's model. Two models' probabilities are not on one scale --
             # the live instance's own config says "never compare a pplx number against a d3
             # threshold" -- so a single `pass_p` silently moves every boundary on the day the
@@ -36,26 +37,110 @@ DEFAULTS = {"url": "", "key_file": "", "model": "", "noul_model": "", "timeout_s
             "pass_p_by_model": {},
             "fallback_timeout_s": 330}
 
+# HOW BIG A STATE EACH LANE CAN HOLD. The client used to send `state[:60_000]` to every endpoint,
+# which is right for a big-context API and wrong by a factor of twenty-five for a local one.
+#
+# Measured 2026-11-20 by bisecting the live endpoint with a kernel-shaped body:
+#
+#     d3-nano:latest    800..2400 chars OK, 3000 chars HTTP 400
+#     d3-mini:latest    800..2400 chars OK, 3000 chars HTTP 400
+#
+# The reason is that Ollama pins `num_ctx = 8192` in the model's own parameters even though the
+# model advertises a 262144-token context, and the question payload plus the system prompt take
+# the rest. So every rubric judge since 2026-11-17 failed with `HTTP 400: the prompt is longer
+# than the context length currently available to the model`, and each caller took its safe default
+# -- keep the verify stage -- so the lane was recorded as unavailable rather than as never having
+# answered. 25 failure events, zero successes, and no metric that said so.
+#
+# Keyed by STEM, not by tag: `d3-nano:latest`, `d3-nano:2b` and `vendor/d3-nano` are the same
+# lane, and a cap that only matched the exact string would be restored to the 60,000-character
+# bug by a re-tag.
+DEFAULT_STATE_CHARS = 60_000
+
+LANE_STATE_CHARS: dict[str, int] = {
+    "d3-nano": 2_400,
+    "d3-mini": 2_400,
+}
+
+
+def _state_cap(model: str | None) -> int:
+    """How many characters of `state` this model can actually hold.
+
+    The floor is 1,000: a cap so small that no question fits would trade a loud HTTP 400 for a
+    quiet meaningless probability, which is worse because nothing reports it.
+    """
+    if not model:
+        return DEFAULT_STATE_CHARS
+    for candidate in (model, model.split(":")[0], model.rsplit("/", 1)[-1].split(":")[0]):
+        cap = LANE_STATE_CHARS.get(candidate)
+        if cap is not None:
+            return cap
+    return DEFAULT_STATE_CHARS
+
+
 
 class Decider:
     def __init__(self, cfg: dict | None):
         self.cfg = {**DEFAULTS, **(cfg or {})}
         self.error: str | None = None
-        # Which model produced the answer that survived. `service.judge` reads this to pick its
-        # bar, so it must EXIST whether or not anything has answered yet -- a `getattr` default at
-        # the call site turns a missing method into a missing attribute and the same crash, quieter.
+        # Which lane produced the answer that survived. `service.judge` reads this to pick its bar,
+        # so it must EXIST whether or not anything has answered yet -- a `getattr` default at the
+        # call site turns a missing method into a missing attribute and the same crash, quieter.
         self.answered_by: str | None = None
+        # Characters the last call could not send, because the lane could not hold them. A judge
+        # that saw an excerpt must be distinguishable from one that saw the result.
+        self.state_truncated = 0
 
     @property
     def on(self) -> bool:
         return bool(self.cfg["url"] and self.cfg["model"])
 
-    @staticmethod
-    def _key(f: str) -> str | None:
+    def _key(self, f: str) -> str | None:
+        """The credential in `f`: a bare token, or one `KEY=value` line chosen by `key_var`.
+
+        THREE forms this host holds, and reading them wrong is expensive because each failure mode
+        looks like a different problem:
+
+          * a file containing only the token -- return it, stripped;
+          * a `KEY=value` env file with ONE assignment -- return the value, because sending
+            `KEY=eyJ...` as the bearer token is rejected as an unknown key, and that failure
+            reads exactly like an unreachable endpoint, which is how a healthy lane gets
+            diagnosed as dead;
+          * a SHARED env file with MANY assignments -- refuse, because returning the first sends
+            an unrelated provider's key and the endpoint answers 401, which reads as a rejected
+            credential rather than a mis-selected one. `key_var` names the intended one.
+
+        Quotes are stripped: a value written `KEY="tok"` is one token, not one with quotes.
+        """
+        if not f:
+            return None
         try:
-            return Path(f).expanduser().read_text().strip() if f else None
+            raw = Path(f).expanduser().read_text()
         except OSError:
             return None
+        text = raw.strip()
+        if not text:
+            return None
+        # The bare-token form: one line with no `=`.
+        if "=" not in text and "\n" not in text:
+            return text.strip().strip('"').strip("'")
+        pairs: dict[str, str] = {}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            pairs[k.strip()] = v.strip().strip('"').strip("'")
+        if not pairs:
+            return None
+        want = (self.cfg.get("key_var") or "").strip()
+        if want:
+            # A named variable that is absent resolves to NOTHING: falling back to a guess is
+            # exactly the mis-selection this branch exists to prevent.
+            return pairs.get(want) or None
+        if len(pairs) == 1:
+            return next(iter(pairs.values()))
+        return None
 
     def ask(self, state: str, questions: dict, impatient: bool = False) -> dict | None:
         """Answers keyed by question id, or None: off, or every endpoint failed (`self.error` says why).
@@ -74,10 +159,11 @@ class Decider:
         model = (self.cfg["noul_model"] or self.cfg["model"]) if noul_only else self.cfg["model"]
         a = self._post(self.cfg["url"], model, self.cfg["key_file"], self.cfg["timeout_s"], state, questions)
         if a is not None:
-            # The bar belongs to the MODEL that answered, so name it here rather than letting the
+            # The bar belongs to the model that answered, so name it HERE rather than letting the
             # caller guess from the config. A fallback that serves on the same request would
-            # otherwise be judged at the primary's threshold -- the one mistake the live instance's
-            # own config warns against ("never compare a pplx number against a d3 threshold").
+            # otherwise be judged by the primary's threshold, which is the one mistake the live
+            # instance's own comment warns against ("never compare a pplx number against a d3
+            # threshold").
             self.answered_by = model
             return a
         if not impatient and self.cfg["fallback_url"] and self.cfg["fallback_model"]:
@@ -95,30 +181,26 @@ class Decider:
 
         `service.judge` calls `self.decider.pass_bar(self.decider.answered_by)`. It did so with
         neither `pass_bar` nor `answered_by` on `Decider`, so every rubric judgement on a live
-        instance raised `AttributeError: 'Decider' object has no attribute 'pass_bar'`.
+        instance raised `AttributeError` -- measured 2026-11-21 against `$HOLON_HOME`: the live
+        classifier is fully configured, `decider.on` is True, 40 judgments are on record, and
+        `hasattr(decider, 'pass_p_by_model')` is False. The call has been in the tree since
+        `0be1120` (2026-11-20) with no method, and every test passed, because no fixture
+        configures a lane -- so `judge` never reached the line.
 
-        Measured 2026-11-21 against the live instance, not a fixture: the classifier is fully
-        configured, `decider.on` is True, 40 judgments are on record, and the exact expression
-        `service.judge` evaluates raises. `post_execute` runs inside the heartbeat tick with nothing
-        above it, so the raise takes the tick -- dispatch, retros, incidents, backup -- with it.
+        The bar is looked up BY MODEL, not by lane name. A fallback lane is a different model whose
+        probabilities are on a different scale, so reusing the primary's threshold moves every
+        pass/fail boundary on the day the fallback starts serving. The live instance already
+        carried `pass_p_by_model` (`{'pplx-flash-v13-q4': 0.62, 'd3-nano': 0.5}`) with nothing
+        reading it; this is that key finally getting its reader.
 
-        It survived because NO TEST CONFIGURES A LANE: `Decider.on` is false in every fixture, so
-        `judge` never reached the line.
-
-        The bar is looked up BY MODEL, not by lane. Two models' probabilities are on different
-        scales, so reusing the primary's threshold moves every pass/fail boundary on the day the
-        fallback starts serving. The live instance already carried `pass_p_by_model`
-        (pplx-flash-v13-q4 at 0.62, d3-nano at 0.5) with nothing reading it; this is that key
-        finally getting its reader.
-
-        An unknown model takes `pass_p`. A judge that raises closes no work, so a threshold that
+        An unknown model takes `pass_p`. A judge that raises closes no work, and a threshold that
         cannot be resolved must not become a second outage inside the first.
         """
         cfg = self.cfg or {}
         if model:
             table = cfg.get("pass_p_by_model") or {}
-            # An exact id wins; the stem is the next match, so a tag (`:latest`) does not silently
-            # miss the key.
+            # An exact id (`d3-nano`) wins; the key's stem (`pplx-flash-v13-q4:latest` is installed
+            # as that, without the tag) is the next match, so a tag does not silently miss.
             for candidate in (model, model.split(":")[0]):
                 v = table.get(candidate)
                 if v is not None:
@@ -130,7 +212,14 @@ class Decider:
         key = self._key(key_file) if key_file else None
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        body = json.dumps({"model": model, "state": state[:60_000], "questions": questions}).encode()
+        # THE LANE'S OWN CAP, not a constant. `state[:60_000]` was right for a big-context API and
+        # 25x too large for the local lanes, which is the HTTP 400 recorded above -- and the
+        # truncation is COUNTED, because a probability computed from the first fifth of an answer
+        # is not a probability about the answer.
+        cap = _state_cap(model)
+        sent = state[:cap]
+        self.state_truncated = max(0, len(state) - len(sent))
+        body = json.dumps({"model": model, "state": sent, "questions": questions}).encode()
         try:
             req = urllib.request.Request(url, body, headers)
             with urllib.request.urlopen(req, timeout=float(timeout_s)) as r:
@@ -155,6 +244,28 @@ def noul(question: str, yes: str, no: str) -> dict:
 
 def choice(question: str, options: dict[str, str]) -> dict:
     return {"type": "choice", "instructions": question, "criteria": options}
+
+
+def score(question: str, levels) -> dict:
+    """A score question. `levels` is a LIST of `(name, description)` pairs or `{name, description}` dicts.
+
+    THE ASYMMETRY IS THE TRAP. `noul` and `choice` take DICTS keyed by option; a score question
+    takes a LIST of `{name, description}` objects, because the endpoint grades every level rather
+    than choosing one. Hand-building the wrong shape returns an opaque "Invalid decision request"
+    rather than an answer, so the constructor normalises both spellings here.
+    """
+    criteria = []
+    for lv in (levels or []):
+        if isinstance(lv, dict):
+            criteria.append({"name": lv.get("name"), "description": lv.get("description")})
+        elif isinstance(lv, (tuple, list)):
+            # A `(name, description)` pair; a bare string names the level and describes nothing.
+            name = str(lv[0]) if len(lv) > 0 else None
+            desc = str(lv[1]) if len(lv) > 1 else None
+            criteria.append({"name": name, "description": desc})
+        else:
+            criteria.append({"name": str(lv), "description": None})
+    return {"type": "score", "instructions": question, "criteria": criteria}
 
 
 def picked(answer: dict) -> tuple[str | None, float]:

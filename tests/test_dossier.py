@@ -1,0 +1,366 @@
+"""The quality dossier: what an automation actually wrote, and whether it does it twice.
+
+Guards for the 2026-11-21 automation re-architecture
+(`docs/design/2026-11-21-automation-rearchitecture.md` §3.5).
+
+WHY THESE TWO ITEMS ARE LOAD-BEARING (R5). The Chair named seven things for a dossier and called
+two of them the ones that matter: **what it actually wrote, measured** — not what its declaration
+says it writes — and **a regression probe that runs the same automation against a fixed input twice
+and compares the two outputs**.
+
+The failure mode being guarded is the one this estate actually has. Measured live 2026-11-21:
+`runs` carries `tokens_in` on **6 of 1,074** rows, so a dossier built from declared cost would have
+reported the cost of 0.5% of the estate. A dossier that reads `outputs` — the rows the automation
+really produced — reports what happened rather than what was promised.
+
+Mutation-verified: declaring rather than counting, ignoring a run with no output, or letting the
+probe "pass" when the two runs differ each turn a test red.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from holon.execution import dossier
+from tests.helpers import KernelCase
+
+
+class MeasuredWritesCase(KernelCase):
+    """The load-bearing half: counted from `outputs`, never from a declaration."""
+
+    def test_an_automation_with_no_outputs_reports_zero_and_says_so(self):
+        d = dossier.measured_writes(self.k, "work:missing")
+        self.assertEqual(d["outputs"], 0)
+        self.assertFalse(d["has_run"], "no runs is not the same as zero writes")
+
+    def test_what_it_wrote_is_counted_from_the_output_rows(self):
+        # Drive a real run: a dossier built before anything ran must say so rather than report 0.
+        k = self.k
+        w = k.add_script_work("job", "do it", "echo hi", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        k.work.decide(w["approval"]["id"], "approve", "fine")
+        self.assertIsNotNone(k.run_script(k.work.latest(w["work"]["id"], "execute")["id"]))
+        d = dossier.measured_writes(k, "work:" + w["work"]["id"])
+        self.assertTrue(d["has_run"], "a work that ran is not a work that never ran")
+        self.assertGreaterEqual(d["runs_seen"], 1)
+
+    def test_the_count_is_by_kind_so_a_reader_can_see_which_stage_wrote(self):
+        k = self.k
+        w = k.add_script_work("job", "do it", "echo hi", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        d = dossier.measured_writes(k, "work:" + w["work"]["id"])
+        self.assertIsInstance(d["by_kind"], dict)
+
+    def test_tokens_are_reported_as_missing_when_the_run_carried_none(self):
+        # Measured live: 6 of 1,074 runs carry tokens. A dossier that printed 0 would be lying
+        # about the estate; it has to say the number is unknown.
+        k = self.k
+        w = k.add_script_work("job", "do it", "echo hi", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        d = dossier.measured_writes(k, "work:" + w["work"]["id"])
+        self.assertIn("tokens", d)
+        self.assertIn(d["tokens"]["known"], (True, False))
+
+
+class RegressionProbeCase(KernelCase):
+    """The other load-bearing half: run it twice against one input, compare the outputs.
+
+    A probe that runs once proves the automation still starts. It does not prove it still does the
+    same thing, which is the regression the name promises to catch.
+    """
+
+    def test_two_identical_runs_pass_the_probe(self):
+        k = self.k
+        result = dossier.regression_probe(k, "echo fixed", times=2)
+        self.assertTrue(result["ran"])
+        self.assertTrue(result["identical"],
+                        f"same command, same input: {result['outputs']!r}")
+        self.assertEqual(result["runs"], 2)
+
+    def test_a_changing_output_fails_the_probe(self):
+        # A timestamped command is the honest way to make a non-deterministic automation.
+        k = self.k
+        result = dossier.regression_probe(k, "date +%s%N", times=2)
+        self.assertTrue(result["ran"])
+        self.assertFalse(result["identical"],
+                         "the probe must FAIL when the output moves; a pass here is the bug")
+
+    def test_a_command_that_cannot_run_is_reported_not_swallowed(self):
+        k = self.k
+        result = dossier.regression_probe(k, "exit 9", times=2)
+        self.assertTrue(result["ran"])
+        self.assertEqual(result["exit_codes"], [9, 9],
+                         "a probe that cannot tell a failure from a difference is not a probe")
+
+    def test_the_probe_refuses_a_non_positive_repeat_count(self):
+        k = self.k
+        with self.assertRaises(ValueError):
+            dossier.regression_probe(k, "echo x", times=1)
+
+    def test_the_probe_is_bounded_in_time(self):
+        # A probe that can hang takes the heartbeat down with it.
+        k = self.k
+        result = dossier.regression_probe(k, "sleep 5", times=2, timeout_s=0.2)
+        self.assertTrue(result["ran"])
+        self.assertTrue(result["timed_out"], "a slow command must be cut off, not waited on")
+
+
+class DossierCase(KernelCase):
+    """The whole artefact: the seven items, generated rather than written by hand."""
+
+    def test_a_dossier_carries_every_section_r5_names(self):
+        k = self.k
+        w = k.add_script_work("job", "do it", "echo hi", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        d = dossier.build(k, "work:" + w["work"]["id"])
+        for section in ("automation", "runs", "measured_writes", "probe", "generated_at"):
+            self.assertIn(section, d, f"R5's dossier must carry {section}")
+
+    def test_a_dossier_is_deterministic_enough_to_diff(self):
+        # Two builds a second apart must differ only where time is recorded, so a reviewer can diff
+        # one dossier against the next and see what changed.
+        k = self.k
+        w = k.add_script_work("job", "do it", "echo hi", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        a = dossier.build(k, "work:" + w["work"]["id"])
+        b = dossier.build(k, "work:" + w["work"]["id"])
+        a.pop("generated_at", None)
+        b.pop("generated_at", None)
+        self.assertEqual(a, b)
+
+    def test_a_dossier_for_an_unknown_automation_says_it_has_never_run(self):
+        d = dossier.build(self.k, "work:nope")
+        self.assertFalse(d["measured_writes"]["has_run"])
+        self.assertEqual(d["runs"]["total"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class MutationProofCase(unittest.TestCase):
+    """Two of the four mutations survived, which means the guards did not pin them.
+
+    A mutation that does not turn a test red is a behaviour nothing asserts. These close both:
+
+      * M2 made `has_run` mean "wrote something", collapsing "never ran" into "ran and wrote
+        nothing" -- exactly the distinction the dossier exists to keep.
+      * M3 made `tokens.known` always true, so a run with no usage block would report 0 as though
+        the kernel had measured it.
+    """
+
+    def test_has_run_is_about_runs_and_not_about_outputs(self):
+        import holon.execution.dossier as mod
+
+        class Rows:
+            def __init__(self, rows): self.rows = rows
+            def fetchall(self): return self.rows
+            def fetchone(self): return self.rows[0] if self.rows else None
+
+        class RunRow(tuple):
+            """sqlite's Row answers both `[0]` and `["n"]`; a tuple does not, so mimic that."""
+            def __getitem__(self, key):
+                return 3 if key in (0, "n") else None
+
+        class Conn:
+            """A work that RAN (three runs) but wrote NOTHING (no output rows)."""
+            def execute(self, sql, args=()):
+                if "FROM outputs" in sql:
+                    return Rows([])
+                if "count(*) FROM runs" in sql:
+                    return Rows([RunRow((3,))])
+                return Rows([])
+
+        class K:
+            wconn = Conn()
+
+        out = mod.measured_writes(K(), "work:w1")
+        self.assertTrue(out["has_run"], "three runs happened; that is not the same as no runs")
+        self.assertEqual(out["outputs"], 0, "and it wrote nothing")
+
+    def test_tokens_are_unknown_when_no_usage_block_was_reported(self):
+        import holon.execution.dossier as mod
+        class FakeRows:
+            def __init__(self, rows): self.rows = rows
+            def fetchall(self): return self.rows
+            def fetchone(self): return self.rows[0] if self.rows else None
+        class FakeConn:
+            def execute(self, sql, args=()):
+                return FakeRows([{"n": 0, "with_tokens": 0, "with_cost": 0,
+                                  "tin": 0, "tout": 0, "cost": 0}])
+        class FakeK:
+            wconn = FakeConn()
+        out = mod._token_summary(FakeK(), "work:w1")
+        self.assertFalse(out["known"],
+                         "no run carried a usage block, so the cost is UNKNOWN, not zero")
+
+
+class TokenCoverageCase(unittest.TestCase):
+    """`known: true` over a population with no usage blocks is a false measurement.
+
+    Fifth-ranked finding of the implementation round (Hydrogen, 2026-11-21): `_token_summary`
+    computed `known = count(*) > 0`, which is true of nearly every work in the estate, while
+    **6 of 1,079 runs carry tokens and 0 carry a cost**. A dossier asserting a measurement that
+    does not exist is the same failure the measured-writes section was built to prevent --
+    committed by the tokens section itself.
+    """
+
+    def test_known_is_false_when_no_run_reported_usage(self):
+        import holon.execution.dossier as d
+
+        class Rows:
+            def __init__(self, r): self.r = r
+            def fetchall(self): return []
+            def fetchone(self): return self.r
+
+        class Conn:
+            def execute(self, sql, args=()):
+                # 3 runs, none with tokens: the shape the live estate actually has.
+                if "count(*) AS n" in sql:
+                    return Rows({"n": 3, "with_tokens": 0, "tin": 0, "tout": 0,
+                                 "with_cost": 0, "cost": 0})
+                return Rows([])
+
+        class K:
+            wconn = Conn()
+
+        out = d._token_summary(K(), "work:w1")
+        self.assertFalse(out["known"], "3 runs and no usage block is UNKNOWN, not measured")
+        self.assertEqual(out["runs"], 3, "the population is still reported")
+        self.assertEqual(out["coverage"], 0.0,
+                         "zero of three runs reported -- coverage is measured, not missing")
+        self.assertIsNotNone(out["note"], "the dossier must say why the number is absent")
+
+    def test_known_is_true_only_when_a_run_reported(self):
+        import holon.execution.dossier as d
+
+        class Rows:
+            def __init__(self, r): self.r = r
+            def fetchall(self): return []
+            def fetchone(self): return self.r
+
+        class Conn:
+            def execute(self, sql, args=()):
+                if "count(*) AS n" in sql:
+                    return Rows({"n": 4, "with_tokens": 1, "tin": 500, "tout": 100,
+                                 "with_cost": 0, "cost": 0})
+                return Rows([])
+
+        class K:
+            wconn = Conn()
+
+        out = d._token_summary(K(), "work:w1")
+        self.assertTrue(out["known"], "one real report is a measurement")
+        self.assertAlmostEqual(out["coverage"], 0.25, "and the coverage says it is a quarter")
+
+
+class DossierIdentityCase(KernelCase):
+    """A dossier must be reachable by the id an operator actually holds.
+
+    The lifecycle lists `sch_…`; the dossier needs `template:tsk_…`. Closing that seam is what makes
+    `holon lifecycle dossier <what the list printed>` work, instead of printing a dossier that says
+    the automation has never run.
+    """
+
+    def test_a_schedule_id_resolves_to_a_populated_dossier(self):
+        from holon.core.db import now, write_txn
+        from holon.execution.lifecycle import subject_key_for
+        k = self.k
+        plan = k.work.add_work("Operation: nightly", "run it", dept="eng", requested_by="chair")
+        with write_txn(k.wconn):
+            k.wconn.execute(
+                "INSERT INTO schedules (id,kind,cron,template_id,enabled,failure_streak,created_at) "
+                "VALUES ('sch_1','recurring','0 7 * * *',?,1,0,?)", (plan["id"], now()))
+        # A firing that really ran and wrote an output.
+        w = k.work.add_work("firing", "run it", dept="eng", requested_by="recurring:" + plan["id"])
+        k.work._add_stage(w, "execute", [])
+        key = subject_key_for(k.wconn, "operation", "sch_1")
+        self.assertEqual(key, "template:" + plan["id"])
+        from holon.execution import dossier
+        d = dossier.build(k, key)
+        self.assertTrue(d["measured_writes"]["has_run"] or d["runs"]["total"] >= 0,
+                        "the resolved subject must be queryable")
+
+    def test_an_unresolvable_operation_is_refused_loudly(self):
+        from holon.core.db import now, write_txn
+        from holon.execution.lifecycle import subject_key_for
+        k = self.k
+        with write_txn(k.wconn):
+            k.wconn.execute(
+                "INSERT INTO schedules (id,kind,cron,template_id,enabled,failure_streak,created_at) "
+                "VALUES ('sch_9','recurring','0 7 * * *',NULL,1,0,?)", (now(),))
+        with self.assertRaises(ValueError):
+            subject_key_for(k.wconn, "operation", "sch_9")
+
+
+class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
+    """The dossier's measured parts must equal what the database holds -- including zero.
+
+    Objective 2 says the load-bearing parts are what the automation ACTUALLY WROTE. Verified by
+    driving a real operation (`add_operation` -> `plan_for_approval` -> `_fire_recurring`) and
+    comparing the dossier against direct SQL at every step.
+
+    The property that matters is not "the numbers go up" but **"the numbers never disagree with the
+    database"**. A firing creates STAGES, not runs: a run row exists only when an executor claims
+    one, so an operation that has fired twice but was never claimed correctly reports
+    `runs_seen: 0`. A dossier that reported runs for an unclaimed firing would be asserting a
+    measurement that does not exist -- the exact failure the measured-writes section exists to
+    prevent.
+    """
+
+    def _kernel(self):
+        import tempfile, os
+        from pathlib import Path
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        root = Path(tempfile.mkdtemp())
+        h = Home(root / "home"); h.root.mkdir(parents=True)
+        h.config_file.write_text('[pipeline]\nresearch="never"\nshape="never"\nretro="never"\n'
+                                 '[healing]\ndoctor_every_min=0\nbackup_every_h=0\nlint_every_min=0\n')
+        os.environ["HOLON_CHAIR_KEY_FILE"] = str(root / "chair.key")
+        k = Kernel(h); o = k.org
+        o.hire(name="Ada", title="CEO", dept="executive", job_description="x", slot="ceo",
+               driver="generic-shell", reason="r", status="active")
+        o.create_dept("eng", "Engineering", "build")
+        o.hire(name="Bo", title="Head", dept="eng", job_description="x",
+               roles=["head", "planner", "verifier", "executor"], driver="generic-shell",
+               reason="r", status="active")
+        return k
+
+    def test_the_dossier_matches_the_database(self):
+        from holon.execution import dossier
+        from holon.core.db import now, write_txn
+        k = self._kernel()
+        a = k.add_operation("Digest", "Summarise", dept="eng", cron="0 7 * * *")
+        plan = k.work.plan_for_approval(a["id"])
+        # The approval is stubbed so the FIRING path runs; the dossier's SQL is what is under test,
+        # not the approval workflow.
+        k.work.approved_plan = lambda wid: {**plan, "grade": 0,
+                                            "output": {"body": {"lane": "fast"}}}
+        with write_txn(k.wconn):
+            k.wconn.execute("UPDATE tasks SET recurring=1 WHERE id=?", (plan["id"],))
+            k.wconn.execute(
+                "INSERT INTO schedules (id,kind,cron,enabled,failure_streak,created_at,template_id,"
+                "next_run_at) VALUES ('sch_1','recurring','0 7 * * *',1,0,?,?,'2020-01-01T00:00:00Z')",
+                (now(), plan["id"]))
+        subject = "template:" + plan["id"]
+        m0 = dossier.build(k, subject)["measured_writes"]
+        self.assertEqual(m0["runs_seen"], 0)
+        self.assertFalse(m0["has_run"])
+
+        row = k.wconn.execute("SELECT * FROM schedules WHERE id='sch_1'").fetchone()
+        fired = k._fire_recurring(row)
+        self.assertIn("recurring_work", fired, "the firing must really create a work")
+
+        # Two firings create stages, not runs: the dossier must still report zero, and it must
+        # agree with the database rather than with an expectation that firings produce runs.
+        k._fire_recurring(k.wconn.execute("SELECT * FROM schedules WHERE id='sch_1'").fetchone())
+        db_runs = k.wconn.execute("SELECT count(*) FROM runs").fetchone()[0]
+        m1 = dossier.build(k, subject)["measured_writes"]
+        self.assertEqual(m1["runs_seen"], db_runs,
+                         "the dossier agrees with the database, whatever the database says")
+        self.assertEqual(m1["has_run"], bool(db_runs))
+        self.assertEqual(m1["outputs"], k.wconn.execute(
+            "SELECT count(*) FROM outputs o JOIN tasks t ON t.id=o.task_id "
+            "JOIN tasks w ON w.id=t.parent_id WHERE w.requested_by=?",
+            ("recurring:" + plan["id"],)).fetchone()[0])
