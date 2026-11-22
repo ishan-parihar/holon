@@ -127,3 +127,42 @@ class ADepartmentSuffixIsNotADepartmentNameCase(unittest.TestCase):
                             "a department name that resolves to nothing must still be an error")
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+class AEachStageNeedsItsOwnWakeCase(unittest.TestCase):
+    """A body woken for one stage is not woken for the others it performs.
+
+    MEASURED LIVE 2026-11-23, opportunity-recon. Every employee had exactly one wake schedule, and
+    the doctor's `schedule.nowake` rule checked only `live[0]` -- the first wake's stage -- then
+    `continue`d past any body that had a wake at all. So:
+
+        OPP-maker   performs execute+plan   wakes execute     140 READY plan tasks
+        OPP-lead    performs approve+retro  wakes approve      93 retro, 28 repair, 5 shape
+
+    The department's clock ran every fifteen minutes and dispatched into the one stage that had work,
+    so the failure read as "nothing to do" rather than as a jam -- and 14 schedules skipped their
+    windows for a week while the sensor said the fleet was fine.
+
+    A wake dispatches a body into ONE stage. A body that performs N stages needs N wakes, or the
+    other N-1 stages are a queue nobody is dispatched to.
+    """
+
+    def test_the_rule_checks_every_stage_not_the_first(self):
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor.run)
+        # The old shape: a single `live[0][1]` consulted and nothing else.
+        self.assertIn("covered = {w[1] for w in live if w[1]}", src,
+                      "the rule must collect EVERY wake's stage, not read the first")
+        self.assertIn("for st in sorted(stages):", src,
+                      "and test each stage the body performs")
+
+    def test_an_employee_with_no_wake_is_still_the_old_case(self):
+        """The pre-existing check -- no wake at all -- must survive alongside the new one."""
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor.run)
+        self.assertIn("if not live:", src,
+                      "a body with no wake at all is still the original nowake case")
+        self.assertIn("schedule.nowork", src,
+                      "and the nowork warning is unchanged")

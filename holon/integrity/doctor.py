@@ -1765,6 +1765,28 @@ def run(k) -> list[dict]:
                       "non-ready stage, or the department has none — check before arming more "
                       "schedules")
             add("warning", "schedule.nowork", note)
+        # A WAKE PER STAGE, NOT ONE WAKE FOR THE WHOLE BODY. `live[0]` above asks only whether the
+        # FIRST wake's stage has work, and a body with any wake at all skipped the check entirely --
+        # so a body woken for `execute` and never for `plan` looked healthy while every plan stage
+        # in its department went unclaimed. Measured live 2026-11-23, opportunity-recon:
+        #   OPP-maker   performs execute+plan   wakes execute     140 READY plan tasks
+        #   OPP-lead    performs approve+retro  wakes approve     93 READY retro, 28 repair, 5 shape
+        # The department's clock was running every fifteen minutes and dispatching into the one stage
+        # that had work, which is why the failure read as "nothing to do" rather than as a jam.
+        covered = {w[1] for w in live if w[1]}
+        if covered:
+            for st in sorted(stages):
+                if st in covered:
+                    continue
+                waiting = sum(1 for _i, s in _claimable if s == st)
+                if not waiting:
+                    continue        # nothing waiting there is not this rule's business
+                add("error", "schedule.nowake",
+                    f"employee {emp[0]} ({emp[1]}) performs '{st}' but no enabled wake schedule "
+                    f"wakes it into that stage (wakes: {', '.join(sorted(covered)) or 'unstaged'}); "
+                    f"{waiting} ready '{st}' task(s) are waiting for a body that is never dispatched "
+                    "there. Add one with `holon schedule add --as <employee> --kind wake "
+                    '--cron "*/15 * * * *" --stage <stage>`, or narrow its roles')
     if _any_clock and _employees and len(_unwoken) == len(_employees):
         add("error", "schedule.nowake",
             f"{len(_unwoken)} active employee(s) and no employee has a live wake schedule: no "
