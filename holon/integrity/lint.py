@@ -991,7 +991,19 @@ def pack_names(k, f: Findings) -> None:
         for key in sorted(keys):
             if not (key == "dept" or key.endswith("_dept")):
                 continue
-            value = str((k.config.get(section) or {}).get(key) or "").strip()
+            # A SUFFIX IS NOT A MEANING. `max_running_per_dept` ends in `_dept` because it is
+            # measured PER department, not because it NAMES one -- and its declared default is the
+            # integer 0, which this rule was reading as a department slug. Measured live 2026-11-22:
+            # `[budget] max_running_per_dept = 2` produced "names department '2', which does not
+            # exist", and the rubric opened an incident about it every lint cycle. A department name
+            # is a slug: never an integer, in any notation.
+            declared = (DEFAULT_CONFIG.get(section) or {}).get(key)
+            if not isinstance(declared, str):
+                continue
+            raw = (k.config.get(section) or {}).get(key)
+            if raw is not None and not isinstance(raw, str):
+                continue
+            value = str(raw or "").strip()
             if not value:
                 continue            # empty means "no named department", which is a real answer
             if value in slugs:
