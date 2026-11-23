@@ -236,9 +236,17 @@ class GcKeepsPinnedArtifacts(KernelCase):
         an artifact pointer into it is kept, named in the plan, and its dir survives."""
         import os
         from datetime import datetime, timedelta, timezone
+        # `allow_unisolated_exec`: this test EXECUTES work, and `run_checks` refuses a `[checks]`
+        # command when the isolation boundary is absent (correctly -- it would run as the Chair).
+        # A scratch home has no boundary by construction, so the honest posture for a test is the
+        # one the error message names. Measured 2026-11-23: this fixture rewrites the config from
+        # scratch and dropped the flag `tests/helpers.py` sets, so `GcKeepsPinnedArtifacts` errored
+        # with "machine checks would run as the Chair user" -- the same class as the 4
+        # `test_token_economy` errors fixed in round 119.
         self.home.config_file.write_text(
             '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n'
             '[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\n'
+            'allow_unisolated_exec = true\n'
             '[retention]\nruns_days = 1\nmessages_days = 0\n')
         self.k = type(self.k)(self.home)
         w = self.add("Build report", dept="eng")

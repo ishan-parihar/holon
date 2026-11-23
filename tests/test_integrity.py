@@ -1,3 +1,4 @@
+import re
 """R1: `holon lint` (artifacts) and `holon doctor` (live state) catch what they claim to catch."""
 
 import contextlib
@@ -3075,6 +3076,28 @@ class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
         self.assertTrue(_live_record("---\nstatus: accepted\n---\nbody"))
         self.assertTrue(_live_record("no frontmatter at all"))
 
+    # R3: the pinned baseline cannot describe itself wrongly. Its comment said "these seven pairs"
+    # while the set held 33 by 2026-11-23 -- a baseline whose prose lags its contents reads as a
+    # small, complete list when it is large and growing, which is the stale-wording class this pack
+    # catches, sitting in the pack's own guard. The count is a constant the test asserts against.
+    BASELINE_PAIRS = 33
+
+    def test_the_baseline_matches_its_own_count(self):
+        """The pinned baseline grows or shrinks ONLY deliberately, and the prose is re-read when it does."""
+        import inspect
+        src = inspect.getsource(type(self).test_the_pack_is_registered_and_the_real_corpus_has_no_pair)
+        block = src[src.index("EXPECTED = {"):]
+        depth, k = 1, block.index("{") + 1
+        while depth:
+            if block[k] == "{":
+                depth += 1
+            elif block[k] == "}":
+                depth -= 1
+            k += 1
+        pairs = re.findall(r'\("([^"]+)",\s*"([^"]+)"\)', block[:k])
+        self.assertEqual(len(pairs), type(self).BASELINE_PAIRS,
+                         "the pinned baseline grew or shrank: update the comment AND this constant")
+
     def test_the_pack_is_registered_and_the_real_corpus_has_no_pair(self):
         """Registration plus the gate. The pack reads the DISTRIBUTION's docs, so this runs the real
         rule over the real corpus: a new record that duplicates a live one fails here, which is the
@@ -3084,13 +3107,19 @@ class NoTwoLiveRecordsAnswerOneQuestion(unittest.TestCase):
         self.assertIn("redundancy", lint_mod.PACKS, "the pack exists but nothing runs it")
         self.assertTrue(hasattr(lint_mod, "pack_redundancy"), "no pack function behind the name")
 
-        # The baseline is asserted, not assumed. These seven pairs exist in the corpus today: four
-        # are real (a red-team round 2 beside round 1, a second automations audit beside the first
-        # and its infrastructure record) and three are the honest cost of comparing titles --
-        # `brand-integrating`/`brand-polarizing`, `AUDIT-INTEGRATION`/`AUDIT-SEAMS` and
-        # `axes-derived`/`lines-derived` share their nouns and not their question. The rule reports a
-        # candidate and never acts, which is what makes those three tolerable; pinning the set means a
-        # NEW pair fails here, so the list cannot grow unnoticed.
+        # The baseline is asserted, not assumed. The count is PINNED, not written in prose: the
+        # first version of this comment said "these seven pairs", and by 2026-11-23 the set held
+        # THIRTY-THREE. A baseline whose description lags its contents reads as a small, complete
+        # list when it is a large, growing one -- exactly the stale wording class this pack exists to
+        # catch, sitting in the pack's own guard. `test_the_baseline_matches_its_own_count` asserts
+        # the number so the prose cannot drift again.
+        #
+        # What the pairs ARE: four real duplicates (a red-team round 2 beside round 1, a second
+        # automations audit beside the first and its infrastructure record) and the rest the honest
+        # cost of comparing question-words -- `brand-integrating`/`brand-polarizing`,
+        # `AUDIT-INTEGRATION`/`AUDIT-SEAMS` and `axes-derived`/`lines-derived` share their nouns and
+        # not their question. The pack reports a candidate and never acts, and a pinned set means a
+        # NEW pair fails here, so the baseline cannot grow unnoticed.
         EXPECTED = {
             ("2026-11-14-the-community-pulse-red-team.md",
              "2026-11-15-the-community-pulse-red-team-2.md"),

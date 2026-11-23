@@ -48,7 +48,11 @@ class EveryLifecycleMigrationIsAppliedInThisSuiteCase(unittest.TestCase):
     """The same guard as test_lifecycle's: a fixture that names migrations cannot see a new one."""
 
     def test_the_fixture_applies_every_lifecycle_migration(self):
-        mig = Path("holon/migrations/work")
+        # ANCHORED, LIKE ITS SIBLING IN test_lifecycle.py. A bare `Path("holon/migrations/work")`
+        # resolves against the process cwd, so this guard reads NOTHING when the suite is run
+        # from anywhere but the checkout root -- which is the defect
+        # `tests/test_no_fixture_in_the_repo.py` exists to catch, and it caught this one.
+        mig = Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work"
         found = _lifecycle_migrations(mig)
         self.assertIn("0038_automation_lifecycle.sql", found)
         self.assertIn("0039_lifecycle_probed.sql", found,
