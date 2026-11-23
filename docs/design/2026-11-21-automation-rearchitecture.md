@@ -2976,3 +2976,19 @@ The general lesson is about *who* is speaking in a log. A pattern over a log fil
 the same way, but the driver's own sections are statements of fact about the run and the body's
 output is prose that may mention anything. Specificity is not about the string; it is about the
 speaker.
+
+### What happens to the 18 rows already written
+
+They stay as they are, and that is deliberate. `Work.classify_failures` re-classifies only rows
+holding `NULL` or `unknown`, and its docstring gives the reason: a real class written at close time
+came from a log that existed then, and `gc` may have collected that log since, so re-reading could
+only downgrade. That invariant still holds and this round does not disturb it.
+
+So the honest accounting is: **18 historical rows carry `permission` where the driver said the
+result landed.** They are records of what the kernel believed when each run closed. The count is
+stated here rather than silently rewritten, and the rule is fixed for every run from `0412a3c`
+onward.
+
+That is also the boundary on what this fix can claim. It corrects the classifier; it does not
+correct the ledger. Anyone reading the ledger before this commit should read 18 of its
+`permission` rows as landed results.
