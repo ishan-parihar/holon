@@ -1861,8 +1861,33 @@ def run(k) -> list[dict]:
                "LEFT JOIN tasks p ON p.id=s.template_id "
                "LEFT JOIN tasks w ON w.id=p.parent_id WHERE s.kind='recurring' AND s.enabled=1"):
         sid = r[0]
-        n = q("SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
-              "AND note LIKE 'skipped: %'", sid)[0][0]
+        # ONLY SKIPS THE SCHEDULE HAS NOT SINCE RECOVERED FROM. MEASURED LIVE 2026-11-23: this
+        # counted every `skipped:` event over the row's WHOLE LIFE with no window, so
+        # `company-kb-regrade` -- which skipped 8 times between 11-12 and 11-19 against one stuck
+        # instance, then SUCCEEDED at 07:41 on 11-23 with `failure_streak` back to 0 -- was still
+        # reported as "the firing itself is failing". The rule as written says a schedule that skips
+        # EVERY firing does nothing; the code asked whether it had ever skipped twice.
+        #
+        # The recovery evidence is a successful RUN, not an event: `_fire_recurring` writes a
+        # `skipped:` event when the previous instance is open, and otherwise instantiates the
+        # template directly -- so a firing that worked leaves a run on the template and no
+        # schedule-keyed row at all (`dispatches` holds 0 rows for this schedule despite 3 runs and
+        # 8 skips). Reading `dispatches` here is what made the first version of this fix return
+        # "no successful run" for a schedule that had succeeded four hours earlier.
+        _tpl = (q("SELECT template_id FROM schedules WHERE id=?", sid) or [[None]])[0][0]
+        _since = None
+        if _tpl:
+            _ok = q("SELECT max(r.started_at) FROM runs r JOIN tasks t ON t.id=r.task_id "
+                    "WHERE t.requested_by=? AND r.status='succeeded'", f"recurring:{_tpl}")
+            _since = _ok[0][0] if _ok and _ok[0][0] else None
+        # `q(sql, *args)` takes each parameter as its OWN argument (it forwards `*a`), so passing a
+        # tuple binds a 5-tuple into one slot and sqlite raises "type 'tuple' is not supported".
+        if _since:
+            n = q("SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+                  "AND note LIKE 'skipped: %' AND ts > ?", sid, _since)[0][0]
+        else:
+            n = q("SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+                  "AND note LIKE 'skipped: %'", sid)[0][0]
         if n >= 2:
             # SAY THE ACTUAL CAUSE, OR SAY NONE. This message used to assert one -- "the previous
             # instance is still open (schedule.nowake), so the operation is waiting on work it never

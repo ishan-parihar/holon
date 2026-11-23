@@ -323,6 +323,73 @@ class SkipSensorCase(KernelCase):
 
         return [f for f in doctor.run(self.k) if f["check"] == "schedule.skipping"]
 
+    def _recurring_fixture(self):
+        """A recurring schedule whose template has a child work marked the way `instantiate_recurring`
+        marks one -- `requested_by = 'recurring:<template id>'`.
+
+        The recovery evidence has to sit on THAT marker: the doctor resolves a schedule to its
+        template and then looks for runs on works created by that schedule. A run on the template
+        work itself matches nothing, which is how the first version of this fixture produced
+        "no successful run" for a schedule it had just made succeed.
+        """
+        from holon.core.db import now, write_txn
+        tpl = self.k.work.add_work("Operation: nightly", "run it", dept="eng", requested_by="chair")
+        child = self.k.work.add_work("nightly firing", "run it", dept="eng",
+                                     requested_by=f"recurring:{tpl['id']}")
+        stage = self.k.work._add_stage(child, "execute", [])
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT OR REPLACE INTO schedules (id, kind, cron, template_id, enabled, "
+                "failure_streak, created_at) VALUES (?,?,?,?,?,0,?)",
+                (self.SID, "recurring", "0 7 * * *", tpl["id"], 1, now()))
+        return tpl, child, stage
+
+    def _recovered_run(self, child, when):
+        from holon.core.db import write_txn
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at) "
+                "VALUES ('run_ok', ?, 'execute', 'succeeded', ?, ?)",
+                (child["id"], when, when))
+
+    def test_a_schedule_that_skipped_then_recovered_is_not_reported(self):
+        """A RECOVERED SCHEDULE IS NOT A SKIPPING ONE. MEASURED LIVE 2026-11-23: this counted every
+        `skipped:` event over the row's whole life with no window, so `company-kb-regrade` -- 8 skips
+        between 11-12 and 11-19 against one stuck instance, then a SUCCEEDED run at 07:41 on 11-23
+        with `failure_streak` back to 0 -- was still reported as "the firing itself is failing". The
+        rule says a schedule that skips EVERY firing does nothing; the code asked whether it had ever
+        skipped twice. Eleven findings on the live instance were stale history.
+
+        The recovery evidence is a successful RUN, not an event: `_fire_recurring` writes a
+        `skipped:` event when the previous instance is open and otherwise instantiates the template
+        directly, so a firing that worked leaves a run on the CHILD work and NO schedule-keyed row --
+        `dispatches` holds 0 rows for that schedule despite 3 runs and 8 skips. Reading `dispatches`
+        here is what made the first version of this fix report "no successful run" for a schedule
+        that had succeeded four hours earlier.
+        """
+        import datetime
+        tpl, child, stage = self._recurring_fixture()
+        self._skip(8)
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).isoformat()
+        with __import__("holon.core.db", fromlist=["write_txn"]).write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE events SET ts=? WHERE entity='schedule' AND entity_id=?",
+                                 (old, self.SID))
+        self._recovered_run(child, __import__("holon.core.db", fromlist=["now"]).now())
+        self.assertEqual(self._skipping_findings(), [],
+                         "a schedule that succeeded after its skips is not skipping now")
+
+    def test_a_schedule_still_skipping_after_its_last_success_is_reported(self):
+        """The other half, so the window cannot be read as a mute button: skips that keep arriving
+        after the last success are the live condition, and they still fire."""
+        import datetime
+        tpl, child, stage = self._recurring_fixture()
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).isoformat()
+        self._recovered_run(child, old)
+        self._skip(3)                      # skips AFTER the success
+        found = self._skipping_findings()
+        self.assertTrue(found, "skips after the last success are the live condition")
+        self.assertIn("skipped 3", found[0]["message"])
+
     def test_a_skipped_firing_is_read_by_the_doctor(self):
         self._schedule_row()
         self._skip(3)
