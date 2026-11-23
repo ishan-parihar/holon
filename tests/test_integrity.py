@@ -4675,3 +4675,92 @@ class AGateNothingCanReleaseIsReportedOnceCase(unittest.TestCase):
         self.assertIn('not (g[3] or "").strip()', src,
                       "the selection must read check_id; counting gates would fire on every estate")
         self.assertIn("if _nocheck:", src, "and the finding must sit behind that selection")
+
+
+class TheGateWritesAScopeItDoesNotEnforceCase(unittest.TestCase):
+    """`automation_gates` is keyed `(subject, stage)` on write and on the subject alone on read.
+
+    MEASURED LIVE 2026-11-23. `record_failure` writes one row per `(subject_key, stage)` (the
+    table's PK), `record_success` and `enter_probing` both take the stage, and the gate surface
+    prints it as the thing a Chair releases. `gated_task_ids` -- the one reader that ENFORCES it,
+    on every claim -- matches the subject and ignores the stage.
+
+    So a gate recorded at one stage holds every ready stage of that subject. The number MOVED while
+    it was being measured (243 held with 175 mismatched at one moment, 76 with 4 twenty minutes
+    later), which is the r113 lesson re-earned; the shape held.
+
+    Round 32 removed `g.stage = t.stage` deliberately -- a gate on `execute` then left plan and
+    verify claimable, so two-thirds of a stopped subject ran. That was the right answer to that
+    question. What it did not answer is the inverse (which stages SHOULD a gate hold), so the
+    doctor now measures the cost of the present choice instead of a policy being changed quietly.
+    """
+
+    def test_the_doctor_names_the_scope_a_gate_reaches(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("breaker.stage_scope", src,
+                      "a gate recorded at one stage holding others must be measured")
+        self.assertIn("g.subject_key IN", src,
+                      "and the measurement must use the SAME subject rule the reader enforces, or "
+                      "the two disagree about who is held")
+
+    def test_the_checker_reports_a_gate_held_at_another_stage(self):
+        """THE CHECKER, NOT ITS SOURCE. The first version of this class asserted source strings and
+        a mutation (`if _ts and _ts != _gs` -> `== _gs`, count only the same-stage holds) left it
+        green. A guard that reads the implementation cannot tell the implementation from its
+        mutation; this one drives `doctor.run` against a fixture and reads the findings."""
+        import sqlite3
+        import tempfile
+        from holon.core.db import migrate
+        from holon.core.paths import Home
+        from holon.execution import service
+        from holon.integrity import doctor as doc
+
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="holon-stage-"))
+        h = Home(tmp / "home")
+        h.root.mkdir(parents=True)
+        h.config_file.write_text("[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n")
+        import os
+        os.environ["HOLON_CHAIR_KEY_FILE"] = str(tmp / "chair.key")
+        k = service.Kernel(h)
+        # the real opener, not raw SQL: `tasks` carries more NOT NULLs than a fixture guesses
+        w1 = k.work.add_work("held work", "a gate at execute with a ready approve task")
+        k.work._add_stage(w1, "plan", [])
+        k.work._set(k.work.latest(w1["id"], "plan")["id"], "done", "planned", "kernel")
+        a1 = k.work._add_stage(w1, "approve", [], approver="chair", grade=2)
+        # a subject gated at `execute` with a ready `approve` task: the reader holds the task, and
+        # the gate does not name its stage -- the exact shape this document reports. The subject is
+        # the WORK'S OWN ID (`work:` + id), because the opener's `requested_by` is `kernel`.
+        k.wconn.execute("INSERT INTO automation_gates (subject_key, stage, state, mode, streak, "
+                        "gated_at, check_id, note, probe_at) "
+                        "VALUES (?, 'execute', 'gated', 'agent', 2, '2026-11-23T00:00:00Z', "
+                        "'single-writer', 'failed: agent', NULL)", (f"work:{w1['id']}",))
+        k.wconn.commit()
+        codes = {f["check"] for f in doc.run(k)}
+        self.assertIn("breaker.stage_scope", codes,
+                      "a gate recorded at one stage holding another must reach the report")
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_findings_matches_the_readers_own_population(self):
+        """The other half. A warning that counts a different population than the reader is a warning
+        about nothing -- the r113 shape, in a check."""
+        from holon.execution import breaker
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        for ddl in ("CREATE TABLE tasks (id TEXT, parent_id TEXT, stage TEXT, status TEXT, "
+                    "requested_by TEXT)",
+                    "CREATE TABLE automation_gates (subject_key TEXT, stage TEXT, state TEXT)",
+                    # the reader arms its schedule subquery only when all three exist, so a
+                    # two-table fixture silently answers from the work/template arms alone
+                    "CREATE TABLE dispatches (schedule_id TEXT, run_id TEXT)",
+                    "CREATE TABLE runs (id TEXT, task_id TEXT)"):
+            conn.execute(ddl)
+        conn.execute("INSERT INTO tasks VALUES ('w1', NULL, 'plan', 'done', 'kernel')")
+        conn.execute("INSERT INTO tasks VALUES ('a', 'w1', 'approve', 'ready', 'kernel')")
+        conn.execute("INSERT INTO automation_gates VALUES ('work:w1', 'execute', 'gated')")
+        self.assertIn("a", breaker.gated_task_ids(conn),
+                      "the reader holds a task whose stage differs from the gate's: that is the "
+                      "behaviour this document reports, and the reader and the check must agree "
+                      "that it happens")

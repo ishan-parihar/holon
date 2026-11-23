@@ -1563,6 +1563,67 @@ def run(k) -> list[dict]:
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "breaker.unreadable", f"automation gates could not be read: {e}")
 
+    # THE STAGE COLUMN IS WRITTEN AND NOT ENFORCED. `automation_gates` is keyed
+    # `(subject_key, stage)` on write -- `record_failure` writes one row per pair, `record_success`
+    # and `enter_probing` both take the stage, and the gate surface prints it as the thing a Chair
+    # releases. But `gated_task_ids` -- the one reader that ENFORCES it, on every claim -- matches the
+    # subject alone and ignores the stage, so a gate written at one stage holds every ready stage of
+    # that subject.
+    #
+    # MEASURED LIVE 2026-11-23, and the number MOVED WHILE I MEASURED IT. A mid-round snapshot read
+    # 243 ready tasks held, of which 175 sat at a stage the gate did not name (112 `approve`, 57
+    # `plan`, held by a gate recorded at `research`). The same query twenty minutes later read 76
+    # held, 4 of them mismatched (4 `retro` held by a gate at `execute`). So the population drains on
+    # its own -- `record_success`, the orphan sweep and the Chair's releases -- and a headline taken
+    # once is a value of a moment, not a state. Check #2 above and this one read the CURRENT figure;
+    # the 175 is history. The r113 lesson, re-earned: a spot-check that agrees is not a population
+    # check, and a population changes while it is being counted.
+    #
+    # What did NOT move is the shape: 29 of the held stages had been created 2026-11-15 and never
+    # ran, while `dispatch.dead` -- which reads only the `dispatches` table -- reported 0, because the
+    # recurring firing writes no dispatch row. The same invisible death from the other side.
+    #
+    # Reported, not changed: round 32 removed `g.stage = t.stage` deliberately (a gate on `execute`
+    # left plan and verify claimable, so two-thirds of a stopped subject ran), and removing the stage
+    # check was the right answer to that question. What it did not answer is the inverse -- which
+    # stages a gate SHOULD hold -- and that is a policy call, not a bug fix. The measurement makes
+    # the cost of the present choice visible either way.
+    try:
+        # THE SAME SUBJECT RULE `gated_task_ids` USES, COPIED BECAUSE IT IS NOT IMPORTABLE HERE
+        # WITHOUT A CYCLE: a work is held under `work:<id>`, or under `template:<id>` when its
+        # parent was created by `_fire_recurring`. A schedule arm reaches a task through
+        # `dispatches` -> `runs` -> the run's task, which is why a recurring firing with no dispatch
+        # row is invisible to it.
+        _held = q(
+            "SELECT t.id, t.stage, g.stage AS gate_stage FROM tasks t "
+            "JOIN tasks w ON w.id=t.parent_id "
+            "JOIN automation_gates g ON g.state='gated' AND g.subject_key IN ("
+            "  (CASE WHEN w.requested_by LIKE 'recurring:%' "
+            "   THEN 'template:' || substr(w.requested_by, 11) "
+            "   ELSE 'work:' || w.id END), 'work:' || w.id) "
+            "WHERE t.status='ready'")
+        _hold = 0
+        _by_stage = {}
+        for _tid, _ts, _gs in _held:
+            if _ts and _ts != _gs:
+                _hold += 1
+                _by_stage[_ts] = _by_stage.get(_ts, 0) + 1
+        if _hold:
+            _shape = ", ".join(f"{n}x {st}" for st, n in sorted(_by_stage.items(), key=lambda kv: -kv[1])[:5])
+            add("warning", "breaker.stage_scope",
+                f"{_hold} ready task(s) are held by a gate recorded at a DIFFERENT stage "
+                f"({_shape}): `automation_gates` is keyed (subject, stage) on write and enforced on "
+                f"the subject alone, so one failure stops work at stages it never named. Round 32 "
+                f"removed the stage check deliberately -- a gate on `execute` then left plan and "
+                f"verify claimable -- so the inverse question (which stages a gate SHOULD hold) is a "
+                f"policy call, and this is its measured cost")
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("warning", "breaker.stage_scope_unreadable",
+            f"the gates' stage scope could not be read: {e}")
+
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "breaker.unreadable", f"automation gates could not be read: {e}")
+
     # A JOB DESCRIPTION THAT NAMES A GRADE IS A CLAIM, AND NOTHING CHECKED IT AGAINST THE AUTHORITY
     # TABLE. Measured live 2026-11-23: the CEO's own card said "your initial authority is G4 (the CEO
     # slot's `ceo_initial_max`)", and the authority table said G1 -- because `hire` writes the number
@@ -2045,8 +2106,38 @@ def run(k) -> list[dict]:
     # that names the waste and the `lifecycle dedup` command that removes it can never disagree. The
     # rule's own history — why the title key cried wolf — travels with the helper rather than being
     # re-learned here, and a missing source remains the only absence it absorbs.
+    # A RETIRED ROW IS A RESOLVED DEFECT, NOT A LIVE ONE. `dedup_apply` retires the redundant
+    # extras, and `_retired_automations` already stops them firing — so a group whose only remaining
+    # rows are retired is the fix, not the finding. The first version counted them anyway, so the
+    # runbook's acceptance ("doctor reports 0 after the apply") could never be met: the rows stayed
+    # in `schedules`, so the grouping stayed, so the warning stayed red forever. The check counts the
+    # rows that CAN still fire, which is the question the finding is actually asking.
     try:
-        _groups = _auto.duplicate_groups(k)
+        # A RETIRED ROW IS A RESOLVED DEFECT, NOT A LIVE ONE. `dedup_apply` retires the redundant
+        # extras and `_retired_automations` already stops them firing, so a group whose only
+        # remaining rows are retired is the fix, not the finding. The first version counted them
+        # anyway, so this acceptance — "doctor reports 0 after the apply" — could never be met: the
+        # rows stay in `schedules`, the grouping stays, and the warning stays red forever after the
+        # waste is gone. The check counts the rows that can still fire, which is the question the
+        # finding is actually asking.
+        # RETIRED only, not "proposed": a proposed automation is not live YET, but two proposed
+        # rows that would fire the same job twice once approved are still a duplicate worth naming.
+        # `_retired_automations` conflates the two for the tick's own "must not fire" question; this
+        # question is different, so it uses the narrower set.
+        _dead = ({r["ref"] for r in k.lifecycle.by_state("retired")}
+                 if k.lifecycle is not None else set())
+        _groups = []
+        for _g in _auto.duplicate_groups(k):
+            _live = [r for r in _g["refs"] if r not in _dead]
+            if len(_live) < 2:
+                continue                     # at most one live row: nothing is firing twice
+            if _g["kind"] == "same_firing":
+                _groups.append(_g)
+            else:
+                # same purpose: the finding is about two DIFFERENT jobs, so count the live ones
+                _live_jobs = {_g["jobs_by_ref"][r] for r in _live}
+                if len(_live_jobs) > 1:
+                    _groups.append(_g)
     except sqlite3.OperationalError:
         # NARROW, for the same reason as before: a missing table is the one absence to absorb; a bug
         # in the shared rule must reach the reader rather than disabling the check silently.
