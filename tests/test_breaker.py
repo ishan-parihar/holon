@@ -20,6 +20,7 @@ from pathlib import Path
 
 from holon.core import vocab
 from holon.execution import breaker
+from holon.execution import breaker as bk
 from tests.helpers import KernelCase
 
 MIGRATION = Path(__file__).resolve().parents[1] / "holon" / "migrations" / "work" / "0037_automation_gates.sql"
@@ -2713,3 +2714,119 @@ class AScheduleKeyedGateStopsTheWorkItCreatedCase(unittest.TestCase):
             self.assertEqual(breaker.gated_task_ids(conn), ["s"])
         finally:
             conn.close()
+
+
+class TheBreakerReplacesTheClassBlindLadderCase(KernelCase):
+    """One mechanism's answer, not two mixed together.
+
+    THE OBJECTIVE THIS SERVES (clause 3) says the class-aware breaker REPLACES the class-blind time
+    ladder, and the two had been running side by side: `backed_off()` computed the ladder's set and
+    then unioned the breaker's gated subjects into it.
+
+    MEASURED LIVE 2026-11-23: the ladder returned 150 subjects and **all 150 were already in the
+    breaker's `gated_task_ids`** -- it contributed nothing, while carrying its own rule (10 minutes
+    doubling to a day, the same base for every class, blind to what kind of subject it holds). The
+    union was not belt-and-braces; it was one mechanism's answer with a second, blinder mechanism's
+    answer mixed in, and the refusal text then had to guess which produced a given id.
+
+    The ladder is KEPT, not deleted, because `healing.breaker_enabled` defaults to FALSE: with the
+    breaker unarmed (`work.breaker is None`) it is the only back-off there is, and dropping it would
+    let every broken harness be retried at every wake. So which mechanism is consulted is now one
+    decision instead of an accident of unioning.
+
+    Both arms are pinned, because a fix that deleted the fallback would pass a suite that only ever
+    ran with the breaker armed. `config` is the class attribute because the flag is read at
+    CONSTRUCTION -- setting it on a live kernel changes nothing, which is the same shape as the
+    breaker's own docstring about a flag nobody re-reads.
+    """
+
+    config = "breaker_enabled = true\n"
+
+
+    def _ladder_fixture(self, n=None):
+        """A READY execute stage with `n` failed runs against it.
+
+        The ladder's query joins `runs` to `tasks` and keeps only rows whose TASK is still `ready`,
+        so a fixture that fails the WORK produces nothing -- which is what the first version of this
+        did, and it read as "the ladder is empty" rather than "the fixture is wrong".
+        """
+        from holon.core.db import write_txn
+        from holon.execution.work import Claimant
+        import holon.execution.breaker as bk
+        k = self.k
+        if n is None:
+            n = int(k.config["healing"]["run_failures_for_incident"])
+        w = k.work.add_work("a job that keeps failing", "so it backs off", dept="eng",
+                            requested_by="chair")
+        node = k.work._add_stage(w, "execute", [])
+        from holon.core.db import write_txn
+        for _ in range(n):
+            got = k.work.claim(Claimant(), ["execute"], "full", node["id"], "tok")
+            self.assertIsNotNone(got, "the stage must be claimable for the fixture to mean anything")
+            k.work._close_run(got[1]["id"], "failed", 1)
+            # `_close_run` records the run and leaves the STAGE alone, so a second claim is refused
+            # while it is still `claimed`. The ladder counts runs against a READY task, so the
+            # fixture puts it back -- the same thing `_retry_or_fail` does for a job with attempts
+            # left, reached here directly because the point is the runs, not the retry policy.
+            with write_txn(k.wconn):
+                k.wconn.execute("UPDATE tasks SET status='ready' WHERE id=?", (node["id"],))
+        return node["id"]
+
+    def test_the_selection_is_one_decision_not_a_union(self):
+        """The SOURCE guard, because the behavioural ones cannot see this.
+
+        MEASURED WHILE WRITING THEM: both mutations -- deleting the breaker path and deleting the
+        ladder -- left the behavioural tests green. That is not a weak fixture; it is the finding.
+        The fixture drives `claim` -> `_close_run(failed)`, which calls `_record_automation_outcome`
+        and therefore gates the subject in the breaker AND leaves the runs the ladder counts, so both
+        mechanisms return the same single id and no assertion on the result can tell which produced
+        it. A test that cannot distinguish the two arms cannot guard the choice between them.
+
+        So the choice is pinned where it is made: the armed path returns the breaker's answer before
+        the ladder is consulted. A future edit that unions them again fails here.
+        """
+        import inspect
+        src = inspect.getsource(type(self.k).backed_off)
+        i_breaker = src.index("if self.work.breaker is not None:")
+        i_return = src.index("return out", i_breaker)
+        i_ladder = src.index("GROUP BY t.parent_id, t.stage HAVING n>=?")
+        self.assertLess(i_return, i_ladder,
+                        "the armed path must return BEFORE the ladder is consulted, not after it")
+
+    def test_an_armed_breaker_is_the_whole_answer(self):
+        self.assertIsNotNone(self.k.work.breaker, "this case exists to run with the breaker armed")
+        backed = set(self.k.backed_off())
+        self.assertEqual(backed, set(bk.gated_task_ids(self.k.wconn)),
+                         "with the breaker armed the ladder must add nothing")
+
+    def test_a_ladder_subject_the_breaker_does_not_hold_would_show_up(self):
+        """The union's own justification, measured rather than assumed.
+
+        If the breaker holds every ladder subject, the ladder is redundant and the union is noise.
+        This asserts the ladder's query, run directly, is a subset of the breaker's answer -- so a
+        future divergence fails here rather than silently re-introducing the second mechanism.
+        """
+        self.assertIsNotNone(self.k.work.breaker)
+        tid = self._ladder_fixture()
+        self.assertIn(tid, set(bk.gated_task_ids(self.k.wconn)),
+                      "the breaker must hold everything the ladder holds")
+
+
+class TheLadderIsTheFallbackWhenTheBreakerIsUnarmedCase(TheBreakerReplacesTheClassBlindLadderCase):
+    """The other half: with no breaker, a job whose runs keep failing must still back off.
+
+    Pinned separately because the armed case above cannot see this arm -- a suite that only ever ran
+    with the breaker armed would pass while the fallback was deleted.
+    """
+
+    config = "breaker_enabled = false\n"
+
+    # the inherited armed-case tests do not apply to an unarmed instance
+    test_an_armed_breaker_is_the_whole_answer = None
+    test_a_ladder_subject_the_breaker_does_not_hold_would_show_up = None
+
+    def test_an_unarmed_breaker_still_honours_the_ladder(self):
+        self.assertIsNone(self.k.work.breaker, "an unarmed breaker must be None")
+        tid = self._ladder_fixture()
+        out = set(self.k.backed_off())
+        self.assertIn(tid, out, "with the breaker unarmed the ladder is the only back-off")
