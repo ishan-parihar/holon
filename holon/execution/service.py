@@ -4084,6 +4084,10 @@ class Kernel:
         except OSError:
             pass
         return {"swept": swept, "orphaned": len(orphaned), "triggered": triggered, "fired": fired, "notified": notified, "delivered": delivered,
+                # N-1: WHAT THE TICK COULD NOT DO THIS PASS. A housekeeping step that raised is
+                # contained and named here (and opened as an incident), so a degraded heartbeat is
+                # visible rather than silent -- the dead-letter self-heal the audit named.
+                "degraded": degraded,
                 # A TICK THAT RAN OUT OF ROOM SAYS SO. Before, `fired` held only the ones it
                 # reached and nothing said there were more -- a drained board and a full one read
                 # the same, which is the silence this whole record is about.
