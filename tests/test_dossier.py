@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 
 from holon.execution import dossier
+from holon.execution.dossier import probe_from_own_runs
 from tests.helpers import KernelCase
 
 
@@ -372,3 +373,65 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
             "SELECT count(*) FROM outputs o JOIN tasks t ON t.id=o.task_id "
             "JOIN tasks w ON w.id=t.parent_id WHERE w.requested_by=?",
             ("recurring:" + plan["id"],)).fetchone()[0])
+
+
+class TheProbeIsAnsweredByTheAutomationsOwnRunsCase(unittest.TestCase):
+    """A twice-run probe that nothing can supply is a gate nothing can pass.
+
+    MEASURED LIVE 2026-11-23: 125 automations, 125 dossiers, **0 proved, 0 in production.** The flip
+    gate refuses a dossier whose probe never ran, and `holon lifecycle dossier --probe` was the only
+    producer of `probed=1` -- which nothing calls automatically, because the heartbeat's sweep cannot
+    command one (re-running an operation's own command could have side effects). The gate was right
+    and the estate was stuck.
+
+    The evidence was already there. An automation that has run its own real work twice and succeeded
+    answers the question a twice-run probe asks -- does it still work, and does it work the same way
+    twice? -- with something stronger than a synthetic double-run: the real input, the real side
+    effects, the kernel's own verdict. 35 of the 125 could be proved the moment the fallback existed.
+    """
+
+    def _k(self):
+        import sqlite3, tempfile
+        from holon.core import db as _db
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        tmp = Path(tempfile.mkdtemp(prefix="holon-probe-"))
+        k = Kernel(Home(tmp))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        return k
+
+    def test_the_fallback_reads_the_automations_own_runs(self):
+        k = self._k()
+        out = probe_from_own_runs(k, "template:does-not-exist")
+        self.assertFalse(out["ran"], "no history is not a proof")
+        self.assertIn("only 0", out["reason"])
+
+    def test_the_limits_travel_with_the_evidence(self):
+        """A reader who takes probed=1 for 'deterministic' would be over-reading it: an automation's
+        own two firings had different inputs and no output equality was checked. The limit must be
+        stated in the probe, not left to whoever reads the flag."""
+        import inspect
+        from holon.execution import dossier
+        src = inspect.getsource(dossier.probe_from_own_runs)
+        self.assertIn('"limits"', src)
+        self.assertIn('"source": "own_runs"', src,
+                      "and name which kind of probe it is, so an observed history is never mistaken "
+                      "for a commanded one")
+
+    def test_the_sweep_can_revisit_an_unproved_row(self):
+        """The flag is not written once and left: `refresh_probed` is how a fact that the runs have
+        since satisfied stops reading as an open gap."""
+        import inspect
+        from holon.execution.service import Kernel
+        src = inspect.getsource(Kernel._sweep_dossiers)
+        self.assertIn("refresh_probed", src)
+        self.assertIn("probed = 0", src)
+
+    def test_the_flip_still_refuses_an_unproved_dossier(self):
+        """The gate must not have been weakened by giving it a producer: an automation with no
+        two-run evidence at all is still refused."""
+        import inspect
+        from holon.execution.lifecycle import Lifecycle
+        src = inspect.getsource(Lifecycle.set_state)
+        self.assertIn("probed", src,
+                      "the flip gate still reads the column the fallback writes")

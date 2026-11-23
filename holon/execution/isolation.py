@@ -37,6 +37,8 @@ import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from holon.core.env import env_employee_key, env_run_token
+
 MAX_REQUEST = 16 << 20
 MAX_FILE = 8 << 20
 
@@ -286,13 +288,14 @@ def _client_files(argv: list[str]) -> dict[str, str]:
 
 def forward(argv: list[str], address: str) -> int:
     """The client: what `holon …` does when HOLON_BROKER is set (an agent under isolation)."""
-    token = os.environ.get("HOLON_RUN_TOKEN")
+    token = None
     for i, a in enumerate(argv):
         if a == "--token" and i + 1 < len(argv):
             token = argv[i + 1]
         elif a.startswith("--token="):
             token = a[len("--token="):]
-    req = {"argv": argv, "token": token, "key": os.environ.get("HOLON_KEY"), "files": _client_files(argv),
+    token = env_run_token(token)
+    req = {"argv": argv, "token": token, "key": env_employee_key(), "files": _client_files(argv),
            "stdin": sys.stdin.read() if "-" in argv else ""}
     try:
         with connect(address, timeout=300) as s, s.makefile("rb") as f:

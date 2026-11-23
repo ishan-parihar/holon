@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from holon.core.db import now, write_txn, is_read_only
+from holon.core.env import env_employee_key, env_run_token
 from holon.core.ids import ulid
 from holon.core.paths import Home
 from holon.core.vocab import CHAIR
@@ -248,14 +249,14 @@ class Auth:
         return Principal("anonymous")
 
     def principal(self, token: str | None = None) -> Principal:
-        token = token or os.environ.get("HOLON_RUN_TOKEN")
+        token = env_run_token(token)
         if token:
             r = self.conn.execute("SELECT id, employee_id, status FROM runs WHERE token_hash=?",
                                   (digest(token),)).fetchone()
             if r is None or r["status"] != "running":
                 raise AuthError("run token is unknown or its run has ended")
             return Principal("employee", r["employee_id"], r["id"])
-        key = os.environ.get("HOLON_KEY")
+        key = env_employee_key()
         if key:
             r = self.conn.execute("SELECT id FROM employees WHERE key_hash=? AND status IN ('active','probation')",
                                   (digest(key.strip()),)).fetchone()

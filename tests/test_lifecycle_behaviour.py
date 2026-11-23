@@ -1221,11 +1221,27 @@ class AFlipNeedsAProvedDossierCase(unittest.TestCase):
                          "production",
                          "a dossier whose probe ran twice must carry the flip")
 
-    def test_the_sweep_records_its_dossiers_as_unproved(self):
-        """The sweep measures history and cannot probe. If it ever claimed `probed`, the gate above
-        would read a proof that never happened."""
+    def test_the_sweep_only_claims_a_probe_that_actually_ran(self):
+        """The sweep cannot COMMAND a probe -- re-running an operation's own command could have side
+        effects -- so it must never claim proof it did not observe.
+
+        UPDATED ROUND 90, AND THE GUARD IS STRONGER, NOT WEAKER. This asserted the literal
+        `probed=False` in the sweep's source, which was right when the only producer of `probed=1`
+        was `holon lifecycle dossier --probe` -- a command nothing calls automatically, so 125
+        dossiers, 0 proved, 0 in production, and a flip gate that could never pass.
+
+        The sweep now falls back to the automation's OWN successful runs, so it CAN prove: an
+        automation that ran its real work twice and succeeded answers the same question a synthetic
+        double-run does. What must not change is that the flag is derived from a probe that ran --
+        never from the sweep's say-so. The assertion is on the derivation, so a future edit that
+        hardcodes `probed=True` still fails it.
+        """
         import inspect
         from holon.execution.service import Kernel
         src = inspect.getsource(Kernel._sweep_dossiers)
-        self.assertIn("probed=False", src,
-                      "the sweep must say explicitly that its dossiers are unproved")
+        self.assertIn("probed=_probed", src,
+                      "the flag must come from the probe's own verdict, not a constant")
+        # Not `"probed=True"`: that substring is inside `refresh_probed=True`, the parameter, so
+        # the guard would fire on its own keyword. The assignment form is what a hardcode looks like.
+        self.assertNotIn("probed=True)", src)
+        self.assertNotIn("probed=True,", src)

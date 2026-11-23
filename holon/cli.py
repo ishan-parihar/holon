@@ -2562,7 +2562,12 @@ def cmd_lifecycle_dossier(args, k):
         if args.probe:
             times = args.runs if getattr(args, "runs", None) and args.runs >= 2 else 2
             d["probe"] = dossier.regression_probe(k, args.probe, times=times)
-            probed = bool(d["probe"].get("ran")) and (d["probe"].get("runs") or 0) >= 2
+        # READ THE VERDICT, do not recompute it. The sweep has to reach the same answer from the
+        # same dossier, and two copies of "what counts as proved" is the shape that drifts.
+        _pr = d.get("probe") or {}
+        _runs = _pr.get("runs")
+        _n = _runs if isinstance(_runs, int) else len(_runs or [])
+        probed = bool(_pr.get("ran")) and _n >= 2
         lc.set_dossier(kind, args.ref, f"dossier:{args.ref}", probed=probed)
         d["automation"]["ref"] = args.ref
         _out(args, d)

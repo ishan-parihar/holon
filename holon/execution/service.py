@@ -2315,7 +2315,7 @@ class Kernel:
         return self.dream.run(auto_commit=bool(cfg.get("auto_commit")),
                               limit=int(cfg.get("limit") or 200))
 
-    def _sweep_dossiers(self, limit: int = 2) -> list[dict]:
+    def _sweep_dossiers(self, limit: int = 2, *, refresh_probed: bool = False) -> list[dict]:
         """Give every automation that has no dossier one, a few per tick.
 
         A dossier is BUILT from the database -- measured writes, run history, the twice-run
@@ -2324,15 +2324,31 @@ class Kernel:
         flipping to production with no dossier is a decision taken without the evidence R5 exists to
         produce.
 
+        `refresh_probed=True` ALSO visits rows that already have a dossier, to record whether the
+        probe can now be met from the automation's own successful runs. WHY: `probed=0` was
+        evaluated once, when the sweep first attached the dossier, and it was evaluated as FALSE for
+        all 125 automations because the only producer of `probed=1` was `holon lifecycle dossier
+        --probe`, which nothing calls automatically. The flip gate then refused every one of them for
+        a proof that was arriving on its own every time the automation ran -- and an automation that
+        has succeeded twice since the dossier was attached is no longer unproved.
+        A flag that is written once and never revisited is a fact that decays in place, which is the
+        round-72 shape (a count taken from the collection rather than the state).
+
         Only rows with NO dossier are touched. A dossier that exists is the Chair's to refresh or
         discard, and overwriting it every tick would make the file a function of when the heartbeat
         last ran rather than of what the automation did.
         """
         out: list[dict] = []
-        rows = self.wconn.execute(
-            "SELECT kind, ref FROM automation_lifecycle "
-            "WHERE state IN ('testing','production') AND (dossier IS NULL OR trim(dossier)='') "
-            "ORDER BY since LIMIT ?", (max(0, int(limit)),)).fetchall()
+        # A row with NO Dossier first -- that is the sweep's original job and it is unchanged.
+        # With `refresh_probed`, the attached-but-UNPROVED rows are visited too, so a flag that the
+        # automation's own runs have since satisfied stops reading as an open gap.
+        if refresh_probed:
+            sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
+                   "AND (dossier IS NULL OR trim(dossier)='' OR probed = 0) ORDER BY since LIMIT ?")
+        else:
+            sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
+                   "AND (dossier IS NULL OR trim(dossier)='') ORDER BY since LIMIT ?")
+        rows = self.wconn.execute(sql, (max(0, int(limit)),)).fetchall()
         if not rows:
             return out
         from holon.execution import dossier
@@ -2344,12 +2360,25 @@ class Kernel:
                 subject = subject_key_for(self.wconn, r["kind"], r["ref"])
                 d = dossier.build(self, subject)
                 path = f"dossier:{r['ref']}"
-                # probed=False, explicitly: the sweep measures history and CANNOT probe, because
-                # re-running an operation's own command could have side effects. A dossier that
-                # says otherwise would let the flip gate read a proof that never happened.
-                lc.set_dossier(r["kind"], r["ref"], path, probed=False)
+                # PROVED ONLY BY A PROBE THAT ACTUALLY RAN. The sweep cannot COMMAND a probe --
+                # re-running an operation's own command could have side effects (a digest that
+                # sends, a posting that publishes) -- so `dossier.build` falls back to the
+                # automation's OWN successful runs, which is the same question answered by the real
+                # work rather than a synthetic double-run. Measured live 2026-11-23: 125 dossiers,
+                # 0 proved, 0 in production, because `holon lifecycle dossier --probe` was the only
+                # producer of `probed=1` and nothing calls it automatically. The gate was right and
+                # the estate was stuck.
+                #
+                # The check reads the PROBE'S OWN VERDICT rather than recomputing it, so the CLI and
+                # the sweep cannot disagree about what counts as proof.
+                _pr = d.get("probe") or {}
+                _probed = bool(_pr.get("ran")) and (
+                    (_pr.get("runs") if isinstance(_pr.get("runs"), int) else
+                     len(_pr.get("runs") or [])) >= 2)
+                lc.set_dossier(r["kind"], r["ref"], path, probed=_probed)
                 out.append({"kind": r["kind"], "ref": r["ref"], "path": path,
-                            "runs": (d.get("runs") or {}).get("total")})
+                            "runs": (d.get("runs") or {}).get("total"),
+                            "probed": _probed})
             except Exception:
                 # One automation that cannot be measured must not stop the sweep. It stays
                 # dossier-less and is retried next tick, which is the same contract as every other
@@ -3898,7 +3927,14 @@ class Kernel:
         # Bounded: a few per tick, so a 125-row estate is covered over minutes rather than in one
         # long stall, and `last_tick`'s liveness stamp is never the thing that pays for it.
         try:
-            self._sweep_dossiers(limit=int(self.config["healing"].get("dossier_per_tick") or 2))
+            # `refresh_probed=True`: the sweep visits attached-but-UNPROVED rows as well, so a
+            # dossier that could not be proved when it was attached is re-read once the automation's
+            # own runs have supplied the evidence. Measured live 2026-11-23: 125 dossiers, 0 proved,
+            # 0 in production -- the gate was right and the estate was stuck, because the only
+            # producer of `probed=1` was a CLI command nothing calls. A flag written once and never
+            # revisited is a fact that decays in place.
+            self._sweep_dossiers(limit=int(self.config["healing"].get("dossier_per_tick") or 2),
+                                 refresh_probed=True)
         except Exception:
             pass
         # THE FAILURE-CLASS SWEEP, ON THE SAME HEARTBEAT. `classify_failures` fills the class on
