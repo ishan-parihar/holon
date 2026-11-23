@@ -7,6 +7,7 @@ guarantees do not hold right now and need the Chair.
 from __future__ import annotations
 
 import json
+import subprocess
 import re
 import os
 import sqlite3
@@ -2201,6 +2202,50 @@ def run(k) -> list[dict]:
         path = k.auth.chair_key_path()
         if path.exists() and stat.S_IMODE(path.stat().st_mode) & 0o077:
             add("error", "security.chair_key", f"{path} is readable by others (chmod 600)")
+        # THE MODE IS HALF THE INVARIANT, AND THE ACL IS THE HALF THAT RE-GRANTS IT. Measured live
+        # 2026-11-23: the key dir was 0770 with a DEFAULT ACL granting the agent user rwx, so every
+        # key in it -- 455 of them, the live Chair key included -- was 0670 with a named entry for the
+        # agent. `chmod 600` alone fixes the file and lasts exactly until the next key is minted,
+        # because the default ACL governs what a new file INHERITS. `holon/integrity/keys.py` has
+        # documented the invariant ("the key dir is 0700 and each file 0600") since it was written and
+        # nothing enforced it; `holon keys secure` now does.
+        #
+        # A named entry for the AGENT USER is the dangerous shape here: it is not "readable by others"
+        # in the mode sense, it is a named grant to the one principal that must never hold the Chair's
+        # credential -- an agent that can read it can act as the Chair.
+        try:
+            _kd = path.parent
+            if _kd.exists():
+                if stat.S_IMODE(_kd.stat().st_mode) & 0o077:
+                    add("error", "security.key_dir",
+                        f"{_kd} is {oct(stat.S_IMODE(_kd.stat().st_mode))}; the key dir must be 0700 "
+                        f"(`holon keys secure --apply`)")
+                _owner_name = _kd.stat().st_uid
+                import pwd as _pwd
+                try:
+                    _owner_name = _pwd.getpwuid(_owner_name).pw_name
+                except KeyError:
+                    _owner_name = str(_owner_name)
+                _acl = subprocess.run(["getfacl", "-p", str(_kd)], capture_output=True, text=True)
+                _bad = [ln.strip() for ln in (_acl.stdout or "").splitlines()
+                        if ln.startswith("default:user:") and ln.split(":")[1] not in ("", "root")
+                        and ln.strip().split(":")[1] != _owner_name]
+                if _bad:
+                    add("error", "security.key_dir",
+                        f"{_kd} carries a DEFAULT ACL for another user ({'; '.join(_bad)}), so every "
+                        f"key minted from now on is readable by them -- a chmod fixes today's file "
+                        f"and not tomorrow's (`holon keys secure --apply`)")
+                _loose = 0
+                for _f in _kd.rglob("*"):
+                    if _f.is_file() and stat.S_IMODE(_f.stat().st_mode) & 0o077:
+                        _loose += 1
+                if _loose:
+                    add("error", "security.chair_key",
+                        f"{_loose} key file(s) under {_kd} are readable by group or other "
+                        f"(chmod 600; `holon keys secure --apply` fixes the dir, its defaults and "
+                        f"every key)")
+        except (OSError, subprocess.SubprocessError):
+            pass
         try:
             path.relative_to(k.home.root)
             add("error", "security.chair_key", "the Chair key lives inside the instance, where agents may read it")

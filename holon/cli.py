@@ -3790,6 +3790,24 @@ def cmd_keys_list(args, k):
                                 for r in rows) or "no key files")
 
 
+@command("keys secure", "chair", "enforce the key dir's invariant: dir 0700, every key 0600, no "
+         "extended ACL -- measured live 2026-11-23, the dir was 0770 with a DEFAULT ACL granting the "
+         "agent user rwx, so a chmod alone lasted until the next key is minted. Dry run unless "
+         "--apply", arg("--apply", action="store_true"), mutates=False)
+def cmd_keys_secure(args, k):
+    from holon.integrity import keys as keys_mod
+    out = keys_mod.secure(k, apply=args.apply)
+    before = out["before"]
+    after = out.get("after") or {}
+    mode_line = (f"  dir mode {before['dir_mode']} -> {after.get('dir_mode')}"
+                 if args.apply else f"  dir mode {before['dir_mode']} (dry run)")
+    _out(args, out, "\n".join(
+        [f"key dir {out['dir']}", mode_line, f"  files {len(before['files'])}",
+         (f"  {len(out['changed'])} changes applied" if args.apply else "  nothing changed"),
+         *[f"  ! {e}" for e in out["errors"]],
+         "  acl: " + (after.get("dir_acl") or before["dir_acl"])]))
+
+
 @command("keys gc", "chair", "collect Chair key files no live instance claims (a key whose own "
          "instance database is still here is live, wherever the sweep runs from): they move to "
          "keys.quarantine/, so a recovery is a mv",

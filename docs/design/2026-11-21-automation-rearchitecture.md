@@ -3040,3 +3040,61 @@ missing.
 Two `test_adapters` failures and one `test_integrity` set remain, all pre-existing or a peer's
 in-progress work: the conformance clauses fail on `allow_unisolated_exec` being absent from a
 scratch instance, which is the peer's feature mid-flight.
+
+## 5av. Round 85 (SECURITY): the key dir's invariant was documented, relied on, and enforced nowhere
+
+`security.chair_key` fired on the live Chair key. Investigating rather than re-chmod'ing:
+
+    file   -rw-rwx---+  670
+    getfacl file   user:holon-agent-01m4sf0wr27mgs9e1327aqxp1z:rwx
+    getfacl dir    default:user:holon-agent-01m4sf0wr27mgs9e1327aqxp1z:rwx
+
+So the mode was half the problem. The **default ACL** re-grants `rwx` to the agent on every key
+minted afterwards, which is why an earlier `chmod 600` sweep had not held.
+
+    keys      126 at 600, 329 at 670     (455 total, the live Chair key among them)
+    quarantine also affected
+
+`holon/integrity/keys.py` says, in its own docstring:
+
+> the key dir is 0700 and each file 0600, so no other user on the machine can read them
+
+Written, relied on for a security argument, and enforced nowhere.
+
+### Severity, checked rather than assumed
+
+The parent `~/.config/holon/` is `other::---` with no agent entry, so the agent cannot traverse
+in **today**. The exposure is latent -- reaching the key the moment anything grants traversal --
+and it is the one principal that must never hold the Chair's credential.
+
+The kernel's writer is correct (`init_chair_key`: `0o600`, `chmod 0o700` on the parent). The grant
+came from outside the kernel's own key handling: the key dir lives under `~/.config/holon/`, not
+`$HOLON_HOME`, and the isolation plan's ACL sweep reaches it.
+
+### Remediated
+
+    setfacl -b -k   <keydir>        extended AND default ACLs
+    setfacl -b      <every key>     recursive
+    chmod 700       <keydir>
+    chmod 600       <every key>
+
+455 of 455 at 600, dir 700, quarantine 700/600, doctor 0 findings.
+
+### Made enforceable, because a one-time chmod is not a fix
+
+`holon keys secure` -- dry run by default (`mutates=False`, so the dry run works read-only),
+`--apply` to change. Strips ACLs and sets both modes over the whole tree.
+
+The doctor rule now covers three things the mode bits cannot:
+
+1. the **dir's** mode
+2. a **default ACL** naming another user -- the half that re-grants the mode
+3. every key readable by group or other, recursively
+
+Proven against a deliberately broken copy: all four findings fire. The live estate reports 0.
+
+### The lesson
+
+A documented invariant that no mechanism enforces is not an invariant. It is a comment that reads
+like a guarantee -- and in a security argument, that is worse than no comment at all, because a
+reader stops looking.

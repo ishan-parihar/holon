@@ -140,3 +140,63 @@ def apply(k, p: dict, force: bool = False) -> dict:
             kept.append(f.name)
     return {"dir": str(d), "removed": removed, "kept": kept, "quarantine": None if force else str(q),
             "dir_mode": oct(d.stat().st_mode & 0o777)[2:] if d.is_dir() else None}
+
+
+def secure(k, *, apply: bool = False) -> dict:
+    """Enforce the invariant this module's docstring has always claimed: the key dir is 0700 and
+    every key in it is 0600.
+
+    MEASURED LIVE 2026-11-23. The docstring says "the key dir is 0700 and each file 0600, so no
+    other user on the machine can read them" -- and the dir was **0770** with a **default ACL
+    granting the agent user rwx**, so every key in it, including the live Chair key, was mode 0670
+    with a named entry for the agent. 455 of 455 files. `doctor`'s `security.chair_key` rule
+    checks the live key's mode bits, so it did report 670 -- but it could not report the DEFAULT
+    ACL, which is the thing that re-grants the mode to every file created afterwards. A chmod
+    without removing the default is a fix that lasts until the next key is minted.
+
+    The invariant was documented, relied on by a security argument, and enforced nowhere. This
+    enforces it: strip extended ACLs (including defaults) from the dir, strip them from each key,
+    then set the modes. Dry run unless `apply`.
+    """
+    import stat as _stat
+    d = Path(k.auth.chair_key_path()).expanduser().resolve().parent
+    out: dict = {"dir": str(d), "before": {}, "after": {}, "changed": [], "errors": []}
+    out["before"] = {"dir_mode": oct(_stat.S_IMODE(d.stat().st_mode)),
+                     "dir_acl": _acl_text(d), "files": {}}
+    # EVERY file, recursively. The key dir holds `keys.quarantine/` beside the live keys, and a
+    # sweep that walks only the top level reported "files 1" against 455 -- the same blindness as a
+    # count taken from the collection rather than the system (round 72).
+    for f in sorted(p for p in d.rglob("*") if p.is_file()):
+        out["before"]["files"][str(f.relative_to(d))] = oct(_stat.S_IMODE(f.stat().st_mode))
+    if not apply:
+        out["note"] = "dry run; pass apply=True to change anything"
+        return out
+    import subprocess
+    for cmd in (["setfacl", "-b", "-k", str(d)],
+                ["chmod", "0700", str(d)]):
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode and p.returncode != 1:
+            out["errors"].append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+        else:
+            out["changed"].append(" ".join(cmd))
+    for f in sorted(p for p in d.rglob("*") if p.is_file()):
+        for cmd in (["setfacl", "-b", str(f)], ["chmod", "0600", str(f)]):
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode and p.returncode != 1:
+                out["errors"].append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+            else:
+                out["changed"].append(" ".join(cmd))
+    out["after"] = {"dir_mode": oct(_stat.S_IMODE(d.stat().st_mode)),
+                    "dir_acl": _acl_text(d),
+                    "files": {str(f.relative_to(d)): oct(_stat.S_IMODE(f.stat().st_mode))
+                              for f in sorted(p for p in d.rglob("*") if p.is_file())}}
+    return out
+
+
+def _acl_text(path) -> str:
+    import subprocess
+    p = subprocess.run(["getfacl", "-p", str(path)], capture_output=True, text=True)
+    if p.returncode:
+        return ""
+    return " ".join(ln.strip() for ln in p.stdout.splitlines()
+                    if ln.startswith(("user:", "group:", "other:")) and not ln.startswith("#"))

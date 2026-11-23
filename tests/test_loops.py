@@ -15,7 +15,7 @@ class Loops(KernelCase):
     # cadence key and not the others is the defect `NoTestInheritsTheProducuctionCadence` exists to
     # catch; this class was the one it missed.
     pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\n'
-                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n')   # retro stays auto
+                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\nallow_unisolated_exec = true\n')   # retro stays auto
 
     def setUp(self):
         super().setUp()

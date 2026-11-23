@@ -278,6 +278,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |
 | `holon keys gc` `--keep` `--apply` `--force` | chair | collect Chair key files no live instance claims (a key whose own instance database is still here is live, wherever the sweep runs from): they move to keys.quarantine/, so a recovery is a mv |
 | `holon keys list` `--orphans` | chair | the Chair key files in the default key dir, and which belong to this instance -- a scratch instance's key outlives it; deletion is yours, by hand |
+| `holon keys secure` `--apply` | chair | enforce the key dir's invariant: dir 0700, every key 0600, no extended ACL -- measured live 2026-11-23, the dir was 0770 with a DEFAULT ACL granting the agent user rwx, so a chmod alone lasted until the next key is minted. Dry run unless --apply |
 | `holon guards` | chair | the registered incident guards (K-2): what re-checks a fixed defect on every heartbeat, and the incident each came from |
 | `holon incident waive` `--note` <work_id> | chair | record why a closed incident's fix carries no guard (a deliberate decision, not an omission; `holon doctor` checks for it) |
 
