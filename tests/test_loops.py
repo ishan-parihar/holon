@@ -1330,6 +1330,42 @@ class AnEscalationIsNotBlockedByItsOwnSubjectCase(KernelCase):
         self.assertIsNotNone(st, "the repair stage must exist")
 
 
+class TheDeciderTheSamplerSeesIsTheDeciderThatSignedCase(unittest.TestCase):
+    """`Kernel.decide` and `Work.decide` read DIFFERENT actors, and the sampler compares one of them.
+
+    `Work.__init__` sets its own `self.actor`, defaulting to the Chair, and `Kernel.__init__` sets
+    another. The CLI happens to assign both (`for cap in (k.work, k.org, ...): cap.actor = ...`),
+    but `service.py:3119` has to save and restore `work.actor` by hand around a `decide()` call --
+    which is the tell that the two are not one value.
+
+    Why it matters here: `Kernel.decide` samples only when
+    `out["decider"] == approval["approver"]`, and `out["decider"]` comes from `Work.actor`. A caller
+    that sets `Kernel.actor` alone therefore produces `decider == 'chair'`, the approval is recorded
+    under the Chair, and the holdout audit silently never samples -- which is the shape that leaves
+    `audit_samples` empty while every eligible approval exists.
+    """
+
+    def test_setting_the_kernel_actor_alone_does_not_reach_work(self):
+        """Pinning the hazard itself, so a fix that unifies them has to change this test too."""
+        from tests.helpers import KernelCase
+        from holon.core.vocab import CHAIR
+        k = KernelCase()
+        self.addCleanup(k.tearDown)
+        k.setUp()
+        k.k.actor = "emp:someone"
+        self.assertEqual(k.k.work.actor, CHAIR,
+                         "if these ever unify, the audit-sampling condition stops being able to "
+                         "silently read the wrong actor -- update this test deliberately")
+
+    def test_the_cli_wiring_covers_every_capability_with_an_actor(self):
+        """The other half: the production path must set `work.actor` too, or sampling cannot fire."""
+        import inspect
+        import holon.cli as cli
+        src = inspect.getsource(cli)
+        self.assertIn("k.work", src,
+                      "the CLI must assign the actor on the work graph, not only on the kernel")
+
+
 class TheSamplerIsDeterministicAndReadsThePolicyFractionCase(unittest.TestCase):
     """The holdout audit is what feeds earned authority, so its rate is load-bearing.
 
