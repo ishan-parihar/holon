@@ -2633,3 +2633,83 @@ class AScheduleGateIsClearedByItsOwnSuccessCase(unittest.TestCase):
         self.assertIn("_stage_override", src)
         self.assertIn("stage = _stage_override", src,
                       "and the caller's stage must win over the task's")
+
+
+class AScheduleKeyedGateStopsTheWorkItCreatedCase(unittest.TestCase):
+    """A gate the claim path cannot read is a gate that only stops the clock.
+
+    MEASURED LIVE 2026-11-23. Round 87 taught the dispatch reaper to record a crash under
+    `schedule:<sid>` -- correctly: a wake that dispatches into a crash is that SCHEDULE's failure.
+    But `gated_task_ids` matched only `template:` and `work:` keys, so:
+
+      * `schedule_gated(schedule_id)` read the gate and the schedule stopped FIRING;
+      * the work that schedule had already created stayed CLAIMABLE, because nothing excluded it.
+
+    `schedule:sch_01M77A3PGZBC7DBACW28PV` was `gated` at stage `verify`, and the ready `verify`
+    task of the work that schedule ran was not in the exclusion list. The class-blind ladder was
+    the only thing stopping it: 11 failed runs, and 1,682 refusals in one window -- every one of
+    them telling an operator to wait longer for a stop the breaker had already made.
+
+    The round-33/40 reader-vs-writer family once more: the writer writes a subject this reader
+    cannot reach.
+    """
+
+    def setUp(self):
+        self.conn = db()
+        c = self.conn
+        c.executescript("""
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
+                            requested_by TEXT, title TEXT);
+        CREATE TABLE runs (id TEXT PRIMARY KEY, task_id TEXT, status TEXT, failure_class TEXT,
+                           started_at TEXT, ended_at TEXT);
+        CREATE TABLE dispatches (id TEXT PRIMARY KEY, schedule_id TEXT, run_id TEXT);
+        """)   # automation_gates comes from the real migration, as in every other case here
+        c.execute("INSERT INTO tasks VALUES ('w1',NULL,NULL,'open',NULL,'')")
+        c.execute("INSERT INTO tasks VALUES ('s1','w1','verify','ready',NULL,'')")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_a_schedule_keyed_gate_excludes_the_work_it_created(self):
+        self.conn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak) "
+            "VALUES ('schedule:sch_x','verify','gated','operational',2)")
+        self.conn.execute("INSERT INTO dispatches VALUES ('d1','sch_x','r1')")
+        self.conn.execute("INSERT INTO runs VALUES ('r1','s1','failed','permission','','')")
+        self.assertEqual(breaker.gated_task_ids(self.conn), ["s1"],
+                         "a gated schedule's own work must not stay claimable")
+
+    def test_a_retrying_gate_does_not_exclude(self):
+        """`retrying` is inside its budget and must still run -- the schedule arm must not be
+        stricter than the template/work arms it joins."""
+        self.conn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak) "
+            "VALUES ('schedule:sch_x','verify','retrying','agent',1)")
+        self.conn.execute("INSERT INTO dispatches VALUES ('d1','sch_x','r1')")
+        self.conn.execute("INSERT INTO runs VALUES ('r1','s1','failed','route_timeout','','')")
+        self.assertEqual(breaker.gated_task_ids(self.conn), [])
+
+    def test_another_schedules_gate_does_not_exclude_this_work(self):
+        """The join is through the work's OWN dispatches, so a gate on a schedule that never ran
+        this work must not reach it."""
+        self.conn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak) "
+            "VALUES ('schedule:other','verify','gated','operational',2)")
+        self.assertEqual(breaker.gated_task_ids(self.conn), [])
+
+    def test_the_template_arm_still_works_without_dispatch_tables(self):
+        """A fixture that builds only `tasks` must still get the original answer rather than an
+        OperationalError -- the schedule arm is an addition, not a new requirement."""
+        conn = db()
+        try:
+            conn.executescript(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, "
+                "status TEXT, requested_by TEXT, title TEXT);"
+                "INSERT INTO tasks VALUES ('tpl','',NULL,NULL,NULL,'');"
+                "INSERT INTO tasks VALUES ('w','tpl',NULL,'open','recurring:tpl','');"
+                "INSERT INTO tasks VALUES ('s','w','execute','ready',NULL,'');")
+            conn.execute("INSERT INTO automation_gates (subject_key,stage,state,mode,streak) "
+                         "VALUES ('template:tpl','execute','gated','operational',2)")
+            self.assertEqual(breaker.gated_task_ids(conn), ["s"])
+        finally:
+            conn.close()

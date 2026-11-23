@@ -622,14 +622,41 @@ def gated_task_ids(conn: sqlite3.Connection) -> list[str]:
     # `schedule_gated` and walked past the function the original finding named.
     #
     # One subquery resolves each task to its SUBJECT; the gate test is then on the subject alone.
+    #
+    # THREE SUBJECT SPACES, BECAUSE THE WRITER USES THREE. Round 87 taught the reaper to record a
+    # crash under `schedule:<sid>` -- correctly: a wake that dispatches into a crash is that
+    # SCHEDULE's failure. But this reader matched only `template:` and `work:`, so a schedule-keyed
+    # gate stopped the schedule from FIRING (`schedule_gated` reads it) while leaving the work it
+    # had already created CLAIMABLE. Measured live 2026-11-23: `schedule:…PGZBC7DBACW28PV` was
+    # `gated` at stage `verify`, the ready `verify` task of the work that schedule ran was NOT in
+    # this list, and the class-blind ladder was the only thing stopping it -- 11 failures, 1,682
+    # refusals, every one of them telling an operator to wait for a stop the breaker had already
+    # made. That is the round-33/40 reader-vs-writer family once more: the writer writes a subject
+    # this reader cannot reach.
+    # DEFENSIVE ABOUT THE OTHER TABLES, because this helper is also used by tests and tools that
+    # build a minimal schema: the schedule arm needs `dispatches` and `runs`, and a fixture holding
+    # only `tasks` would raise "no such table" instead of answering the question it asked. The
+    # template/work arms are the original contract and must keep working without them.
+    _have_sched = conn.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' "
+        "AND name IN ('dispatches','runs','automation_gates')").fetchone()[0] == 3
     sql = (
         "SELECT t.id FROM tasks t "
         "JOIN tasks w ON w.id = t.parent_id "
-        "WHERE t.status='ready' AND EXISTS ("
-        "  SELECT 1 FROM automation_gates g "
-        "  WHERE g.state='gated' AND g.subject_key IN ("
-        "    (CASE WHEN w.requested_by LIKE 'recurring:%' "
-        "    THEN 'template:' || substr(w.requested_by, 11) "
-        "    ELSE 'work:' || w.id END), 'work:' || w.id))"
+        "WHERE t.status='ready' AND ("
+        "  EXISTS ("
+        "    SELECT 1 FROM automation_gates g "
+        "    WHERE g.state='gated' AND g.subject_key IN ("
+        "      (CASE WHEN w.requested_by LIKE 'recurring:%' "
+        "      THEN 'template:' || substr(w.requested_by, 11) "
+        "      ELSE 'work:' || w.id END), 'work:' || w.id))"
+        + ("  OR EXISTS ("
+           "    SELECT 1 FROM automation_gates g "
+           "    JOIN (SELECT DISTINCT d.schedule_id AS sid FROM dispatches d "
+           "          JOIN runs r ON r.id = d.run_id JOIN tasks st ON st.id = r.task_id "
+           "          WHERE st.parent_id = w.id AND d.schedule_id IS NOT NULL) s "
+           "      ON g.subject_key = 'schedule:' || s.sid "
+           "    WHERE g.state='gated')" if _have_sched else "")
+        + ")"
     )
     return [r[0] for r in conn.execute(sql)]
