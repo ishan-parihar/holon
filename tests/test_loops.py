@@ -376,6 +376,36 @@ class Loops(KernelCase):
         self.assertEqual(self.k.org.employee(newbie)["status"], "active")
         self.assertFalse([x for x in self.k.tick()["triggered"] if "probation_review" in x])
 
+    def test_a_rejected_probation_confirmation_is_not_re_proposed(self):
+        """A rejection is an answer, not a gap -- and the loop must not re-ask.
+
+        MEASURED LIVE 2026-11-24: **267 rejections of TWO employees** (134 and 133), the
+        reviewers' own notes reading "37th+ byte-identical resubmission" and "38th+".
+        `work.propose` is idempotent while a proposal is PENDING, so the moment the head
+        rejects one it stops matching and the next tick proposes it again, forever. That is
+        267 body sessions spent re-reading the same brief to reach the same verdict.
+        """
+        newbie = self.k.org.hire(name="Nu", title="Ops engineer", dept="ops",
+                                 job_description=JD, roles=["executor"], driver="fake",
+                                 reason="growth")["id"]
+        self.k.wconn.execute("UPDATE employees SET hired_at='2000-01-01T00:00:00.000000Z' WHERE id=?",
+                             (newbie,))
+        review = [x for x in self.k.tick()["triggered"] if "probation_review" in x][0]
+        approval = self.k.work.get(review["probation_review"])
+        # the head rejects: the record does not justify confirmation
+        self.k.actor = f"emp:{self.lead}"
+        self.k.reject(approval["id"], "the record does not justify it")
+        self.k.actor = None
+        self.assertEqual(self.k.org.employee(newbie)["status"], "probation",
+                         "a rejection leaves them on probation, which is the point")
+
+        again = [x for x in self.k.tick()["triggered"] if "probation_review" in x]
+        self.assertEqual(again, [],
+                         "a rejected confirmation must not be proposed again on the next tick")
+        self.assertTrue(
+            [x for x in self.k.tick()["triggered"] if "probation_rejected" in x],
+            "and the tick must SAY it is holding, rather than silently skipping")
+
     def test_metrics_pair_every_sensor_with_a_counter(self):
         t = self._executed()
         self.k.verify(t["id"], "fail", "x")

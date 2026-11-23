@@ -7007,6 +7007,28 @@ class Kernel:
         out = []
         for r in self.wconn.execute("SELECT id FROM employees WHERE status='probation' AND hired_at<?", (cutoff,)):
             e = self.org.employee(r["id"])
+            # A REJECTED CONFIRMATION IS AN ANSWER, NOT A GAP. `work.propose` is idempotent while
+            # a proposal is PENDING, so the moment the head rejects one it stops matching and the
+            # next tick proposes it again -- byte-identical, forever. MEASURED LIVE 2026-11-24:
+            # **267 rejections of TWO employees** (134 for one, 133 for the other), the reviewers'
+            # own notes reading "37th+ byte-identical resubmission" and "38th+". That is 267 body
+            # sessions spent re-reading the same brief to reach the same verdict, and it is the
+            # single largest producer of employee-side work on the estate.
+            #
+            # The rule is one query: if the newest proposal for this employee was REJECTED, the
+            # head has spoken and the loop waits for a human to change the employee's status. A
+            # rejection is a decision about a person, not a retryable failure.
+            _prev = self.wconn.execute(
+                "SELECT t.outcome FROM tasks t JOIN tasks w ON w.id=t.parent_id "
+                "WHERE w.title=? AND t.stage='approve' AND t.status='done' "
+                "ORDER BY t.decided_at DESC LIMIT 1",
+                (f"Confirm {e['name']} ({e['id']}) after probation",)).fetchone()
+            if _prev is not None and _prev["outcome"] == "reject":
+                out.append({"probation_rejected": e["id"],
+                            "note": (f"{e['name']}'s probation confirmation was rejected; the "
+                                     f"loop does not re-ask. Set their status, or re-open the "
+                                     f"question, when the record justifies it")})
+                continue
             head = self.org.head_of(e["dept_id"])
             approver = approver_ref(head["id"]) if head and head["id"] != e["id"] else None
             if approver is None:
