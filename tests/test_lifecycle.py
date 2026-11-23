@@ -169,6 +169,39 @@ class BackfillCase(unittest.TestCase):
         self.assertEqual(rows["wake"], "testing")
         self.assertEqual(rows["adopted"], "testing")
 
+    def test_every_source_row_gets_a_lifecycle_row(self):
+        """The COUNT, not one example of each kind.
+
+        MEASURED LIVE 2026-11-24: the estate held 141 schedules (62 recurring, 79 wake) and 37
+        adopted units, and `automation_lifecycle` held exactly 62 operation rows, 79 wake rows and
+        37 adopted rows -- full coverage. But the case above asserts one row per kind, and a
+        per-item check cannot detect a MISSING item: a backfill that skipped every schedule whose
+        id began with `sch_01M5` would still pass it.
+
+        Clause 4 is "the lifecycle applied to ALL operations, wake schedules and adopted units",
+        so the claim needs a total. A schedule with no row is an automation outside the lifecycle
+        entirely: no dossier, no probe, no state, and nothing that says so.
+        """
+        self.conn.executescript("""
+        INSERT INTO schedules VALUES ('sch_c','recurring','0 9 * * *',1);
+        INSERT INTO schedules VALUES ('sch_d','wake','*/5 * * * *',1);
+        INSERT INTO adopted_automations VALUES ('u2','systemd-user','a.timer','x',
+                                                'active','2026-11-21T00:00:00Z','chair',
+                                                '2026-11-15T00:00:00Z');
+        INSERT INTO adopted_automations VALUES ('u3','systemd-user','b.timer','y',
+                                                'active','2026-11-21T00:00:00Z','chair',
+                                                '2026-11-15T00:00:00Z');
+        """)
+        mig = _MIG_DIR / "0038_automation_lifecycle.sql"
+        self.conn.executescript(mig.read_text())
+
+        schedules = self.conn.execute("SELECT count(*) FROM schedules").fetchone()[0]
+        adopted = self.conn.execute("SELECT count(*) FROM adopted_automations").fetchone()[0]
+        rows = self.conn.execute("SELECT count(*) FROM automation_lifecycle").fetchone()[0]
+        self.assertEqual(rows, schedules + adopted,
+                         f"every schedule and adopted unit must have a lifecycle row: "
+                         f"{schedules} schedules + {adopted} adopted, got {rows} rows")
+
     def test_nothing_lands_in_production(self):
         n = self.conn.execute(
             "SELECT count(*) FROM automation_lifecycle WHERE state='production'").fetchone()[0]
