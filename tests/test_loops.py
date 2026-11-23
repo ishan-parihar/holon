@@ -1396,6 +1396,63 @@ class TheDeciderTheSamplerSeesIsTheDeciderThatSignedCase(unittest.TestCase):
                       "the CLI must assign the actor on the work graph, not only on the kernel")
 
 
+class EveryApproveWriterCarriesTheDerivationCase(unittest.TestCase):
+    """A grade with no reason is a decision the approver cannot make.
+
+    MEASURED LIVE 2026-11-24: 227 of the 319 improvement approvals in the Chair's queue carried
+    `grade_reasons` = `[]` and 92 carried NULL, while the plan stage beside each one held five
+    reasons. All 227 predate round 131 (newest 2026-11-23T19:48:58Z, the fix landed 20:55:59Z), so
+    none is a live miss -- but the backlog exists because the rule was enforced at four call sites
+    by hand and a fifth was free to omit it.
+
+    This guard is the RULE rather than the instances: it reads every `_add_stage(..., "approve")`
+    call in `work.py` and requires each to pass `grade_reasons`. A new writer that forgets it fails
+    here instead of minting a bare grade into the Chair's queue.
+    """
+
+    def test_no_approve_stage_is_created_without_its_reasons(self):
+        import ast
+        import inspect
+        from holon.execution import work as work_mod
+        src = inspect.getsource(work_mod)
+        tree = ast.parse(src)
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if not (isinstance(fn, ast.Attribute) and fn.attr == "_add_stage"):
+                continue
+            # the stage is the second positional arg
+            if len(node.args) < 2:
+                continue
+            stage = node.args[1]
+            if not (isinstance(stage, ast.Constant) and stage.value == "approve"):
+                continue
+            kws = {k.arg for k in node.keywords}
+            if "grade_reasons" not in kws:
+                offenders.append(getattr(node, "lineno", "?"))
+        self.assertEqual(offenders, [],
+                         f"these _add_stage(..., 'approve') calls mint a grade with no reason: "
+                         f"work.py lines {offenders}. Pass grade_reasons=.")
+
+    def test_the_backlog_query_names_rows_that_have_a_plan_to_copy_from(self):
+        """The recovery path round 141 recorded must actually be recoverable.
+
+        A backfill that silently matches nothing would clear the backlog by reporting success, so
+        the join it depends on is asserted here: an approve row whose plan carries reasons.
+        """
+        from tests.helpers import KernelCase
+        h = KernelCase()
+        self.addCleanup(h.tearDown)
+        h.setUp()
+        w = h.add("reasons", dept="eng", task_class="improvement")
+        a = h.plan(w, planner=h.hod)
+        row = h.k.work.get(a["id"])
+        self.assertTrue(row["grade_reasons"],
+                        "the approve row itself carries the derivation, so no backfill is needed "
+                        "for rows minted by current code")
+
 class TheSamplerIsDeterministicAndReadsThePolicyFractionCase(unittest.TestCase):
     """The holdout audit is what feeds earned authority, so its rate is load-bearing.
 

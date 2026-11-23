@@ -442,7 +442,18 @@ class Work:
         p = self._add_stage(work, "plan", [])
         self._output(p["id"], None, "plan", body, note)
         self._set(p["id"], "done", note, "kernel", outcome="plan", grade=grade, **cols)
-        a = self._add_stage(work, "approve", [p["id"]], approver=decided_by, grade=grade)
+        # THE APPROVE ROW CARRIES THE SAME DERIVATION AS THE PLAN BESIDE IT. This writer was the
+        # fifth to mint a bare grade -- round 131 fixed four by hand and missed it, because the
+        # defect was found by reading the live queue (227 approvals with no reasons) rather than by
+        # enumerating writers. The guard `EveryApproveWriterCarriesTheDerivationCase` now reads
+        # every `_add_stage(..., "approve")` call in this file and requires this keyword, so the
+        # sixth cannot be added silently.
+        a = self._add_stage(work, "approve", [p["id"]], approver=decided_by, grade=grade,
+                            grade_floor=cols.get("grade_floor", grade),
+                            grade_proposed=cols.get("grade_proposed", grade),
+                            grade_reasons=cols.get("grade_reasons")
+                            or _dumps([note] if note else
+                                      [f"a standing plan, already decided: floor G{grade}"]))
         self._set(a["id"], "done", note, "kernel", outcome="approve", decided_by=decided_by, decided_at=now())
         return a
 
