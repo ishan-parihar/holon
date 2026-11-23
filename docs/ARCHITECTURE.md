@@ -70,10 +70,19 @@ and a module-scope import is a real dependency the layers must honour. A first v
 walked the AST without tracking scope, so it reported 15 reverse edges including three lazy `cli`
 imports this document calls acceptable. Measured after the fix, 2026-11-19:
 `capabilities → execution` ×1 (`context.py` imports `Work` for its type) and
-`integrity → execution` ×2 (`doctor.py` opens the Kernel AND its `service` module -- because a
-checker that reads what it checks is the point, and it needs the commands an operation declares),
-both named in `imports.DELIBERATE_UPWARD`. The remaining `integrity → execution` sites are
-function-local and are not edges.
+`integrity → execution` ×3 (`doctor.py` opens the Kernel at three module-scope sites: the `org`
+module whose approver ref a message names, the `autonomy` policy it enforces, and the `service`
+module whose command registry a finding points at -- because a checker that reads what it checks is
+the point), all four named in `imports.DELIBERATE_UPWARD`. The remaining `integrity → execution`
+sites are function-local and are not edges.
+
+**RE-MEASURED 2026-11-23: four entries, and the list names MODULES, not layers.** `doctor.py`'s
+three sites are three allowlist entries beside `context.py`'s one, so "the two deliberate edges" was
+true of the diagram and false of the allowlist. The pack's first version listed only
+`holon.execution`, so it resolved a PREFIX and not its children -- and when an `UnboundLocalError`
+fix moved one of doctor's imports to module scope, a correct import was reported as a reverse edge
+(and the resulting cycle warning with it). The allowlist was completed and the doc corrected
+together, because an allowlist that lags the code is a gate that cries wolf.
 
 The rule the pack enforces is narrower and truer than a chain:
 **a module-scope import of the interface layer (`cli`/`mcp`) from outside it is an error** — that is

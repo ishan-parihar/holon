@@ -78,9 +78,19 @@ def run(k, driver_name: str, workdir: str | None = None, clauses: list[str] | No
     home.drivers_dir.mkdir(parents=True)
     if not drv.source.startswith("builtin:"):
         shutil.copy2(drv.source, home.drivers_dir / Path(drv.source).name)
+    # `allow_unisolated_exec` is DELIBERATE HERE, and N-4 is why: this suite builds a SCRATCH
+    # instance with no trust boundary, then dispatches real work into it and lets the harness run
+    # its `[checks]`. N-4 (correctly) refuses a machine check with no boundary, because the
+    # alternative is an agent-authored command executing as the Chair user. A conformance fixture is
+    # the textbook case the refusal's own message names -- a scratch instance, no boundary, a test --
+    # so it opts in rather than being reconfigured to stand a boundary up it does not need.
+    # Measured 2026-11-23: without this line the `execute` clause failed on EVERY adapter with
+    # `PermissionError: machine checks would run as the Chair user`, which is a true statement about
+    # an unisolated fixture and a false one about the harness under test.
     home.config_file.write_text('[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n'
                                 "[grading]\nnovelty_min_verified = 0\n"
-                                "[planner]\nenforce_read_only = true\ntrust_harness_read_only = false\n")
+                                "[planner]\nenforce_read_only = true\ntrust_harness_read_only = false\n"
+                                "[healing]\nallow_unisolated_exec = true\n")
     s = Kernel(home, actor="chair", readonly=False)   # G4: this conformance harness dispatches real work
     try:
         def check_driver():

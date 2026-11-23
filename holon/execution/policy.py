@@ -33,9 +33,9 @@ POLICY_VERSION = 1
 # for an observer — the observe posture is read-only by construction, not by what the instance
 # asked for.
 READ_ONLY_COMMANDS = (
-    "cat", "cksum", "cmp", "cut", "diff", "du", "env", "file", "find", "getent", "grep", "head",
+    "cat", "cksum", "cmp", "cut", "diff", "du", "echo", "env", "file", "find", "getent", "grep", "head",
     "id", "ls", "md5sum", "nl", "od", "pwd", "readlink", "realpath", "sed", "sha1sum",
-    "sha256sum", "sort", "stat", "tail", "tree", "uniq", "wc", "which", "whoami", "xargs",
+    "sha256sum", "sort", "stat", "tail", "test", "tree", "uniq", "wc", "which", "whoami", "xargs",
 )
 # `sed` is here for read-only use (`sed -n '1,40p' file`); it is in the list because an observer may
 # need it to view a range of a large file, not because it may write. A harness that fences commands

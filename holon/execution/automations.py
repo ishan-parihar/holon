@@ -90,11 +90,21 @@ def _native(k) -> list[dict]:
             "state": "on" if s["enabled"] else "off",
             "next": s["next_run_at"], "last": s["last_run_at"],
             "missed": s.get("missed") or 0, "streak": s["failure_streak"] or 0,
+            # THE STAGE AND THE EMPLOYEE, CARRIED IN THE ROW — AND WHY A WAKE'S IDENTITY NEEDS THEM.
+            #
+            # A wake schedule fires a body AT A STAGE, so two wake rows for one employee are not
+            # duplicates: one per stage is by design (`wake Tess` holds `approve`, `repair`,
+            # `retro`, `shape`, `research`, `verify`). Keying a duplicate on the NAME alone groups
+            # the design's own pattern — measured live, 9 of the 10 `automation.duplicate` findings
+            # were name-collisions, and exactly one was real. A duplicate wake is the same
+            # (employee, stage) firing at the same clock, which is what `duplicate_groups` keys on.
+            "stage": s["stage"], "employee_id": s["employee_id"],
             "last_seen_at": None, "health": None, "kind": s["kind"],
             "lane": lane, "command": command,
             # The job this row fires. Both the doctor's duplicate check and the reader's eye need it:
             # without it, two schedules off ONE plan read as two jobs, and a job's identity is its
-            # plan (a wake schedule's is the employee it wakes, carried in the title).
+            # plan (a wake schedule's is the employee AT the stage it wakes — carried in
+            # `employee_id`/`stage`, not derived from the display title).
             "plan": plan_id, "work": work_id,
             "workdir": (k.work.get(work_id) or {}).get("workdir") if work_id else None,
             "log": "holon run log <run_id>  (runtime/runs/<run_id>/driver.log)",
@@ -157,6 +167,81 @@ def list_all(k, *, tier: str | None = None, dept: str | None = None,
     if state:
         rows = [r for r in rows if r["state"] == state]
     return rows
+
+
+def duplicate_groups(k) -> list[dict]:
+    """Which automations are the same job twice, and which merely share a purpose.
+
+    ONE RULE, TWO CONSUMERS. `doctor` reports duplicates and the R1 deduplicator acts on them; both
+    call this, so a change to what "duplicate" means cannot make the check that names the waste
+    disagree with the command that removes it. This was the doctor's own lesson: the first version
+    keyed on the TITLE and produced 5 groups of which 4 were false positives (the daily quotes run
+    at 00:30 AND 15:30 off ONE approved plan, picking its theme from the hour — the intended shape),
+    so a check that cries wolf is a check that gets muted.
+
+    Two cases, deliberately distinguished:
+      - `same_firing`  — the SAME job at the SAME clock time. A literal repeat: unambiguous.
+      - `same_purpose` — DIFFERENT jobs declaring one purpose. Ambiguous: both may be wanted, so the
+        caller reports it and never acts on it.
+
+    A wake schedule's job is THE EMPLOYEE AT THE STAGE IT WAKES — not the employee alone: one wake
+    per stage is by design, so keying a wake on its name alone groups the design's own pattern into
+    false duplicates (measured live 2026-11-23: 9 of 10 findings were name-collisions, one was
+    real). A duplicate wake is the same (employee, stage) at the same clock. An adopted unit IS its
+    own job. A recurring schedule's job is its plan; a plan with no clock-cadence of its own still
+    carries its plan id, so two schedules off one plan at one clock are one job firing twice.
+    """
+    rows = list_all(k)
+    # (a) the same job twice at the same clock time — a literal repeat
+    same_firing: dict[tuple, list[str]] = {}
+    # (b) the same purpose on two different jobs — one job done twice
+    by_purpose: dict[str, dict] = {}
+    job_of: dict[str, str] = {}          # ref -> the job it fires, for every row
+    for r in rows:
+        if r["tier"] == "adopted":
+            job = r["ref"]
+        elif r.get("kind") == "wake":
+            # (employee, stage): the job a wake does is waking that body at that stage.
+            emp = r.get("employee_id") or r["title"]
+            job = f"{emp}@{r.get('stage') or 'any'}"
+        else:
+            job = r.get("plan") or r["title"]
+        if job:
+            job_of[r["ref"]] = job
+        clock = (r.get("cadence") or "").strip()
+        if job:
+            same_firing.setdefault((job, clock), []).append(r["ref"])
+        elif r["tier"] == "adopted":
+            # A foreign unit IS its job; it has no plan to collapse behind, so it can only repeat
+            # itself at the same clock.
+            same_firing.setdefault((r["ref"], clock), []).append(r["ref"])
+        key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
+        if key and r.get("kind") != "wake":
+            # A WAKE ROW HAS NO PURPOSE TO DECLARE — its title is the synthesized `wake <name>` of a
+            # job whose identity IS (employee, stage), already grouped by `same_firing` above. Letting
+            # it in here keyed on the name, so one employee's six stage-wakes read as "4 different
+            # jobs declare the same purpose 'wake tess'" — the SAME false-positive family the
+            # `same_firing` fix above removed, one rule over. A wake contributes no purpose.
+            entry = by_purpose.setdefault(key, {"jobs": set(), "refs": []})
+            entry["refs"].append(r["ref"])
+            if job:
+                entry["jobs"].add(job)
+    # REF -> JOB, carried in every group: a retired or proposed row cannot fire, and a consumer
+    # that asks "is this still a duplicate?" has to be able to drop just those rows and keep the
+    # group's own job identities. Without the map the consumer could only drop whole groups, which
+    # would hide a real duplicate beside a retired one.
+    out = []
+    for (job, clock), refs in same_firing.items():
+        if len(refs) > 1:
+            out.append({"kind": "same_firing", "job": job, "clock": clock or None,
+                        "refs": list(refs), "jobs": [job],
+                        "jobs_by_ref": {r: job_of[r] for r in refs}})
+    for key, entry in by_purpose.items():
+        if len(entry["jobs"]) > 1:
+            out.append({"kind": "same_purpose", "purpose": key,
+                        "refs": list(entry["refs"]), "jobs": sorted(entry["jobs"]),
+                        "jobs_by_ref": {r: job_of[r] for r in entry["refs"]}})
+    return out
 
 
 def show(k, ref: str) -> dict:

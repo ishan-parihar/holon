@@ -55,23 +55,27 @@ _UNRANKED = ("tools", "migrations", "skills", "vendor")
 
 _SKIP_DIRS = {"__pycache__", "vendor"}
 
-# The two module-scope upward edges that are DELIBERATE, named by the falsifier in the plan
+# The module-scope upward edges that are DELIBERATE, named by the falsifier in the plan
 # (docs/design/2026-11-19-outline-plan-remaining-gaps.md §10.5): a context bundle that needs the
 # Work type, and a checker that reads what it checks. `integrity` is cross-cutting by design, so the
 # diagram -- not the import -- is what was wrong.
 #
-# An allowlist of two is a thing that can rot, so it is asserted rather than trusted:
-# `tests/test_import_direction.py` fails if either edge disappears (someone removed a deliberate
-# dependency and the doc now describes a mechanism that is gone) or if a THIRD appears (a new
-# upward edge nobody has ruled on). That is the difference between an allowlist and a blind spot.
-# `doctor.py` names the MODULE it opens, not the package: the 2026-11-22 fix for an
-# `UnboundLocalError` moved `from holon.execution.service import operation_commands` to module
-# scope, and this entry still read `holon.execution` -- a name the pack never saw. A checker that
-# resolves a prefix but not its children reports a false reverse edge on a correct import, which is
-# the same class of false positive the rank was introduced to end.
+# An allowlist is a thing that can rot, so it is asserted rather than trusted:
+# `tests/test_import_direction.py` fails if an entry disappears (someone removed a deliberate
+# dependency and the doc now describes a mechanism that is gone) or if a NEW upward edge appears
+# (nobody has ruled on it). That is the difference between an allowlist and a blind spot.
+#
+# WHY THERE ARE FOUR ENTRIES AND NOT ONE PER LAYER. `doctor.py` names the MODULE it opens, not the
+# package, so each module it reads at scope is its own entry. The first version listed only
+# `holon.execution`, and when a fix for an `UnboundLocalError` moved `operation_commands` to module
+# scope the entry read `holon.execution` -- a name the pack never saw -- so a correct import was
+# reported as a reverse edge. The same is true of `org` (the approver ref a doctor message names) and
+# `service` (the command registry a finding points at). A checker that resolves a prefix but not its
+# children reports false positives; the fix is to name every module the design accepts.
 DELIBERATE_UPWARD = {
     ("holon/capabilities/context.py", "holon.execution.work"),
     ("holon/integrity/doctor.py", "holon.execution"),
+    ("holon/integrity/doctor.py", "holon.execution.org"),
     ("holon/integrity/doctor.py", "holon.execution.service"),
 }
 

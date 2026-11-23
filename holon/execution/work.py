@@ -307,6 +307,31 @@ class Work:
             rows = self.conn.execute("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]
 
+    def max_employee_grade(self) -> int:
+        """The highest grade any active or probation employee can sign. -1 when nobody can sign.
+
+        ONE DEFINITION, shared: `Work.propose` warns against this ceiling at mint time (G1(b) and
+        `doctor`'s `approvals.unreachable` reports the same number, so the finding an operator reads
+        and the warning a proposal emits cannot describe different worlds. Written as one constant
+        on `Work` because `Work` owns this connection and holds no reference to `Org`; the SQL is
+        `Org.authority_of(approver, None)` maxed, which is the `*` authority an approval at an
+        unlisted task class falls back to.
+
+        -1 rather than 0: a grade of 0 is signable by someone holding G0, and an empty roster holds
+        nothing. 0 would make every proposal look signable by nobody in particular -- the quiet form
+        of the exact bug this method exists to end.
+        """
+        # `approver_ref` is `emp:<employee_id>`, so the join is `substr(approver, 5)`, not a
+        # `REPLACE`: stripping `'emp_'` leaves a leading colon and matches nobody, which reads as an
+        # empty roster -- every proposal then "exceeds" a ceiling of -1 and the warning is noise.
+        # Measured: that first version made all 6 guard tests wrong in the same direction at once.
+        rows = self.conn.execute(
+            "SELECT max(a.max_grade) FROM authority a JOIN employees e ON e.id = "
+            "substr(a.approver, 5) WHERE a.approver LIKE 'emp:%' AND a.task_class = '*' "
+            "AND e.status IN ('active','probation')").fetchone()
+        return rows[0] if rows and rows[0] is not None else -1
+
+
     def counts(self) -> dict[str, dict[str, int]]:
         work = {r[0]: r[1] for r in self.conn.execute(
             "SELECT status, count(*) FROM tasks WHERE stage IS NULL GROUP BY status")}
@@ -1358,7 +1383,22 @@ class Work:
                       grade_proposed=grade,
                       grade_reasons=_dumps(reasons or [f"{task_class}: routed by the autonomy policy"]))
             approval = self._add_stage(work, "approve", [plan["id"]], approver=approver,
-                                       assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
+                                       grade=grade)
+            # G1(b): NAME AN UNSIGNABLE GRADE AT MINT TIME, NOT AT 385. `doctor approvals.unreachable`
+            # measures this the same way -- max over active/probation employees of the `*` authority
+            # an approval at an unlisted task class falls back to -- and reported 385 ready approvals
+            # at grades nobody can sign, climbing 339 -> 385 between two measurements in one day. The
+            # queue accrues one approval at a time, so the only useful moment to say so is the moment
+            # it is created. A WARNING, never a refusal: the grade is correct (the floor is right) and
+            # refusing would strand the work. The event rides the work row's own hash chain, so
+            # nothing new is carried and no schema changes (law 6).
+            ceiling = self.max_employee_grade()
+            if grade > ceiling:
+                self._event("work", work["id"], None, None,
+                            f"over-grade approval: G{grade} cannot be signed by any active employee "
+                            f"(highest is G{ceiling}) -- this routes to the Chair and joins a queue no "
+                            "code path can clear; widen an employee's authority or lower the grading "
+                            "floor")
         return approval
 
     def script_work(self, **kw) -> dict:

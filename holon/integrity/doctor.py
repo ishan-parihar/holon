@@ -1501,12 +1501,16 @@ def run(k) -> list[dict]:
     # (set_authority's own contract), and so is changing the floors. What the kernel can do is stop
     # the cause from being silent.
     try:
-        _emp_max = -1
+        # THE CEILING IS ONE RULE, SHARED with `Work.propose`'s mint-time warning (G1(b)). This
+        # loop recomputed it here; two computations of one number is how a warning and a finding come
+        # to describe different worlds. It still names the person holding it -- the finding's whole
+        # value is that it says WHO -- but the number comes from `org.max_employee_grade()`.
+        _emp_max = k.org.max_employee_grade()
         _who = None
         for _e in q("SELECT id, name FROM employees WHERE status IN ('active','probation')"):
-            _g = k.org.authority_of(approver_ref(_e[0]), None)
-            if _g > _emp_max:
-                _emp_max, _who = _g, _e[1]
+            if k.org.authority_of(approver_ref(_e[0]), None) == _emp_max:
+                _who = _e[1]
+                break
         _wait = {}
         for _t in q("SELECT grade, count(*) FROM tasks WHERE stage='approve' AND status='ready' "
                     "AND approver=? GROUP BY grade", vocab.CHAIR):

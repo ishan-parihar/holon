@@ -425,6 +425,27 @@ class Org:
                           (approver, task_class, max_grade, now(), reason))
         self._event("authority", f"{approver}/{task_class}", f"G{before}", f"G{max_grade}", reason)
 
+    def max_employee_grade(self) -> int:
+        """The highest grade ANY active or probation employee can sign. -1 when none can sign anything.
+
+        ONE RULE, TWO CONSUMERS -- the same discipline as `automations.duplicate_groups`:
+        `doctor`'s `approvals.unreachable` reports this ceiling and `Work.propose` warns against it
+        at mint time, so the count an operator reads and the warning a proposal emits cannot describe
+        different worlds. `authority_of(approver, None)` is the per-employee rule (the `*`
+        authority an approval at an unlisted task class falls back to), and the ceiling is its max
+        over the people who could actually be asked.
+
+        -1 rather than 0: a grade of 0 is signable by someone holding G0, and with an empty roster
+        nobody holds anything. Returning 0 there would make every proposal look signable by nobody
+        in particular -- the quiet form of the bug this method exists to end.
+        """
+        # The same ONE rule `Work.max_employee_grade` computes in SQL (which `propose` warns
+        # against); computed here in Python so the identity can be asserted from a test rather than
+        # trusted -- if the two ever disagree, the warning and the finding describe different worlds.
+        grades = [self.authority_of(approver_ref(e["id"]), None) for e in self.conn.execute(
+            "SELECT id FROM employees WHERE status IN ('active','probation')")]
+        return max(grades) if grades else -1
+
     def authority_table(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM authority ORDER BY approver, task_class")]
 
