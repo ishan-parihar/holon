@@ -5016,6 +5016,28 @@ class Kernel:
         every wake fixes nothing; the incident does."""
         n0 = int(self.config["healing"]["run_failures_for_incident"])
         out = []
+        # THE CLASS-AWARE BREAKER REPLACES THIS LADDER; THE LADDER IS THE FALLBACK FOR AN UNARMED
+        # BREAKER. The objective this serves (clause 3) says the breaker replaces the class-blind
+        # time ladder, and the two have been running side by side: the ladder computes a set and the
+        # breaker computes a set, and `backed_off()` unions them.
+        #
+        # MEASURED LIVE 2026-11-23: the ladder returned 150 subjects and **all 150 were already in
+        # the breaker's `gated_task_ids`** -- it contributed nothing a reader could not get from the
+        # breaker, while carrying its own rule (10 min doubling to a day, same base for every class,
+        # blind to what kind of subject it is holding). So the union was not belt-and-braces; it was
+        # one mechanism's answer with a second, blinder mechanism's answer mixed in, and the refusal
+        # text had to guess which produced a given id.
+        #
+        # The ladder is kept, not deleted, because `healing.breaker_enabled` defaults to FALSE: with
+        # the breaker unarmed (`work.breaker is None`) this is the only back-off there is, and
+        # dropping it would let every broken harness be retried at every wake. Which of the two is
+        # consulted is now one decision rather than an accident of unioning.
+        if self.work.breaker is not None:
+            from holon.execution import breaker as _bk
+            for t in _bk.gated_task_ids(self.wconn):
+                if t not in out:
+                    out.append(t)
+            return out
         # The unit is the JOB, not the stage. A stage that runs and fails is retried as a NEW stage
         # (`_retry_or_fail`), so counting per stage put every failure in a bucket of one and the
         # back-off never engaged — and with `max_attempts` at 2 and the threshold at 3, the
@@ -5029,15 +5051,8 @@ class Kernel:
             if r["last"] and datetime.strptime(r["last"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) \
                     + wait > datetime.now(timezone.utc):
                 out.append(r["task_id"])
-        # THE BREAKER'S GATED SUBJECTS BELONG IN THIS LIST TOO, and the two must stay distinguishable
-        # to the READER even though they are one list here: a gated subject is not "backing off",
-        # it is STOPPED, and a refusal that tells an operator to wait longer for a stop that waiting
-        # cannot lift names the wrong cause. `_gated_modes` is how a caller tells them apart.
-        if self.work.breaker is not None:
-            from holon.execution import breaker as _bk
-            for t in _bk.gated_task_ids(self.wconn):
-                if t not in out:
-                    out.append(t)
+        # (The breaker's gated subjects are handled at the top now: when it is armed this whole
+        # ladder is skipped, so there is nothing to union here.)
         return out
 
     def unlimited(self) -> bool:

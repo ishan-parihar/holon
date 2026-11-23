@@ -4223,3 +4223,48 @@ staff repair -- which is the same department. Reverted.
 
 **Mutation-verified.** Flipped the filled-only rule and watched the new guard fail with
 `"CAN PERFORM 'repair'" not found`, so the test measures the rule rather than the tree.
+
+## 5bt. Round 110: clause 3 met in the config table and not in the code path
+
+Acting on the objective directly rather than on the previous rounds' notes about it.
+
+`healing.breaker_enabled=true` and `budget.unlimited=true` were both already live, so the reading
+looked complete. The code path did not agree.
+
+`backed_off()` computed the ladder's set -- 10 minutes doubling to a day, the same base for every
+class, blind to what kind of subject it holds -- and then unioned the breaker's `gated_task_ids`
+into it.
+
+### Measured
+
+    ladder subjects:            150
+    breaker subjects:           150
+    overlap:                    150
+    ladder-only:                  0
+
+The union was not belt-and-braces. It was one mechanism's answer with a second, blinder mechanism's
+answer mixed in, and the refusal text then had to guess which produced a given id.
+
+### The fix
+
+The selection is one decision: the breaker's answer is returned before the ladder is consulted when
+armed. The ladder is **kept**, not deleted, because `breaker_enabled` defaults to false -- with it
+off the ladder is the only back-off, and deleting it would let every broken harness be retried at
+every wake.
+
+Behaviour-preserving with the breaker armed (150 = 150 before and after); the unarmed path verified on
+a copy with the flag flipped.
+
+### Two instrument-validity lessons, both measured
+
+**The behavioural tests could not see the change.** Mutating `backed_off()` to delete the breaker path
+*entirely* left them green. The fixture drives `claim` -> `_close_run(failed)`, which gates the subject
+in the breaker AND leaves the runs the ladder counts -- so both arms return the same id, and no
+assertion on the result can tell which produced it.
+
+That is not a weak fixture; it is the finding. The behavioural tests are kept with that said, and the
+**choice** is pinned where it is made, by a source guard asserting the armed path returns before the
+ladder is consulted. It catches the mutation: FAILED when deleted, OK when restored.
+
+**`_add_stage` takes the work dict and `_finish` takes a row.** A fixture passing ids raised
+`TypeError: string indices must be integers` -- a fixture bug that reads like a product bug.
