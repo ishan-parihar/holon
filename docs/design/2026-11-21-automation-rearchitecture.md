@@ -2932,7 +2932,7 @@ throughput. Both are coherent; the queue growing without anyone having chosen is
 Reading the five post-restart failures individually, not by count. One `plan` run was classed
 `permission`, and its evidence field was the agent arguing with the kernel's own record:
 
-> "stat this run: `/home/ishanp/holon/holon.toml` is `-rw-r-xr--` ishanp:ishanp 75258 bytes --
+> "stat this run: `~/holon/holon.toml` is `-rw-r-xr--` <operator>:<operator> 75258 bytes --
 > 'other' has read, so the recorded 'Permission denied at 75258 bytes' is a seat/ACL denial,
 > not a mode denial"
 
@@ -3046,8 +3046,8 @@ scratch instance, which is the peer's feature mid-flight.
 `security.chair_key` fired on the live Chair key. Investigating rather than re-chmod'ing:
 
     file   -rw-rwx---+  670
-    getfacl file   user:holon-agent-01m4sf0wr27mgs9e1327aqxp1z:rwx
-    getfacl dir    default:user:holon-agent-01m4sf0wr27mgs9e1327aqxp1z:rwx
+    getfacl file   user:<agent-user>:rwx
+    getfacl dir    default:user:<agent-user>:rwx
 
 So the mode was half the problem. The **default ACL** re-grants `rwx` to the agent on every key
 minted afterwards, which is why an earlier `chmod 600` sweep had not held.
@@ -3393,13 +3393,13 @@ So the novelty floor almost never lifts.
 The agents' logs named the causes.
 
 **(a) The CLI was not executable by the agent user.** `spawnSync
-/home/ishanp/.local/bin/holon EACCES`, so `holon_tasks`, `holon_status`, `holon_run` and
+~/.local/bin/holon EACCES`, so `holon_tasks`, `holon_status`, `holon_run` and
 `holon_recall` all failed. **Verified already fixed**: the binary is 755 with an ACL of
 `user:<agent>:r-x`, and mentions stop dead after 11-21.
 
     11-16: 8    11-17: 1    11-20: 9    11-21: 1    since 11-22: 0
 
-**(b) The venture workdir is unreadable.** `/home/ishanp/organism` is `drwx--x---` with
+**(b) The venture workdir is unreadable.** `~/organism` is `drwx--x---` with
 `user:<agent>:--x` -- traverse without read. A body can `cd` in but cannot `ls`, so every "does the
 claimed artifact exist?" check is unanswerable. The agent said it better than I could:
 
@@ -3848,7 +3848,7 @@ Two causes, both predating this session:
 2. The kernel gate is genuinely **2 warnings**, and `test_the_kernel_gate_is_clean_and_says_so`
    asserts the literal `0 errors, 0 warnings`. The warnings are `import.reverse`
    (doctor.py importing `holon.execution.org` at module scope, above it in ARCHITECTURE.md's
-   direction) and `scrub.home` (a deliberate `/home/someone/` fixture in the test file). Both
+   direction) and `scrub.home` (a deliberate placeholder home directory in the test file). Both
    trace to commits older than this session.
 
 Neither is a defect this round introduced, and neither blocks the objective: `lint --strict` on a
@@ -3915,11 +3915,11 @@ Chasing the two `smoke_blocked()` departments that strand **88 ready stages**, f
 
 ### The misattribution
 
-    /home/ishanp/holon            --x   (agent may traverse)
-    /home/ishanp/holon/capabilities  --x
-    /home/ishanp/holon/skills        --x
-    /home/ishanp/holon/departments   --x
-    /home/ishanp/holon/scripts    ---   (agent has NO access)
+    ~/holon            --x   (agent may traverse)
+    ~/holon/capabilities  --x
+    ~/holon/skills        --x
+    ~/holon/departments   --x
+    ~/holon/scripts    ---   (agent has NO access)
 
 The script inside was `-rwxr-xr-x` with an ACL of `u:<agent>:r-x` -- **readable** -- and still
 failed, because opening a file needs `x` on **every** parent, and the parent had none.
@@ -3932,13 +3932,13 @@ finds it readable, and concludes the check is lying. The real defect is the one 
 Once `x` was granted, the same check reported its **real** answer:
 
     before:  can't open file ... [Errno 13] Permission denied
-    after:   credential store absent: /home/ishanp/.config/holon/loo.env
+    after:   credential store absent: ~/.config/holon/loo.env
 
 A broken traversal does not just fail. It hides whatever the check would have said next.
 
 ### The fix, and what it is not
 
-`setfacl -m u:<agent>:x /home/ishanp/holon/scripts` -- the sibling trees' own right. Not a widening:
+`setfacl -m u:<agent>:x ~/holon/scripts` -- the sibling trees' own right. Not a widening:
 `--x` is traverse only, no listing, and the one other file there (`instance-autocommit.sh`, 0700)
 stays owner-only.
 
@@ -3962,7 +3962,7 @@ pins that the check walks parents and that the message names the parent as the c
 Three new `command_error` runs since 23:00. Read the logs -- they are NOT the round-89
 `HOME: unbound variable` bug, which is fixed and whose runs predate the fix:
 
-    $ python3 -m holon --home /home/ishanp/holon capability doctor
+    $ python3 -m holon --home ~/holon capability doctor
     [exit] 1
     holon: OperationalError: unable to open database file
 
@@ -4024,7 +4024,7 @@ run exactly as the kernel runs it.
 
 ### And the command itself
 
-    $ env -i HOME=/home/ishanp HOLON_HOME=/home/ishanp PATH=$PATH \
+    $ env -i HOME=~ HOLON_HOME=~ PATH=$PATH \
         bash departments/career-pipeline/scripts/company-kb-regrade.sh
     ...
     ACTIVE CARDS: 1236 / 1500
@@ -4061,8 +4061,8 @@ tree over.
     career-pipeline  DESLOP=.../.agents/skills/slopmonster/tools/deslop.py   "not found"
     community-loo    .../holon/scripts/loo_search_reachable.py            "Permission denied"
 
-`deslop.py` exists. Its parents are traversable EXCEPT `/home/ishanp/.agents`, which grants the agent
-`---` while `/home/ishanp/.agents/skills` grants it `r-x`.
+`deslop.py` exists. Its parents are traversable EXCEPT `~/.agents`, which grants the agent
+`---` while `~/.agents/skills` grants it `r-x`.
 
 The identical misattribution round 102 recorded: a message that names the path the error named, while
 the cause is a directory.
@@ -4101,7 +4101,7 @@ The second is a one-line `setfacl` of the same kind as round 102's. The first is
 The `smoke.reach` finding named `.agents` as granting the agent `---` while its children grant `r-x`.
 Fixed with the same traverse-only grant round 102 used on `holon/scripts`:
 
-    setfacl -m u:<agent>:x /home/ishanp/.agents
+    setfacl -m u:<agent>:x ~/.agents
 
 Not a widening: `--x` is traverse only, no listing.
 
@@ -4114,7 +4114,7 @@ Not a widening: `--x` is traverse only, no listing.
 
 `career-pipeline` is unblocked. The remaining failure is `community-loo / loo-search-reachable`,
 whose real cause the round-102 fix unmasked: `credential store absent:
-/home/ishanp/.config/holon/loo.env`. That is an operator action -- a credential to obtain -- and no
+~/.config/holon/loo.env`. That is an operator action -- a credential to obtain -- and no
 kernel change reaches it.
 
 ### What the two fixes together demonstrate
