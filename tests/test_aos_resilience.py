@@ -619,6 +619,45 @@ class TheAOSAwnsItsLiveness(KernelCase):
         self.assertGreaterEqual(reachable, 1,
                                 "work a live schedule has already claimed is dispatchable")
 
+    def test_reachable_unheld_work_reaches_the_chair_as_an_aos_up_error(self):
+        """The end-to-end case round 146 tested only at the helper.
+
+        MEASURED 2026-11-24: with a pending peer migration, every tick failed SchemaBehind and the
+        newest dispatch sat 3.7 hours old while 795 stages waited. `aos.up` was the check that
+        should have named it -- and it had been crying wolf over breaker-held work for days, so the
+        real signal read the same as the noise.
+
+        This drives `doctor.run` itself: a stale clock AND ready work reachable from an enabled
+        schedule must produce an error naming "work is waiting". If the round-146 fix over-suppresses
+        -- going quiet on any board it cannot fully explain -- this fails.
+        """
+        clock = self.home.root / ".clock"
+        clock.mkdir(parents=True, exist_ok=True)
+        (clock / "last_tick").write_text("1")   # 1970: the clock has been stopped for ever
+
+        w = self.add("stalled", dept="eng", task_class="demo")
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, enabled, created_at) "
+            "VALUES ('sch_e2e','wake','*/5 * * * *',1,'2026-11-23T00:00:00.000000Z')")
+        self.k.wconn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at) "
+            "VALUES ('run_e2e', ?, 'execute', 'succeeded', '2020-01-01T00:00:00.000000Z', "
+            "'2020-01-01T00:01:00.000000Z')", (w["id"],))
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, finished_at, "
+            "outcome, run_id) VALUES ('dsp_e2e','sch_e2e',?, 'execute', "
+            "'2020-01-01T00:00:00.000000Z', '2020-01-01T00:01:00.000000Z','dispatched','run_e2e')",
+            (self.k.org.head_of(self.k.wconn.execute(
+                "SELECT dept_id FROM tasks WHERE id=?", (w["id"],)).fetchone()[0])["id"],))
+        # a fresh ready stage on that work: reachable, unheld, unclaimed
+        self.k.work._add_stage(w, "execute", [])
+
+        found = [f for f in doctor.run(self.k) if f["check"] == "aos.up"]
+        self.assertTrue(found, "a stall this complete must reach the Chair")
+        self.assertTrue(any("work is waiting" in f["message"] for f in found),
+                        f"the error must name the work: {[f['message'] for f in found]}")
+        self.assertEqual(found[0]["severity"], "error")
+
     def test_a_breaker_held_stage_is_excluded_from_the_dispatchable_count(self):
         """The held ids come from the breaker, and a held stage must not read as a stall."""
         from holon.integrity.doctor import _dispatchable_backlog
