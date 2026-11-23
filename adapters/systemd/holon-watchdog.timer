@@ -1,0 +1,17 @@
+[Unit]
+Description=Holon watchdog timer: run the out-of-tick liveness check every 5 minutes
+
+[Timer]
+# The tick stamps .clock/last_tick every 2 minutes; the doctor calls the clock stale at 6 minutes
+# (three missed cadences). A watchdog that runs every 5 minutes therefore notices a dead tick within
+# one cadence of the threshold -- fast enough to page the Chair the same hour, slow enough that a
+# healthy clock costs almost nothing (the check is a single file read and, when fresh, no incident).
+#
+# OnActiveSec, not OnCalendar: a monotonic timer re-arms from its own activation, so it keeps firing
+# every 5 minutes regardless of wall-clock changes -- the same shape as holon-tick.timer.
+OnActiveSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

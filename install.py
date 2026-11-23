@@ -226,6 +226,10 @@ def main(argv: list[str] | None = None) -> int:
         isolated = bool(_Kernel(_Home(home)).isolation)
         names = ["holon-tick.service", "holon-tick.timer"] + (["holon-notion.service"] if notion_cfg.exists() else []) \
             + (["holon-broker.service"] if isolated else [])
+        # N-1: the out-of-tick watchdog ships WITH the heartbeat (it watches the heartbeat's clock).
+        # A heartbeat install without it is the exact gap that let a dead tick go unnoticed.
+        if a.heartbeat:
+            names += ["holon-watchdog.service", "holon-watchdog.timer"]
         for name in names:
             (dest / name).write_text(unit(name, home, {}))
             print(f"  wrote {dest / name}")
@@ -249,13 +253,18 @@ WantedBy=default.target
             names.append(f"cloudflared-{TUNNEL}.service")
             print(f"  wrote {dest / names[-1]}")
         if not a.no_start:
-            start = (["holon-tick.timer"] if a.heartbeat else []) + [n for n in names if "notion" in n or "broker" in n]
+            start = (["holon-tick.timer", "holon-watchdog.timer"] if a.heartbeat else []) \
+                + [n for n in names if "notion" in n or "broker" in n]
             run(["systemctl", "--user", "daemon-reload"], env)
             if start:
                 run(["systemctl", "--user", "enable", *start], env)
                 run(["systemctl", "--user", "restart", *[n for n in start if n.endswith(".service")]], env)
                 if "holon-tick.timer" in start:
                     run(["systemctl", "--user", "start", "holon-tick.timer"], env)
+                # N-1: the watchdog is enabled and started with the heartbeat, not left for a
+                # manual step -- the whole gap it closes is "nothing was watching when the tick died".
+                if "holon-watchdog.timer" in start:
+                    run(["systemctl", "--user", "start", "holon-watchdog.timer"], env)
             if not a.heartbeat:
                 print("  heartbeat written, not started: systemctl --user enable --now holon-tick.timer")
             if webhook_url:

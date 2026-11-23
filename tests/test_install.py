@@ -252,3 +252,52 @@ class AUnitThatCannotLoopForeverCase(unittest.TestCase):
         src = inspect.getsource(install)
         self.assertIn("StartLimitIntervalSec", src,
                       "install.py's inline cloudflared unit restarts on failure and needs a limit")
+
+
+class TheWatchdogShipsWithTheHeartbeatCase(unittest.TestCase):
+    """The out-of-tick watchdog is a heartbeat unit, so a heartbeat install must write it.
+
+    MEASURED LIVE 2026-11-23 (`code.dirty`): the installer's unit set gained
+    `holon-watchdog.service` and `holon-watchdog.timer` behind `if a.heartbeat`, and the existing
+    test asserted an EXACT set of units written with no `--heartbeat` flag -- so it passed while
+    covering nothing about the new path. Law 9 is about the change being guarded, not about the suite
+    being green; an exact-set assertion whose input never reaches the new branch is a green light
+    over an untested arm.
+
+    N-1's whole claim is that the watchdog watches the heartbeat's clock: "a heartbeat install
+    without it is the exact gap that let a dead tick go unnoticed." So the guard is that the two
+    claims hold together -- with the heartbeat, the watchdog units are written; without it, they are
+    not, because a watchdog with no heartbeat to watch would alarm on its own absence.
+    """
+
+    def _install(self, tmp: Path, *extra: str) -> dict:
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = dict(os.environ)
+        env["HOLON_HOME"] = str(tmp / "holon")
+        out = subprocess.run(
+            [sys.executable, str(root / "install.py"), "--home", str(tmp / "holon"),
+             "--bin-dir", str(tmp / "bin"), "--systemd", "--systemd-dir", str(tmp / "units"),
+             "--no-start", *extra],
+            env=env, text=True, capture_output=True)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        units = tmp / "units"
+        return {p.name: p.read_text() for p in units.iterdir()} if units.is_dir() else {}
+
+    def test_a_heartbeat_install_writes_the_watchdog_units(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            units = self._install(Path(d), "--heartbeat")
+            self.assertIn("holon-watchdog.service", units,
+                          "the watchdog is what notices a dead tick; a heartbeat without it is N-1")
+            self.assertIn("holon-watchdog.timer", units)
+
+    def test_without_the_heartbeat_there_is_nothing_to_watch(self):
+        """A watchdog with no heartbeat to watch would alarm on its own absence, so the units must
+        not be written -- the flag is the honest gate, not a default."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            units = self._install(Path(d))
+            self.assertNotIn("holon-watchdog.service", units)
+            self.assertNotIn("holon-watchdog.timer", units)

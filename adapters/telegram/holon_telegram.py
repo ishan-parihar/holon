@@ -455,6 +455,12 @@ class Bot:
                  _render._button("✖ Cancel", "act:cancel")],
                 *_render._nav_rows()]
 
+    # THE VERDICT OF THE LAST SEND, IN TELEGRAM'S TERMS. `_send` returns a bool, which says a
+    # send failed and not why -- and "why" is the whole question for a digest: 403 is permanent
+    # (blocked / not found), 5xx and a timeout are not. Set by `_call_or_send`.
+    _last_send_permanent = False
+    _last_send_code = 0
+
     def _send(self, chat: int, text: str, keys: list[list[dict]] | None = None,
               escape: bool = True) -> bool:
         """One message, escaped for the mode it is sent under, budgeted by the renderer.
@@ -473,30 +479,44 @@ class Bot:
             res = self.api.send("sendMessage", {
                 "chat_id": chat, "text": chunk, "parse_mode": "MarkdownV2",
                 **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
+            self._last_send_permanent = bool((res or {}).get("ok") is False
+                                             and int((res or {}).get("error_code") or 0) in (400, 403))
+            self._last_send_code = int((res or {}).get("error_code") or 0)
             ok = bool((res or {}).get("ok", True)) and ok
         return ok
 
     def _edit(self, chat: int, message_id, text: str,
-              keys: list[list[dict]] | None = None, escape: bool = True) -> bool:
-        """Rewrite a message in place. `keys=None` leaves its keyboard alone.
+              keys: list[list[dict]], escape: bool = True) -> bool:
+        """Rewrite a message in place, and SAY what happens to its keyboard.
 
-        OMITTING `reply_markup` REMOVES a message's inline keyboard, which is why this takes the
-        keyboard as an argument instead of dropping it: the first tap of a confirmation used to
-        edit the message with `text=` only, so the button it told the reader to press again was
-        gone. A caller that means to clear the keyboard passes `[]`.
+        TELEGRAM HAS NO "LEAVE IT ALONE". `editMessageText` without `reply_markup` REMOVES the
+        inline keyboard, so a defaulted keyboard argument would be a destructive one -- and the
+        default this used to carry was the opposite of what its docstring claimed. That is the
+        kind of sentence a caller trusts right before it empties the screen, and it survived 50
+        passing tests because all five callers passed a keyboard and the default was never
+        exercised.
+
+        So there is no default. A caller must state the keyboard it wants: the one the screen
+        already had, a new one, or `[]` to clear it deliberately. A required argument is the
+        only form in which "which keyboard" cannot be an opinion nobody expressed.
+
+        Why the parameter exists at all: the first tap of a confirmation used to edit the tapped
+        message with `text=` only, so the button it told the reader to press again was gone.
         """
         body = _escape_markdown(text) if escape else text
-        if len(body) > MAX_EDIT_CHARS:
-            cut = body[:MAX_EDIT_CHARS].rsplit("\n", 1)[0] or body[:MAX_EDIT_CHARS]
-            # a cut can land between a backslash and the character it escapes; that half is a
-            # parse error the API rejects the WHOLE message for
-            if cut.endswith("\\") and not cut.endswith("\\\\"):
-                cut = cut[:-1]
-            body = cut
+        if len(body.encode()) > MAX_EDIT_CHARS:
+            # AN EDIT CANNOT BECOME TWO MESSAGES, SO A LONG BODY IS SENT INSTEAD OF CUT.
+            # This used to truncate at 3,900 characters, which is the same hard crop the
+            # operator reported on the list rows -- in its last hiding place, and on the one
+            # screen a reader opens deliberately to read something in full. `_send` runs the
+            # body through `fit()`, which cuts on a line boundary and repeats the nav on every
+            # piece, so nothing is lost and the reader can still move.
+            return self._send(chat, text, keys, escape=escape)
         payload = {"chat_id": chat, "message_id": message_id, "text": body,
-                   "parse_mode": "MarkdownV2"}
-        if keys is not None:
-            payload["reply_markup"] = {"inline_keyboard": keys}
+                   "parse_mode": "MarkdownV2",
+                   # an explicit [] clears: an empty inline_keyboard is how Telegram is told to
+                   # drop the buttons. Every caller states which it means.
+                   "reply_markup": {"inline_keyboard": keys}}
         res = self.api.send("editMessageText", payload)
         if not (res or {}).get("ok", True):
             # a message too old to edit, or already edited: say it as a new message rather than
@@ -546,6 +566,16 @@ class Bot:
             # live digest, 202 rows, byte offset 609. `_send` owns the escaping, the mode and
             # the budget, so the digest and every typed reply share one dialect.
             if not self._send(chat_id, body, keys):
+                # A REFUSAL THE API CALLS PERMANENT IS NOT A RETRY. 403 is "bot was blocked by
+                # the user" or "chat not found": it will fail identically on every future tick, so
+                # counting it as a failure holds the notify cursor forever and re-sends the whole
+                # digest to every HEALTHY chat every two minutes. 5xx and timeouts are retryable
+                # and still count. `_send` returns a bool, so the verdict is captured per piece.
+                if getattr(self, "_last_send_permanent", False):
+                    print(f"telegram: {chat_id} refused permanently "
+                          f"({getattr(self, '_last_send_code', '?')}); not retrying it",
+                          file=sys.stderr)
+                    continue
                 failed += 1
                 print(f"telegram: send to {chat_id} failed", file=sys.stderr)
         return failed
@@ -630,9 +660,11 @@ class Bot:
             elif chat in self.pending:
                 self._second_tap(chat, text)
             else:
-                # A message with nothing pending used to get NO reply at all. Say what is
-                # available rather than leaving the operator typing into silence.
-                self._send(chat, "Send /help to see what I can do.", _render._nav_rows())
+                # A message with nothing pending used to get NO reply at all, and then got
+                # "Send /help to see what I can do." -- instructions for escaping a dead end,
+                # which is not an answer. Offer the four things the kernel can do with a sentence.
+                body, keys = _render.screen("route")
+                self._send(chat, body, keys, escape=False)
             # handled: only now is the update consumed
             self._offset(u["update_id"] + 1)
 
@@ -694,6 +726,9 @@ class Bot:
                     page = 0
             elif rid.startswith("dept:"):
                 kw["dept"] = rid.split(":", 1)[1]
+            elif rid == "all":
+                # The approvals toggle: whose queue you are reading is the first fact about it.
+                kw["mine"] = "all"
             body, keys = self._screen(action, page=page, chat_key=chat, **kw)
             self._edit(chat, msg_id, body, keys, escape=False)
             return
@@ -723,6 +758,16 @@ class Bot:
                 body, keys = _render.screen("incidents", rows, page=0)
                 self._send(chat, body, keys, escape=False)
                 return
+            if kind == "thread":
+                # T-15. A thread is reachable only by typing its id, which the phone never shows.
+                body, keys = self._screen("thread", chat_key=chat, id=key)
+                self._edit(chat, msg_id, body, keys, escape=False)
+                return
+            if kind == "board":
+                # T-12. One door per stage on the board.
+                body, keys = self._screen("board", chat_key=chat, stage=key)
+                self._edit(chat, msg_id, body, keys, escape=False)
+                return
             self._send(chat, f"I don't know how to open {kind}.")
             return
         # /cancel and the ✖ button land here: drop the arming and say so.
@@ -738,6 +783,18 @@ class Bot:
         # A READ is not a change: `act:show` opens one item and must never arm the two-tap gate.
         # The old code sent it through the confirm branch, so "Read" asked
         # "Press again to confirm -- this changes work" about opening a document.
+        if ns == "act" and action == "ack":
+            # An acknowledgement IS a write: it records that a human saw a message. Two taps,
+            # like every other mutation.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
+                                                  "text": "Press Confirm to acknowledge."})
+            self.pending[chat] = {"mode": "confirm", "data": data, "verb": "acknowledge",
+                                  "id": rid, "message_id": msg_id}
+            self._save_pending()
+            self._edit(chat, msg_id,
+                       "Acknowledge this message?\n\nPress Confirm, or type /cancel.",
+                       self._confirm_rows(data))
+            return
         if ns == "act" and action == "show":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
             body, keys = self._act(data)
@@ -755,8 +812,10 @@ class Bot:
             self._save_pending()
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                                   "text": "Send your answer."})
-            self._send(chat, "What is your answer? Type it here (or /cancel).",
-                       _render._nav_rows())
+            # T-18. A pending prompt with no inline cancel is one you escape by typing -- the
+            # phone's only way out is a command the reader has to remember.
+            self._send(chat, "What is your answer? Type it here, or press Cancel.",
+                       [[_render._button("✖ Cancel", "act:cancel")]] + _render._nav_rows())
             return
         self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
                               "message_id": msg_id}
@@ -809,6 +868,11 @@ class Bot:
         parts = data.split(":", 2)
         action = parts[1] if len(parts) > 1 else ""
         rid = parts[2] if len(parts) > 2 else ""
+        if action == "ack":
+            out = self.k.run("msg", "ack", rid)
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return _render.human(out, fallback="Acknowledged.")
         if action == "approve":
             out = self.k.run("plan", "approve", rid)
             # `getattr` for the same reason `_k` uses it: a test double need not carry a
@@ -944,7 +1008,7 @@ class Bot:
         if name == "incidents":
             return _render.screen("incidents", self._k("digest", "--all", "--json") or [],
                                   page=int(page or 0))
-        if name == "approvals":
+        if name == "approvals" or (name == "open" and kw.get("approver")):
             # The plan queue, ALL approvers -- not only the Chair-routed digest rows. The
             # screen used to read `digest --all` rows filtered to DECISION, so an approval
             # routed to a department head (the first employee with authority >= grade) was
@@ -952,16 +1016,33 @@ class Bot:
             # said "Nothing needs you" with two emp-routed approvals owed. The renderer's
             # rows are digest-shaped, so the queue rows are mapped: id/grade/title/approver.
             # The kind is the renderer's own constant, never a restated literal (surface.vocab).
-            q = self._k("plan", "queue", "--approver", "all")
+            # THE VIEW IS A CHOICE AND THE DEFAULT IS YOURS. The queue asked `--approver all`
+            # and labelled nothing, so 218 Chair-routed rows and 2 emp-routed ones were one
+            # undifferentiated list of 220 (measured read-only, 2026-11-23). "all" is one tap away.
+            # `vocab.CHAIR`, not the literal: this adapter may not restate a kernel enumeration
+            # (lint `surface.vocab`), and a rename in the kernel must fail here rather than render
+            # a queue of nobody's.
+            want = "all" if str(kw.get("mine") or "").strip().lower() == "all" else "yours"
+            q = self._k("plan", "queue", "--approver",
+                        "all" if want == "all" else vocab.CHAIR)
             rows = []
             for a in (q if isinstance(q, list) else []):
                 if not isinstance(a, dict):
                     continue
+                # WHOSE ROW IT IS, AS A FACT RATHER THAN A WORD. The renderer must not restate
+                # the kernel's actor name to decide whether a row is the reader's (lint
+                # `surface.vocab`), and it should not have to: the adapter is the side that knows
+                # who the reader is. Same rule as `_row_kind` -- the kernel classifies, the
+                # surface renders.
+                # `mine` goes on the RENDERED row, not on the kernel's: the row below is a new
+                # dict, and marking the source marked nothing. The arrow is the renderer's to
+                # draw -- it labels the owner once, and doing it here labelled every row twice.
                 rows.append({
-                    "text": f"G{a.get('grade')} · {a.get('work_title') or a.get('id')} "
-                            f"→ {a.get('approver')}",
-                    "id": a.get("id"), "kind": _render.DECISION, "action": None})
-            return _render.screen("approvals", rows, page=int(page or 0))
+                    "text": f"G{a.get('grade')} · {a.get('work_title') or a.get('id')}",
+                    "id": a.get("id"), "kind": _render.DECISION, "action": None,
+                    "approver": a.get("approver"),
+                    "mine": str(a.get("approver") or "") in (vocab.CHAIR, "")})
+            return _render.screen("approvals", rows, page=int(page or 0), view=want)
         if name == "people":
             # `holon --json org` returns departments with their employees nested. The renderer
             # reads a FLAT list of people rows, so this is the one place the nesting is undone
@@ -995,6 +1076,24 @@ class Bot:
                 if not rows:
                     return _render.absence("gone", detail=f"no one is in {want}")
             return _render.screen("people", rows, page=int(page or 0))
+        if name == "window":
+            # T-14. The kernel already answers this: `holon window --hours N` computes the run
+            # census and the refusals that explain themselves. The phone could not ask.
+            hours = kw.get("hours")
+            argv = ["window"] + (["--hours", str(hours)] if hours else [])
+            payload = self._k(*argv)
+            return _render.screen("window", payload=payload if isinstance(payload, dict) else {})
+        if name == "messages":
+            # T-15. Five `msg` verbs exist; the phone used one, by id.
+            rows = self._k("msg", "inbox")
+            return _render.screen("messages", rows if isinstance(rows, list) else [])
+        if name == "thread":
+            tid = str(kw.get("id") or "").strip()
+            if not tid:
+                return _render.absence("empty", hint="No thread was named.")
+            payload = self._k("msg", "thread", tid)
+            return _render.screen("thread",
+                                  payload=payload if isinstance(payload, dict) else {})
         if name == "health":
             # `holon --json doctor` returns {"errors": n, "findings": [...]}. The real seam
             # returns `{}` on any failure, so this is normally a dict -- but a caller may hand
@@ -1029,11 +1128,6 @@ class Bot:
                 history.pop()
                 return self._screen(history[-1] if history else "home", page=page)
             return self._screen("home", page=page)
-        if name in ("refresh", "details"):
-            # `refresh` re-renders the current screen: it exists so a reader can poll without
-            # losing their place, so it re-asks for the SAME screen rather than resetting.
-            history = self._nav_stack.get(chat_key) if chat_key else None
-            return self._screen(history[-1] if history else "home", page=page)
         if name == "home":
             # The home screen's "Teams · n" is derived from the digest rows' department field,
             # and digest rows carry none -- so it read "Teams · 0" for an organisation of ten
@@ -1043,26 +1137,26 @@ class Bot:
             teams = len(org) if isinstance(org, list) else 0
             return _render.screen("home", self._k("digest", "--all", "--json") or [],
                                   page=int(page or 0), teams=teams)
-        if name == "board":
-            # The board is the ready work as a LIST, not a JSON dump. These two screens were
-            # the last raw `k.run` output on the surface: the operator read `{"work":
-            # {"cancelled": 138...` on the phone -- the migration covered seven of nine
-            # screens and left these two as kernel stdout. `--stages` is a BOOLEAN flag
-            # (show stage nodes); the old code passed "ready" as its value, so the query
-            # was a usage error whose error-dict rendered as an empty board.
+        if name == "board" or (name == "open" and kw.get("stage")):
+            # THE BOARD IS A MAP, NOT A WALL. It rendered as `• [plan] title` -- the stage as a
+            # prefix on every line, 15 lines, no group and no count -- so a reader asked "what is
+            # waiting in each lane" and got "here are fifteen things". `--stages` is a BOOLEAN
+            # flag; the old code passed "ready" as its value, so the query was a usage error
+            # whose error-dict rendered as an empty board. The renderer groups and counts.
+            want = str(kw.get("stage") or "").strip()
+            # 300 ROWS, NOT "ALL": the screen is a map of the lanes, and its buttons are the
+            # rows of the small groups. A board of 548 renders every stage with its count and the
+            # rows of the groups a reader can act on directly.
             raw = self._k("task", "list", "--stages", "--status", vocab.STAGE_READY,
-                              "--limit", "15")
-            rows = raw if isinstance(raw, list) else []
-            if not rows:
-                return "Nothing is ready right now.", _render._nav_rows()
-            lines = []
-            for r in rows[:15]:
-                if not isinstance(r, dict):
-                    continue
-                who = r.get("assignee") or "unclaimed"
-                lines.append(f"• [{r.get('stage') or '?'}] {r.get('title') or r.get('id')}"
-                             f" ({who})")
-            return "Ready now\n" + "\n".join(lines), _render._nav_rows()
+                          "--limit", "300")
+            rows = [r for r in (raw if isinstance(raw, list) else []) if isinstance(r, dict)]
+            if want:
+                rows = [r for r in rows if str(r.get("stage") or "") == want]
+                if not rows:
+                    return _render.absence("empty", hint=f"Nothing is ready in {want}."),
+                return _render.screen("board", rows, page=int(page or 0),
+                                      stage=want, only=True)
+            return _render.screen("board", rows, page=int(page or 0))
         if name == "status":
             # The status screen is a SUMMARY the reader can read, not the kernel's --json
             # stdout. Same defect as board: /status shipped 5,875 bytes of JSON cut at 3900.
@@ -1085,11 +1179,13 @@ class Bot:
             lines.append(f"{s.get('employees', 0)} employees · {s.get('departments', 0)} departments")
             return "\n".join(lines), _render._nav_rows()
         if name == "refresh":
-            # A tap on Refresh means "ask again", so it re-enters the screen we were on. Without
-            # this it fell through to the unknown-screen branch and told the reader a bug
-            # existed -- the one button whose whole job is to retry.
-            back = (self._nav_stack.get(chat_key) or ["home"])[-1] if chat_key is not None                 else "home"
-            return self._screen_inner(back, page=0, chat_key=chat_key)
+            # A tap on Refresh means "ask again", so it re-enters the screen we were on -- not
+            # Home. This branch and a second one for the same name used to coexist, and the
+            # earlier one won, so [Refresh] silently re-rendered Home on every screen. One name,
+            # one handler.
+            back = (self._nav_stack.get(chat_key) or ["home"])[-1] if chat_key is not None \
+                else "home"
+            return self._screen(back, page=int(page or 0), chat_key=chat_key)
         if name == "details":
             # What went wrong, in the words of the failure rather than a stack trace.
             why = getattr(self, "_last_failure", None)
@@ -1099,6 +1195,10 @@ class Bot:
                         "recorded -- that is a bug worth reporting.", _render._nav_rows())
             return (f"Last failure on this channel:\n\n{why}\n\n"
                     "Nothing was changed by it.", _render._nav_rows())
+        if name == "route":
+            # T-16. A typed sentence gets a way forward. None of these verbs writes: a write
+            # needs a target and a confirm (R4), so the card is safe to offer before D-T2.
+            return _render.screen("route")
         # An UNKNOWN screen name is reported, not silently served as status. A screen that does
         # not exist is a bug in the renderer or a typo in a callback, and both are real
         # findings -- rendering status here is how eight of nine buttons went unnoticed.

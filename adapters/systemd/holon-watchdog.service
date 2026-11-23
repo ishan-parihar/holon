@@ -1,0 +1,20 @@
+[Unit]
+# N-1: the OUT-OF-TICK watchdog. It shares NOTHING with holon-tick except the stamp it reads -- not
+# the process, not the timer, not the exit code. That is the whole point: the one thing that would
+# have surfaced a dead heartbeat was `triggers()`, which runs INSIDE the tick that stopped, so a
+# wedged or crash-looping `holon tick` reached nobody (the 2026-11-23 outage; the 568-minute
+# silence of 2026-10-31). This unit is what survives the tick, reads `.clock/last_tick`, and opens
+# the incident the dead clock could not open for itself.
+Description=Holon watchdog: an out-of-tick liveness check that pages the Chair when the heartbeat has stopped
+After=network-online.target
+Documentation=file:///home/ishanp/Documents/github/my-projects/holon/docs/ARCHITECTURE.md
+
+[Service]
+Type=oneshot
+Environment=HOLON_HOME=%h/holon
+Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env holon watchdog
+# The watchdog OPENS an incident (exit 1) when the clock is stale; that is a successful run of the
+# watchdog, not a failure of the unit, so a non-zero exit must not mark the unit failed.
+SuccessExitStatus=0 1
+TimeoutStartSec=120
