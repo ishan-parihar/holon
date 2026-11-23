@@ -28,6 +28,59 @@ from holon.execution.dossier import probe_from_own_runs
 from tests.helpers import KernelCase
 
 
+class AWakesRunsAreReachableThroughDispatchesCase(KernelCase):
+    """`measured_writes` counted a wake's runs through a join that cannot match.
+
+    `tasks.parent_id` holds the WORK a stage belongs to and NEVER a schedule id -- measured
+    live, `SELECT count(*) FROM tasks WHERE parent_id LIKE 'sch_%'` is 0. So a `schedule:`
+    subject fell into the work-id arm and the dossier reported a confident zero.
+
+    MEASURED LIVE 2026-11-24: **79 of 79 wakes reported `has_run: False, runs_seen: 0`**,
+    while 46 of them had runs reachable through `dispatches` -- one had 177. Round 123 fixed
+    exactly this join for `probe_from_own_runs`, whose comment names the hole, and left the
+    function beside it writing the same wrong query.
+
+    A zero that means "I looked in the wrong place" is worse than no number: it reads as a
+    finding about the automation rather than about the reader.
+    """
+
+    def _wake_with_a_run(self):
+        s = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.hod, stage="plan")
+        # a real execute run with an output, reachable only through dispatches.schedule_id
+        w = self.add("woken", dept="eng", task_class="demo")
+        # grade 2 (novel task class), so the Chair signs it before an execute stage exists
+        a = self.plan(w, planner=self.hod)
+        self.k.approve(a["id"], "fixture")
+        c = self.k.claim("execute", self.dev1, task_id=w["id"])
+        rd = self.home.run_dir(c.run["id"])
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "driver.log").write_text("ok\n")
+        self.k.work.set_run_paths(c.run["id"], str(rd / "BRIEF.md"), str(rd / "driver.log"))
+        self.k.submit(c.run["id"], self.exec_env())
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, outcome, run_id) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (f"dsp_{s['id']}", s["id"], self.dev1, "execute",
+             "2026-11-24T00:00:00.000000Z", "ok", c.run["id"]))
+        self.k.wconn.commit()
+        return s
+
+    def test_a_wakes_measured_writes_reads_its_dispatches(self):
+        s = self._wake_with_a_run()
+        d = dossier.measured_writes(self.k, f"schedule:{s['id']}")
+        self.assertTrue(d["has_run"],
+                        f"a wake with a dispatch to a real run has run; got {d}")
+        self.assertGreaterEqual(d["runs_seen"], 1,
+                                f"and the count must come from those runs, got {d}")
+
+    def test_the_work_id_join_still_works_for_a_real_work(self):
+        """The fix must not break the arm that was already right."""
+        w = self.add("plain", dept="eng", task_class="demo")
+        d = dossier.measured_writes(self.k, f"work:{w['id']}")
+        self.assertFalse(d["has_run"], "a fresh work has no runs yet")
+        self.assertEqual(d["runs_seen"], 0)
+
+
 class MeasuredWritesCase(KernelCase):
     """The load-bearing half: counted from `outputs`, never from a declaration."""
 

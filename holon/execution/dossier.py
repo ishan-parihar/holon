@@ -60,7 +60,31 @@ def measured_writes(k, subject: str) -> dict:
             "SELECT count(*) FROM runs r JOIN tasks t ON t.id = r.task_id "
             "JOIN tasks w ON w.id = t.parent_id WHERE w.requested_by = ?",
             (f"recurring:{ref}",)).fetchone()[0]
+    elif kind == "schedule":
+        # A WAKE'S RUNS ARE REACHABLE ONLY THROUGH `dispatches`. Round 123 fixed exactly this for
+        # `probe_from_own_runs` -- whose comment names the hole -- and left the function next to it
+        # writing the same wrong join. `tasks.parent_id` holds the WORK a stage belongs to and NEVER
+        # a schedule id (measured live: `SELECT count(*) FROM tasks WHERE parent_id LIKE 'sch_%'` is
+        # 0), so the `else` arm below matched nothing for a wake and the dossier said so.
+        #
+        # MEASURED LIVE 2026-11-24: **79 of 79 wakes reported `has_run: False, runs_seen: 0`**,
+        # while 46 of them had runs reachable through `dispatches` -- one had 177. The dossier's
+        # first load-bearing part is "what it actually wrote, measured, not declared", and for the
+        # whole wake population it was measuring the empty set and reporting a confident zero. A
+        # zero that means "I looked in the wrong place" is worse than no number, because it reads
+        # as a finding about the automation rather than about the reader.
+        rows = conn.execute(
+            "SELECT o.kind AS kind, count(*) AS n FROM outputs o "
+            "JOIN runs r ON r.id = o.run_id "
+            "JOIN dispatches d ON d.run_id = r.id "
+            "WHERE d.schedule_id = ? GROUP BY o.kind", (ref,)).fetchall()
+        total_runs = conn.execute(
+            "SELECT count(*) FROM runs r JOIN dispatches d ON d.run_id = r.id "
+            "WHERE d.schedule_id = ? AND d.run_id IS NOT NULL", (ref,)).fetchone()[0]
     else:
+        # `adopted:<unit>`: the kernel observes an adopted unit's existence, not its runs. Falling
+        # through to the work-id query is harmless -- it matches nothing -- but it is also how the
+        # wake hole stayed invisible, so the reason is stated here rather than left to inference.
         rows = conn.execute(
             "SELECT o.kind AS kind, count(*) AS n FROM outputs o "
             "JOIN tasks t ON t.id = o.task_id WHERE t.parent_id = ? GROUP BY o.kind", (ref,)).fetchall()
