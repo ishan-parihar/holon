@@ -93,8 +93,12 @@ def run_supervisor(k, supervisor_cmd: str, clauses: list[str] | None = None) -> 
     (home.drivers_dir / "supervisor-fixture.toml").write_text(
         f'name = "supervisor-fixture"\ncommand = "{sys.executable} {fixture}"\n'
         f'cwd = "{{workdir}}"\ntimeout_s = 8\nresult = "file"\n')
+    # `allow_unisolated_exec`, same reasoning as `conformance.run`: this is a scratch instance with
+    # no trust boundary that dispatches real work and lets the fixture run its `[checks]`. N-4 refuses
+    # an unisolated machine check by default, and this fixture is exactly the case its message names.
     home.config_file.write_text('[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n'
-                                "[grading]\nnovelty_min_verified = 0\n")
+                                "[grading]\nnovelty_min_verified = 0\n"
+                                "[healing]\nallow_unisolated_exec = true\n")
     s = Kernel(home, actor="chair", readonly=False)   # G4: this conformance driver dispatches real work
     old_lease = dict(vocab.LEASE_S)
 

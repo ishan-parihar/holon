@@ -1,0 +1,88 @@
+
+=== 1. the kernel's surface, and how much of it the phone reaches ===
+  registered commands : 197
+  chair-class         : 93  (mutating: 85)
+  employee-class      : 16  (mutating: 12)
+  command groups      : 35
+  mcp tools           : 92
+  agent commands      : 92
+  slash commands      : 8 -> /approvals /board /cancel /digest /help /msg /start /status
+  screen names        : 17 -> approvals back board details digest health home inbox incidents messages open people refresh route status thread window
+  VERBS REACHABLE     : 8 of 197 (4.1%)
+
+=== 2. who the org is ===
+  employees: 29   HODs: 9
+    CAR-lead | Head of the Route | dept_01M5QX2
+    LoO Lead | Community Lead | dept_01M79F0
+    ARC-lead | Head of the Route | dept_01M5QY0
+    Ava | Chief Executive Officer | dept_01M4R96
+    FRE-lead | Head of the Route | dept_01M5QXY
+    OPP-lead | Head of the Route | dept_01M76PT
+    Iris | Head of OSS Growth | dept_01M76BW
+    Rook | Head of Platform Ops | dept_01M76NB
+    Tess | Head of Tools | dept_01M4RAJ
+  departments: 10
+
+=== 3. what the org is doing right now ===
+  work: {"cancelled": 345, "done": 1678, "failed": 96, "needs_input": 12, "open": 697}
+  awaiting_chair: 381  employees: 29  departments: 10
+  ready rows (cap 400): 400
+  by stage: {'approve': 192, 'research': 111, 'retro': 59, 'plan': 37, 'verify': 1}
+
+=== 4. what the trajectory data holds (the dashboard renders none of it) ===
+  metric groups: 16
+    agent_share: 0.94 (n=2773) counter=first_pass_rate
+    backlog: {"ready_stages": 757, "oldest_age_h": 566.9}
+    budget: null
+    cost_per_verified_result: None (n=0) counter=verify_pass_rate
+    cycle_time_h_by_stage: {"approve": 0.04, "execute": 0.11, "plan": 0.11, "repair": 0.09, "research": 0.12, "retro": 0.12, "shape": 0.0
+    days: 30
+    dept: "(organization)"
+    first_pass_rate: 1.0 (n=3) counter=verify_pass_rate
+    gate_latency_h: 17.52 (n=427) counter=rejection_rate
+    rejection_rate: 0.607 (n=427) counter=gate_latency_h
+    repeat_count: 317 (n=2607) counter=first_pass_rate
+    research_reuse: 0.352 (n=5594) counter=first_pass_rate
+    rework_rate: 0.964 (n=112) counter=first_pass_rate
+    rubric_agreement: None (n=0) counter=verify_pass_rate
+    verify_pass_rate: 0.188 (n=16) counter=rework_rate
+    work_by_lane: {"fast": 3, "full": 2604, "script": 166}
+
+=== 5. what the renderer owns ===
+  renderer screens (13): approvals board health home inbox incidents item messages people route thread window
+  render.py  1096 lines, 49979 B
+  adapter    1439 lines, 83588 B
+
+=== 6. the topic gap: does the adapter know about forum topics? ===
+  message_thread_id      occurrences: 0
+  createForumTopic       occurrences: 0
+  is_topic_message       occurrences: 0
+  forum                  occurrences: 0
+  pending state keyed by chat only: True
+  chat resolved from message:       True
+  per-chat nav stack maintained:    2
+  per-thread identity resolved:     0
+
+=== 7. the identity gap: can the Chair be an employee? ===
+  adapter uses --as:            0
+  adapter resolves identity via chair-check: 4
+  vocab.CHAIR = 'chair'   ACTOR_CLASSES = ('chair', 'employee', 'intake', 'any', 'kernel')
+
+=== 8. the doctor contradiction: heartbeat vs systemctl ===
+  heartbeat file: present
+  age: 25s  errors: 0
+  doctor's buttons check reads systemctl only: True
+  doctor's poller check reads the heartbeat:   False
+
+=== 9. the intervention surface the phone cannot reach ===
+  hr            8 chair verbs: activate authority fire hire key pause reassign set-driver
+  task          5 chair verbs: answer cancel replan retry supersede
+  schedule      5 chair verbs: add command cron disable enable
+  automation    4 chair verbs: adopt reconcile retire scan
+  lifecycle     5 chair verbs: adopt promote release retire testing
+  plan          3 chair verbs: approve grade reject
+  incident      1 chair verbs: waive
+
+=== 10. sizes ===
+  holon_telegram.py: 1439 lines, 83588 B
+  render.py: 1096 lines, 49979 B

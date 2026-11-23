@@ -220,6 +220,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon objective add` `--intent` `--dept` `--key-result` `--project` `--workdir` <title> | chair | an objective: decomposed into work and operations, reviewed against its key results until they are met |
 | `holon objective show` <objective_id> | any | an objective's dashboard: key results, its work, its operations and their playbooks |
 | `holon lifecycle adopt` `--apply` `--then-testing` `--prune-orphans` | chair | declare every automation the kernel runs that has no lifecycle row, and report the rows whose subject no longer exists. Dry-run unless --apply: declaring starts an automation at proposed, and a proposed automation does not fire |
+| `holon lifecycle dedup` `--apply` | any | automations that are the same job twice: reports the redundant extras and, with --apply, retires them (Chair only). The ambiguous same-purpose case is reported and never auto-retired |
 | `holon lifecycle dossier` `--probe` `--runs` <ref> | any | one automation's quality dossier: what it actually wrote (measured), its runs by failure class, and how long it ran the last --run |
 | `holon lifecycle gates` | any | every automation the breaker is holding back, with the mode and the reason -- a refusal nothing explains is the failure this surface exists to prevent |
 | `holon lifecycle list` | any | every automation and its lifecycle state (proposed, testing, production, retired) and whether its quality dossier is proved -- a TESTING row with a proved dossier is one the Chair may flip |

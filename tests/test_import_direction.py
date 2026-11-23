@@ -231,21 +231,27 @@ class TheInterfaceRuleCanFire(unittest.TestCase):
 
 
 class TheReconciledShapeIsAsserted(unittest.TestCase):
-    """Falsifier 5 in the plan: the two edges are deliberate, so the DOC is what was wrong.
+    """Falsifier 5 in the plan: these edges are deliberate, so the DOC is what was wrong.
 
     ARCHITECTURE.md now records `integrity` as cross-cutting and `capabilities -> execution` as the
     Work type. The pack asserts that shape instead of reporting it back as a finding -- and asserts
     it in both directions, because an allowlist that only ever shrinks is how a deliberate
     dependency quietly disappears while the document still describes it.
+
+    `DELIBERATE_UPWARD` names MODULES, not layers: `doctor.py` reads three of `holon.execution`
+    at module scope (`org`, `autonomy`, `service`), so it is three entries beside
+    `context.py`'s one -- four, and each is asserted here. The earlier wording said "the two
+    edges", which was true of the layers and false of the allowlist; a name that misstates its
+    invariant is how the next reader misreads it.
     """
 
-    def test_both_deliberate_edges_still_exist(self):
+    def test_every_acknowledged_edge_still_exists(self):
         up = {(w, m) for w, _, m, _, _ in imports.reverse_edges()}
         for pair in imports.DELIBERATE_UPWARD:
             self.assertIn(pair, up,
                           f"{pair} is documented as deliberate but is gone from the code")
 
-    def test_there_are_no_upward_edges_beyond_the_two(self):
+    def test_there_are_no_upward_edges_beyond_the_acknowledged(self):
         self.assertEqual(imports.unacknowledged(), [],
                          "a third module-scope upward edge appeared and nobody has ruled on it")
 

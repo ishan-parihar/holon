@@ -2444,6 +2444,33 @@ def cmd_lifecycle_testing(args, k):
     _out(args, {"kind": args.kind, "ref": args.ref, "state": state}, f"{args.ref} is now {state}")
 
 
+@command("lifecycle dedup",
+         "any",
+         "automations that are the same job twice: reports the redundant extras and, with --apply, "
+         "retires them (Chair only). The ambiguous same-purpose case is reported and never auto-retired",
+         arg("--apply", action="store_true",
+             help="retire the redundant extras (Chair only); without it, only report"))
+def cmd_lifecycle_dedup(args, k):
+    plan = k.dedup_plan()
+    if args.apply:
+        out = k.dedup_apply(actor=vocab.CHAIR)
+        _out(args, out,
+             (f"retired {len(out['retired'])}: {', '.join(out['retired'])}" if out["retired"]
+              else "nothing to retire")
+             + (f"\nskipped: {out['skipped']}" if out.get("skipped") else "")
+             + (f"\nambiguous (reported, not retired): "
+                + "; ".join(f"{g['purpose']!r} -> {', '.join(g['refs'])}" for g in plan["ambiguous"])
+                if plan["ambiguous"] else ""))
+        return
+    # the report: what it would do, and what it would not touch
+    lines = []
+    for p in plan["proposals"]:
+        lines.append(f"retire {p['ref']}  (duplicate of {p['keep']}: {p['reason']}, "
+                     f"clock {p['clock'] or 'none'})")
+    for g in plan["ambiguous"]:
+        lines.append(f"AMBIGUOUS same purpose {g['purpose']!r}: {', '.join(g['refs'])} "
+                     "— two different jobs; rename one's purpose, or decide which to retire")
+    _out(args, plan, "\n".join(lines) or "no duplicate automations")
 @command("lifecycle adopt", "chair",
          "declare every automation the kernel runs that has no lifecycle row, and report the rows "
          "whose subject no longer exists. Dry-run unless --apply: declaring starts an automation at "

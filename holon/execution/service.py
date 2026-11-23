@@ -3090,8 +3090,21 @@ class Kernel:
             plan = self.work.get(s["template_id"])
             body = (self.work.output(plan["id"]) or {"body": {}})["body"]
             runs = self.wconn.execute(
-                "SELECT count(*), sum(status='done'), sum(status='failed') FROM tasks WHERE stage IS NULL AND "
-                "requested_by=?", (f"recurring:{plan['id']}",)).fetchone()
+                  # The counter read the WRONG TABLE. It counted `tasks` -- plan children
+                  # that stay `open` until a human closes them -- against `status='done'`,
+                  # which that vocabulary never writes, so `done` was always None and
+                  # `fired` was the plan count rather than the fire count. `runs` holds
+                  # each firing's outcome (succeeded/failed/timeout/running); a plan
+                  # task's status is the operation's approval state, not its result.
+                  #
+                  # Measured 2026-11-23, live instance: the CLI reported
+                  # `recon-wellfound (1 fired, 0 done, 0 failed)` while `runs` held 84
+                  # firings, 37 succeeded and 36 failed. The surface read as idle while
+                  # the system failed 43% of the time.
+                  "SELECT count(*), sum(status='succeeded'), "
+                  "sum(status IN ('failed','timeout')) FROM runs "
+                  "WHERE task_id IN (SELECT id FROM tasks WHERE requested_by=?)",
+                  (f"recurring:{plan['id']}",)).fetchone()
             out.append({"id": s["id"], "schedule": s["id"], "work": plan["parent_id"],
                         "enabled": bool(s["enabled"]), "cron": s["cron"], "plan": plan["id"],
                         "title": self.work.get(plan["parent_id"])["title"].removeprefix("Operation: "),
