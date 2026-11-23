@@ -404,16 +404,41 @@ class TheDossierSweepReachesEveryRowCase(KernelCase):
         return refs
 
     def test_the_sweep_visits_every_row_eventually(self):
+        """And the window must advance ACROSS PROCESSES, which is how the heartbeat runs.
+
+        `holon-tick.service` is `Type=oneshot`, so every heartbeat is a fresh process. A cursor
+        held on `self` is 0 at the start of every tick and the rotation never advances -- a first
+        version of the fix used exactly that, measured 173 of 173 over 40 iterations of ONE
+        process, and was inert in the deployment it exists for. The window is therefore derived
+        from the clock, and this test advances the clock the way a real timer does: two minutes
+        per tick, from a fresh kernel each time.
+        """
+        import holon.execution.service as _svc
         refs = self._many()
         seen = set()
-        # 12 rows, 3 per tick: four ticks must be enough if the window rotates
-        for _ in range(6):
-            out = self.k._sweep_dossiers(limit=3, refresh_probed=True)
-            seen.update(o["ref"] for o in out)
+        real = _svc.time.time
+        base = real()
+        # enough ticks to walk the WHOLE selection, whatever else the fixture holds: the
+        # offset advances one per two-minute bucket, so a full cycle is `total` buckets
+        _total = self.k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state IN ('testing','production')"
+        ).fetchone()[0] or 1
+        try:
+            for i in range(_total + 4):
+                # a NEW Kernel per tick: the process boundary the timer creates
+                _svc.time.time = lambda b=base, i=i: b + i * 120
+                k = type(self.k)(self.k.home)
+                try:
+                    out = k._sweep_dossiers(limit=3, refresh_probed=True)
+                finally:
+                    k.close()
+                seen.update(o["ref"] for o in out)
+        finally:
+            _svc.time.time = real
         missing = [r for r in refs if r not in seen]
         self.assertEqual(missing, [],
                          f"a sweep of limit=3 over {len(refs)} rows must reach all of them "
-                         f"within a few ticks; {len(missing)} never visited: {missing[:3]}")
+                         f"across ticks; {len(missing)} never visited: {missing[:3]}")
 
     def test_a_sweep_with_one_row_does_not_spin(self):
         """The rotation must not divide by zero or loop when the selection is tiny."""

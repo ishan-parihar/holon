@@ -18,6 +18,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import time
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -2437,9 +2438,31 @@ class Kernel:
             "SELECT count(*) FROM automation_lifecycle WHERE state IN ('testing','production')"
             + ("" if refresh_probed else
                " AND (dossier IS NULL OR trim(dossier)='')")).fetchone()[0]
-        _step = getattr(self, "_dossier_sweep_at", 0)
-        _off = _step % _total if _total else 0
-        self._dossier_sweep_at = (_step + max(1, _limit)) % _total if _total else 0
+        # THE CURSOR IS DERIVED FROM THE CLOCK, NOT HELD IN MEMORY. `holon-tick.service` is
+        # `Type=oneshot`, so every heartbeat is a FRESH PROCESS: an attribute on `self` is 0 at
+        # the start of every tick and the rotation never advances. A first version of this fix
+        # used exactly that and measured beautifully -- 173 of 173 rows over 40 iterations of one
+        # process -- while the deployment it exists for re-read the same two rows forever. The
+        # instrument was right about the code and wrong about the shape of the caller, which is
+        # the round-78/84/94 lesson: verify against how the thing is actually invoked.
+        #
+        # A minute bucket is stateless, survives restarts, and needs no migration. Ticks are two
+        # minutes apart, so consecutive ticks land in different buckets and the window advances;
+        # a restart mid-bucket re-reads a window rather than resetting to the top, which is
+        # harmless for an idempotent refresh.
+        # THE OFFSET IS THE BUCKET, NOT THE BUCKET TIMES THE WINDOW. Multiplying by `_limit`
+        # aliases: with a 12-row selection, limit 3 and a bucket advancing 2 per tick, the
+        # offsets are 0, 6, 0, 6, ... and the sweep visits a quarter of the rows forever --
+        # the same starvation this fix exists to remove, in a new costume. The raw bucket
+        # advances by 2, so it walks the whole selection; consecutive windows merely overlap.
+        # AND IT ADVANCES BY ONE PER TICK, NOT BY ONE PER MINUTE. The heartbeat is two
+        # minutes (`adapters/systemd/holon-tick.timer`), so a minute bucket advances 2 per
+        # tick -- and a stride of 2 against an EVEN selection only ever lands on even
+        # offsets, so with a 13-row selection the sweep would still miss rows forever. That
+        # is the same starvation in a third costume. `// 2` makes the window advance exactly
+        # one row per tick, which visits every offset in `total` ticks for any window size.
+        _bucket = int(time.time() // 120)
+        _off = _bucket % _total if _total else 0
         rows = self.wconn.execute(sql, (_limit, _off)).fetchall()
         if not rows:
             return out
