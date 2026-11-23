@@ -26,6 +26,29 @@ from holon.core import vocab
 # specificity: a route that timed out is a route that timed out even if the log also mentions a
 # path it could not read on the way out.
 _PATTERNS = (
+    # THE RESULT LANDED AND THE DRIVER SAID SO -- FIRST, BECAUSE IT IS THE ONE SIGNAL THAT SPEAKS
+    # ABOUT THE RUN'S FATE RATHER THAN ABOUT SOMETHING THE LOG MENTIONS.
+    #
+    # Measured live 2026-11-22: four runs failed with no class, whose logs end with the harness
+    # reporting that the run's result was already in -- the agent submitted, the driver stopped, and
+    # the run was written `failed`. A silent failure that is not a failure: it is a success the
+    # kernel recorded as a failure, and until it had a class it sat in the unexplained bucket where
+    # nobody could count it.
+    #
+    # WHY IT MOVED TO THE FRONT (round 83). Measured live 2026-11-23: 18 of the 124 failed runs whose
+    # log says the result landed were classed `permission` instead. Every occurrence of "permission
+    # denied" in those logs is the AGENT'S OWN PROSE -- quoting a memory record, or reasoning about
+    # whether a refusal it had already worked around was real. One plan run says it outright: "an
+    # ACL/seat denial, not a mode denial", and re-ran the probe as separate calls, recorded the
+    # refusal, and submitted. The classifier read the phrase as the cause of death and named a
+    # permission fault that never happened.
+    #
+    # The order was documented as "the order of specificity". This is the most specific statement a
+    # log can make: the DRIVER, not the body, is saying the result was already in. A phrase the
+    # agent wrote about a refusal is not evidence about why the run ended -- the agent writes prose,
+    # and prose quotes.
+    ("result_landed", re.compile(
+        r"result was already in|flush on a closed handle", re.I)),
     # The route answered late or not at all. Measured: 35 runs carrying the gateway's own
     # "HTTP 504 ... upstream_timeout" and 5 carrying the harness's loop ceiling ("request timed out
     # after Ns (loop request_timeout ceiling)"). The gateway's deadline is the gateway's.
@@ -51,13 +74,6 @@ _PATTERNS = (
     # corpus as the refusals file beside the log (33 runs carry one) and in 5 logs directly.
     ("tools_refused", re.compile(
         r"neither an allow entry nor a standing grant|lockdown", re.I)),
-    # THE RESULT LANDED AND THE DRIVER SAID SO. Measured live 2026-11-22: four runs failed with
-    # no class, whose logs end with the harness reporting that the run's result was already in --
-    # the agent submitted, the driver stopped, and the run was written `failed`. A silent failure
-    # that is not a failure: it is a success the kernel recorded as a failure, and until it had a
-    # class it sat in the unexplained bucket where nobody could count it.
-    ("result_landed", re.compile(
-        r"result was already in|flush on a closed handle", re.I)),
     # A COMMAND THE KERNEL RAN EXITED NON-ZERO. `_close_run` sets this from the exit code it holds,
     # but a run that ended before that rule existed has no class and the SWEEP had no way to reach
     # it: every other pattern here models a harness, and a script lane has no harness. Measured

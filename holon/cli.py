@@ -97,6 +97,13 @@ class Command:
     help: str
     args: list[tuple[tuple, dict]] = field(default_factory=list)
     mutates: bool = True
+    # N-3: a command that must NEVER write, whatever --mode says. `doctor` is the one: it reads an
+    # instance's live state, so it must open the databases read-only even on a forensic or locked
+    # instance -- never run migrations, never leave a `-wal`, never fail with "attempt to write a
+    # readonly database" after the answer was already computed. `--mode ro` is the reader's door, but
+    # it is opt-in; `readonly=True` makes the write side unreachable for a command whose whole job is
+    # to look, so a diagnostic cannot be the thing that mutates what it diagnoses.
+    readonly: bool = False
 
 
 REGISTRY: list[Command] = []
@@ -124,11 +131,11 @@ def arg(*a, **k) -> tuple[tuple, dict]:
 AS = arg("--as", dest="as_", metavar="EMP_ID", help="the employee acting (implied by a token or employee key)")
 
 
-def command(path: str, actor: str, help_: str, *args, mutates: bool = True):
+def command(path: str, actor: str, help_: str, *args, mutates: bool = True, readonly: bool = False):
     assert actor in vocab.ACTOR_CLASSES, actor
 
     def deco(fn):
-        REGISTRY.append(Command(tuple(path.split()), fn, actor, help_, list(args), mutates))
+        REGISTRY.append(Command(tuple(path.split()), fn, actor, help_, list(args), mutates, readonly))
         return fn
     return deco
 
@@ -3726,7 +3733,7 @@ def cmd_queues(args, k):
          arg("--cold-start", action="store_true",
              help="ask the other question: is this instance actually stood up (boundary, "
                   "departments, people, a dispatch that landed), not merely consistent"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_doctor(args, k):
     from holon.integrity import doctor
     # A cold install asks a different question, and the ordinary doctor cannot answer it: a
@@ -4862,7 +4869,7 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         # write side and took the migration path. Under `ro`, a command that must write is
         # refused by name (law 8's own `mutates` declaration is the basis) rather than failing
         # part-way inside sqlite, which is the honest contract: the reader learns its seat.
-        ro = getattr(args, "mode", "rw") == "ro"
+        ro = getattr(args, "mode", "rw") == "ro" or getattr(cmd, "readonly", False)
         if ro and cmd.mutates:
             print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
                   "(`--mode ro`); drop the flag to run it", file=sys.stderr)

@@ -2926,3 +2926,53 @@ than no rehearsal, because it reports a pass for a check that never ran.
 Widening an employee's authority is the Chair's decision, and the queue stays until they either
 grant department heads a G2 ceiling for their own class or accept that interventions scale with
 throughput. Both are coherent; the queue growing without anyone having chosen is not.
+
+## 5at. Round 83: the classifier read the agent's prose as the cause of death
+
+Reading the five post-restart failures individually, not by count. One `plan` run was classed
+`permission`, and its evidence field was the agent arguing with the kernel's own record:
+
+> "stat this run: `/home/ishanp/holon/holon.toml` is `-rw-r-xr--` ishanp:ishanp 75258 bytes --
+> 'other' has read, so the recorded 'Permission denied at 75258 bytes' is a seat/ACL denial,
+> not a mode denial"
+
+The file checks out: `-rw-r-xr--`, `other::r--`, **plus an explicit ACL deny** for the agent user
+(`user:holon-agent-...:---`). The agent was right.
+
+Then all 19 occurrences of "permission denied" in that log: every one is the agent's own prose --
+quoting a memory record, or reasoning about a refusal it had already worked around. The agent
+re-ran the probe as separate calls, recorded the refusal in `refusals`, and submitted. The log
+ends `[stopped: the run's result was already in]`.
+
+### The mechanism
+
+`permission` is checked before `result_landed`, and the docstring says:
+
+> First match wins, so the order is the order of specificity.
+
+But `result_landed` is the most specific statement a log can make. It is the **driver** saying the
+result was already in. A phrase the agent wrote about a refusal is not evidence about why the run
+ended -- the agent writes prose, and prose quotes.
+
+### Measured on the whole population
+
+    124  failed runs whose log says the result was already in
+     18  of those classed something else -- ALL of them `permission`
+     33  of 50 permission-classed runs stay `permission`  (the genuine ones, unchanged)
+
+### The fix
+
+Moved the `result_landed` rule to the front. A class the driver states about the run's fate
+outranks a phrase the body wrote.
+
+### The cost, stated honestly
+
+`grep` finds `result_landed` only in `vocab.py` -- **nothing acts on it**. So the harm was
+diagnostic, not behavioural: a permission fault reported that never happened, sending the operator
+to the trust boundary instead of the driver. And any future consumer of the class -- a breaker, a
+dashboard, a retry policy -- would have inherited 18 wrong rows without knowing it.
+
+The general lesson is about *who* is speaking in a log. A pattern over a log file reads every line
+the same way, but the driver's own sections are statements of fact about the run and the body's
+output is prose that may mention anything. Specificity is not about the string; it is about the
+speaker.
