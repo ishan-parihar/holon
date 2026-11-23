@@ -569,6 +569,131 @@ class TestKernelTextCannotBreakTheMessage(unittest.TestCase):
         self.assertEqual(_escape_markdown(text), text)
 
 
+class TheDialogueSurvivesEveryTap(unittest.TestCase):
+    """A tap must not destroy the conversation the reader is having.
+
+    THE OPERATOR'S REPORT (2026-11-23): "clicking any button removes the entire dialogue".
+    Telegram's `editMessageText` REMOVES a message's inline keyboard when the payload omits
+    `reply_markup` -- there is no "leave it alone" -- so an edit that does not carry the keyboard
+    DELETES it. Every existing test used `FakeApi`, which records payloads and models no message
+    state, so no test could see a keyboard disappear: the assertion "the payload had a
+    reply_markup" is not the assertion "the message still has its buttons".
+
+    This one models the wire: a message HAS a keyboard, an edit without `reply_markup` CLEARS it,
+    and the question is what the reader is left holding after each kind of tap.
+    """
+
+    RID = "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"
+
+    class Wire:
+        """Telegram's actual edit semantics, which FakeApi does not model."""
+
+        def __init__(self):
+            self.msgs, self.sent, self._n = {}, [], 0
+
+        def _kb(self, payload):
+            return (payload.get("reply_markup") or {}).get("inline_keyboard")
+
+        def call(self, method, payload):
+            self.sent.append((method, payload))
+            if method == "sendMessage":
+                self._n += 1
+                self.msgs[self._n] = {"text": payload.get("text"), "kb": self._kb(payload)}
+                return {"ok": True, "result": {"message_id": self._n}}
+            if method == "editMessageText":
+                msg = self.msgs.get(payload.get("message_id"))
+                if msg is None:
+                    return {"ok": False, "description": "message to edit not found"}
+                msg["text"] = payload.get("text")
+                # THE SEMANTIC: omitted reply_markup is a CLEARED keyboard, not an untouched one.
+                msg["kb"] = self._kb(payload) if "reply_markup" in payload else None
+                return {"ok": True, "result": {}}
+            return {"ok": True, "result": {}}
+
+        def send(self, method, payload):
+            return self.call(method, payload)
+
+    def _bot(self, rows=None):
+        rows = rows if rows is not None else [{
+            "id": self.RID, "kind": "decision",
+            "text": f"approve? Operation: notes digest (holon plan approve {self.RID})",
+            "action": None}]
+        wire = self.Wire()
+        k = Holon(home="/tmp/does-not-matter", api=wire)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: ({"channels": ["telegram:7"]} if a and a[0] == "chair-channels"
+                             else rows if a and a[0] == "digest"
+                             else {"work": {"id": self.RID, "title": "Notes digest",
+                                            "intent": "send it nightly", "status": "ready"},
+                                   "stages": []})
+        bot = Bot(wire, k, Path("/tmp/holon-dialogue-offset"))
+        return bot, wire
+
+    def _digest(self, bot, wire):
+        bot.deliver("Holon · 1 item", json.dumps([{
+            "id": self.RID, "kind": "decision",
+            "text": f"approve? Operation: notes digest (holon plan approve {self.RID})",
+            "action": None}]))
+        return list(wire.msgs)[-1]
+
+    def _tap(self, bot, wire, mid, data):
+        bot._callback(7, {"id": "c", "data": data,
+                          "message": {"message_id": mid, "chat": {"id": 7}},
+                          "from": {"id": 1}})
+
+    def _assert_dialogue_survives(self, data, label):
+        bot, wire = self._bot()
+        mid = self._digest(bot, wire)
+        self.assertTrue(wire.msgs[mid]["kb"], "the digest arrived with no buttons at all")
+        self._tap(bot, wire, mid, data)
+        self.assertTrue(wire.msgs[mid]["kb"],
+                        f"{label}: the tap ERASED the keyboard, so the dialogue is gone")
+
+    def test_the_eye_button_does_not_erase_the_dialogue(self):
+        self._assert_dialogue_survives(f"act:show:{self.RID}", "👁 on a row")
+
+    def test_a_nav_button_does_not_erase_the_dialogue(self):
+        self._assert_dialogue_survives("nav:incidents", "Incidents")
+
+    def test_the_first_press_of_a_confirmation_does_not_erase_it(self):
+        self._assert_dialogue_survives(f"act:approve:{self.RID}", "Approve, first press")
+
+    def test_a_read_never_ships_the_kernels_json(self):
+        """The operator's log: a JSON blob where a screen should be."""
+        bot, wire = self._bot()
+        mid = self._digest(bot, wire)
+        self._tap(bot, wire, mid, f"act:show:{self.RID}")
+        text = wire.msgs[mid]["text"] or ""
+        self.assertFalse(text.lstrip().startswith(("{", "[")),
+                         f"the tap shipped raw kernel JSON: {text[:80]!r}")
+
+    def test_an_answer_to_a_question_is_not_the_kernels_json_either(self):
+        """A typed answer goes through `Holon.run`, whose stdout IS JSON on the --json path."""
+        bot, wire = self._bot()
+        bot.k.run = lambda *a: json.dumps({"ok": True, "message": {"id": "msg_1"}})
+        bot.pending[7] = {"mode": "input", "verb": "answer", "id": "msg_1"}
+        bot._second_tap(7, "the left mailbox")
+        sent = [p for m, p in wire.sent if m == "sendMessage"]
+        self.assertTrue(sent, "the answer was never sent")
+        body = sent[-1].get("text") or ""
+        # NOT a startswith check: `_send` escapes for MarkdownV2, so a JSON dump arrives as
+        # `\{\"ok\": ...` and a leading-brace assertion reads it as prose. What the reader
+        # must not see is the kernel's FIELD MARKUP at all.
+        self.assertNotIn('\"ok\":', body,
+                         f"the reader got the kernel's JSON instead of a sentence: {body[:80]!r}")
+        self.assertNotIn('\"message\":', body)
+
+    def test_a_reply_command_is_not_the_kernels_json_either(self):
+        bot, wire = self._bot()
+        bot.k.run = lambda *a: json.dumps({"sent": True, "id": "msg_2"})
+        bot._command(7, "/msg emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ hello there")
+        sent = [p for m, p in wire.sent if m == "sendMessage"]
+        body = sent[-1].get("text") or ""
+        self.assertNotIn('\"sent\":', body,
+                         f"/msg shipped the kernel's JSON: {body[:80]!r}")
+
+
 class TestWhatTheWireActuallyCarries(unittest.TestCase):
     """THE WIRE FORMAT, not the escaper.
 

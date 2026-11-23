@@ -4403,3 +4403,43 @@ class TheBrokerAnswersWithTheTreeItRunsCase(unittest.TestCase):
         self.assertIn('isolation.broker_stale', src)
         self.assertIn('_theirs', src,
                       "and compare the broker's digest to this tree's, naming the restart")
+
+
+class TheKeyDirInvariantIsEnforcedNotJustDocumentedCase(unittest.TestCase):
+    """`holon/integrity/keys.py` says "the key dir is 0700 and each file 0600, so no other user on
+    the machine can read them". Measured live 2026-11-23: the dir was 0770 with a **default ACL
+    granting the agent user rwx**, so all 455 keys in it -- the live Chair key included -- were 0670
+    with a named entry for the agent. An agent that can read the Chair key can act as the Chair.
+
+    A chmod fixes today's file and lasts until the next key is minted, because the default ACL
+    governs what a new file inherits. So the enforcement must cover both halves.
+    """
+
+    def test_the_module_documents_the_invariant_and_now_enforces_it(self):
+        from holon.integrity import keys
+        import inspect
+        src = inspect.getsource(keys)
+        self.assertIn("def secure(", src, "the invariant needs a function that enforces it")
+        self.assertIn('"chmod", "0700"', src)
+        self.assertIn('"chmod", "0600"', src)
+        self.assertIn("setfacl", src,
+                      "and it must strip the ACL, or the default re-grants the mode tomorrow")
+
+    def test_the_sweep_counts_every_key_recursively(self):
+        """`keys.quarantine/` sits beside the live keys. A walk of the top level reported "files 1"
+        against 455 -- the round-72 shape again, a count taken from the collection rather than the
+        system."""
+        from holon.integrity import keys
+        import inspect
+        src = inspect.getsource(keys.secure)
+        self.assertIn("rglob(", src,
+                      "the sweep must see every key file, including the quarantine")
+
+    def test_the_doctor_checks_the_mode_and_the_default_acl(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("security.key_dir", src,
+                      "the dir's own mode is half the invariant")
+        self.assertIn('startswith("default:user:")', src,
+                      "and the default ACL is the half a chmod cannot fix")

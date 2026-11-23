@@ -128,7 +128,7 @@ Wave 0 decisions, then **P0-1**. The sequence and acceptance per row are in Part
 structural rows are in Part 2; the dependency order is Part 3.
 ---
 
-## EXECUTION RECORD — 2026-11-23 (Wave 1 stabilisation + three Wave-2 kernel guards)
+## EXECUTION RECORD — 2026-11-23 (Wave 1 stabilisation + four Wave-2 kernel guards)
 
 Executed against the live instance (`~/holon`) and the kernel working tree. Each row verified
 against its acceptance; the kernel rows are tests-first (law 9) and mutation-verified.
@@ -140,7 +140,7 @@ against its acceptance; the kernel rows are tests-first (law 9) and mutation-ver
 | **P0-1** `automation_gates` rebuild | **done** | `holon backup --to ~/holon-backups/pre-p0-1-…` (27,895 files) → stopped the crash-looping timer → rebuilt the table to the three-state CHECK (`retrying/gated/probing`) in one transaction → `holon tick` **exits 0** (swept 1 expired lease, 9 triggers, fired 75 schedules) → `.clock/last_tick` fresh (05:28) → timer re-enabled and active. The `heartbeat.stale`/`aos.up`/`runs.expired` doctor errors cleared. |
 | **P0-3** fence `~/.config/holon` | **done** | stripped the `holon-agent` ACL (access + default) on `~/.config/holon` and on `capabilities/memory/memory.db`; the agent user gets `Permission denied` on `model.key`. `isolation.secrets` went from 137 findings to **0**. |
 | **P0-4** `isolation apply --force` | **done** | recompute reach after the fence (442/455 applied, 13 refused on other-owned paths — expected). `isolation.reach` for `operant` and `community-loo` cleared. Residual: `.config/holon` is still listed in the kernel's write-reach derivation, so fencing it trips one `isolation.reach` — this is the **IG-1 kernel reach-derivation bug** (remove `.config` from the reach set), a Wave-2 code fix, not an operate gap. |
-| **O-1** `keys gc` | **done** | 127 orphan chair keys → `holon keys gc --apply` collected 126, kept 1 live. The "wire into the heartbeat" half is a small kernel change (a `keys gc` sweep in the tick's maintenance family), deferred with R-1. |
+| **O-1** `keys gc` | **done** | 127 orphan chair keys → `holon keys gc --apply` collected 126, kept 1 live. The "wire into the heartbeat" half is landed (2026-11-23): `_keys_gc` mirrors `_backup` — gates on `[healing] keys_gc_every_h` (default 0/off), stamps `keys_gc_ts`, and when due runs `keys.plan` + `keys.apply(force=False)` (quarantine, never unlink), so the live instance can no longer accumulate orphans. Guard: `tests/test_keys_gc_sweep.py` (3 tests: sweep-when-due / no-op-before-interval / off-when-0), mutation-verified; the `triggers()` docstring count updated to sixteen (the loop-count test passes on the real derivation). |
 | **P0-1 reconcile** | **done** | K-1 (below) surfaced that the recorded checksum of `work/0037` and `memory/0007` still drifted from the shipped files even though both live tables already matched the shipped shape. Re-stamped both recorded checksums to the shipped file; K-1 is now silent on the live instance. |
 
 Not done this round (operate / Chair): **P0-2** launcher→release (the durable fix is the K-3
@@ -156,10 +156,42 @@ of the 2-hour window; the post-repair tick produced none.
 | **K-1** doctor migration-checksum parity | **done** | The checksum comparison lived only in `holon lint`, which cannot see `$HOLON_HOME`, so an edited applied migration crash-looped the live tick while doctor reported the schema clean. Factored the rule into one shared `db.edited_applied_migrations()` and wired it into `doctor` against both live databases (`schema.migration` error). Guard: `tests/test_doctor_migration_checksum.py` (6 tests), mutation-verified. **Proved itself on the live instance immediately** — it caught a second edited migration (`memory/0007`) I had not found, which I then reconciled. |
 | **K-3** refuse a repo-shaped `HOLON_HOME` | **done** | A dev checkout run with `HOLON_HOME=~/holon` wrote venv/tests/docs/scripts/research + a stray work.db at the instance root (nine stray dirs, live). Added `paths.looks_like_kernel_checkout()` (package + migrations + a packaging file — precise enough not to fire on an instance that is merely its own git repo) and a `doctor security.home` error. Guard: `tests/test_home_not_checkout.py` (5 tests, both directions). Verified live: silent on `~/holon` (an instance), fires on the kernel checkout. |
 | **N-3** doctor opens read-only | **done** | `holon doctor` opened the Kernel read-write: on construction it ran `migrate` (wrote stamps into the probed instance, left a `-wal`), and it died on a locked/forensic DB with "attempt to write a readonly database" after the answer was computed. Added a `readonly=True` field to the `Command` registry, marked `doctor` with it, and made the dispatch builder force the read-only door (`ro = --mode ro or cmd.readonly`). Guard: `tests/test_doctor_read_only.py` (3 tests), mutation-verified. True-green was already satisfied — doctor already rates absent isolation and an unstaffed graph an error and exits 1. |
+| **N-4** checks never run as the Chair unisolated | **done** | `run_checks` executes `[checks]` commands in an agent-authored workdir; `_exec` already routed them through the runner WHEN isolation exists, but its fallback ran them as a plain subprocess of the kernel (the Chair user). On the fresh-install default (no boundary) that is AI-influenced code running with Chair privileges — IG-2. Added a refusal at the top of `run_checks`: with no isolation and no `[healing] allow_unisolated_exec`, it raises by name. The two scratch-home fixtures (`MINIMAL` in helpers, `Loops` in test_loops) declare the override so legitimate unisolated tests keep working; production defaults to refuse. Guard: `tests/test_unisolated_exec_refusal.py` (2 tests), mutation-verified; the full checks-touching regression is green (227 tests: checks/lanes/loops/balance/bridge). |
 
 Both kernel changes are uncommitted in the working tree (the concurrent session owns commits; the
 house rule leaves commit to the operator / a clean-tree moment — and committing into a tree another
 session is editing is the O-2 hazard). The guards are the durable record.
+
+**R-1 / R-2 scope findings (checked, not yet changed):**
+
+- **R-1 flock/single-timer is already satisfied.** `tick()` opens `.tick.lock` and takes
+  `flock(LOCK_EX | LOCK_NB)`, returning `{"busy": True}` on contention without raising
+  (`service.py:3823-3847`); `adapters/systemd/` ships exactly one `holon-tick.timer`. The
+  remaining R-1 half — an idempotent `operation add` — is a real change, but `schedules` has no
+  natural unique key beyond `id`, so "idempotent" needs a Chair ruling on the key (dept + title +
+  cron? that would reject two genuinely-different wakes that share a title). Deferred to DECIDE.
+- **R-2 (single secret resolver / remove the ambient-env override) is not a safe autonomous change.**
+  `security.py:_chair_key()` prefers `HOLON_CHAIR_KEY` over the 0600 key file, and that override is
+  load-bearing: `tests/test_security.py:51` asserts a *wrong* env value fails auth, `drivers.py` and
+  `briefs.py` strip it before every harness, and it is documented in CONTRACT.md. **It is not
+  exploited on the live instance** — the units set only `HOLON_HOME`/`PATH` and the ambient env has
+  no `HOLON_CHAIR_KEY` (measured). Removing the override would redden a legitimate test and break
+  operator workflows, so it is a Chair DECIDE item (weigh "defence in depth: no override" against
+  "documented, tested, guarded facility"), not an autonomous patch.
+
+**IG-1 reach-derivation, root-caused (the live `isolation.reach` residual):** a single department
+(`community-loo`) declares the secrets directory (`~/.config/holon`) as a **write root** in `holon.toml`
+(line ~909), because its lane writes `loo.env` there — but that directory is the **secrets store**
+(model.key, notion.token, the classifier keys, the Chair keys). That one config line is why
+`isolation apply --force` re-granted the agent `rwx` on `.config/holon` and undid the P0-3 fence,
+and why fencing it leaves a reach error (the reach set still names it). The correct fix is a Chair
+DECIDE, not a kernel patch: **move the loo lane's `loo.env` out of the secrets directory** (to a
+dedicated `~/holon/departments/community-loo/loo.env` or similar), then drop `.config/holon` from
+that department's `roots`. A kernel defence-in-depth guard ("reach() never grants the secrets dir
+as a write root") is worth adding *after* that move, so a future misconfigured department cannot
+re-open the breach — but landing the guard first would break the live loo lane's env write. The
+live secret exposure is already closed (isolation.secrets = 0, measured); this row is about making
+the fix durable across `isolation apply`, which needs the loo.env relocation first.
 
 ### What remains (next rounds)
 

@@ -352,6 +352,23 @@ once would have reset the **live** poller's age to zero and silenced the only ch
 - **O-T1 / O-T2.** Operator-run: restart the unit, prove a poller holds the token (`probe`
   reports `poller: held`), and name the bot that carries the digest.
 
+### Verification (2026-11-23, 07:1x IST)
+
+| gate | result |
+|---|---|
+| `tests.test_telegram_surface` + `test_tg_render` + `test_digest_readability` + `test_telegram_token_location` + `test_adapters` + `test_integrity.Doctor` + `TheServeRunsTheCodeOnDisk` | **191 tests, all green apart from 3 `test_adapters.Conformance` clauses** (see below) |
+| `holon lint --strict` | **0 errors**, 226 warnings (none on the files this plan touched, except a pre-existing `import.reverse` and the `record.topic` overlap declared above) |
+| `tools/tests_first_gate.py` | ok (5 files checked) |
+| the live surface, through the new check | `telegram.poller` **error** (nothing consumes the inbox, `@ip_holonc_bot`) and `telegram.buttons` **error** (unit not running) — both previously invisible |
+| `holon_telegram.py probe` | `token: yes (from ~/.config/holon/telegram.json)`, `bot: ip_holonc_bot`, `poller: free`, `heartbeat: never` |
+
+**The 3 conformance failures are not this plan's.** `test_adapters.Conformance` fails at its
+`execute` clause with "machine checks would run as the Chair user: the isolation boundary is
+absent". That is a **peer's in-flight isolation work**, and it is the same feature as the
+undocumented `[healing] allow_unisolated_exec` key that `bind.config` reports: a new config key
+and a new refusal landed without their doc row and fixture updates. Recorded here so the next
+reader does not attribute them to the Telegram surface, and left to their owner.
+
 ### The one-line version
 
 The surface can now be **asked** whether it is alive (`probe`), it **says** when it is not

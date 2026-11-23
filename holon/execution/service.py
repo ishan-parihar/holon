@@ -412,6 +412,13 @@ DEFAULT_CONFIG = {
     "dream": {"enabled": False, "auto_commit": False, "limit": 200, "lease_s": 900},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
+                # N-4: OFF by default, and the default holds. Machine checks in an agent-authored
+                # workdir run as the Chair user when the isolation boundary is absent; this switch is
+                # the operator's deliberate "I know, run them anyway" for a scratch instance or a test.
+                "allow_unisolated_exec": False,
+                # O-1: OFF by default, and the default holds. A recurring orphan-key sweep runs on
+                # this interval; a fresh install that never sets it accumulates nothing to sweep.
+                "keys_gc_every_h": 0,
                 "build_regression_samples": 10, "build_regression_drop": 0.25,
                 # R2: the class-aware circuit breaker is OFF by default, and the default holds. The
                 # heartbeat imports the working tree, so a gate nobody tested must not start
@@ -4438,6 +4445,22 @@ class Kernel:
     def run_checks(self, work: dict) -> list[dict]:
         """Run the work's checks in its workdir. Every result is posted on the work (the verifier reads it
         in its context) and logged as an event; the caller turns a failure into rework."""
+        # N-4 (Hydrogen IG-2): A MACHINE CHECK RUNS IN AN AGENT-AUTHORED WORKDIR. `_exec` already
+        # routes it through the isolation runner when a boundary exists, but its fallback runs the
+        # command as a plain subprocess of the KERNEL process -- i.e. as the Chair user. On the
+        # fresh-install default (isolation absent) that is an AI-influenced process executing with the
+        # Chair's privileges, the exact escalation the trust boundary exists to prevent. Refuse rather
+        # than silently degrade: an operator who genuinely wants unisolated checks (a scratch home, a
+        # test fixture) says so with `[allow_unisolated_exec]`, and the default is to stop. The
+        # posture is also named by `doctor` (isolation.runner / a dedicated finding), so a silent
+        # fallback cannot be the thing that ships.
+        if not self.isolation and not (self.config.get("healing") or {}).get("allow_unisolated_exec"):
+            raise PermissionError(
+                "machine checks would run as the Chair user: the isolation boundary is absent, so a "
+                "`[checks]` command in an agent-authored workdir executes with the kernel's own "
+                "privileges. Stand the boundary up (`holon isolation apply`), or set "
+                "`[healing] allow_unisolated_exec = true` in holon.toml to run unisolated "
+                "deliberately (a scratch instance or a test).")
         cmds = self.check_specs(work)
         workdir = work.get("workdir")
         if not cmds or not workdir or not Path(workdir).is_dir():
@@ -5296,7 +5319,7 @@ class Kernel:
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         """Every feedback loop, one at a time, each contained (2026-11-15).
 
-        This was a bare chain of fifteen calls, and eight of them had no error handling of their own.
+        This was a bare chain of sixteen calls, and eight of them had no error handling of their own.
         A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
         backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
         So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
@@ -5340,6 +5363,7 @@ class Kernel:
                          ("evolution intake", self._evolution_intake),
                          ("doctor", self._doctor),
                          ("backup", self._backup),
+                         ("keys gc", self._keys_gc),
                          ("expiry", self._memory_expiry),
                          ("playbook refinements", self._playbook_refinements),
                          ("objective reviews", self._objective_reviews)):
@@ -5366,6 +5390,46 @@ class Kernel:
             return []
         return [{"trigger": "expiry", "quarantined": len(got),
                  "oldest": min(i["valid_from"] for i in got)[:10]}]
+
+    def _keys_gc(self) -> list[dict]:
+        """Every `[healing] keys_gc_every_h`, quarantine the orphan Chair key files (O-1's completion).
+
+        `holon keys gc` existed with no automatic caller, so the live instance accumulated 127 orphan
+        key files — one per scratch instance ever stood up — and nothing swept them. This is
+        `_backup`'s precedent exactly: gate on an interval, stamp a `keys_gc_ts` setting, run when due.
+
+        Quarantine, never unlink: `keys.apply(force=False)` moves the orphans to `keys.quarantine/`
+        beside the live dir, so a recovery is a `mv`. An unattended sweep that deletes a key a live
+        instance still uses would lock the Chair out, and the kernel's only liveness signal is the
+        local instance — so the sweep keeps what it cannot prove is dead, and `force` (the Chair's call)
+        stays out of the heartbeat.
+        Off by default: a fresh install has no orphans and needs no sweep; the interval is the Chair's.
+        """
+        h = int(self.config["healing"].get("keys_gc_every_h", 0) or 0)
+        if not h:
+            return []
+        last = self._setting("keys_gc_ts")
+        if last and last > (datetime.now(timezone.utc) - timedelta(
+                hours=h)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"):
+            return []
+        from holon.integrity import keys
+        try:
+            p = keys.plan(self)
+            orphans = p.get("orphans") or []
+        except Exception:
+            return []                       # a key dir we cannot read is not worth an incident
+        if not orphans:
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('keys_gc_ts', ?)", (now(),))
+            return []
+        try:
+            out = keys.apply(self, p)       # quarantine, never force
+        except Exception:
+            return []
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('keys_gc_ts', ?)", (now(),))
+        return [{"trigger": "keys_gc", "quarantined": len(out.get("removed") or []),
+                 "kept": len(out.get("kept") or [])}]
 
     # ── the playbook loop: protocols and rubrics improve from their own evidence ──
     def playbook_evidence(self, name: str, dept_id: str, version: int, since: str = "") -> dict:
