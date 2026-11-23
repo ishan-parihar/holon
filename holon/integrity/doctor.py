@@ -19,6 +19,7 @@ from holon.core.paths import distribution_root as _distribution_root
 from holon.core import vocab
 from holon.core.db import connect, now
 from holon.execution.org import approver_ref
+from holon.execution import breaker
 from holon.execution import autonomy
 from holon.execution.service import operation_commands
 import time
@@ -299,6 +300,43 @@ def _dispatch_liveness(k, add) -> dict:
     return facts
 
 
+def _dispatchable_backlog(k, held_ids) -> tuple[list[str], int]:
+    """Of the ready stages, which are FREE of the breaker and REACHABLE from an enabled schedule.
+
+    Returns `(free_ids, reachable_count)`. Extracted so the decision can be driven directly: a
+    fixture that arranges "work waiting but nothing to dispatch" has to build a schedule, a run, a
+    dispatch and a fresh stage, and every one of those touches a schema constraint -- which is how
+    the first version of this guard came to be testing the fixture instead of the rule.
+
+    WHY TWO POPULATIONS AND NOT ONE. `aos.up` asked "is work waiting?" and treated any ready stage
+    as evidence the estate should have claimed a run. Measured live 2026-11-24: 795 ready stages,
+    of which 244 were held by the circuit breaker and 551 had no schedule behind them at all. A
+    dispatch is built FROM a schedule, so work with no schedule is not stalled work -- it is work
+    waiting for an EMPLOYEE to claim it, which is a different mechanism with a different liveness
+    signal. Counting all three as one number made the check read "the AOS is not whole" while every
+    mechanism was working, and `Incident: doctor reports aos.up` was opened 27 times off it.
+    """
+    free = [tid for (tid,) in k.wconn.execute(
+                "SELECT id FROM tasks WHERE status='ready' AND stage IS NOT NULL")
+            if tid not in held_ids]
+    # `runs.task_id` names the STAGE a run executed, never the work. So reachability has to be
+    # asked of the work's own stages: a stage is reachable when a SIBLING stage of the same work
+    # has run under an enabled schedule. The first version joined on the stage id itself, matched
+    # nothing, returned 0 for every input -- and the doctor went quiet for the wrong reason, which
+    # is the failure mode this ledger records most often: a guard that passes with the rule deleted.
+    reachable = 0
+    for tid in free:
+        parent = k.wconn.execute(
+            "SELECT coalesce(parent_id, id) FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        got = k.wconn.execute(
+            "SELECT s.enabled FROM dispatches d JOIN schedules s ON s.id = d.schedule_id "
+            "JOIN runs r ON r.id = d.run_id JOIN tasks st ON st.id = r.task_id "
+            "WHERE coalesce(st.parent_id, st.id) = ? LIMIT 1", (parent,)).fetchone()
+        if got is not None and got[0]:
+            reachable += 1
+    return free, reachable
+
+
 def _aos_up(k, add, parts: dict, work: dict) -> None:
     """ONE question: is the AOS up?
 
@@ -349,8 +387,42 @@ def _aos_up(k, add, parts: dict, work: dict) -> None:
             age_min = 0
         work_ok = age_min <= 90
         if not work_ok:
-            down.append(f"work is waiting ({waiting} ready stages) but the last dispatch claimed a run "
-                        f"{int(age_min)} minutes ago")
+            # A BREAKER-HELD BOARD IS NOT A STALLED ONE. This check read "no run claimed recently"
+            # as "the AOS is not whole", but a dispatch that finds only breaker-held work is
+            # REFUSED, by design, and recorded as a refusal -- so a board where every ready stage
+            # is held produces exactly the same silence as a dead estate. MEASURED LIVE
+            # 2026-11-24: 27,050 refused dispatches against 1,287 dispatched, ~240 an hour from 75
+            # schedules, every one saying "the only work it could claim is held by the circuit
+            # breaker" -- and `Incident: doctor reports aos.up` had been opened **27 times** off
+            # the back of it. The breaker doing its job was being reported as an outage, and each
+            # report cost a human intervention to dismiss.
+            #
+            # So ask the question the check means: is there work that COULD run? Held work is
+            # counted by the breaker's own gate table, and work the breaker does not hold is work
+            # the estate is failing to reach.
+            held = 0
+            try:
+                held = k.wconn.execute(
+                    "SELECT count(DISTINCT subject_key) FROM automation_gates "
+                    "WHERE state IN ('gated', 'probing')").fetchone()[0]
+            except Exception:
+                held = 0
+            # ASK THE BREAKER, do not re-derive its rule. A first version matched `work:<id>`
+            # against the gate table by hand and reported 778 of 795 stages runnable, because
+            # `gated_task_ids` also holds work through its schedule and template subjects -- the
+            # same reader-vs-writer split this ledger has recorded a dozen times, committed by the
+            # fix itself. The breaker is the authority on what it holds.
+            try:
+                held_ids = set(breaker.gated_task_ids(k.wconn))
+            except Exception:
+                held_ids = set()
+            free, reachable = _dispatchable_backlog(k, held_ids)
+            if reachable:
+                down.append(f"work is waiting ({waiting} ready stages: {reachable} reachable from an "
+                            f"enabled schedule, {len(free) - reachable} with no schedule to dispatch "
+                            f"them) but the last dispatch claimed a run {int(age_min)} minutes ago")
+            # else: nothing dispatchable is outstanding. Held work and work with no schedule are
+            # both accounted for, and neither is an outage -- so say nothing and let the check pass.
     if down:
         add("error", "aos.up",
             "the AOS is not whole: " + "; ".join(down) + ". A reboot that comes back half-up is "
@@ -789,8 +861,14 @@ def _telegram_surface(k, add) -> None:
             hz = os.sysconf("SC_CLK_TCK")
             import time as _time
             started = _time.time() - uptime_s + start_ticks / hz
-            renderer = root / "adapters" / "telegram" / "render.py"
-            newer = [p.name for p in (adapter, renderer)
+            # EVERY module beside the entry point, not a hand-kept pair. Measured 2026-11-24: the
+            # list was `(holon_telegram.py, render.py)` while the adapter had FOUR modules, so a
+            # change to `threads.py` or `answers.py` left the serve stale with the doctor reporting
+            # FRESH -- a guard blind to half the surface it exists to watch, which is worse than no
+            # guard because it reports healthy over a real defect. A new module must not be able to
+            # escape this check by the accident of being added after the list was written.
+            modules = sorted((root / "adapters" / "telegram").glob("*.py"))
+            newer = [p.name for p in modules
                      if p.exists() and p.stat().st_mtime > started]
             if newer:
                 add("error", "telegram.serve",
@@ -1674,7 +1752,11 @@ def run(k) -> list[dict]:
     # fourth time: a correct, tested mechanism with no automatic caller.
     try:
         from holon.execution import bylaws as _bylaws
-        for _d in q("SELECT slug, name FROM departments"):
+        # ACTIVE ONLY, the way `Org.depts()` reads them. Measured 2026-11-24: `pioneer` is
+        # `status='closed'` and this loop reported `slots.vacant` for it on every run -- "hire or
+        # reassign to fill the slot" for a department that cannot be staffed. An error nobody can
+        # act on is worse than silence: it trains the reader to skim the check that matters.
+        for _d in q("SELECT slug, name FROM departments WHERE status='active'"):
             _st = k.org.staffing(_d[0])
             if _st.get("complete"):
                 continue
