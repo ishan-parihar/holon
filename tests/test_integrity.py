@@ -3374,9 +3374,26 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
         started_ticks = int((uptime_s - started_ago) * 100)
 
         class Resp:
-            def __init__(self, out): self.stdout = out
+            """One stubbed subprocess result.
+
+            `comm` is the command that produced it, because this check makes TWO calls now: the
+            adapter's `probe --json` (a JSON object) and `systemctl --user show ... MainPID`
+            (a pid). A stub that answered both the same way made the probe half raise, and the
+            raise is swallowed by the test's own guard -- so the serve half never ran and the
+            case read as "not reported" rather than as a broken fixture. That is the third time
+            a fixture error has presented as a pass in this file.
+            """
+            def __init__(self, out, comm=""): self.stdout, self._comm = out, comm
             def __enter__(self): return self
             def __exit__(self, *_a): return False
+
+        def fake_run(cmd, **kw):
+            joined = " ".join(str(c) for c in (cmd or []))
+            if "probe" in joined and "holon_telegram.py" in joined:
+                return Resp(_json.dumps({
+                    "token": True, "token_source": "fixture", "bot": {"username": "x"},
+                    "poller": "held", "errors": [], "heartbeat": {"age_s": 5.0}}))
+            return Resp(main_pid, "systemctl")
 
         class Fake:
             """A context manager, because the check reads both files with `with open(...)`.
@@ -3427,7 +3444,7 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
 
         import urllib.request as real_urlopen_mod
 
-        with mock.patch.object(real_subprocess, "run", return_value=Resp(main_pid)), \
+        with mock.patch.object(real_subprocess, "run", side_effect=fake_run), \
              mock.patch.object(real_urlopen_mod, "urlopen", return_value=FakeResponse()), \
              mock.patch("builtins.open", fake_open), \
              mock.patch.object(real_os, "sysconf", return_value=100), \
@@ -4341,3 +4358,48 @@ class AJobDescriptionThatNamesAGradeIsAClaimCase(unittest.TestCase):
         src = inspect.getsource(doctor)
         self.assertIn("if _held != _claims", src,
                       "and stay quiet when the prose and the grant agree")
+
+
+class TheBrokerAnswersWithTheTreeItRunsCase(unittest.TestCase):
+    """A broker's code digest must describe the code it LOADED, not the files on disk.
+
+    Round 78 gave the broker a stage list, and that caught one it had outlived. But the broker also
+    holds the FAILURE CLASSIFIER, and `_close_run` runs in the broker -- so a rule-order fix in
+    `failure.py` waits on a restart exactly as a new stage does. Measured live 2026-11-23: a
+    classifier fix committed at 01:01 UTC had not applied at 01:03, the broker having been up since
+    the previous evening, and every check said the broker was current.
+
+    Two rounds, one shape: a long-lived process serving code that predates a fix, with nothing
+    saying so.
+    """
+
+    def test_the_fingerprint_is_frozen_at_import(self):
+        """The whole point. A fingerprint recomputed per request stats the FILES, so editing one after
+        start-up changes the answer without changing the running behaviour -- and the doctor compares
+        two readings of the same disk and reports a match. Measured: appending a line to `failure.py`
+        and re-running the doctor gave 'broker_stale: 0 findings' on exactly the defect this detects.
+
+        A detector that cannot fire is worse than no detector, because it answers the question.
+        """
+        from holon.execution import isolation
+        import inspect
+        src = inspect.getsource(isolation)
+        self.assertIn("_CODE_AT_IMPORT", src,
+                      "the fingerprint must be taken once at import, not per request")
+        self.assertRegex(src, r"def code_fingerprint\(\) -> dict:\n(?:.*\n)*?    return dict\(_CODE_AT_IMPORT\)",
+                         "and the accessor must return the frozen snapshot without re-reading disk")
+
+    def test_the_broker_reports_its_code_with_the_stages(self):
+        from holon.execution import isolation
+        import inspect
+        src = inspect.getsource(isolation.handle_broker)
+        self.assertIn('"code": code_fingerprint()', src,
+                      "the broker must answer with the code it loaded, beside its stage list")
+
+    def test_the_doctor_compares_the_digest(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn('isolation.broker_stale', src)
+        self.assertIn('_theirs', src,
+                      "and compare the broker's digest to this tree's, naming the restart")

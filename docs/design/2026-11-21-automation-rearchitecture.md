@@ -2992,3 +2992,51 @@ onward.
 That is also the boundary on what this fix can claim. It corrects the classifier; it does not
 correct the ledger. Anyone reading the ledger before this commit should read 18 of its
 `permission` rows as landed results.
+
+## 5au. Round 84: the detector that could not fire
+
+Verifying round 83's classifier fix on the live estate found a `permission`-classed run at 00:45
+UTC whose log says the result landed. The fix was committed at 01:01 -- so the broker was still
+running the old `failure.py`.
+
+Round 78's `isolation.broker_stale` said nothing. It compares `SPECS` keys, and the stages had not
+changed.
+
+### The detector was narrower than its own problem
+
+Round 78 was built for "the broker predates the `repair` stage". But the broker holds far more than
+the contract -- including the **failure classifier**, and `_close_run` runs in the broker. So a
+rule-order fix waits on a restart exactly as a new stage does.
+
+Generalized: the broker reports a `code_fingerprint()` over every `.py` in the package, and the
+doctor compares it to this tree's.
+
+### The first implementation was wrong, and my own test caught it
+
+`code_fingerprint()` statted the files at **request** time. So the broker answered with the current
+disk state, the doctor compared two readings of the same disk, and reported a match.
+
+Measured: appending a line to `failure.py` and re-running the doctor gave
+
+    broker_stale: 0 findings
+
+on exactly the defect the check exists to detect.
+
+**A detector that cannot fire is worse than no detector, because it answers the question.**
+
+Fixed by taking the snapshot once at import, so the answer describes the code the process *loaded*:
+
+    _CODE_AT_IMPORT = _scan_code_fingerprint()
+
+Proven in both directions: silent when the digests match, fires when the tree moves after start,
+quiet again after a restart.
+
+### Also
+
+Documented `[healing] allow_unisolated_exec` in BYLAWS §6 -- a peer's key that was failing
+`bind.config` for everyone. The code was already written and commented; only the table row was
+missing.
+
+Two `test_adapters` failures and one `test_integrity` set remain, all pre-existing or a peer's
+in-progress work: the conformance clauses fail on `allow_unisolated_exec` being absent from a
+scratch instance, which is the peer's feature mid-flight.

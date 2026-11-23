@@ -109,6 +109,31 @@ def _isolation(k, add) -> dict:
             f"'unknown stage' and the run is recorded as a failed hand-in. Restart it "
             f"(`systemctl --user restart holon-broker`) -- the tree is correct, the PROCESS is old"
             + (f"; pid {running.get('pid')}" if running.get("pid") else ""))
+    # AND THE WHOLE TREE, NOT ONLY THE STAGES. Round 78's detector compared stages, which caught a
+    # broker that predated the `repair` stage and missed one that predated a change to the FAILURE
+    # CLASSIFIER -- `_close_run` runs in the broker, so a rule-order fix in `failure.py` waits on a
+    # restart exactly as a new stage does. Measured live 2026-11-23: a classifier fix committed at
+    # 01:01 UTC had not applied at 01:03 because the broker had been up since 04:32 the previous
+    # evening, and every check said the broker was current.
+    #
+    # The fingerprint answers the question the stage list cannot: is this process running the tree I
+    # am reading? A mismatch is an error naming the restart, because it is otherwise invisible --
+    # the code on disk is correct and the behaviour is not.
+    _mine = running.get("code") or {}
+    _theirs = None
+    try:
+        _theirs = isolation.code_fingerprint()
+    except Exception:                                          # pragma: no cover - defensive
+        _theirs = None
+    if _mine.get("digest") and _theirs and _mine.get("digest") != _theirs.get("digest"):
+        add("error", "isolation.broker_stale",
+            f"the broker is running a DIFFERENT TREE than this one (its code digest "
+            f"{_mine['digest'][:12]}… over {_mine.get('files')} files, this tree "
+            f"{_theirs['digest'][:12]}… over {_theirs.get('files')}): a rule, a stage or a fix "
+            f"committed since it started is not in effect for anything that runs through the broker, "
+            f"including the failure classifier that names why each run failed. Restart it "
+            f"(`systemctl --user restart holon-broker`) — the tree is correct, the PROCESS is old"
+            + (f"; pid {_mine.get('pid')}" if _mine.get("pid") else ""))
     if running.get("stages") and not running.get("annotation_repair"):
         add("error", "isolation.broker_stale",
             "the broker predates the annotation repair: a malformed `learnings` or `proposals` entry "
@@ -528,7 +553,15 @@ def _telegram_surface(k, add) -> None:
             env["HOLON_HOME"] = probe_home
         r = subprocess.run([_sys.executable, str(adapter), "probe", "--json"],
                            capture_output=True, text=True, timeout=30, env=env)
-        probe = _json.loads((r.stdout or "").strip() or "{}")
+        parsed = _json.loads((r.stdout or "").strip() or "{}")
+        # A PAYLOAD THAT IS NOT AN OBJECT IS A PROBE THAT DID NOT WORK. The adapter's contract is
+        # one JSON object; anything else -- an exit code, a traceback one line long, an empty
+        # stdout -- means the adapter could not answer, and reading `.get` off it would raise
+        # inside `doctor.run`, taking the whole report down over a check that is supposed to make
+        # the report more honest.
+        if not isinstance(parsed, dict):
+            raise ValueError(f"probe returned {type(parsed).__name__}, not an object")
+        probe = parsed
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         add("warning", "telegram.unreachable",
             f"the dashboard's own probe could not be run: {type(e).__name__}: {e}")
