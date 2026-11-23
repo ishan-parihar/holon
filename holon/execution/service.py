@@ -6014,7 +6014,19 @@ class Kernel:
                     status = "gone"
                 else:
                     status = target["status"]
-                    if status not in vocab.TERMINAL:
+                    # `failed` IS NOT A CLOSE, AND THAT IS THE WHOLE CORRECTION. This sweep first read
+                    # `status in vocab.TERMINAL`, which includes `failed` -- and the generator above
+                    # DELIBERATELY opens an incident for a work that ended `failed` with two or more
+                    # failed runs ("a command that fails every night ended its work `failed` and told
+                    # nobody"). So the sweep closed 91 incidents at 04:15 and the generator re-opened
+                    # 84 of them at 04:42, because the work was still `failed` and still met its own
+                    # condition. Closing an incident whose cause the generator keeps re-finding is not
+                    # a repair, it is a loop -- and it made the board WORSE, not better.
+                    #
+                    # A work that ended `failed` is a record someone must read; a work that ended
+                    # `done` or `cancelled`, or is gone, is a condition that no longer exists. Only
+                    # the second kind is this sweep's to close.
+                    if status == "failed" or status not in vocab.TERMINAL:
                         continue
                 self.work._finish(self.work.get(row["id"]), "done",
                                   f"the work {ref} is {status}; no run is left to fail",

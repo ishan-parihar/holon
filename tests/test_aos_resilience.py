@@ -1174,21 +1174,23 @@ class ADueWakeWithNothingToClaimRunsNoDriver(KernelCase):
 
 
 class AnIncidentAboutRunsThatCannotFailAgainIsClosedCase(KernelCase):
-    """An incident nothing can resolve is an incident nobody reads.
+    """An incident nothing can resolve is an incident nobody reads -- but a FAILED work is a record.
 
-    MEASURED LIVE 2026-11-23: 163 open incidents on the Chair's board, and **91 of the 93**
-    `Incident: runs keep failing on <task>` rows named a task that had since reached `failed`. The
-    work is over -- no run is left to fail -- and the incident stayed open forever.
+    CORRECTED IN ROUND 95, AND THE FIRST VERSION WAS WRONG IN A WAY WORTH RECORDING. This sweep was
+    written reading `status in vocab.TERMINAL`, which includes `failed`. The generator deliberately
+    opens an incident for a work that ended `failed` with two or more failed runs ("a command that
+    fails every night ended its work `failed` and told nobody"), so the sweep closed 91 incidents on
+    the live instance at 04:15 and the generator re-opened 84 of them at 04:42 -- because the work was
+    still `failed` and still met its own condition. Closing an incident whose cause the generator
+    keeps re-finding is not a repair, it is a loop, and it made the board worse.
 
-    `_resolve_incidents` closes the doctor family, and its own docstring gives the reason this
-    matters: "an incident someone has already made obsolete stays open, so nobody reads it, and the
-    next real one arrives beside a pile of closed-but-open ones." The incident generator keys a row
-    per stuck task, so one bad afternoon leaves a hundred permanent entries.
+    A work that ended `failed` is a record someone must read. A work that ended `done` or
+    `cancelled`, or is gone, is a condition that no longer exists. Only the second kind is this
+    sweep's to close.
     """
 
     def _fixture(self, work_status):
-        """A work in `work_status` (None = still open) and an incident naming it, both written
-        through the kernel's own APIs where they exist."""
+        """A work in `work_status` (None = still open) and an incident naming it."""
         wid = self.k.work.add_work("fixture: a stuck work", "fixture", dept="eng",
                                    source="kernel", requested_by="kernel")["id"]
         if work_status:
@@ -1197,22 +1199,32 @@ class AnIncidentAboutRunsThatCannotFailAgainIsClosedCase(KernelCase):
         self.assertIsNotNone(inc, "the fixture must create the incident, or this proves nothing")
         return wid, inc["incident"]
 
-    def test_a_terminal_work_closes_its_run_failure_incident(self):
-        wid, inc = self._fixture("failed")
+    def test_a_done_work_closes_its_run_failure_incident(self):
+        wid, inc = self._fixture("done")
         closed = self.k._resolve_run_failure_incidents()
         self.assertEqual(len(closed), 1, "the fixture must reach the sweep, or this proves nothing")
         self.assertEqual(self.k.work.get(inc)["status"], "done")
 
-    def test_a_live_work_keeps_its_incident(self):
-        """The other direction: a work that is still open can fail again, so its incident is a live
-        condition and must survive the sweep."""
-        wid, inc = self._fixture(None)
+    def test_a_cancelled_work_closes_its_run_failure_incident(self):
+        wid, inc = self._fixture("cancelled")
+        self.assertEqual(len(self.k._resolve_run_failure_incidents()), 1)
+        self.assertEqual(self.k.work.get(inc)["status"], "done")
+
+    def test_a_failed_work_keeps_its_incident(self):
+        """The correction. `failed` is a record, not an obsolete condition: the generator opens an
+        incident for it on purpose, and a sweep that closed it would be re-opened on the next pass."""
+        wid, inc = self._fixture("failed")
         self.assertEqual(self.k._resolve_run_failure_incidents(), [],
-                         "a live work's incident must not be swept away")
+                         "a failed work's incident is the record of that failure")
+        self.assertNotEqual(self.k.work.get(inc)["status"], "done")
+
+    def test_a_live_work_keeps_its_incident(self):
+        wid, inc = self._fixture(None)
+        self.assertEqual(self.k._resolve_run_failure_incidents(), [])
         self.assertNotEqual(self.k.work.get(inc)["status"], "done")
 
     def test_the_close_is_hash_chained_and_names_its_reason(self):
-        wid, inc = self._fixture("failed")
+        wid, inc = self._fixture("done")
         self.k._resolve_run_failure_incidents()
         ev = self.k.wconn.execute(
             "SELECT actor, to_status, note FROM events WHERE entity_id=? AND to_status='done'",
