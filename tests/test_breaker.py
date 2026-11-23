@@ -1628,6 +1628,50 @@ class GuardRearmCase(KernelCase):
         k._rearm_gated("no_such_work", "unit.down")   # must not raise
         self.assertEqual(k.work.breaker.gated_subjects(), [])
 
+    def test_a_gate_at_another_stage_is_found_and_rearmed(self):
+        """The re-arm lookup must read the stage the gate was written at, not a hardcoded one.
+
+        FOUND BY THE 2026-11-24 HYDROGEN REVIEW, and it is the third lock on the release path:
+        `_rearm_gated` looked its row up at a literal `"execute"` in three places, so a gate
+        recorded at ANY other stage could never be found -- let alone released. Measured on the
+        live estate the same day: 50 gates, **39 at a stage other than execute** (research 12,
+        retro 8, plan 8, approve 8, repair 2, verify 1). Clearing the other two locks (a blank
+        `check_id`, an empty `guards` table) would still have left 39 of 50 releases unreachable.
+        """
+        import holon.execution.breaker as bk
+        k = self.k
+        if k.work.breaker is None:
+            k.work.breaker = bk.Breaker(k.wconn)
+        k.work.breaker.record_failure("work:w9", "retro", "operational", note="denied",
+                                      check_id="unit.down")
+        self.assertTrue(k.work.breaker.is_gated("work:w9", "retro"))
+        k._rearm_gated("w9", "unit.down")
+        self.assertFalse(k.work.breaker.is_gated("work:w9", "retro"),
+                         "a gate at `retro` must be reachable by the re-arm lookup")
+
+    def test_the_rearm_finds_a_gate_at_each_live_stage(self):
+        """One case per stage, not only the one the author had in mind.
+
+        A test at the stage where the old code worked passes with the gap wide open -- the
+        original bug was invisible to every existing test precisely because they all gated at
+        `execute`, which is the one stage the hardcoded lookup could still reach.
+        """
+        import holon.execution.breaker as bk
+        k = self.k
+        if k.work.breaker is None:
+            k.work.breaker = bk.Breaker(k.wconn)
+        stages = [s for s in ("research", "plan", "approve", "execute", "verify", "retro",
+                              "repair", "contract_rubric")]
+        for i, st in enumerate(stages):
+            wid = f"w{i}"
+            k.work.breaker.record_failure(f"work:{wid}", st, "operational", note="denied",
+                                          check_id="unit.down")
+        for i, st in enumerate(stages):
+            wid = f"w{i}"
+            k._rearm_gated(wid, "unit.down")
+            self.assertFalse(k.work.breaker.is_gated(f"work:{wid}", st),
+                             f"a gate at `{st}` must be reachable")
+
     def test_the_guard_loop_calls_the_rearm(self):
         """A source-level guard: `_guard_triggers` must join the guard to the gate."""
         import inspect

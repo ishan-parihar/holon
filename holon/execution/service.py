@@ -38,7 +38,17 @@ from holon.core import db
 from holon.core.db import connect, migrate, now, write_txn, close as db_close
 from holon.core.ids import new_id
 from holon.core.paths import Home
-from holon.core.vocab import CHAIR, EXECUTIVE
+from holon.core.vocab import CHAIR, EXECUTIVE, STAGES, BREAKER_BOUNDARIES
+
+
+# EVERY STAGE A GATE CAN BE WRITTEN AT. `automation_gates` is keyed (subject_key, stage), and the
+# stage is either a real pipeline stage or one of the breaker's own boundaries -- `record_failure`
+# is called with the task's own stage, and `gated_subject_keys` also offers the four boundaries.
+# `_rearm_gated` used to look its row up at a hardcoded `"execute"` in three places, so a gate
+# recorded on any other stage could not be found at all. Measured 2026-11-24: 50 live gates, 39 at
+# a stage other than `execute` (research 12, retro 8, plan 8, approve 8, repair 2, verify 1). A
+# lookup that enumerates the key spaces but not the stage space is the same defect one field over.
+_GATE_STAGES = tuple(STAGES) + tuple(BREAKER_BOUNDARIES)
 from holon.execution import autonomy, briefs, drivers, bylaws, grading, isolation, security, failure
 from holon.execution import breaker
 from holon.execution import lifecycle
@@ -3778,22 +3788,38 @@ class Kernel:
         # Try the name as given, then the two keys a subject may be filed under. The RESOLVED key
         # is what must be probed -- probing the raw name opens nothing, which is the bug this
         # assignment fixed: the lookup found the row and then released a different string.
+        #
+        # AND AT THE STAGE THE GATE NAMES, NOT ONLY `execute`. Found by the 2026-11-24 Hydrogen
+        # review: this method looked its row up at a hardcoded `"execute"` in three places, so a
+        # gate recorded on any other stage could never be FOUND -- let alone released. Measured on
+        # the live estate the same day: 50 gates, **39 at a stage other than `execute`** (research
+        # 12, retro 8, plan 8, approve 8, repair 2, verify 1). A third lock, independent of the two
+        # the pack already named (a blank `check_id` and an empty `guards` table): clearing the
+        # first two would still have left 39 of 50 releases unreachable.
+        #
+        # The stage comes off the row, so the reader consults the population its writer recorded --
+        # which is the recurring shape in this file, and the one this round finally sees in the
+        # code rather than only in the config.
         row = None
         key = None
+        stage = None
         for cand in (subject, f"work:{subject}", breaker.subject_key("template", subject),
                      breaker.subject_key("schedule", subject)):
             if not cand:
                 continue
-            row = self.work.breaker.gate(cand, "execute")
+            for st in _GATE_STAGES:
+                found = self.work.breaker.gate(cand, st)
+                if found is not None:
+                    row, key, stage = found, cand, st
+                    break
             if row is not None:
-                key = cand
                 break
         if row is None:
             return
         want = row["check_id"] if "check_id" in row.keys() else None
         if want and want != check_name:
             return
-        self.work.breaker.enter_probing(key, "execute", check_passed=True,
+        self.work.breaker.enter_probing(key, stage, check_passed=True,
                                         check=check_name)
 
     def is_gated(self, kind: str, ref: str) -> bool:
