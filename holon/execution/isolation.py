@@ -133,6 +133,7 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
                 # Round 68's fix is a function, not a stage: a broker older than it still voids a
                 # whole submission over a malformed annotation, and the stage list would not show it.
                 "annotation_repair": hasattr(_contract, "_drop_malformed_annotations"),
+                "code": code_fingerprint(),
                 "pid": os.getpid(),
             })})
             return
@@ -158,6 +159,50 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
         finally:
             sys.stdin = stdin
         _send(conn, {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
+
+
+def _scan_code_fingerprint() -> dict:
+    """Fingerprint the `holon` package as it sits ON DISK right now.
+
+    WHY A FINGERPRINT AND NOT A STAGE LIST. Round 78 taught the broker to answer with its stage
+    list, because a broker that predated the `repair` stage refused every repair hand-in. That
+    detector was narrower than the problem: the broker also holds the FAILURE CLASSIFIER, and
+    `_close_run` runs in the broker -- so a rule-order change in `failure.py` does not reach a
+    running broker either. Measured live 2026-11-23: a classifier fix committed at 01:01 UTC did not
+    apply until the broker was restarted, and the doctor's stage comparison could not see it, because
+    the stages had not changed.
+
+    So report the code itself. Every `.py` under the package root contributes its relative path, size
+    and mtime; the digest is over that list. Any edit anywhere in the kernel changes it, which is
+    exactly the question -- "is the process running the tree I am looking at?"
+    """
+    import hashlib as _h
+    import holon as _holon
+    root = Path(_holon.__file__).resolve().parent
+    rows = []
+    for f in sorted(root.rglob("*.py")):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        rows.append(f"{f.relative_to(root).as_posix()}:{st.st_size}:{st.st_mtime_ns}")
+    return {"algorithm": "holon-py-v1", "files": len(rows),
+            "digest": _h.sha256("\n".join(rows).encode()).hexdigest()[:32]}
+
+
+# THE SNAPSHOT IS TAKEN AT IMPORT, AND THAT IS THE WHOLE POINT. A fingerprint recomputed per request
+# describes the FILES, not the CODE THIS PROCESS LOADED -- so editing a file after start-up changes
+# the answer without changing the running behaviour, and the doctor compares two readings of the same
+# disk and reports a match. Measured the moment it was written: appending a line to `failure.py` and
+# re-running the doctor produced "broker_stale: 0 findings", because the broker statted the edited
+# file and answered with the new digest. A detector that cannot fire is worse than none.
+_CODE_AT_IMPORT = _scan_code_fingerprint()
+
+
+def code_fingerprint() -> dict:
+    """What code THIS PROCESS loaded, frozen at import: the answer a doctor can compare against a
+    tree that has since moved."""
+    return dict(_CODE_AT_IMPORT)
 
 
 def broker_code_version(address: str, timeout: float | None = 10) -> dict:
