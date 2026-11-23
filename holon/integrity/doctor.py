@@ -728,7 +728,19 @@ def _telegram_surface(k, add) -> None:
             add("warning", "telegram.poller",
                 f"the dashboard's poller is running but failing: {beat.get('errors')} consecutive "
                 f"errors, last: {str(beat.get('last_error'))[:160]}")
-        if probe.get("poller") == "free":
+        # A SINGLE "free" SAMPLE IS NOT PROOF, AND THIS FIRED ON A COIN FLIP. MEASURED 2026-11-23:
+        # the serve's long-poll holds for 25 s of every cycle, so an instant getUpdates lands in the
+        # gap between polls about half the time -- eight probes in a row returned
+        # `free held free held free held free held`, while the serve's own heartbeat showed
+        # `errors: 0` and a 15 s pulse. The doctor opened an ERROR on every "free" half: "every
+        # button on every digest is dead", which was false, on the Chair's own surface.
+        #
+        # The heartbeat is the designed liveness signal -- written on every poll, including a failed
+        # one (that is what caught the 43-hour outage). So "free" only means nothing is consuming
+        # when the heartbeat does NOT prove the loop is turning: either it is stale (the WEDGED
+        # branch above owns that) or it is missing (a poller that never started).
+        _alive = age is not None and age <= 180 and not beat.get("errors")
+        if probe.get("poller") == "free" and not _alive:
             add("error", "telegram.poller",
                 f"NOTHING is consuming the Chair's inbox: the dashboard's own getUpdates answered "
                 f"normally for @{who or 'this token'} (from {source}), so no process holds its one "
