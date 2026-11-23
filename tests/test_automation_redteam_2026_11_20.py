@@ -84,6 +84,54 @@ class SpawnBoundCase(KernelCase):
         self.assertEqual(out.get("script_deferred"), 2, out.get("fired"))
         self.assertEqual(len([f for f in out["fired"] if f.get("script")]), 2)
 
+    def test_a_trigger_that_held_something_says_so_in_the_summary(self):
+        """A count is not a report. `cmd_tick` printed "N triggers" and nothing else.
+
+        MEASURED 2026-11-24: `_probation_reviews` was holding two employees whose probation
+        confirmations the head had already rejected, and the only surface that could have said
+        so was counting them -- 267 of those rejections had accumulated with no line anywhere
+        naming one. The tick summary now appends the notes of triggered items that carry one.
+
+        This drives the formatter the summary uses, on the payload the loop actually returns.
+        """
+        # DRIVE cmd_tick, NOT THE FORMATTER. A first version called `_trigger_notes` directly
+        # and passed with the call site deleted -- the mutation "summary + '' " went green. The
+        # guard has to fail when the SUMMARY loses the clause, so it has to build the summary.
+        import io
+        import contextlib
+        from holon import cli as _cli
+
+        class _Stub:
+            def tick(self, foreground=False):
+                return {"swept": [], "triggered": [
+                    {"probation_rejected": "emp_1", "note": "Nila's confirmation was rejected"},
+                    {"probation_rejected": "emp_2", "note": "Remy's confirmation was rejected"},
+                ], "fired": [], "notified": [], "delivered": [], "trigger_failures": []}
+
+        class _Args:
+            foreground = True
+            json = False
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _cli.cmd_tick(_Args(), _Stub())
+        printed = buf.getvalue()
+        clause = printed
+        self.assertIn("HELD 2", clause, f"the summary must say how many it held: {printed!r}")
+        self.assertIn("emp_1", clause, "and who, by the id the loop named")
+        self.assertIn("rejected", clause, "and why")
+
+        # and a tick that held nothing must not grow a clause
+        class _Quiet(_Stub):
+            def tick(self, foreground=False):
+                return {"swept": [], "triggered": [{"work": "w1"}], "fired": [],
+                        "notified": [], "delivered": [], "trigger_failures": []}
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            _cli.cmd_tick(_Args(), _Quiet())
+        self.assertNotIn("HELD", buf2.getvalue(),
+                         "an ordinary trigger has its own surface and needs no note here")
+
     def test_the_bound_default_keeps_a_full_backlog_from_one_import(self):
         """8 by default — and the default is a REAL number, not an absent key that reads as 0.
 

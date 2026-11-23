@@ -1791,7 +1791,40 @@ def cmd_tick(args, k):
                     + (f"; {out['script_deferred']} SCRIPT STAGE(S) DEFERRED (spawn bound)"
                        if out.get("script_deferred") else "")
                     + (f"; {len(out['trigger_failures'])} LOOP(S) RAISED: "
-                       f"{', '.join(out['trigger_failures'])}" if out.get("trigger_failures") else ""))
+                       f"{', '.join(out['trigger_failures'])}" if out.get("trigger_failures") else "")
+                    # A TRIGGER THAT HELD SOMETHING MUST SAY SO, NOT JUST BE COUNTED. The summary
+                    # printed "N triggers" and nothing else, so a loop that returned a decision
+                    # and a reason -- `_probation_reviews` now returns `probation_rejected` for a
+                    # confirmation the head already rejected -- produced a line indistinguishable
+                    # from a tick that did nothing. MEASURED 2026-11-24: the loop was holding two
+                    # employees and the only surface that could have said so was counting them.
+                    # This is clause 5 in the small: a refusal nobody is told about is a refusal
+                    # that did not happen.
+                    + _trigger_notes(out.get("triggered")))
+
+
+def _trigger_notes(triggered) -> str:
+    """The notes carried by triggered items, as one clause of the tick summary.
+
+    Only items that NAME something are listed: a trigger that opened work already appears on
+    the board under its own title, while a trigger that HELD -- a rejected proposal not
+    re-asked, a proposal parked -- has no other surface. Capped, because one tick may hold
+    many and the summary is one line.
+    """
+    notes = []
+    for t in triggered or []:
+        if not isinstance(t, dict):
+            continue
+        note = t.get("note")
+        if not note:
+            continue
+        who = t.get("probation_rejected") or t.get("ref") or t.get("id") or ""
+        notes.append(f"{who}: {note}" if who else str(note))
+    if not notes:
+        return ""
+    shown = "; ".join(notes[:3])
+    more = len(notes) - 3
+    return f"; HELD {len(notes)} ({shown}{f' and {more} more' if more > 0 else ''})"
 
 
 @command("schedule add", "chair", "when an employee wakes (wake) or a recurring plan fires (recurring): a wake schedule is what dispatches a body at all",
