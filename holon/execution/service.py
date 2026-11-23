@@ -5779,6 +5779,46 @@ class Kernel:
                 f"What this means: the fault is live and unattended — the next tick repeats it until it is fixed.\n"
                 f"What to run: `holon doctor` — this incident is done when the `{check}` check reports clean.")
 
+    def watchdog(self) -> dict:
+        """N-1's watchdog half: an OUT-OF-TICK check that the clock is alive, opening an incident
+        when it is not — callable by a timer that runs independently of `holon tick`.
+
+        THE GAP THIS CLOSES (Hydrogen B-1). `heartbeat.stale` and `_doctor` both run INSIDE the
+        tick; the one instrument that could name a dead clock was the clock, so a `holon tick` that
+        is wedged or crash-looping (the 2026-11-23 live outage, and the 568-minute silence of
+        2026-10-31) reaches nobody. A watchdog that runs on its OWN timer — a separate systemd unit
+        that does not share the tick's fate — reads the same stamp and, if it is stale, opens the
+        incident directly. Fail-safe by construction: when the tick is healthy the stamp is fresh
+        and the watchdog is silent; when the tick is dead the watchdog is exactly what survives to
+        say so. It reuses `doctor.heartbeat_age_minutes` so it can never disagree with the doctor
+        about what "stale" means (one rule, not a copy).
+        """
+        from holon.integrity import doctor
+        state, age = doctor.heartbeat_age_minutes(self)
+        if state == "fresh":
+            return {"heartbeat": "fresh", "age_min": int(age or 0)}
+        if state == "absent":
+            # A young instance that has never ticked is not a fault; the doctor treats it the same.
+            return {"heartbeat": "absent"}
+        # stale or unreadable: open the incident the dead clock could not open for itself. `_incident`
+        # de-dupes by title, so a watchdog that fires every few minutes leaves ONE incident, not one
+        # per tick -- the same promise `_doctor` makes.
+        title = "Incident: the heartbeat has stopped"
+        if state == "unreadable":
+            intent = ("The out-of-tick watchdog read `.clock/last_tick` and could not parse it: the "
+                      "heartbeat's liveness stamp should hold one integer, the unix seconds of the last "
+                      "successful tick. The clock (`holon tick`) is not proving it is alive. Restart it "
+                      "and read the tick's errors in the journal / the gateway's log.")
+        else:
+            intent = (f"The out-of-tick watchdog read `.clock/last_tick` and it is {int(age or 0)} minutes "
+                      "old (the tick runs every 2 minutes): the heartbeat has stopped, so due operations "
+                      "never fire and expired leases never renew. This incident was opened from OUTSIDE the "
+                      "tick precisely because the tick is what died -- the in-tick `heartbeat.stale` check "
+                      "could not run to raise it. Restart `holon tick` and read its errors in the journal / "
+                      "the gateway's log.")
+        r = self._incident(title, intent)
+        return {"heartbeat": state, "age_min": int(age) if age is not None else None, "incident": r}
+
     def _doctor(self) -> list[dict]:
         """Integrity on the heartbeat: every `doctor_every_min`, run `holon doctor`; each failing check opens
         an incident (one per check until it is resolved), which the Chair is told about."""

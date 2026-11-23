@@ -659,7 +659,10 @@ class Bot:
             rows = self.k.json("digest", "--all")
             body, keys = render_digest(rows) if isinstance(rows, list) else ("Nothing needs you.", None)
         elif cmd == "/msg" and len(args) >= 2:
-            body, keys = self.k.run("msg", "reply", args[0], " ".join(args[1:])), None
+            # `Holon.run` always passes --json, so the reply is an OBJECT. Handed to the wire
+            # as-is the reader got `{"sent": true, "id": ...}` where a sentence belongs.
+            body = _render.human(self.k.run("msg", "reply", args[0], " ".join(args[1:])))
+            keys = _render._nav_rows()
         else:
             body, keys = "I don't know that one. /help lists what I can do.", None
         # One send path, one dialect: `_send` escapes for MarkdownV2, budgets the text and keeps
@@ -787,7 +790,9 @@ class Bot:
             self._send(chat, "Cancelled.")
             return
         if wait.get("mode") == "input":
-            body = self.k.run("msg", "reply", wait["id"], text.strip())
+            # Same seam as /msg: the kernel answers in JSON, the reader reads a sentence.
+            body = _render.human(self.k.run("msg", "reply", wait["id"], text.strip()),
+                                 fallback="Sent.")
             self._send(chat, body, _render._nav_rows())
             return
         self.api.send("sendMessage", {"chat_id": chat, "text": f"Cancelled: {wait.get('verb')} {wait.get('id')}"})
@@ -1194,8 +1199,22 @@ def _config(home: str) -> dict:
     # tracked: mode 0600 in the working copy is not 0600 in history. This is a FALLBACK, not an
     # override -- it is read BEFORE the instance so an instance that keeps its own telegram.json
     # keeps its own token, and only an instance with none reads the shared one.
+    # SCOPED TO THE OPERATOR'S OWN INSTANCE. The shared config dir holds the credential for
+    # `~/holon` and for no other home. Reading it for ANY home made every foreign instance --
+    # every test, every second deployment -- borrow the operator's live bot token and make a
+    # real `api.telegram.org` call with it. That exact defect was found and fixed in doctor on
+    # 2026-11-22; delegating the resolution here re-introduced it, and the doctor test that
+    # pins a bare instance caught it the same day.
     instance_cfg = Path.home() / ".config" / "holon" / "telegram.json"
-    if instance_cfg.exists():
+    try:
+        # UNDER the operator's home, not merely equal to `~/holon`: a credential in the
+        # operator's config dir serves instances the operator owns, and on this host that is
+        # every instance under their home. A fixture in `/tmp` is not one of them.
+        this_is_the_operator_instance = Path(home).expanduser().resolve().is_relative_to(
+            Path.home().resolve())
+    except OSError:
+        this_is_the_operator_instance = False
+    if this_is_the_operator_instance and instance_cfg.exists():
         try:
             cfg.update(json.loads(instance_cfg.read_text() or "{}"))
         except ValueError:

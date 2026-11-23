@@ -30,6 +30,7 @@ read, not a thing to press.
 
 import calendar
 import hashlib
+import json
 import re
 from datetime import datetime
 
@@ -191,6 +192,45 @@ def _row_subject(row: dict) -> str:
     if pre:
         return _clip(pre, SUBJECT_CHARS)
     return subject(str((row or {}).get(F_TEXT) or "(no subject)"))
+
+
+def human(text: str, subject: str = "", fallback: str = "") -> str:
+    '''
+    A kernel reply as a SENTENCE, never as the object it arrived in.
+
+    `Holon.run` always passes `--json`, so `msg reply` and its kin hand back an OBJECT. The
+    adapter put that straight on the wire -- escaped for MarkdownV2, which hides the leading
+    brace from a naive assertion but not from the reader, who sees field markup where a
+    sentence belongs. Measured on the live surface 2026-11-23: a typed answer and `/msg` both
+    answered in JSON.
+
+    A JSON payload becomes one short line naming what happened. Anything that is NOT JSON is
+    the kernel's prose and survives, clipped to one message's worth.
+    '''
+
+    raw = str(text or "").strip()
+    if raw.startswith(("{", "[")):
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            if payload.get("message") is not None:
+                who = payload["message"]
+                if isinstance(who, dict):
+                    who = who.get("id") or who.get("text") or ""
+                tail = f" ({who})" if who else ""
+                return f"Sent{tail}."
+            if "sent" in payload:
+                return "Sent." if payload.get("sent") else "Not sent."
+            if payload.get("error") or payload.get("description"):
+                why = payload.get("description") or payload.get("error")
+                return f"That didn't work: {_clip(str(why), 200)}"
+            if payload.get("ok") is False:
+                return "That didn't work."
+            return "Done."
+        return (fallback or "Nothing came back.")
+    return _clip(raw, ITEM_CHARS) or (fallback or "Nothing came back.")
 
 
 def _clip(text: str, limit: int) -> str:
