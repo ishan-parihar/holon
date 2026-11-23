@@ -1334,7 +1334,7 @@ def run(k) -> list[dict]:
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "card.unreadable", f"a job description could not be checked: {e}")
 
-    # A VACANT SLOT IS A DEPARTMENT CANNOT DO ITS OWN WORK, AND `dept roles` HAS SAID SO FOR
+    # A VACANT SLOT IS A DEPARTMENT THAT CANNOT DO ITS OWN WORK, AND `dept roles` HAS SAID SO FOR
     # DAYS WITH NOBODY READING IT. Measured live 2026-11-23: the executive bylaws declare a
     # `charter` slot holding `["steward"]`, and `steward` is the ONLY role that performs `repair`
     # and `retro`. No employee fills it -- Ava is head+planner, Uma researcher, Vik verifier -- and
