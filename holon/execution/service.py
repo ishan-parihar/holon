@@ -913,7 +913,8 @@ def _smoke_payload(raw: str | None) -> tuple[str | None, list[dict]]:
 
 
 class Kernel:
-    def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False):
+    def __init__(self, home: Home, actor: str = CHAIR, readonly: bool = False,
+                 allow_behind: bool = False):
         self.home = home
         self.actor = actor
         # AGENTS.md: "read live state only with mode=ro ... before you conclude." An audit,
@@ -941,7 +942,19 @@ class Kernel:
         # read-only Kernel was constructed over an unmigrated db. A caller that forgets must
         # get a no-op (that is `db.migrate`'s guard), and a Kernel that KNOWS it is read-only
         # must not call it at all.
-        if not readonly:
+        # `allow_behind` IS FOR `holon migrate` AND NOTHING ELSE. MEASURED LIVE 2026-11-23: the
+        # gate below raises on any writable open of a database with a pending migration, and
+        # `cmd_migrate` receives an ALREADY-CONSTRUCTED Kernel -- so the one command whose entire
+        # purpose is to resolve that state refused to run, telling the operator to run
+        # `holon migrate`. Every command on the instance was dead until someone edited the database
+        # by hand, and the message named a command that could not execute. No test caught it,
+        # because the suite proves the REFUSAL and never runs the recovery.
+        #
+        # The caller that passes this is `cmd_migrate`, which snapshots first (unless `--yes`) and
+        # then calls `db.migrate` itself. It is not a general escape hatch: it is not reachable from
+        # the CLI except on that one verb, and the gate's whole point -- that opening a database
+        # must never be a request to migrate -- is untouched for every other path.
+        if not readonly and not allow_behind:
             # R7: a NEW database is initialised here; an ESTABLISHED one that is behind REFUSES.
             # This call was `migrate(...)`, so any writable process that opened an instance upgraded
             # it -- measured 2026-11-18, when 0032 rode in before its `vocab.py` update and broke

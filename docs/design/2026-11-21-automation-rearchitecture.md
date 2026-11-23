@@ -3223,3 +3223,44 @@ the Chair's, not the kernel's:
 and the same for the other four. Recorded rather than automated, because a kernel that
 silently rewrites the breaker's own rows to undo its own gates is a kernel that cannot be
 trusted to leave them alone.
+
+## 5ay. Round 88: the escape hatch that could not open its own door
+
+`holon migrate` is the one command that resolves `SchemaBehind`. With one pending migration it
+refused to run, on exactly that state, naming itself in its own refusal:
+
+    holon: SchemaBehind: the work database holds data and is behind this checkout ...
+    Run `holon migrate` -- it snapshots first.
+
+`Kernel.__init__` calls `db.init_or_check`, which raises on any writable open of a behind database
+-- and `cmd_migrate` is handed an already-constructed Kernel. So on such an instance **every**
+command is dead: status, tick, lint, doctor, the lot. The only way out was a hand-edited database.
+
+The suite proved the refusal and never ran the recovery. The round-73 shape -- a documented
+mechanism with no reachable caller -- applied to the escape hatch itself.
+
+### The fix
+
+`allow_behind` on the Kernel, passed by the CLI only when the command path is `("migrate",)`,
+defaulting to False. Derived from the command path rather than trusted, so no other verb can reach
+it, and the 2026-11-18 outage (opening the database *was* the request to migrate) stays closed.
+
+Four guards: the gate still refuses for every other path, the flag opens a behind database, it is
+not default-on, and only that verb passes it.
+
+### My own error, recorded rather than buried
+
+A rehearsal intended for a scratch copy hit the **live** instance. I read the snapshot path
+`~/holon/backups/holon-backup-20261123T030454` in the output of a command I believed was aimed at
+`.mg`, and re-typed the same command after remaking `.mg`; the second run resolved differently and
+migration 0040 was applied to `~/holon/execution/runtime/work.db` at 03:05:04.
+
+It was the intended migration, on the instance that needed it, with a snapshot taken first by the
+command's own contract. The live doctor and tick both ran clean afterwards. But it was not what I
+meant to do, and the discipline failure is worth more than the incident:
+
+> A destructive command rehearsed by hand must be proven against the copy's OWN path first, and
+> never re-typed after seeing a live path in the output.
+
+The general form: a command that prints an absolute path is telling you which tree it acted on.
+Read that line before running it again.
