@@ -3201,3 +3201,25 @@ The reader-vs-writer family again, one stage over: the reaper writes a subject t
 cannot reach, and writes it at a stage the success path does not clear. Round 33 and round 40
 fixed the same family for `template:`/`work:`; the schedule key was the one they left, because
 nothing linked a task back to the schedule that woke it.
+
+### The five gates already written
+
+The fix prevents new gates and lets new successes clear correctly-keyed ones. It does **not**
+migrate the five that exist: they were written at stage `execute` by the old code, and a
+`research` success still will not clear them, because the stage is part of the key.
+
+    sch_01M77A3PCVJA7ZYKZ971JE   execute  gated  streak=2  02:05
+    sch_01M77A3PGZBC7DBACW28PV   execute  gated  streak=2  02:05
+    sch_01M77A3PSHA9DXV2CS5VTD   execute  gated  streak=2  02:05
+    sch_01M77A3QF7W87JD768T1V6   execute  gated  streak=2  02:05
+    sch_01M77A3R5EN7E5RE4R2MKW   execute  gated  streak=2  02:05
+
+`Breaker.release()` defaults to `by="chair"` and is the one way a gate opens without a check
+passing. That is deliberate -- an operator release is an operator's call -- so migrating them is
+the Chair's, not the kernel's:
+
+    holon lifecycle release --stage execute schedule:sch_01M77A3PCVJA7ZYKZ971JEWBNX
+
+and the same for the other four. Recorded rather than automated, because a kernel that
+silently rewrites the breaker's own rows to undo its own gates is a kernel that cannot be
+trusted to leave them alone.
