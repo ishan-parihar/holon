@@ -48,7 +48,7 @@ AI-augmented architecture. | 48 public repos · 17 MCP servers · 1,190 tools ·
 **Replace with:**
 ```
 AI Infrastructure Engineer | Agent runtimes, MCP tooling & verifiable backend systems
-(Rust, Python, TypeScript) | 7 yrs engineering, 3 building agent systems | Remote & Noida
+(Rust, Python, TypeScript) | 3 yrs in software | Global Remote & Noida NCR
 ```
 
 **Why each piece:**
@@ -57,7 +57,7 @@ AI Infrastructure Engineer | Agent runtimes, MCP tooling & verifiable backend sy
 |---|---|
 | `AI Infrastructure Engineer` first | the searchable title; "Agentic AI Systems Engineer & Operator" matches no recruiter boolean |
 | stack named | `Rust`, `Python`, `TypeScript` are the tokens recruiters filter on; none appeared before |
-| `7 yrs engineering, 3 building agent systems` | **not** `7 Yrs Exp`. See the tenure section below — a bare 7 next to an AI title is a claim you cannot defend, and LinkedIn already publishes the real breakdown beside it |
+| `3 yrs in software` | **not** `7 Yrs Exp` and **not** `7 yrs engineering`. See the tenure section below |
 | `Global Remote & Noida NCR` | states both lanes; `remote_only: true` and the NCR cities both come from the profile |
 | **all four numbers gone** | 48 ✅ but 17 ❌ (is 21), 1,190 ❌ (is 1,379), 31,102 `[UNSOURCED]` |
 | `AI-augmented` gone | reads as a euphemism for prompt-wrapping next to "Architecture and Interiors" |

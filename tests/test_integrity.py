@@ -926,6 +926,57 @@ class Doctor(KernelCase):
         self.assertIn("holon_bot", polling[0]["message"],
                       "the reader must be told WHICH bot is unpolled")
 
+    def test_a_wedged_poller_is_caught_by_its_own_pulse(self):
+        """The check that would have caught the 43-hour outage (2026-11-23).
+
+        `systemctl is-active` cannot tell a loop that is turning from one that is not, and a
+        journal's last line reads the same either way. The serve writes a pulse every poll, so
+        its AGE is the finding -- and it fires on an `active` unit, which is the case systemd
+        and the `is-active` probe both call healthy.
+        """
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": 7200.0, "pid": 4242, "errors": 0, "last_error": ""}})
+        wedged = [f for f in findings if f["check"] == "telegram.poller"]
+        self.assertEqual(len(wedged), 1, "a stale pulse is the poller being dead")
+        self.assertEqual(wedged[0]["severity"], "error")
+        self.assertIn("7200s ago", wedged[0]["message"])
+        self.assertIn("4242", wedged[0]["message"], "the pid is what the reader needs to look at")
+
+    def test_a_fresh_pulse_on_an_active_unit_raises_nothing(self):
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": 12.0, "pid": 4242, "errors": 0, "last_error": ""}})
+        self.assertEqual([f for f in findings if f["check"].startswith("telegram.")], [],
+                         "a poller that beat twelve seconds ago is healthy")
+
+    def test_a_poller_that_never_beat_is_not_the_same_as_one_that_stopped(self):
+        """`age_s: null` means never started; a fresh instance with no serve is not wedged."""
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": None, "pid": None, "errors": None, "last_error": ""}})
+        self.assertEqual([f for f in findings if f["check"] == "telegram.poller"], [],
+                         "never started is reported by the unit check, not as a wedge")
+
+    def test_consecutive_send_failures_are_a_warning_with_the_reason(self):
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": 5.0, "pid": 4242, "errors": 9,
+                          "last_error": "HTTPError: 429 Too Many Requests"}})
+        warn = [f for f in findings if f["check"] == "telegram.poller"]
+        self.assertEqual(len(warn), 1)
+        self.assertEqual(warn[0]["severity"], "warning",
+                         "a running poller that is rate-limited is not a dead one")
+        self.assertIn("429", warn[0]["message"])
+
     def test_a_rejected_token_does_not_silence_the_button_checks(self):
         """One bad credential must not hide a dead unit (2026-11-23).
 

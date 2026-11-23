@@ -83,6 +83,37 @@ class TheTelegramSurface(unittest.TestCase):
                 self.assertNotIn("tsk_", b["text"], f"the label shows an id: {b['text']}")
                 self.assertLess(len(b["text"]), 80, f"the label is too long to read: {b['text']}")
 
+    def test_the_confirm_prompt_keeps_the_button_the_reader_must_press(self):
+        """The prompt told the reader to press Confirm and then removed the Confirm button.
+
+        Telegram's `editMessageText` REPLACES the message and drops its inline keyboard when
+        `reply_markup` is omitted -- which is what this did. Measured on the live wire
+        2026-11-20: every mutating path (approve, reject, answer) showed "Press Confirm to do
+        it" with no button to press, and the reader's only options were the nav row and typing.
+        That is the whole of "the conversational side does not work".
+        """
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.run = lambda *a: "ok"
+        k.actor = lambda i: "chair"
+        bot = Bot(api, k, Path("/tmp/holon-telegram-confirm-offset"))
+        bot._callback(1, {"id": "cb1", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
+                          "message": {"message_id": 9, "chat": {"id": 42}},
+                          "from": {"id": 7}})
+        prompts = [p for m, p in api.sent if m == "editMessageText"]
+        self.assertEqual(len(prompts), 1, "the first press edits the message it was pressed on")
+        prompt = prompts[0]
+        self.assertIn("Confirm", str(prompt.get("text") or ""))
+        rows = (prompt.get("reply_markup") or {}).get("inline_keyboard") or []
+        flat = [b for row in rows for b in row]
+        self.assertIn("✅ Confirm", [b.get("text") for b in flat],
+                      "the button the prompt asks for must be on the prompt")
+        self.assertIn("✖ Cancel", [b.get("text") for b in flat],
+                      "and a way out, so a mis-tap is not armed by inaction")
+        # the confirm button carries the ORIGINAL callback: the second-tap gate compares it
+        confirm = [b for b in flat if b.get("text") == "✅ Confirm"][0]
+        self.assertEqual(confirm["callback_data"], "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y")
+
     def test_every_mutating_action_takes_two_presses(self):
         """A mis-tap on a phone destroys work and there is no undo (R4)."""
         api = FakeApi()

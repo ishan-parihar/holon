@@ -121,6 +121,11 @@ _socket.getaddrinfo = _ipv4_getaddrinfo
 HERE = Path(__file__).resolve().parent
 # Runtime state (the poll offset) lives in the INSTANCE, never in this tracked checkout.
 OFFSET = Path(os.environ.get("HOLON_HOME") or Path.home() / "holon") / "telegram-offset"
+# A pulse written every poll, so "is anything consuming this inbox?" is answerable without
+# asking systemd. Measured 2026-11-23: both pollers had been dead 43 hours with the unit's last
+# journal line reading like a clean stop, and `systemctl is-active` could not tell a running
+# loop from a wedged one. The probe reads this file; its AGE is the finding.
+HEARTBEAT = Path(os.environ.get("HOLON_HOME") or Path.home() / "holon") / "telegram-heartbeat"
 DIST_ROOT = HERE.parent.parent            # <dist>/adapters/telegram → <dist>
 if str(DIST_ROOT) not in sys.path:
     sys.path.insert(0, str(DIST_ROOT))
@@ -542,8 +547,34 @@ class Bot:
         return failed
 
     # ── inbound ──
+    def _beat(self, error: str = "") -> None:
+        """One line of proof that this process is alive and polling.
+
+        Written on every poll, including a failed one: a pulse that stops when the network does
+        would look identical to a process that died, and those are different repairs. `errors`
+        counts consecutive failures so a poller that is running but cannot reach Telegram is
+        distinguishable from one that is not running at all.
+        """
+        try:
+            self._errors = 0 if not error else int(getattr(self, "_errors", 0)) + 1
+            HEARTBEAT.write_text(json.dumps({
+                "pid": os.getpid(), "at": time.time(), "errors": self._errors,
+                "last_error": error[:200],
+                "started": getattr(self, "_started", 0),
+            }))
+        except OSError:
+            pass            # a read-only instance must not take the poller down with it
+
     def poll_once(self) -> None:
-        res = self.api.call("getUpdates", {"offset": self._offset(), "timeout": 25})
+        try:
+            res = self.api.call("getUpdates", {"offset": self._offset(), "timeout": 25})
+        except Exception as e:
+            self._beat(f"{type(e).__name__}: {e}")
+            raise
+        if not res.get("ok"):
+            self._beat(str(res.get("description") or "getUpdates failed"))
+            return
+        self._beat()
         for u in res.get("result", []):
             # THE OFFSET ADVANCES AFTER THE UPDATE IS HANDLED, not before. It used to be the
             # first statement in the loop, which is at-most-once delivery: a crash anywhere below
@@ -667,8 +698,11 @@ class Bot:
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
             kind, key = action, rid
             if kind == "incidents":
-                rows = [r for r in (self.k.json("digest", "--all", "--json") or [])
-                        if _render.failure_class(r) == key]
+                rows = self.k.json("digest", "--all", "--json") or []
+                # the class arrived clipped to Telegram's callback cap; match it back
+                key = self._unclip(key, {_render.failure_class(r) for r in rows} |
+                                   {_render.failure_class(r) for r in rows if r})
+                rows = [r for r in rows if _render.failure_class(r) == key]
                 body, keys = _render.screen("incidents", rows, page=0)
                 self._send(chat, body, keys, escape=False)
                 return
@@ -758,13 +792,52 @@ class Bot:
         rid = parts[2] if len(parts) > 2 else ""
         if action == "approve":
             self.k.run("plan", "approve", rid)
-            return self._item_screen(rid, approved=True)
+            return self._item_screen(rid, kind=_render.DECISION)
         if action in ("reject", "show", ""):
             return self._item_screen(rid)
         return (f"I don't know how to {action} that. It is not one of approve, reject or show.",
                 _render._nav_rows())
 
-    def _item_screen(self, rid: str, approved: bool = False) -> tuple[str, list[list[dict]]]:
+    @staticmethod
+    def _unclip(short: str, candidates) -> str:
+        """A clipped callback resolved back to the value it stands for.
+
+        The renderer clips a long failure class or department slug to Telegram's 64-byte cap and
+        appends a hash. This recomputes that hash over the values the kernel just gave and
+        returns the one it matches -- so it survives a restart, unlike an in-memory map, and two
+        classes sharing a prefix stay distinct instead of both opening the first.
+        """
+        text = str(short or "")
+        # The clipped form is `<value-truncated>~<8 hex>`. Recognise it by SHAPE rather than by
+        # splitting on a colon: a failure class is ordinary prose and may hold no colon at all,
+        # and requiring one made every one of them unresolvable.
+        _head, sep, tail = text.rpartition("~")
+        if not sep or not re.fullmatch(r"[0-9a-f]{8}", tail):
+            return text
+        tail_hash = tail
+        for value in candidates:
+            if _render.callback_hash(value) == tail_hash:
+                return str(value)
+        return text            # nothing matched: leave it, and the caller says it cannot
+
+    def _row_kind(self, rid: str) -> str:
+        """The kind the DIGEST gave this row: the reader's own word for it, from the kernel.
+
+        One kernel call per item opened. It is the honest source: the digest already classified
+        the row, and re-deriving the kind from the work's stage statuses would restate the
+        kernel's vocabulary in the adapter -- the duplication `lint surface.vocab` refuses, and
+        one that goes silently stale the day the kernel renames a status.
+        """
+        try:
+            rows = self._k("digest", "--all", "--json")
+        except _KernelDown:
+            return ""
+        for row in (rows if isinstance(rows, list) else []):
+            if isinstance(row, dict) and _render._id(row) == rid:
+                return _render._kind(row)
+        return ""
+
+    def _item_screen(self, rid: str, kind: str | None = None) -> tuple[str, list[list[dict]]]:
         """One item, rendered: its title, the facts a reader acts on, and its id at the end.
 
         A read (`act:show`) and a write's confirmation use the SAME renderer, so the item a
@@ -777,17 +850,20 @@ class Bot:
         except _KernelDown:
             return _render.absence("kernel_down")
         data = raw if isinstance(raw, dict) else {}
+        if kind is None:
+            # The kind is the one the DIGEST gave this row, not one re-derived from the work's
+            # stage statuses: the reader tapped a row that said Decision or Incident, and the
+            # buttons on the item they land on must be that row's buttons. Restating the kernel's
+            # status vocabulary here to work it out is what `lint surface.vocab` refuses, and a
+            # rename would leave this reading a word the kernel no longer emits.
+            kind = self._row_kind(rid) or "work"
         work = (data.get("work") or {})
         if not work.get("id"):
             return _render.absence("gone", detail=f"{rid} is no longer in the work graph.")
         # The buttons a reader gets depend on the KIND, and the kind is the open stage: an
         # approve stage waiting is a decision, everything else is work. The renderer decides
         # which buttons a kind carries (render.py `_SCREENS`), so this only names the kind.
-        stages = [s for s in (data.get("stages") or []) if isinstance(s, dict)]
-        pending = [s for s in stages if s.get("stage") == "approve"
-                   and s.get("status") in ("ready", "running")]
-        rows = [{"id": work.get("id"),
-                 "kind": _render.DECISION if pending else "work",
+        rows = [{"id": work.get("id"), "kind": kind,
                  "text": work.get("title") or work.get("intent") or rid,
                  "action": None}]
         fields = [("status", work.get("status")), ("assignee", work.get("assignee")),
@@ -877,6 +953,12 @@ class Bot:
             # renderer emits that button for every department, so dropping the argument made
             # eleven of them no-ops that re-rendered all 29 people.
             want = (kw or {}).get("dept")
+            if want and "~" in str(want):
+                # a long department slug arrived clipped to Telegram's callback cap
+                names = {str((d or {}).get("slug") or "") for d in (org if isinstance(org, list) else [])}
+                names |= {str((d or {}).get("name") or "") for d in (org if isinstance(org, list) else [])}
+                names.discard("")
+                want = self._unclip(want, names)
             if want:
                 rows = [r for r in rows
                         if (r.get("department") or "").lower() == str(want).lower()]
@@ -1011,6 +1093,8 @@ class Bot:
         return self._n
 
     def serve(self) -> None:
+        self._started = time.time()
+        self._beat()
         while True:
             try:
                 self.poll_once()
@@ -1123,6 +1207,26 @@ def _config(home: str) -> dict:
     return cfg
 
 
+def heartbeat() -> dict:
+    """The age of the poller's last pulse, in seconds. `None` when it has never beaten.
+
+    A missing file and a stale file say different things -- never started versus started and
+    stopped -- and a reader needs both, so `age_s` is null only in the first case.
+    """
+    try:
+        state = json.loads(HEARTBEAT.read_text() or "{}")
+    except (OSError, ValueError):
+        return {"age_s": None, "pid": None, "errors": None, "last_error": ""}
+    age = None
+    try:
+        age = max(0.0, time.time() - float(state.get("at")))
+    except (TypeError, ValueError):
+        age = None
+    return {"age_s": None if age is None else round(age, 1),
+            "pid": state.get("pid"), "errors": state.get("errors"),
+            "last_error": str(state.get("last_error") or "")}
+
+
 def probe(cfg: dict, only_json: bool = False) -> int:
     """What this surface can prove about itself, on the wire: the token, the bot, the poller.
 
@@ -1146,7 +1250,8 @@ def probe(cfg: dict, only_json: bool = False) -> int:
     """
     token = str(cfg.get("bot_token") or "").strip()
     out: dict = {"token": bool(token), "token_source": str(cfg.get("_token_from") or ""),
-                 "bot": None, "poller": "unknown", "errors": []}
+                 "bot": None, "poller": "unknown", "errors": [],
+                 "heartbeat": heartbeat()}
     if not token:
         out["errors"].append("no bot token in: " + ", ".join(cfg.get("_sources") or []))
     else:
@@ -1174,6 +1279,10 @@ def probe(cfg: dict, only_json: bool = False) -> int:
         print(f"token:     {'yes' if out['token'] else 'NO'} (from {out['token_source'] or '—'})")
         print(f"bot:       {who}")
         print(f"poller:    {out['poller']}")
+        beat = out.get("heartbeat") or {}
+        age = beat.get("age_s")
+        print(f"heartbeat: {('never' if age is None else f'{age:g}s ago')}"
+              + (f" ({beat.get('errors')} consecutive errors)" if beat.get("errors") else ""))
         for line in out["errors"]:
             print(f"error:     {line}")
     return 0
