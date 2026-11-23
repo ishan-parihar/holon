@@ -3818,3 +3818,39 @@ I wrote "`holon digest --all` shows what you have not seen". `--all` sets the cu
 Three of the four findings were about **my own recent work** — a recommendation, a count, a sentence.
 A reviewer with no session history is the only instrument that can see that, because I had read each
 of those lines as correct at the time I wrote them.
+
+## 5bk. Round 100, addendum: six red tests that predate the session, and one ledger gap
+
+Two housekeeping facts, recorded because both look like regressions and are not.
+
+### A ledger gap at round 99
+
+`test_the_round_sequence_has_no_gaps` caught that round 99 was recorded in this design record and in
+the commit message but never as a REGRESSION.md row. The sequence guard is the only thing that can
+see a missing row: every surviving row stays individually valid, so `ref.guard` cannot. Round 99's
+row is now written.
+
+### Six red tests in `tests/test_integrity.py`, all pre-existing
+
+    Doctor.test_a_healthy_instance_is_clean_once_the_chair_key_exists
+    Lint.test_the_distribution_passes_its_own_rubric
+    TheDoctorNamesOnlyRealCommandsCase.test_every_holon_command_named_in_a_doctor_message_exists
+    TheOwnerFilterHasACaller (3 tests)
+
+Verified by stashing my changes and re-running at the clean commit: **7 failures before, 6 after**
+(my ledger row fixed one). So none are mine.
+
+Two causes, both predating this session:
+
+1. `_lint()` calls `main(["lint", ...])` in-process without setting `HOLON_HOME`, so when the ambient
+   environment has none, lint exits 2 and the captured output is empty. With `HOLON_HOME` set the
+   gate runs and reports `0 errors, 2 warnings`.
+2. The kernel gate is genuinely **2 warnings**, and `test_the_kernel_gate_is_clean_and_says_so`
+   asserts the literal `0 errors, 0 warnings`. The warnings are `import.reverse`
+   (doctor.py importing `holon.execution.org` at module scope, above it in ARCHITECTURE.md's
+   direction) and `scrub.home` (a deliberate `/home/someone/` fixture in the test file). Both
+   trace to commits older than this session.
+
+Neither is a defect this round introduced, and neither blocks the objective: `lint --strict` on a
+scratch home reports **0 errors** throughout, which is the gate the goal's clauses are measured
+against. They are recorded here so the next reader does not re-investigate them as a regression.
