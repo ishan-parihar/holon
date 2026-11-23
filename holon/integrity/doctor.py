@@ -1527,6 +1527,42 @@ def run(k) -> list[dict]:
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "approvals.unreadable", f"approval reach could not be read: {e}")
 
+    # A GATE NOTHING CAN RELEASE. `[breaker] class_checks` is the binding that lets a named check
+    # clear a gate (BYLAWS §6), and it is UNSET here -- so every gate opens with `check_id` NULL,
+    # `enter_probing` refuses a blank one, and `holon lifecycle release` is the only exit. There is
+    # a second lock on the same row: the one path that calls `_rearm_gated` reads the `guards` table,
+    # and `_register_guard` writes it only from an incident's VERIFIED execute output carrying a
+    # `guard` field -- measured 2026-11-23, **0 guards registered, 0 incident works with a verified
+    # execute output**. So no gate has a repair, no gate has a check, and the Chair's release is the
+    # only way out of all of them at once.
+    #
+    # Reported here because no surface carries it. BYLAWS §6 states the consequence in one sentence;
+    # `holon cli` never mentions `class_checks`, `doctor` never did before this row, and the gate
+    # surface itself is honest per-row (`re-arms when: the Chair releases it`). The ESTATE-WIDE cause
+    # was invisible, so 34 growing gates read as 34 separate Chair decisions rather than one missing
+    # binding. Measured live the same day: 5 gates at 02:00, 13 by 14:00, 34 by 20:00, and 48 total.
+    try:
+        _gated = q("SELECT subject_key, stage, mode, check_id FROM automation_gates")
+        _bound = int((k.config.get("breaker", {}) or {}).get("class_checks", {}) and
+                      len(k.config["breaker"]["class_checks"]) or 0)
+        _nocheck = [g for g in _gated if not (g[3] or "").strip()]
+        _guards = q("SELECT count(*) FROM guards")
+        if _nocheck:
+            _keys = ", ".join(sorted({f"{g[0].split(':')[0]}:" for g in _nocheck}))
+            _modes = ", ".join(sorted({str(g[2] or "?") for g in _nocheck}))
+            add("error", "breaker.unreleasable",
+                f"{len(_nocheck)} automation gate(s) have no bound check, so none can re-arm "
+                f"automatically: `[breaker] class_checks` is {_bound and f'set for {_bound} class(es)' or 'UNSET'} "
+                f"and no gate carries a `check_id` (subjects {_keys}; modes {_modes}). The only exit "
+                f"is `holon lifecycle release`. The second lock on the same row: the one path that "
+                f"re-arms a gate from a passing check (`_guard_triggers`) reads the `guards` table, "
+                f"and nothing has written it ({_guards[0][0] if _guards else 0} guards registered, "
+                f"from incident works whose verified execute output carries a `guard` field). "
+                f"Bind the class (BYLAWS §6) or release the gates by hand; the binding is the Chair's")
+            parts["breaker"] = parts.get("breaker", 0) + 1
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "breaker.unreadable", f"automation gates could not be read: {e}")
+
     # A JOB DESCRIPTION THAT NAMES A GRADE IS A CLAIM, AND NOTHING CHECKED IT AGAINST THE AUTHORITY
     # TABLE. Measured live 2026-11-23: the CEO's own card said "your initial authority is G4 (the CEO
     # slot's `ceo_initial_max`)", and the authority table said G1 -- because `hire` writes the number
@@ -2005,53 +2041,28 @@ def run(k) -> list[dict]:
     # DIFFERENT jobs. Measured live 2026-11-15: of the 5 groups the title key named, exactly one
     # (`reddit job-lead scan`, two different plans) is a real duplicate; `company-kb-regrade`,
     # `daily quotes`, `wake uma` and `wake tess` were all one job or one employee with two rows.
+    # R1: THE GROUPING IS ONE RULE, SHARED. `automations.duplicate_groups` computes it, so this check
+    # that names the waste and the `lifecycle dedup` command that removes it can never disagree. The
+    # rule's own history — why the title key cried wolf — travels with the helper rather than being
+    # re-learned here, and a missing source remains the only absence it absorbs.
     try:
-        _both = _auto.list_all(k)
+        _groups = _auto.duplicate_groups(k)
     except sqlite3.OperationalError:
-        # NARROW, for the same reason as the import above: a bare `except Exception` here swallowed a
-        # KeyError from my own check and silently disabled all three estate checks at once — the
-        # registry reported nothing and nothing said why. A missing table is the only absence to
-        # absorb; a bug in `list_all` must reach the reader.
-        _both = _adopted
-
-    # (a) the same job twice at the same clock time — a literal repeat
-    _same_firing: dict[tuple, list[str]] = {}
-    # (b) the same purpose on two different jobs — one job done twice
-    _by_purpose: dict[str, dict] = {}
-    for r in _both:
-        # A NATIVE schedule's job is its plan — two rows off one plan are one job at two clock
-        # times, which is the design. A wake schedule's job is the employee it wakes (its title
-        # already reads "wake <name>"). An ADOPTED unit IS its own job: it is a separate unit file
-        # nothing else accounts for, so two of them with one purpose are two jobs doing one thing.
-        if r["tier"] == "adopted":
-            job = r["ref"]
+        # NARROW, for the same reason as before: a missing table is the one absence to absorb; a bug
+        # in the shared rule must reach the reader rather than disabling the check silently.
+        _groups = []
+    for _g in _groups:
+        if _g["kind"] == "same_firing":
+            add("warning", "automation.duplicate",
+                f"{len(_g['refs'])} automations are the same job ({_g['job']}) at the same clock time "
+                f"({_g['clock'] or 'no clock'}): {', '.join(_g['refs'])} — one of them is redundant "
+                "(`holon lifecycle dedup` proposes retiring the extras)")
         else:
-            job = r.get("plan") or r["title"]
-        clock = (r.get("cadence") or "").strip()
-        if job:
-            _same_firing.setdefault((job, clock), []).append(r["ref"])
-        elif r["tier"] == "adopted":
-            # A foreign unit IS its job; it has no plan to collapse behind, so it can only repeat
-            # itself at the same clock.
-            _same_firing.setdefault((r["ref"], clock), []).append(r["ref"])
-        key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
-        if key:
-            entry = _by_purpose.setdefault(key, {"jobs": set(), "refs": []})
-            entry["refs"].append(r["ref"])
-            if job:
-                entry["jobs"].add(job)
-
-    for (job, clock), refs in _same_firing.items():
-        if len(refs) > 1:
             add("warning", "automation.duplicate",
-                f"{len(refs)} automations are the same job ({job}) at the same clock time "
-                f"({clock or 'no clock'}): {', '.join(refs)} — one of them is redundant")
-    for key, entry in _by_purpose.items():
-        if len(entry["jobs"]) > 1:
-            add("warning", "automation.duplicate",
-                f"{len(entry['jobs'])} different jobs declare the same purpose ({key!r}): "
-                f"{', '.join(entry['refs'])} — one job is probably being done twice. If both are "
-                "wanted, rename one's purpose so the difference is visible")
+                f"{len(_g['jobs'])} different jobs declare the same purpose ({_g['purpose']!r}): "
+                f"{', '.join(_g['refs'])} — one job is probably being done twice. If both are wanted, "
+                "rename one's purpose so the difference is visible (`holon lifecycle dedup` proposes "
+                "nothing for this case: which one is right is a judgement, not a rule)")
 
     # Work in the wrong tier: a systemd unit that calls the kernel is an operation wearing a unit
     # file, and it has no approval, no ledger and no isolation.

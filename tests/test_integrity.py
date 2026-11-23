@@ -3711,6 +3711,12 @@ class TheOwnerFilterHasACaller(KernelCase):
     """
 
     def _lint(self, *argv):
+        # NAME THE HOME. `main()` resolves one through `Home.resolve()` -- `explicit or
+        # $HOLON_HOME` -- and this class called it with neither, so the whole class was green
+        # only when the RUNNER had HOLON_HOME exported. Measured 2026-11-23: with the variable
+        # unset every test here failed with `HOLON_HOME is not set (export it or pass --home)`
+        # and exit 2, and with it set the same tree passed -- the same "test that only ran here"
+        # class as the round-45 ledger row. The fixture already owns a home; pass it.
         import contextlib
         import io
 
@@ -3719,7 +3725,7 @@ class TheOwnerFilterHasACaller(KernelCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             try:
-                code = main(["lint", *argv])
+                code = main(["lint", "--home", str(self.home.root), *argv])
             except SystemExit as e:      # argparse and the registry both exit
                 code = e.code or 0
         return code, buf.getvalue()
@@ -4626,3 +4632,46 @@ class ASmokeCheckCannotSeeWhatItNamesCase(unittest.TestCase):
         src = inspect.getsource(doctor._smoke_paths_outside_reach)
         self.assertIn('bool(c.get("critical"))', src,
                       "only a check the operator marked critical can block a department")
+
+
+class AGateNothingCanReleaseIsReportedOnceCase(unittest.TestCase):
+    """The estate-wide cause behind a growing pile of one-row decisions.
+
+    MEASURED LIVE 2026-11-23. `[breaker] class_checks` is the binding that lets a named check clear
+    a gate (BYLAWS §6) and it is **UNSET**, so every gate opened with `check_id` NULL:
+    `enter_probing` refuses a blank one and `holon lifecycle release` is the only exit. There is a
+    second lock on the same row -- the one path that calls `_rearm_gated` reads the `guards` table,
+    and `_register_guard` writes it only from an incident's VERIFIED execute output carrying a
+    `guard` field; measured, **0 guards registered and 0 incident works with a verified execute
+    output**. So no gate has a repair and no gate has a check.
+
+    Each gate row was already honest (`re-arms when: the Chair releases it`); what was missing was
+    the estate-wide sentence. So the pile read as N separate Chair decisions rather than one missing
+    binding, while it grew 5 -> 13 -> 34 -> 48 in a day.
+    """
+
+    def test_the_doctor_names_the_unreleasable_population(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("breaker.unreleasable", src,
+                      "a gate nothing can release must be reported, not left to N per-row lines")
+        self.assertIn("class_checks", src,
+                      "and it must name the binding that is missing, or the reader cannot act")
+        self.assertIn("_guard_triggers", src,
+                      "and the second lock: the guards path that would re-arm it")
+
+    def test_the_finding_is_quiet_when_a_check_is_bound(self):
+        """The other half. A check that fires on every instance is noise, and noise is how a real
+        finding gets ignored. This one must depend on the gates lacking a `check_id`, not on the
+        estate having gates at all."""
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        # THE SELECTION IS THE TEST, NOT ITS NAME. A first version asserted `_nocheck` appears --
+        # which survived the mutation `_nocheck = [g for g in _gated if True]` (count every gate,
+        # not only those lacking a check) because the name was still there. Measured, then fixed:
+        # the guard must name the EXPRESSION that reads check_id.
+        self.assertIn('not (g[3] or "").strip()', src,
+                      "the selection must read check_id; counting gates would fire on every estate")
+        self.assertIn("if _nocheck:", src, "and the finding must sit behind that selection")
