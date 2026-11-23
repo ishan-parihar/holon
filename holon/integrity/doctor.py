@@ -106,6 +106,51 @@ def _isolation(k, add) -> dict:
     for f in p["unreadable"]:
         add("error", "isolation.reach", f"the agent user cannot read {f}, which it needs "
                                         "(holon isolation apply --force)")
+    # A PARENT WITH NO `x` BLOCKS A CHILD THAT HAS IT. Measured live 2026-11-23:
+    # `/home/ishanp/holon/scripts` granted the agent user `---` -- no access at all -- while every
+    # sibling tree (`capabilities/`, `skills/`, `departments/`) granted `--x`. The script inside was
+    # `-rwxr-xr-x` with an ACL of `u:<agent>:r-x`, READABLE, and still failed, because opening a file
+    # needs `x` on EVERY parent.
+    #
+    # It matters because of what the error SAID: "can't open file ... Permission denied", naming the
+    # file. A reader checks the file, finds it readable, and concludes the check is lying -- and the
+    # real defect (the directory) is the one thing nobody looks at. This check also masked a second
+    # fault: once `x` was granted, the same check reported its true answer, "credential store absent".
+    #
+    # So the rule is a mismatch, not a mode: for each path in the reach, if the agent has ANY right on
+    # the file but no `x` on a parent, the grant is broken in the exact way this error lies about.
+    _agent = k.isolation.get("agent_user") if k.isolation else None
+    if _agent:
+        try:
+            for _f in list(p.get("unreadable") or []) + list(p.get("unwritable") or []):
+                _fp = Path(_f).expanduser()
+                if not _fp.exists():
+                    continue
+                _own = None
+                _blk = None
+                for _q in [_fp, *_fp.parents]:
+                    try:
+                        _ap = subprocess.run(["getfacl", "-p", str(_q)], capture_output=True, text=True)
+                        _acl_txt = _ap.stdout or ""
+                    except Exception:
+                        _acl_txt = ""
+                    _ent = [ln.strip() for ln in _acl_txt.splitlines()
+                            if ln.startswith(f"user:{_agent}:")]
+                    _perm = _ent[0].split(":")[-1] if _ent else ""
+                    if _q == _fp and "r" in _perm:
+                        _own = _q
+                    if "x" not in _perm:
+                        _blk = _q
+                        break
+                if _own and _blk:
+                    add("error", "isolation.reach",
+                        f"the agent user may read {_own} but cannot TRAVERSE {_blk}, so it cannot "
+                        f"reach it: opening a file needs `x` on every parent. The error this produces "
+                        f"names the FILE, which is readable -- the cause is the parent. Grant `x` "
+                        f"(`holon isolation apply --force`, or setfacl -m u:{_agent}:x {_blk})")
+        except Exception as e:                                    # pragma: no cover - defensive
+            add("warning", "isolation.reach_check",
+                f"a reach path's parents could not be checked: {e}")
     try:
         with isolation.connect(k.isolation["broker"], timeout=5):
             parts["broker"] = True
