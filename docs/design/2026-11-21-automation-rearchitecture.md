@@ -3420,3 +3420,48 @@ open incidents. That is the Chair's call.
 
 A workdir nobody can read -> a verify stage that cannot verify -> a novelty counter that never
 reaches three -> a class that stays G2 forever -> an approval only the Chair can sign.
+
+## 5bc. Round 92: the surface showed state, and state stopped being enough
+
+### The list that distinguished nothing
+
+`holon lifecycle list` printed `state kind ref (since, by)`. All 125 rows read `testing` -- true, and
+useless the moment round 90 gave the sweep a probe producer. 35 automations are proved and may be
+flipped; 90 are not. The surface showed no difference.
+
+The same shape as a gate whose producer nothing calls, one surface over: the fact was computed and
+stored (`probed` was in the JSON all along), and the surface a human reads dropped it.
+
+Each line now carries `proved`/`unproved`, and a proved `testing` row is marked
+`<- PROVED, may be flipped`. It does not flip anything -- guarded by the absence of a `set_state`
+call -- because the flip is `lifecycle set` and it is the Chair's.
+
+### And the count reached nobody
+
+`lifecycle.coverage` reported undeclared, orphaned and proposed rows, but not readiness. So nothing
+told the Chair that 35 automations were waiting on a decision only they could take.
+
+It now appends the count. A count, not a list: a proved automation waiting for a decision is the
+lifecycle working, so it rides the coverage warning rather than opening an incident.
+
+### That line exposed the real gap
+
+    53 wake automations with no lifecycle row
+
+79 wake schedules exist; 26 were declared. Objective 4's "the lifecycle applied to all operations,
+wake schedules and adopted units" was unmet for two thirds of them.
+
+Measured before acting: all 53 are enabled, all 53 have fired. So `testing` changes no behaviour --
+where `proposed` would have stopped them, since a proposed automation does not fire.
+
+Rehearsed on a copy (125 -> 178 rows, all testing, enabled wakes unchanged), then applied live:
+
+    declared 53 of 53 (53 at testing), pruned 0 orphan(s)
+    kinds: {adopted: 37, operation: 62, wake: 79}
+
+### A guard that inspected the wrong scope
+
+My first readiness guard asserted the text against `doctor.run`'s source, and failed while the
+feature worked -- the coverage line lives in its own helper. A guard that tests the wrong scope
+reports a defect that is not there, which is the same cost as a detector that cannot fire: the reader
+stops trusting it.

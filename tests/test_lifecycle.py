@@ -595,3 +595,46 @@ class AnUnknownWakeIdRaisesCase(unittest.TestCase):
         c = self._conn()
         c.execute("INSERT INTO schedules (id,kind,cron,enabled) VALUES ('sch_1','wake','*/15 * * * *',1)")
         self.assertEqual(lifecycle.subject_key_for(c, "wake", "sch_1"), "schedule:sch_1")
+
+
+class TheLifecycleSurfaceShowsWhatMayBeFlippedCase(unittest.TestCase):
+    """A proved automation the Chair cannot see is a flip that does not happen.
+
+    MEASURED LIVE 2026-11-23: `holon lifecycle list` printed state, kind, ref, since and by -- and
+    nothing else. All 125 rows read `testing`, which is true and useless: the flip gate refuses a
+    dossier whose twice-run probe never ran, and round 90 gave the sweep a producer, so 35 automations
+    were proved and 90 were not, with no surface distinguishing them. The same shape as a gate whose
+    producer nothing calls, one surface over.
+
+    And the coverage gap: 79 wake schedules existed, 26 were declared, so objective 4's "the lifecycle
+    applied to all wake schedules" was unmet for 53 of them -- all enabled, all already firing.
+    """
+
+    def test_the_list_marks_a_proved_testing_row(self):
+        from holon import cli
+        import inspect
+        src = inspect.getsource(cli.cmd_lifecycle_list)
+        self.assertIn("probed", src, "the list must read the column that decides a flip")
+        self.assertIn("may be flipped", src,
+                      "and say which rows the Chair can act on")
+
+    def test_the_list_does_not_flip_anything(self):
+        """The surface reports readiness; it must not perform the flip. The flip is `lifecycle set`
+        and it stays the Chair's."""
+        from holon import cli
+        import inspect
+        src = inspect.getsource(cli.cmd_lifecycle_list)
+        self.assertNotIn("set_state", src)
+
+    def test_the_doctor_reports_readiness_where_the_chair_looks(self):
+        """The check that reaches the Chair without anyone running a command must carry the count.
+
+        Read from the MODULE, not from `doctor.run`: the coverage line lives in its own helper, and
+        asserting against `run`'s source failed while the feature was working -- a guard that tests
+        the wrong scope is worse than none, because it reports a defect that is not there.
+        """
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("PROVED dossier", src)
+        self.assertIn("may be flipped", src)

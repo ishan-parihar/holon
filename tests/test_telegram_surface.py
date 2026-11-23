@@ -1163,6 +1163,31 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
         self.assertIn("gone", body.lower())
         self.assertIn("nosuch", body, "an empty department must be named, not silently blank")
 
+    def test_refresh_re_renders_where_you_are_and_details_says_what_failed(self):
+        """Both buttons existed twice, and the wrong copy won.
+
+        `_screen_inner` carried an early `if name in ("refresh", "details")` that re-rendered
+        Home for both, and a later pair that did the real work -- unreachable. Measured: [Refresh]
+        on the Incidents screen returned Home, and [Details] with a recorded failure returned
+        Home too. Two handlers for one name is the defect; the test pins the behaviour each name
+        promises, which is what the renderer's labels say.
+        """
+        bot, api, _k = self._bot()
+        bot.k.json = lambda *a: (
+            [{"id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "incident",
+              "text": "incident: doctor reports x "
+                      "(holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)", "action": None}]
+            if a and a[0] == "digest" else {})
+        incidents, _ = bot._screen("incidents", chat_key=7)
+        refreshed, _ = bot._screen("refresh", chat_key=7)
+        self.assertEqual(incidents, refreshed,
+                         "[Refresh] must re-render the screen you are on, not Home")
+        bot._last_failure = "DatabaseError: the kernel did not answer"
+        details, _ = bot._screen("details")
+        self.assertIn("DatabaseError", details,
+                      "[Details] must say what failed; it showed Home instead")
+        self.assertNotIn("Teams ·", details)
+
     def test_every_renderer_button_is_either_routed_or_explicitly_known(self):
         """A NEW button in render.py must fail here until the handler learns it.
 

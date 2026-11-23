@@ -2333,13 +2333,25 @@ def cmd_window(args, k):
 
 
 @command("lifecycle list", "any",
-         "every automation and its lifecycle state: proposed, testing, production or retired")
+         "every automation and its lifecycle state (proposed, testing, production, retired) and "
+         "whether its quality dossier is proved -- a TESTING row with a proved dossier is one the "
+         "Chair may flip")
 def cmd_lifecycle_list(args, k):
     rows = _lifecycle(k).all()
-    _out(args, rows, "\n".join(
-        f"{r['state']:<11} {r['kind']:<10} {r['ref']}  (since {r['since'][:19]}"
-        + (f", by {r['changed_by']}" if r.get("changed_by") else "") + ")"
-        for r in rows) or "no automations are declared")
+    # PROVED IS THE COLUMN THAT DECIDES A FLIP, AND IT WAS INVISIBLE HERE. `state` alone reads
+    # "testing" for all 125 automations, which is true and useless: the flip gate refuses a dossier
+    # whose twice-run probe never ran, and until round 90 nothing produced one. With 35 automations
+    # proved and 90 not, the surface the Chair would use to choose showed no difference at all --
+    # the same shape as a gate whose producer nothing calls, one surface over.
+    #
+    # A TESTING row that is proved is exactly what "ready to flip" means, so the line says so. It
+    # does not flip anything: the flip is `lifecycle set` and it stays the Chair's.
+    def _line(r):
+        proved = "proved" if r.get("probed") else "unproved"
+        mark = "  <- PROVED, may be flipped" if (r.get("probed") and r["state"] == "testing") else ""
+        return (f"{r['state']:<11} {r['kind']:<10} {r['ref']}  {proved:<9} (since {r['since'][:19]}"
+                + (f", by {r['changed_by']}" if r.get("changed_by") else "") + ")" + mark)
+    _out(args, rows, "\n".join(_line(r) for r in rows) or "no automations are declared")
 
 
 @command("lifecycle show", "any", "one automation's lifecycle row, including its dossier and its note",
