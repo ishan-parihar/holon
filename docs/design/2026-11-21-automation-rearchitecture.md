@@ -3602,3 +3602,47 @@ clause never carries the undeclared remedy.
 
 That is the wrong-cause shape in its purest form: a message that names a remedy for a condition the
 line does not describe.
+
+## 5bg. Round 97: "nothing needs you", and 246 decisions waiting
+
+Auditing the Chair's decision surface rather than the kernel's, because the success condition is
+measured in human interventions and the queue is what the Chair reads.
+
+    holon status   awaiting YOUR approval: 246   awaiting CEO/HOD approval: 2
+    holon digest   nothing needs you
+    holon digest --json   []
+
+With `--all` the digest returns **506 rows -- 250 incident, 246 decision, 9 question, 1 notice**.
+So the decisions are in the digest; the default view is empty only because the `notify_seq` cursor
+has advanced past them.
+
+### The cursor is right
+
+The channel adapters render a **button per row** and rely on "new since you last looked".
+`cmd_digest`'s own comment records the round that introduced it: 32 of 36 rows were incidents
+classified as questions, so every incident got a reply affordance. Turning the digest into a queue
+dump would break that.
+
+### The sentence was wrong
+
+"nothing needs you" reads as "no decisions are waiting" -- the opposite of the truth, on the one
+surface whose help says it is "what needs the Chair now".
+
+The same shape as every wrong-cause defect in this ledger: a message whose literal meaning is
+narrower than what it says.
+
+### Fixed in the empty branch only
+
+    nothing NEW needs you (246 decision(s) are still waiting --
+    `holon digest --all` shows what you have not seen; `holon status` counts the queue)
+
+The count comes from `k.work.awaiting_approval(vocab.CHAIR)` -- the same derivation `holon status`
+uses, so the two surfaces cannot disagree about the number.
+
+`--json` still returns `[]` and the cursor read is untouched, both guarded.
+
+### And clause 2 verified end to end
+
+Of 178 automations, **35 qualify** for a probe on their own successful runs and **all 35 are
+proved**. `probed=35` is complete, not stalled. The remaining 143 need either more successful runs
+or a commanded probe (`holon lifecycle dossier <ref> --probe '<command>'`).
