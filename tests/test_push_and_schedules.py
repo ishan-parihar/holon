@@ -987,6 +987,81 @@ class TheChannelIsReachableFromTheCli(LaneCase):
         self.assertIn("not an employee", err)
 
 
+class AnAcknowledgementHasAVerb(LaneCase):
+    """T-20. `ack_required` existed, `Work.ack` existed, and no command set it.
+
+    The field is read by the heartbeat (a message that needs an acknowledgement and never gets one
+    is re-sent on every tick), the messages screen showed it, and the CLI's five `msg` verbs
+    contained no `ack`. So the state was settable only from Python, and the one actor who reads
+    the flag -- a human on a phone -- had no way to clear it. A renderer button that called a
+    nonexistent `holon msg ack` was the alternative, and a promise nothing keeps is worse than a
+    missing button.
+
+    `msg ack` is the sixth verb: it stamps `acked_at`, it is idempotent (acking twice is not a
+    second ack), and it declares the `employee` actor class like every other `msg` verb, so a run
+    token cannot use it."""
+
+    def _cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["--home", str(self.home.root), "--json", *argv])
+        text = out.getvalue().strip()
+        return rc, (json.loads(text) if text else None), err.getvalue()
+
+    def _ask(self):
+        """A message that REQUIRES an acknowledgement.
+
+        `ack_required` defaults to 0 -- it is set by the brief builder for the questions a brief
+        hands a reader, not by every question. Posting a plain question and asserting the flag
+        would assert something the kernel does not do.
+        """
+        rc, ask, _ = self._cli("msg", "send", "chair", "which key?", "--kind", "question",
+                               "--as", "emp_emp_x", "--literal")
+        self.assertEqual(rc, 0, ask)
+        mid = self.k.work.post_message("emp:emp_emp_x", "chair", "which key?", kind="question",
+                                       ack_required=1)
+        return {"id": mid}
+
+    def test_the_verb_exists_and_is_an_employee_verb(self):
+        from holon.cli import REGISTRY
+        ack = [c for c in REGISTRY if c.path == ("msg", "ack")]
+        self.assertEqual(len(ack), 1, "msg ack is not registered")
+        self.assertEqual(ack[0].actor, "employee",
+                         "an acknowledgement is the reader's act, not the kernel's")
+
+    def test_acking_clears_the_requirement(self):
+        ask = self._ask()
+        row = [m for m in self.k.work.messages(to_refs=["chair"], limit=50)
+               if m["id"] == ask["id"]][0]
+        self.assertTrue(row["ack_required"], "the fixture question must require an ack")
+        rc, out, _ = self._cli("msg", "ack", ask["id"])
+        self.assertEqual(rc, 0, out)
+        row = [m for m in self.k.work.messages(to_refs=["chair"], limit=50)
+               if m["id"] == ask["id"]][0]
+        self.assertIsNotNone(row["acked_at"], "acked_at was never stamped")
+
+    def test_acking_twice_is_not_a_second_ack(self):
+        ask = self._ask()
+        self._cli("msg", "ack", ask["id"])
+        first = [m for m in self.k.work.messages(to_refs=["chair"], limit=50)
+                 if m["id"] == ask["id"]][0]["acked_at"]
+        rc, out, err = self._cli("msg", "ack", ask["id"])
+        second = [m for m in self.k.work.messages(to_refs=["chair"], limit=50)
+                  if m["id"] == ask["id"]][0]["acked_at"]
+        self.assertEqual(first, second, "a second ack moved the stamp")
+        self.assertEqual(rc, 0, "acking an already-acked message is not an error")
+        self.assertEqual(out.get("note"), "was already acknowledged",
+                         "and it says so rather than pretending")
+
+    def test_a_run_token_cannot_ack(self):
+        """Every other `msg` verb is an `employee` verb. A run token is not an employee."""
+        ask = self._ask()
+        rc, _, err = self._cli("msg", "ack", ask["id"], "--token", "run-token")
+        self.assertEqual(rc, FORBIDDEN, "a run token must not be able to ack")
+        self.assertIn("not allowed", err.lower(),
+                      "and the refusal names the actor class that would be required")
+
+
 class UnreadMessagesReachTheBrief(LaneCase):
     """The 2026-10-24 context-injection audit: a DM addressed to an employee never appeared in
     that employee's brief — not at any stage, ever. `Kernel.inbox` had no dispatch-time reader,

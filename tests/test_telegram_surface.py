@@ -865,9 +865,12 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
         status = {"work": {"open": 204, "waiting": 1, "failed": 84, "done": 1442},
                   "ready_stages": {"approve": 3, "plan": 97, "research": 68},
                   "awaiting_chair": 1, "employees": 29, "departments": 10}
+        # `mine` is the adapter's judgement and `view` the question it asked; the fixture marks
+        # both, because a queue row the adapter did not classify renders as nobody's.
         planq = [{"id": "tsk_1", "grade": 3, "work_title": "Do the thing",
-                  "approver": "emp:abc"}, {"id": "tsk_2", "grade": 1,
-                  "work_title": "Confirm Nila", "approver": "chair"}]
+                  "approver": "emp:abc", "mine": False},
+                 {"id": "tsk_2", "grade": 1, "work_title": "Confirm Nila",
+                  "approver": "chair", "mine": True}]
         tasklist = [{"id": "tsk_1", "stage": "plan", "title": "Do the thing"},
                     {"id": "tsk_2", "stage": "research", "title": "Map the terrain"}]
         def fake_json(*a):
@@ -887,9 +890,9 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
                                  f"{cmd} shipped raw kernel JSON: {text[:60]!r}")
                 kb = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
                 labels = [b["text"] for row in kb for b in row]
-                self.assertIn("Incidents", labels,
-                              f"{cmd} does not carry the nine-button nav: {labels}")
-                self.assertIn("Health", labels)
+                self.assertTrue(any(str(b.get("callback_data", "")).startswith("nav:")
+                                    for row in kb for b in row),
+                                f"{cmd} does not carry the nav: {labels}")
         # the content each screen must carry
         api.sent.clear(); bot._command(9, "/status")
         self.assertIn("204 open", self._sends(api)[-1]["text"])
@@ -899,8 +902,221 @@ class TestWhatTheWireActuallyCarries(unittest.TestCase):
         self.assertIn("Ready now", t); self.assertIn("Do the thing", t)
         api.sent.clear(); bot._command(9, "/approvals")
         t = self._sends(api)[-1]["text"]
-        self.assertIn("Do the thing", t); self.assertIn("→ emp:abc", t)
+        # THE DEFAULT IS YOURS. `/approvals` used to show the whole queue undifferentiated, so a
+        # row the Chair cannot decide read as one they could. The Chair's row is shown by default,
+        # labelled, and the all view is one tap away.
         self.assertIn("Confirm Nila", t)
+        self.assertIn("→ you", t)
+        self.assertNotIn("Do the thing", t)
+
+
+class TheNewScreensReachTheirKernelCalls(unittest.TestCase):
+    """T-12..T-16. A renderer screen with no caller is decoration.
+
+    Each new screen exists because the kernel already answers the question and the phone could
+    not ask. These pin the seam: the screen name reaches the right kernel command, and the
+    buttons it emits reach a handler rather than the unknown-screen branch.
+    """
+
+    def _bot(self, json_map):
+        """A bot whose pending-state file is PRIVATE to this test.
+
+        Every bot in this class used to share `/tmp/holon-newwin-offset`, and the pending state
+        rides beside the offset -- so `act:answer` armed in one test made the NEXT test's plain
+        sentence a second tap on that stale arming. That is not a fixture nit: a shared arming
+        file is exactly the state a restart leaves behind, and the test that followed read as a
+        product failure rather than as leakage.
+        """
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: json_map(a)
+        scratch = Path(tempfile.mkdtemp(prefix="holon-surface-"))
+        return Bot(api, k, scratch / "offset"), api
+
+    def test_the_board_asks_for_ready_stages(self):
+        asked = []
+
+        def j(a):
+            asked.append(a)
+            return [{"id": "tsk_1", "stage": "plan", "title": "Ready work",
+                     "assignee": "emp:1"}]
+        bot, api = self._bot(j)
+        body, keys = bot._screen("board", chat_key=1)
+        self.assertIn("task", asked[0][:1])
+        self.assertIn("list", asked[0][:2])
+        self.assertIn("--stages", asked[0], "the board did not ask for stages")
+        self.assertIn("Ready work", body)
+        data = [b["callback_data"] for row in keys for b in row]
+        self.assertTrue(any(d.startswith("open:board:plan") for d in data),
+                        "the board offers no door into a stage")
+
+    def test_the_window_asks_for_a_window(self):
+        asked = []
+
+        def j(a):
+            asked.append(a)
+            return {"window": {"hours": 24.0},
+                    "runs": {"total": 5, "by_status": {"failed": 2}},
+                    "dispatches": {"total": 9, "refused": 4, "dispatched": 5,
+                                   "refusals_by_reason": {"no claimable work": 3}}}
+        bot, _api = self._bot(j)
+        body, keys = bot._screen("window", chat_key=1)
+        self.assertIn("window", asked[0][:1], "the window did not call holon window")
+        self.assertIn("5", body)
+        self.assertIn("no claimable work", body)
+        self.assertTrue(keys, "the window offers no way to move")
+
+    def test_the_messages_screen_asks_for_the_inbox(self):
+        asked = []
+
+        def j(a):
+            asked.append(a)
+            return [{"id": "msg_1", "kind": "proposal", "body": "Adopt this?",
+                     "sender": "emp:1", "to_ref": "dept:eng", "thread_id": "th_1",
+                     "ack_required": True, "acked_at": None, "ts": "2026-11-23T00:00:00Z"}]
+        bot, _api = self._bot(j)
+        body, keys = bot._screen("messages", chat_key=1)
+        self.assertIn("msg", asked[0][:1])
+        self.assertIn("inbox", asked[0][:2],
+                      "the messages screen did not call msg inbox")
+        self.assertIn("Adopt this?", body)
+        self.assertIn("acknowledgement", body,
+                      "a message that requires an acknowledgement must say so")
+
+    def test_a_thread_opens_from_a_message_button(self):
+        shown = []
+
+        def j(a):
+            if a[:2] == ("msg", "thread"):
+                shown.append(a)
+                return {"id": "th_1", "subject": "Adopt this?", "messages": [
+                    {"sender": "emp:1", "body": "Adopt this?", "ts": "2026-11-23T00:00:00Z"}]}
+            return [{"id": "msg_1", "body": "Adopt this?", "sender": "emp:1",
+                     "to_ref": "dept:eng", "thread_id": "th_1", "ts": "2026-11-23T00:00:00Z"}]
+        bot, _api = self._bot(j)
+        body, keys = bot._screen("messages", chat_key=1)
+        flat = [b["callback_data"] for row in keys for b in row]
+        open_btn = [d for d in flat if d.startswith("open:thread:")]
+        self.assertTrue(open_btn, "a thread is reachable only by typing its id")
+        bot._callback(1, {"id": "c", "data": open_btn[0],
+                          "message": {"message_id": 5, "chat": {"id": 1}},
+                          "from": {"id": 1000000001}})
+        self.assertTrue(shown, "the thread button never reached holon msg thread")
+
+    def test_plain_text_gets_the_routing_card_not_a_dead_end(self):
+        bot, api = self._bot(lambda a: [])
+        bot.k.actor = lambda i: vocab.CHAIR
+        api.updates = [{"update_id": 1, "message": {
+            "chat": {"id": 1}, "from": {"id": 1000000001},
+            "text": "can you find the migration plan?"}}]
+        bot.poll_once()
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "plain text was answered with silence")
+        body = sent[-1].get("text") or ""
+        self.assertNotEqual(body.strip(), "Send /help to see what I can do.")
+        flat = [b["callback_data"] for row in
+                ((sent[-1].get("reply_markup") or {}).get("inline_keyboard") or [])
+                for b in row]
+        self.assertIn("route:search", flat, "the card offers no way to act on the sentence")
+
+    def test_the_routing_card_writes_nothing(self):
+        """A verb that writes before a target and a confirm is the R4 defect."""
+        ran = []
+        bot, api = self._bot(lambda a: [])
+        bot.k.run = lambda *a: ran.append(a) or "RAN"
+        for data in ("route:search", "route:message", "route:request", "route:discard"):
+            bot._callback(1, {"id": "c", "data": data,
+                              "message": {"message_id": 5, "chat": {"id": 1}},
+                              "from": {"id": 1000000001}})
+        self.assertEqual(ran, [], "a routing-card tap ran a kernel command")
+
+    def test_an_answer_prompt_offers_a_cancel(self):
+        """T-18. A pending question with no inline cancel is a prompt you escape by typing."""
+        bot, api = self._bot(lambda a: [])
+        bot._callback(1, {"id": "c", "data": "act:answer:msg_1",
+                          "message": {"message_id": 5, "chat": {"id": 1}},
+                          "from": {"id": 1000000001}})
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "the answer prompt was never sent")
+        flat = [b["callback_data"] for row in
+                ((sent[-1].get("reply_markup") or {}).get("inline_keyboard") or [])
+                for b in row]
+        self.assertIn("act:cancel", flat,
+                      "a pending answer offers no way out but typing /cancel")
+
+
+class ThePartialDigestAdvancesForTheChatsThatWorked(unittest.TestCase):
+    """T-17. One dead channel re-sent the whole digest to every healthy one, forever.
+
+    `deliver` counted each failure and returned the count; `main` turned a non-zero exit into
+    "not delivered", the kernel held the notify cursor, and the next tick re-offered the same
+    rows. One blocked chat is enough to make a digest repeat every two minutes.
+    """
+
+    RID = "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"
+    ROWS = [{"id": RID, "kind": "decision",
+             "text": f"approve? A thing (holon plan approve {RID})", "action": None}]
+
+    class Partial:
+        """A transport where one chat is permanently refused, the way Telegram refuses one."""
+
+        def __init__(self, good="telegram:1", bad="telegram:2"):
+            self.good, self.bad = good, bad
+            self.sent: list[tuple[str, dict]] = []
+
+        def _refuse(self, chat_id):
+            # 403 is Telegram's "bot was blocked by the user" / "chat not found": permanent.
+            # `deliver` strips the `telegram:` scheme and sends the numeric id, which is what the
+            # API takes -- so the double matches the id, not the configured channel string.
+            return str(chat_id) == str(self.bad).rsplit(":", 1)[-1]
+
+        def call(self, method, payload):
+            self.sent.append((method, payload))
+            if method == "sendMessage" and self._refuse(str(payload.get("chat_id"))):
+                return {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked"}
+            return {"ok": True, "result": {"message_id": len(self.sent)}}
+
+        def send(self, method, payload):
+            return self.call(method, payload)
+
+    def _bot(self, channels):
+        api = self.Partial()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.json = lambda *a: {"channels": channels} if a and a[0] == "chair-channels" else self.ROWS
+        return Bot(api, k, Path("/tmp/holon-partial-offset")), api
+
+    def test_one_dead_chat_does_not_fail_the_whole_digest(self):
+        bot, _api = self._bot(["telegram:1", "telegram:2"])
+        failed = bot.deliver("Holon · 1 item", json.dumps(self.ROWS))
+        self.assertEqual(failed, 0,
+                         "a permanently refused chat failed the whole digest, so the kernel "
+                         "holds the cursor and every healthy chat is re-sent next tick")
+
+    def test_the_healthy_chat_still_gets_it(self):
+        bot, api = self._bot(["telegram:1", "telegram:2"])
+        bot.deliver("Holon · 1 item", json.dumps(self.ROWS))
+        good = [p for m, p in api.sent
+                if m == "sendMessage" and str(p.get("chat_id")) == "1"]
+        self.assertTrue(good, "the healthy chat was never sent to")
+
+    def test_a_transient_failure_is_still_a_failure(self):
+        """5xx and timeouts are retryable; only a refusal the API calls permanent is not."""
+        class Flaky(self.Partial):
+            def call(self, method, payload):
+                if method == "sendMessage":
+                    return {"ok": False, "error_code": 500, "description": "Internal Server Error"}
+                return super().call(method, payload)
+
+        bot = Bot(Flaky(), Holon(home="/tmp/x", api=Flaky()), Path("/tmp/holon-flaky-offset"))
+        bot.k = Holon(home="/tmp/x")
+        bot.k.actor = lambda i: vocab.CHAIR
+        bot.k.json = lambda *a: ({"channels": ["telegram:1"]}
+                                 if a and a[0] == "chair-channels" else self.ROWS)
+        self.assertNotEqual(bot.deliver("x", json.dumps(self.ROWS)), 0,
+                            "a retryable failure was reported as delivered")
 
 
 class TestEveryButtonReachesItsHandler(unittest.TestCase):

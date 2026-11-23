@@ -1872,10 +1872,20 @@ class Work:
         return [dict(r) for r in self.conn.execute(q + order + " LIMIT ?", [*args, limit])]
 
     def ack(self, message_ids: list[str]) -> None:
+        """Stamp `acked_at` on messages that do not have one. Idempotent by construction.
+
+        THE FILTER IS THE POINT. Without `AND acked_at IS NULL` this re-stamped on every call, so
+        "when was this read" answered "when was it last touched" -- and the callers that ack in a
+        loop (the digest acks every question it sent, the context bundle acks what it folded in)
+        moved the timestamp on each pass. The first acknowledgement is the fact; a second one is
+        not a new fact. Any caller that needs the count filters on `acked_at IS NOT NULL` itself.
+        """
         if message_ids:
             with write_txn(self.conn):
-                self.conn.execute(f"UPDATE messages SET acked_at=? WHERE id IN ({','.join('?' * len(message_ids))})",
-                                  (now(), *message_ids))
+                self.conn.execute(
+                    f"UPDATE messages SET acked_at=? WHERE acked_at IS NULL "
+                    f"AND id IN ({','.join('?' * len(message_ids))})",
+                    (now(), *message_ids))
 
     def unread(self, refs: list[str], limit: int = 50) -> list[dict]:
         """Messages addressed to any of `refs` that nobody has read yet, oldest first.

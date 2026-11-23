@@ -240,12 +240,15 @@ is left is either **large/deferred** or **Chair-gated**:
   (scrub-law ruling), A-2 (`.git` reach posture), P1-4 (which dept owns `repair`), A-4 (the standing
   decisions), plus the R-1/R-2/IG-1 rulings above.
 
-**Full-suite verification (2026-11-23):** the complete suite (2680 tests) was run; the 28 failures
-/ 8 errors are ALL pre-existing or test-ordering artifacts, none a regression from this session's
-work — confirmed by running each suspect in isolation (watchdog, loop-count, install, Lint all pass
-alone) and by stashing the session's changes (import_direction fails identically without them, on a
-`doctor → execution` module-scope edge committed in `0af4904` that predates this work). The session's
-own 47-test guard + touched-area regression is green, and strict lint is 0 errors.
+**Full-suite verification (2026-11-23, re-run after R-2 + R-1):** the complete suite (2702 tests)
+was run twice across the session; the final run is 18 failures / 8 errors — the SAME pre-existing /
+test-ordering profile (round 5 measured 28/8), none a regression from this session's work. Confirmed
+by running each suspect in isolation: `test_import_direction` fails identically without the session's
+changes (a `doctor → execution` module-scope edge committed in `0af4904`, predating this work), and
+`test_integrity.Doctor`'s one failure is `telegram.serve`/`security.chair_key` (committed in `4d32dfc`,
+the concurrent session's own check) — NOT the `heartbeat.stale` path this session refactored. The
+session's own 39-test guard suite (10 files) + touched-area regression (security/isolation 74,
+push/schedules/lifecycle 129) is green, and strict lint is 0 errors.
 
 **Operational note — the broker-staleness treadmill:** `isolation.broker_stale` (IG-3's check)
 correctly fires whenever the running broker's code digest differs from the tree. On a shared tree

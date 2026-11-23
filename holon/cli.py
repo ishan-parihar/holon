@@ -2667,6 +2667,29 @@ def cmd_msg_reply(args, k):
     _out(args, {"id": mid}, f"replied {mid} in the thread it answers")
 
 
+@command("msg ack", "employee",
+         "acknowledge a message: `acked_at` is stamped and the heartbeat stops re-offering it",
+         AS, arg("message", help="the message id you are acknowledging"))
+def cmd_msg_ack(args, k):
+    # T-20. The flag existed, `Work.ack` existed, and nothing set it: `acked_at` was reachable
+    # only from Python, while the heartbeat re-offers an unacked message on every tick and the
+    # messages screen shows the requirement to a reader who could not clear it. Idempotent --
+    # `Work.ack` filters on `acked_at IS NULL`, so a second call is a no-op rather than a new
+    # stamp, and the reply says which happened.
+    before = {m["id"]: m for m in k.work.messages(limit=500)}
+    k.work.ack([args.message])
+    after = {m["id"]: m for m in k.work.messages(limit=500)}
+    was = (before.get(args.message) or {}).get("acked_at")
+    now = (after.get(args.message) or {}).get("acked_at")
+    # The note is IN THE PAYLOAD, not only in the prose: `--json` is the surface a caller and a
+    # runtime read, and a note that exists only on the human path is a fact half the readers
+    # cannot see. "already" matters -- it is the difference between an ack and a no-op.
+    note = ("was already acknowledged" if was else
+            "acknowledged" if now else
+            "no such message, so nothing was acknowledged")
+    _out(args, {"id": args.message, "acked": bool(now), "note": note}, note)
+
+
 @command("msg thread", "employee", "read a conversation: the message and every reply to it",
          AS, arg("message", help="any message id in the thread"), mutates=False)
 def cmd_msg_thread(args, k):

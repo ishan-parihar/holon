@@ -3465,3 +3465,53 @@ My first readiness guard asserted the text against `doctor.run`'s source, and fa
 feature worked -- the coverage line lives in its own helper. A guard that tests the wrong scope
 reports a defect that is not there, which is the same cost as a detector that cannot fire: the reader
 stops trusting it.
+
+## 5bd. Round 94: 163 open incidents, and 91 of them could not be closed by anything
+
+Counting the board rather than the queue:
+
+    1,403 done     163 open      57 cancelled      oldest open: 2026-10-30
+
+Categorised:
+
+| n | family | can `_resolve_incidents` close it? |
+|---|---|---|
+| 12 | `doctor reports <check>` | yes -- the check that went clean |
+| 24 | `schedule … keeps failing` | no |
+| 1 | `the scheduled backup failed` | no |
+| 126 | mostly `runs keep failing on tsk_<id>` | no |
+
+Of the 93 `runs keep failing` rows, **91 named a task that had since reached `failed`** -- the work is
+over, no run is left to fail, and the incident stayed open forever.
+
+### The sweep's own docstring already made the argument
+
+> an incident someone has already made obsolete stays open, so nobody reads it, and the next real one
+> arrives beside a pile of closed-but-open ones.
+
+Its query matched only `title LIKE 'Incident: doctor reports %'`. The incident generator keys a row
+per stuck task, so one bad afternoon leaves a hundred permanent entries.
+
+The 2026-10-31 `the scheduled backup failed` incident is the same shape one mechanism over: the
+backups are healthy (3 complete, failures=0, newest 2026-11-23T03:04) and have been for weeks.
+
+### The fix
+
+`_resolve_run_failure_incidents`, called from the same sweep. It closes an incident when the task it
+names is in `vocab.TERMINAL` or the row is gone, through `Work._finish` with `actor="kernel"` so the
+close is hash-chained and never recorded as the Chair's own act (the 2026-11-04 defect).
+
+It records a **waiver**, not a guard, and that is deliberate: a doctor incident is re-checked by the
+check that just went clean, but a run-failure incident is re-checked by the task itself -- and a guard
+on a terminal work would fire forever.
+
+### Proven on a copy
+
+    91 closed     163 -> 72 open
+    the 2 whose tasks are still open: correctly SURVIVE
+    audit: task kernel open -> done "the work tsk_… is failed; no run is left to fail"
+
+### And the broker was serving old code
+
+Up since 03:12 UTC, before the round-93 commit, so it was running a pre-fix `gated_task_ids` on the
+agent claim path. `isolation.broker_stale` named it; restarted, now 0 findings.
