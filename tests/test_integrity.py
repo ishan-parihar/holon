@@ -4549,3 +4549,47 @@ class AReadableFileUnderAnUntraversableParentIsFoundCase(unittest.TestCase):
                       "the message must say that the OS error names the wrong path")
         self.assertIn("x` on every parent", src,
                       "and it must say what is actually required")
+
+
+class ASmokeCheckCannotSeeWhatItNamesCase(unittest.TestCase):
+    """A critical smoke check that names an unreachable path fails forever, and blames the path.
+
+    MEASURED LIVE 2026-11-23, and the rule was missing rather than the instance. Two critical checks
+    blocked their departments (stranding 88 ready stages between them):
+
+        career-pipeline  DESLOP=.../.agents/skills/slopmonster/tools/deslop.py   "not found"
+        community-loo    .../holon/scripts/loo_search_reachable.py            "Permission denied"
+
+    Round 102 fixed the second by granting `x` on `holon/scripts`. This round found the FIRST was the
+    same shape one tree over -- `.agents` grants `---` while its children grant `r-x` -- so the fix
+    was an instance and the DEFECT was a rule: nothing asked whether a smoke check's command can
+    reach what it names. Measured: 7 paths named by critical checks sit outside the declared reach,
+    two of them the ones actually failing.
+
+    THE FIRST VERSION OF THIS GUARD RETURNED ZERO. It built `(slug, name, cmd)` rows and then asked
+    `c.get("critical")` where `c` was the loop variable left over from BUILDING them -- so `critical`
+    was read from whichever check happened to be last. It answered the question with a number that
+    looked measured. The flag now travels in the row, and this test asserts the mechanism reads it.
+
+    A source guard, because the rule lives in the doctor and the defect is instance ACL state.
+    """
+
+    def test_the_reach_check_reads_critical_from_the_row_not_a_leaked_binding(self):
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor._smoke_paths_outside_reach)
+        self.assertIn("rows: list[tuple[str | None, str, str, bool]]", src,
+                      "the critical flag must travel with its row")
+        self.assertIn("for slug, name, cmd, crit in rows:", src,
+                      "and the reporting loop must unpack it from the row")
+        self.assertIn("if not crit:", src,
+                      "so the filter tests the row's own flag")
+
+    def test_it_only_reports_critical_checks(self):
+        """A non-critical check that cannot reach its path is a check that reports UNAVAILABLE, which
+        is a skip and not a failure -- reporting it here would bury the two that matter."""
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor._smoke_paths_outside_reach)
+        self.assertIn('bool(c.get("critical"))', src,
+                      "only a check the operator marked critical can block a department")

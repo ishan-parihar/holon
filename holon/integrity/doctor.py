@@ -151,6 +151,33 @@ def _isolation(k, add) -> dict:
         except Exception as e:                                    # pragma: no cover - defensive
             add("warning", "isolation.reach_check",
                 f"a reach path's parents could not be checked: {e}")
+
+    # A SMOKE CHECK THAT NAMES A PATH THE AGENT CANNOT TRAVERSE IS A CHECK THAT FAILS FOREVER, and it
+    # fails with a message that names nothing about reach.
+    #
+    # MEASURED LIVE 2026-11-23: two critical checks blocked their departments (stranding 88 ready
+    # stages between them), each with a cause the plan never declared --
+    #   career-pipeline  `DESLOP=.../.agents/skills/slopmonster/tools/deslop.py`   "not found"
+    #   community-loo    `.../holon/scripts/loo_search_reachable.py`             "Permission denied"
+    # Round 102 fixed the second by granting `x` on `holon/scripts`. This round found the FIRST was
+    # the same shape one tree over (`.agents` grants `---` while its children grant `r-x`) -- so the
+    # fix was an instance and the DEFECT was a rule: nothing in the plan or the doctor ever asked
+    # whether a smoke check's command can reach what it names.
+    #
+    # Measured across every check: **102 paths named by smoke checks sit outside the declared reach**
+    # (most benign -- /bin, /dev/null -- but the ones that fail are exactly those the runner cannot
+    # traverse). So the rule is: for every CRITICAL check, walk the absolute paths its command names
+    # and report the ones outside the plan's reads+writes. A warning, not an error: a path can be
+    # world-readable and legitimately outside the declaration, and the failure it produces is already
+    # visible as `smoke.critical`. This names the CAUSE while that names the symptom.
+    _reach_blocked = _smoke_paths_outside_reach(k)
+    if _reach_blocked:
+        add("warning", "smoke.reach",
+            f"{len(_reach_blocked)} path(s) a critical smoke check names are outside the declared reach, "
+            f"so the check fails with a message that never mentions reach: "
+            + "; ".join(_reach_blocked[:4])
+            + (f" -- and {len(_reach_blocked) - 4} more" if len(_reach_blocked) > 4 else "")
+            + ". `holon isolation apply --force` after declaring the root, or edit the check's command")
     try:
         with isolation.connect(k.isolation["broker"], timeout=5):
             parts["broker"] = True
@@ -2497,4 +2524,57 @@ def cap_repeats(findings: list[dict]) -> list[dict]:
             f = {**f, "message": f"{f['message']}\n({counts[check] - PER_CHECK_CAP} more of this check are not "
                                  f"shown: {check} is reported {counts[check]} times in total)"}
         out.append(f)
+    return out
+
+
+def _smoke_paths_outside_reach(k) -> list[str]:
+    """Absolute paths a CRITICAL smoke check names that lie outside the plan's declared reach.
+
+    Returns `"dept/check: /path"` strings, deduplicated by path, because the reader needs to know
+    WHICH check is unreachable and WHERE it points -- a count alone sends them hunting.
+
+    THE FIRST VERSION OF THIS READ THE WRONG VARIABLE. It built `(slug, name, cmd)` rows, then in
+    the reporting loop asked `c.get("critical")` where `c` was the loop variable left over from
+    BUILDING the rows -- so `critical` was read from whichever check happened to be last, not from
+    the row being examined. It returned 0 paths on an instance where two critical checks provably
+    name unreachable paths. A filter that reads a stale binding is worse than no filter: it answers
+    the question with a number that looks measured. The flag now travels IN the row.
+    """
+    import re as _re
+    from pathlib import Path as _Path
+    from holon.execution import isolation
+    try:
+        plan = isolation.setup_plan(k)
+    except Exception:
+        return []
+    reach = {str(r) for r in (plan.get("reads") or []) if isinstance(r, str)} | \
+            {str(r) for r in (plan.get("writes") or []) if isinstance(r, str)}
+    if not reach:
+        return []
+    sm = k.config.get("smoke", {}) or {}
+    # (slug, name, cmd, critical) -- the flag travels with its row
+    rows: list[tuple[str | None, str, str, bool]] = []
+    for c in sm.get("checks") or []:
+        rows.append((None, c.get("name") or "?", c.get("cmd") or "", bool(c.get("critical"))))
+    for slug, d in (sm.get("dept") or {}).items():
+        for c in d.get("checks") or []:
+            rows.append((slug, c.get("name") or "?", c.get("cmd") or "", bool(c.get("critical"))))
+    out: list[str] = []
+    seen: set[str] = set()
+    for slug, name, cmd, crit in rows:
+        if not crit:
+            continue
+        for raw in _re.findall(r"(/[\w./~-]+)", cmd or ""):
+            pp = _Path(raw).expanduser()
+            try:
+                if not pp.exists():
+                    continue
+            except OSError:
+                continue
+            if any(str(pp) == c or str(pp).startswith(c.rstrip("/") + "/") for c in reach):
+                continue
+            if str(pp) in seen:
+                continue
+            seen.add(str(pp))
+            out.append(f"{(slug or '(global)')}/{name}: {pp}")
     return out

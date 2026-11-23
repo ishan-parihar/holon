@@ -4052,3 +4052,46 @@ not a defect, and my round-99 recommendation for it was refuted in round 100.
 So the reading after tonight's firing is expected to be:
 
     silent failures: 0  --  human interventions: 390
+
+## 5bp. Round 105: round 102 fixed an instance; the defect was the rule
+
+After round 102's fix, both departments STILL blocked -- and the second cause was the same shape one
+tree over.
+
+    career-pipeline  DESLOP=.../.agents/skills/slopmonster/tools/deslop.py   "not found"
+    community-loo    .../holon/scripts/loo_search_reachable.py            "Permission denied"
+
+`deslop.py` exists. Its parents are traversable EXCEPT `/home/ishanp/.agents`, which grants the agent
+`---` while `/home/ishanp/.agents/skills` grants it `r-x`.
+
+The identical misattribution round 102 recorded: a message that names the path the error named, while
+the cause is a directory.
+
+### So the fix was an instance and the defect was a rule
+
+`doctor._smoke_paths_outside_reach(k)` walks every CRITICAL smoke check's command, resolves the
+absolute paths it names, and reports the ones outside the plan's reads+writes as a `smoke.reach`
+warning naming **dept/check AND path** -- a count alone would send the reader hunting.
+
+Measured: **7 paths outside reach**, of which the two that matter are the ones above.
+
+### Two bugs of my own, worth the row
+
+**First:** the helper had no `isolation` name at module scope (the import is local to `_isolation`),
+so it would have raised on a live run.
+
+**Second, and worse:** the reporting loop asked `c.get("critical")` where `c` was the loop variable
+left over from BUILDING the rows. So the flag was read from whichever check happened to be last, and
+the filter passed **none** of them -- it returned 0 paths on an instance where two critical checks
+provably name unreachable paths.
+
+That is the r72 shape again: a number that looks measured and is arbitrarily wrong.
+
+### Residual
+
+Both departments still block, now for reasons the system can name:
+
+- community-loo: no `.config/holon/loo.env` -- a credential to obtain
+- career-pipeline: `.agents` grants the agent `---`, so `deslop.py` is unreachable
+
+The second is a one-line `setfacl` of the same kind as round 102's. The first is an operator action.
