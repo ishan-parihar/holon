@@ -2358,6 +2358,61 @@ class SweepUsesTheTerminalStatusesCase(unittest.TestCase):
         self.assertIn("template:tpl_1", self._keys())
 
 
+class TheSweepCountsEveryArmItSweepsCase(unittest.TestCase):
+    """`sweep_orphans` returns the count it dropped, not one arm's share of it.
+
+    Three DELETE loops run -- `work:`, `schedule:` and `adopted:` -- and only the first was
+    accumulated, so the method under-reported every schedule and adopted gate it dropped.
+    MEASURED 2026-11-23: three orphan gates inserted (one per population) produced a return of 1
+    while three rows were deleted. A count that describes one arm of a three-arm operation reads
+    as the whole.
+    """
+
+    def _k(self):
+        import tempfile
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        tmp = Path(tempfile.mkdtemp(prefix="holon-sweep-"))
+        k = Kernel(Home(tmp))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        return k
+
+    def test_the_count_matches_the_deletes(self):
+        k = self._k()
+        with k.wconn:
+            for key in ("work:tsk_gone_work", "schedule:sch_gone_sched", "adopted:unit.gone"):
+                k.wconn.execute(
+                    "INSERT INTO automation_gates (subject_key,stage,state,mode,streak,gated_at,"
+                    "check_id,note) VALUES (?,?,?,?,?,?,?,?)",
+                    (key, "execute", "gated", "operational", 1, "2026-11-23T00:00:00Z", None,
+                     "failed: permission"))
+        k.wconn.commit()
+        before = k.wconn.execute("SELECT count(*) FROM automation_gates").fetchone()[0]
+        b = __import__("holon.execution.breaker", fromlist=["Breaker"]).Breaker(k.wconn)
+        n = b.sweep_orphans()
+        after = k.wconn.execute("SELECT count(*) FROM automation_gates").fetchone()[0]
+        self.assertEqual(n, before - after,
+                         "the return must count every arm swept, not only the work arm: "
+                         f"returned {n}, deleted {before - after}")
+        self.assertEqual(before - after, 3, "all three populations' orphans went away")
+
+    def test_a_population_with_no_orphans_adds_nothing(self):
+        """The other half: the count must not grow for a population with nothing to sweep."""
+        k = self._k()
+        with k.wconn:
+            k.wconn.execute(
+                "INSERT INTO automation_gates (subject_key,stage,state,mode,streak,gated_at,"
+                "check_id,note) VALUES (?,?,?,?,?,?,?,?)",
+                ("work:tsk_gone_work", "execute", "gated", "operational", 1,
+                 "2026-11-23T00:00:00Z", None, "failed: permission"))
+        k.wconn.commit()
+        before = k.wconn.execute("SELECT count(*) FROM automation_gates").fetchone()[0]
+        b = __import__("holon.execution.breaker", fromlist=["Breaker"]).Breaker(k.wconn)
+        self.assertEqual(b.sweep_orphans(), 1)
+        self.assertEqual(k.wconn.execute("SELECT count(*) FROM automation_gates").fetchone()[0],
+                         before - 1)
+
+
 class SweepCoversEverySubjectPopulationCase(unittest.TestCase):
     """A gate on a deleted schedule or adopted unit is swept, not only a deleted work.
 
