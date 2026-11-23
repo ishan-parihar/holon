@@ -4095,3 +4095,32 @@ Both departments still block, now for reasons the system can name:
 - career-pipeline: `.agents` grants the agent `---`, so `deslop.py` is unreachable
 
 The second is a one-line `setfacl` of the same kind as round 102's. The first is an operator action.
+
+## 5bq. Round 105, addendum: the one-line fix, measured
+
+The `smoke.reach` finding named `.agents` as granting the agent `---` while its children grant `r-x`.
+Fixed with the same traverse-only grant round 102 used on `holon/scripts`:
+
+    setfacl -m u:<agent>:x /home/ishanp/.agents
+
+Not a widening: `--x` is traverse only, no listing.
+
+### Measured before and after
+
+| | critical failures | smoke_blocked | career-pipeline ready stages |
+|---|---|---|---|
+| before | 2 | career-pipeline, community-loo | 31, **blocked** |
+| after | **1** | community-loo only | 31, **claimable** |
+
+`career-pipeline` is unblocked. The remaining failure is `community-loo / loo-search-reachable`,
+whose real cause the round-102 fix unmasked: `credential store absent:
+/home/ishanp/.config/holon/loo.env`. That is an operator action -- a credential to obtain -- and no
+kernel change reaches it.
+
+### What the two fixes together demonstrate
+
+Round 102 and this one are the same defect twice: a tree granting `---` where its siblings grant `--x`,
+so a check names a readable file and fails on a directory. The durable output is not the two `setfacl`
+calls but `doctor._smoke_paths_outside_reach`, which now reports every critical check that names a path
+outside the declared reach -- 7 paths before the fix, and the number is the evidence rather than the
+narrative.
