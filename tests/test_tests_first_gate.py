@@ -78,3 +78,45 @@ class TheGateRunsAsACommand(unittest.TestCase):
                             "docs/REGRESSION.md"],
                            capture_output=True, text=True, cwd=gate.REPO)
         self.assertEqual(p.returncode, 0, p.stderr)
+
+class TheGateSaysWhenItCouldNotLookCase(unittest.TestCase):
+    """A gate that is green when it could not read git is worse than one that fails.
+
+    MEASURED LIVE 2026-11-23: `python3 tools/tests_first_gate.py --commit HEAD~9999` -- a ref that
+    does not exist -- printed **"tests-first: ok (0 files checked)"** and exited **0**. The cause:
+    `changed_files` returned `[]` on the git error, and `audit([])` answers True because no code was
+    touched. A human running the gate before believing law 9 held got the same sentence as a real
+    pass.
+
+    This is the shape the ledger keeps finding, in its purest form: a tool that reports success for
+    a refusal. The fix separates the two answers -- None means "git could not answer", [] means "the
+    commit touched nothing" -- and exits 2 for the first, so a caller that treats any nonzero as
+    failure is right and one that prints the message knows which to print.
+    """
+
+    def test_a_ref_git_cannot_resolve_is_not_a_pass(self):
+        self.assertIsNone(gate.changed_files("HEAD~99999"),
+                          "an unreadable ref must be None, not an empty file list")
+        self.assertIsNone(gate.changed_files("no-such-ref-at-all"))
+
+    def test_the_command_exits_two_when_git_cannot_answer(self):
+        p = subprocess.run([sys.executable, "tools/tests_first_gate.py", "--commit", "HEAD~99999"],
+                           capture_output=True, text=True, cwd=gate.REPO)
+        self.assertEqual(p.returncode, 2,
+                         "2 means 'the question was not asked'; 0 would read as a pass")
+        self.assertNotIn("ok", p.stdout, "a refusal must never print the pass line")
+        self.assertIn("could not read", p.stderr)
+
+    def test_a_real_commit_still_passes_and_names_itself(self):
+        p = subprocess.run([sys.executable, "tools/tests_first_gate.py", "--commit", "HEAD"],
+                           capture_output=True, text=True, cwd=gate.REPO)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("ok", p.stdout)
+        self.assertIn("HEAD", p.stdout, "the output must say WHAT was checked, not only that it passed")
+
+    def test_an_explicit_list_is_labelled_as_one(self):
+        p = subprocess.run([sys.executable, "tools/tests_first_gate.py", "--files", "docs/REGRESSION.md"],
+                           capture_output=True, text=True, cwd=gate.REPO)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("explicit list", p.stdout,
+                      "a bare run checks HEAD; a human asking about uncommitted work must see which")

@@ -20,8 +20,15 @@ from tests.helpers import JD, KernelCase
 
 
 class TokenEconomy(KernelCase):
+    # `allow_unisolated_exec`: this fixture EXECUTES work, and `run_checks` refuses a `[checks]`
+    # command when the isolation boundary is absent (correctly -- it would run as the Chair). A
+    # scratch home has no boundary by construction, so the honest posture for a test is the one the
+    # error message names: run unisolated DELIBERATELY. Measured 2026-11-23: 4 errors in this module
+    # and 2 in test_autonomy_and_skills were all this one line, and the suite's red profile then read
+    # as "environmental" for two rounds.
     pipeline = ('[pipeline]\nresearch = "never"\nshape = "never"\n'
-                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n')
+                '[healing]\ndoctor_every_min = 0\nlint_every_min = 0\n'
+                'allow_unisolated_exec = true\n')
 
     def setUp(self):
         super().setUp()
