@@ -4509,3 +4509,43 @@ class ASkippedScheduleNamesTheCauseItActuallyHasCase(unittest.TestCase):
         src = inspect.getsource(doctor)
         self.assertIn("no instance of this schedule is open", src,
                       "a schedule with no open instance is not nowake, and must not be named as one")
+
+
+class AReadableFileUnderAnUntraversableParentIsFoundCase(unittest.TestCase):
+    """The error names the file; the cause is the parent.
+
+    MEASURED LIVE 2026-11-23. `/home/ishanp/holon/scripts` granted the agent user `---` -- no access
+    at all -- while every sibling tree (`capabilities/`, `skills/`, `departments/`) granted `--x`. The
+    script inside was `-rwxr-xr-x` with an ACL of `u:<agent>:r-x`, READABLE, and still failed with
+    "can't open file ... Permission denied", because opening a file needs `x` on EVERY parent.
+
+    That attribution is the defect's sharpest edge: a reader checks the file, finds it readable, and
+    concludes the check is lying. Fixing the directory also unmasked a second fault -- the same check
+    went from a permission error to its real answer, "credential store absent" -- so a broken
+    traversal does not just fail, it HIDES whatever the check would have said next.
+
+    The check is a source guard because the defect is in instance ACL state, not repo code: what must
+    stay true is that the doctor LOOKS at parents at all, and does not only read the leaf.
+    """
+
+    def test_the_reach_check_walks_parents_not_only_the_leaf(self):
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor._isolation)
+        # `_isolation`, not `run`: the reach checks live in the isolation section, and asserting
+        # against `run`'s body failed while the check was working -- a guard at the wrong layer
+        # reports a defect that is not there, which is the round-97 lesson again.
+        self.assertIn("cannot TRAVERSE", src,
+                      "the check must name a parent that cannot be traversed")
+        self.assertIn("parents", src,
+                      "and it must walk the parents, not only the leaf")
+
+    def test_the_message_names_the_parent_as_the_cause(self):
+        """A message that named only the file would send the reader to check a readable file."""
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor._isolation)
+        self.assertIn("The error this produces", src,
+                      "the message must say that the OS error names the wrong path")
+        self.assertIn("x` on every parent", src,
+                      "and it must say what is actually required")

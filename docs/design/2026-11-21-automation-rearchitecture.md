@@ -3908,3 +3908,51 @@ The third is the control. Without it, the fix could be read as disabling the rea
 writes the row directly -- the reaper's SQL is the subject, not schedule creation. And `runs.task_id`
 is NOT NULL, so a synthetic run must name a real stage; a schema shortcut would make the fixture
 illegal rather than stubby.
+
+## 5bm. Round 102: the parent directory that blocked a readable file
+
+Chasing the two `smoke_blocked()` departments that strand **88 ready stages**, from the round-99 note.
+
+### The misattribution
+
+    /home/ishanp/holon            --x   (agent may traverse)
+    /home/ishanp/holon/capabilities  --x
+    /home/ishanp/holon/skills        --x
+    /home/ishanp/holon/departments   --x
+    /home/ishanp/holon/scripts    ---   (agent has NO access)
+
+The script inside was `-rwxr-xr-x` with an ACL of `u:<agent>:r-x` -- **readable** -- and still
+failed, because opening a file needs `x` on **every** parent, and the parent had none.
+
+So the error said "can't open file ... Permission denied", naming the file. A reader checks the file,
+finds it readable, and concludes the check is lying. The real defect is the one thing nobody looks at.
+
+### The second fault it was hiding
+
+Once `x` was granted, the same check reported its **real** answer:
+
+    before:  can't open file ... [Errno 13] Permission denied
+    after:   credential store absent: /home/ishanp/.config/holon/loo.env
+
+A broken traversal does not just fail. It hides whatever the check would have said next.
+
+### The fix, and what it is not
+
+`setfacl -m u:<agent>:x /home/ishanp/holon/scripts` -- the sibling trees' own right. Not a widening:
+`--x` is traverse only, no listing, and the one other file there (`instance-autocommit.sh`, 0700)
+stays owner-only.
+
+### Residual, real, and not mine
+
+Both departments still block, for reasons now visible:
+
+- community-loo has no `.config/holon/loo.env` -- a credential to obtain
+- career-pipeline's `deslop.py` is reported missing from the agent's `$HOME` view
+
+Both are operator/Chair actions. Both are now reported for the cause they actually have.
+
+### The doctor check that would have caught it
+
+`isolation.reach` checked the leaf. It now walks the parents: if the agent has any right on a file
+but no `x` on a parent, the grant is broken in exactly the way that error lies about. A source guard
+pins that the check walks parents and that the message names the parent as the cause.
