@@ -126,3 +126,46 @@ these rows crosses that boundary.
 ## Resume here
 Wave 0 decisions, then **P0-1**. The sequence and acceptance per row are in Part 1; the four new
 structural rows are in Part 2; the dependency order is Part 3.
+---
+
+## EXECUTION RECORD — 2026-11-23 (Waves 1 + the two highest-ranked Wave-2 guards)
+
+Executed against the live instance (`~/holon`) and the kernel working tree. Each row verified
+against its acceptance; the kernel rows are tests-first (law 9) and mutation-verified.
+
+### Wave 1 — the live instance, stabilised
+
+| row | status | evidence |
+|---|---|---|
+| **P0-1** `automation_gates` rebuild | **done** | `holon backup --to ~/holon-backups/pre-p0-1-…` (27,895 files) → stopped the crash-looping timer → rebuilt the table to the three-state CHECK (`retrying/gated/probing`) in one transaction → `holon tick` **exits 0** (swept 1 expired lease, 9 triggers, fired 75 schedules) → `.clock/last_tick` fresh (05:28) → timer re-enabled and active. The `heartbeat.stale`/`aos.up`/`runs.expired` doctor errors cleared. |
+| **P0-3** fence `~/.config/holon` | **done** | stripped the `holon-agent` ACL (access + default) on `~/.config/holon` and on `capabilities/memory/memory.db`; the agent user gets `Permission denied` on `model.key`. `isolation.secrets` went from 137 findings to **0**. |
+| **P0-4** `isolation apply --force` | **done** | recompute reach after the fence (442/455 applied, 13 refused on other-owned paths — expected). `isolation.reach` for `operant` and `community-loo` cleared. Residual: `.config/holon` is still listed in the kernel's write-reach derivation, so fencing it trips one `isolation.reach` — this is the **IG-1 kernel reach-derivation bug** (remove `.config` from the reach set), a Wave-2 code fix, not an operate gap. |
+| **O-1** `keys gc` | **done** | 127 orphan chair keys → `holon keys gc --apply` collected 126, kept 1 live. The "wire into the heartbeat" half is a small kernel change (a `keys gc` sweep in the tick's maintenance family), deferred with R-1. |
+| **P0-1 reconcile** | **done** | K-1 (below) surfaced that the recorded checksum of `work/0037` and `memory/0007` still drifted from the shipped files even though both live tables already matched the shipped shape. Re-stamped both recorded checksums to the shipped file; K-1 is now silent on the live instance. |
+
+Not done this round (operate / Chair): **P0-2** launcher→release (the durable fix is the K-3
+kernel guard), **O-3** prune the 8.4 GB backup artifacts, and the **Chair DECIDE rows**
+(A-1/A-3/A-2/P1-4/A-4). `dispatch.crashed ×2` are the historical pre-repair crashes and age out
+of the 2-hour window; the post-repair tick produced none.
+
+### Wave 2 — kernel upgrades landed (tests-first, mutation-verified)
+
+| row | status | evidence |
+|---|---|---|
+| **N-1** tick housekeeping fault boundary | **done** | `_tick_locked` ran `sweep_leases` / `breaker.revert_stale_probes` / `sweep_orphans` BEFORE the fault-isolated `triggers()` chain, unguarded — the exact path that took the fleet down for two days. Wrapped all three in a `_housekeep()` boundary that contains the raise, records it in a new `degraded` list on the tick report, and opens an incident (never a silent `pass`). Guard: `tests/test_tick_fault_isolation.py` (4 tests) — red before, green after; mutation-verified (re-raising turns it red). Breaker + tick_lock suites still green (190 tests). |
+| **K-1** doctor migration-checksum parity | **done** | The checksum comparison lived only in `holon lint`, which cannot see `$HOLON_HOME`, so an edited applied migration crash-looped the live tick while doctor reported the schema clean. Factored the rule into one shared `db.edited_applied_migrations()` and wired it into `doctor` against both live databases (`schema.migration` error). Guard: `tests/test_doctor_migration_checksum.py` (6 tests), mutation-verified. **Proved itself on the live instance immediately** — it caught a second edited migration (`memory/0007`) I had not found, which I then reconciled. |
+| **K-3** refuse a repo-shaped `HOLON_HOME` | **done** | A dev checkout run with `HOLON_HOME=~/holon` wrote venv/tests/docs/scripts/research + a stray work.db at the instance root (nine stray dirs, live). Added `paths.looks_like_kernel_checkout()` (package + migrations + a packaging file — precise enough not to fire on an instance that is merely its own git repo) and a `doctor security.home` error. Guard: `tests/test_home_not_checkout.py` (5 tests, both directions). Verified live: silent on `~/holon` (an instance), fires on the kernel checkout. |
+
+Both kernel changes are uncommitted in the working tree (the concurrent session owns commits; the
+house rule leaves commit to the operator / a clean-tree moment — and committing into a tree another
+session is editing is the O-2 hazard). The guards are the durable record.
+
+### What remains (next rounds)
+
+- **Wave 2:** K-3 (refuse repo-shaped `HOLON_HOME`), N-3 (doctor `?mode=ro` + true-green), N-4
+  (checks/guard through runner), the external `.clock` watchdog unit, and the IG-1 reach-derivation
+  fix (drop `.config` from the agent write-reach so P0-4's fence and the reach set agree).
+- **Wave 3:** R-1 (idempotent `operation add` + single tick timer w/ flock + wire `keys gc`),
+  R-2 (single secret/token resolver).
+- **Chair DECIDE (cannot self-decide):** A-1/O-4 (rotate Telegram token), A-3 (scrub-law ruling),
+  A-2 (`.git` reach posture), P1-4 (which dept owns `repair`), A-4 (the standing decisions).

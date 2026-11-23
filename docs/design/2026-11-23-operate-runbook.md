@@ -240,3 +240,31 @@ measurement, not a fix — the fix is the ruling.
 
 **Not in this addendum:** the bot split itself (D-T1) and phone-originated writes (D-T2) — both
 are Chair decisions, recorded in the plan, and neither is a command.
+
+## ADDENDUM 2 — 2026-11-23 (later the same day): O-T1's probe is now one command
+
+The O-T1 addendum above tells the operator to prove a consumer exists with an inline Python
+`getUpdates` snippet. That snippet was correct when it was written and is now **superseded**: the
+adapter owns the probe (plan row **T-4**), so the same answer is one command and it reads the token
+the adapter will actually use rather than re-deriving it from `~/.config/holon/telegram.json`.
+
+```sh
+# the whole of O-T1 step 3, and O-T2's bot question, in one call
+python3 <checkout>/adapters/telegram/holon_telegram.py probe
+```
+
+It prints four lines — `token` (and the file it came from), `bot` (who Telegram says the token
+answers as), `poller`, and `heartbeat` — and exits 0 whenever it produced a report, because a probe
+that failed is a report and not a crash.
+
+**Done when** it prints `poller: held`. The three states and what each means:
+
+| `poller:` | what it means | what to do |
+|---|---|---|
+| `held` | a process holds this token's one allowed long-poll | O-T1 is done; send a message and watch the offset move |
+| `free` | **nothing** is polling — Telegram accepts taps and nobody reads them | `systemctl --user start holon-telegram-dashboard.service`, then probe again |
+| `unknown` | the wire could not answer | read the `error:` lines; this is a network or credential problem, not a poller problem |
+
+`heartbeat:` is the age of the serve's last pulse. A `held` poller whose heartbeat is minutes old is
+**wedged**, and that is the state `doctor` now reports as `telegram.poller` on an otherwise
+`active` unit — the state the 43-hour outage was in, and the one `systemctl is-active` cannot see.

@@ -11,6 +11,14 @@ tags: [plan, outline, gaps, redundancy, consolidate, operational-readiness, audi
 execution successor to the **segregation & operational-readiness audit** of this date
 (the audit is the evidence; this file is the work list).
 
+**Relationship to `2026-11-20-outline-plan.md`** (declared because `genome lint` reads the two as
+answering one question — `record.topic`): that record owns the **segregation** work list (what
+moves between the kernel and the instance, and in what order). This one owns the **gaps,
+redundancy and operational upgrades** found afterwards, and it *carries forward* the rows of
+`2026-11-20-outline-plan.md` that were still open on this date (H27/B5 and M3) rather than
+re-deciding them. Where the two name the same mechanism, `2026-11-20-outline-plan.md` is the
+owner of the decision and this file is the owner of the work.
+
 **Rule this plan obeys:** every row names its **evidence**, its **gate**, and its
 **class**. Nothing here is a date. Where a row is gated on the operator, it says so
 instead of pretending to be engineering.
