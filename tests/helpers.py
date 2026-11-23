@@ -43,7 +43,15 @@ class KernelCase(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in ENV_KEYS}
         for k in ENV_KEYS:
             os.environ.pop(k, None)
-        os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.tmp / "chair.key")
+        # THE KEY GETS ITS OWN DIRECTORY, as it does on a real instance (`~/.config/holon/keys/`).
+        # Pointing HOLON_CHAIR_KEY_FILE at the tmp root made the tmp root the "key dir", and
+        # doctor's key sweep rglobs it -- so it walked into the fixture's own `home/` and counted
+        # instance files as loose keys ("7 key file(s) under <tmp> are readable by group or other").
+        # That is the fixture being unrealistic, not the check being wrong: measured 2026-11-23,
+        # and it is what made test_a_healthy_instance_is_clean_once_the_chair_key_exists red.
+        self.keydir = self.tmp / "keys"
+        self.keydir.mkdir(mode=0o700)
+        os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.keydir / "chair.key")
         self.k = Kernel(self.home)
         self.install_fake_driver("fake")
         o = self.k.org
