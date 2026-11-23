@@ -4434,12 +4434,31 @@ class Kernel:
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         try:
             rows = self.wconn.execute(
-                "SELECT id, spawned_at FROM dispatches WHERE finished_at IS NULL AND spawned_at<? "
+                "SELECT id, spawned_at, schedule_id FROM dispatches WHERE finished_at IS NULL AND spawned_at<? "
                 "ORDER BY spawned_at LIMIT 200", (cutoff,)).fetchall()
         except sqlite3.Error:
             return []
+        # A DEAD DISPATCH OLDER THAN THE SCHEDULE'S OWN CADENCE IS NOT A CRASH, IT IS A STALE ROW.
+        # Measured live 2026-11-23: five dispatches spawned 2026-11-21T14:01 sat `finished_at IS
+        # NULL` for ~36 HOURS and were all reaped at 02:05 on 11-23 -- while every one of those
+        # schedules had run SUCCEEDED many times since (02:01, 01:45, 01:15, ...). The reaper's
+        # record_dispatch drives the breaker on the schedule subject, so reaping a 36-hour-old row
+        # GATED five working schedules at 02:05 and only the Chair's release() can clear them.
+        #
+        # Two conditions, because the reaper's job is to close a child that died on the way to
+        # claim -- not to judge a row that has been superseded:
+        #   1. NOT REAPED IF THE SUBJECT SUCCEEDED AFTER IT. A later success is proof the schedule
+        #      is alive; the dead row is history, not a live failure.
+        #   2. NOT REAPED AT ALL PAST A CEILING. A row that old is a bookkeeping artefact: closing
+        #      it as a crash would blame the schedule for something that stopped being true hours
+        #      ago. Leaving it is what `doctor dispatch.dead` is for.
+        stale_ceiling = (datetime.now(timezone.utc) - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         reaped = []
         for r in rows:
+            if r["spawned_at"] < stale_ceiling:
+                continue
+            if r["schedule_id"] and self._subject_succeeded_since(r["schedule_id"], r["spawned_at"]):
+                continue
             try:
                 self.record_dispatch(r["id"], "crashed",
                                      "reaped: dispatched and never claimed a run (the child died before "
@@ -4448,6 +4467,22 @@ class Kernel:
             except Exception:
                 continue
         return [{"trigger": "dispatch_reaper", "reaped": len(reaped)}] if reaped else []
+
+    def _subject_succeeded_since(self, schedule_id: str, since: str) -> bool:
+        """Did this schedule produce a SUCCEEDED run at or after `since`?
+
+        The one question that tells a dead dispatch from a superseded one. Answered through
+        `dispatches.schedule_id` -> `runs`, the same join `subject_keys_for` uses, so the reaper
+        reads the schedule's own history rather than re-deriving it.
+        """
+        try:
+            row = self.wconn.execute(
+                "SELECT 1 FROM runs r JOIN dispatches d ON d.run_id = r.id "
+                "WHERE d.schedule_id = ? AND r.status = 'succeeded' AND r.started_at >= ? LIMIT 1",
+                (schedule_id, since)).fetchone()
+        except sqlite3.Error:
+            return False   # a question that cannot be answered is not a success
+        return row is not None
 
     def _dispatch_subject(self, dispatch_id: str) -> str | None:
         """The task this dispatch was for, resolved through the run, or None.
