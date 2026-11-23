@@ -907,9 +907,20 @@ def _notion_mirror(k, add) -> None:
         # crash-looped 7,000+ times over eight days and never once opened an incident -- the
         # only trace was item #41 of 93 on the health screen. The "has not run since" branch
         # above stays a warning (a quiet mirror is not yet a failing one).
+        # SAY WHEN, NOT ONLY THAT. MEASURED LIVE 2026-11-23: the mirror's newest log row was
+        # 2026-11-12 -- ELEVEN DAYS old -- and this message read "is failing on every pass", present
+        # tense, as though it were failing now. A reader checking the unit finds it stopped, then has
+        # to reconcile "failing" with "not running", and the reconciliation is the whole diagnosis.
+        # The 20 rows are a HISTORY of one outage, not a live signal, and the sentence has to say
+        # which it is looking at. `age_min` is already computed above for the liveness branch.
+        _last = str(errors[0]["ts"] or "")
         add("error", "notion.mirror",
             f"the Notion mirror is failing on every pass: {len(errors)} errors in its last {len(rows)} log "
-            f"rows — {errors[0]['detail'][:180]}")
+            f"rows"
+            + (f", newest {age_min:.0f} minutes ago ({_last[:19]}) -- this is the log of a STOPPED "
+               f"mirror, not a live one; the liveness stamp above says whether it is running"
+               if age_min is not None else "")
+            + f" — {errors[0]['detail'][:180]}")
 
 
 def cold_start(k) -> list[dict]:
