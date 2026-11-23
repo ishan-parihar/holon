@@ -3515,3 +3515,50 @@ on a terminal work would fire forever.
 
 Up since 03:12 UTC, before the round-93 commit, so it was running a pre-fix `gated_task_ids` on the
 agent claim path. `isolation.broker_stale` named it; restarted, now 0 findings.
+
+## 5be. Round 95: my own round-94 fix was wrong, and correcting it is the finding
+
+Verifying round 94 on the live estate instead of trusting the close count:
+
+    04:15   163 open  ->  72 open      (91 closed)
+    04:42   155 open                    (84 re-opened, all in one burst)
+
+### What the generator actually does
+
+`_incidents`, the `w.status='failed'` arm:
+
+    WHERE r.status='failed'
+      AND (t.status IN ('ready','claimed') OR w.status='failed')
+    HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END
+
+and the comment says why, on purpose:
+
+> a command that fails every night ended its work `failed` and told nobody
+
+My sweep read `status in vocab.TERMINAL` -- **which includes `failed`**. So it closed 91 incidents
+at 04:15 and the generator re-opened 84 at 04:42, because the work was still `failed` and still met
+its own condition.
+
+Closing an incident whose cause the generator keeps re-finding is not a repair. It is a loop, and it
+made the board worse.
+
+### Corrected
+
+The sweep closes only when the work ended `done`, ended `cancelled`, or is gone -- a condition that no
+longer exists. A work that ended `failed` is a **record** someone must read, and it stays.
+
+Proven on a copy:
+
+    sweep closes 0 of 125 live incidents   (all terminal-failed or live)
+    generator still opens its 30 genuinely-stuck jobs on the next pass
+
+The two no longer fight.
+
+### The lesson
+
+A sweep that closes what a generator opens must read the generator's own condition first, or it will
+re-close forever and report success each time. The tell is a count that goes UP on a repair.
+
+That is the same family as every reader-vs-writer defect in this ledger, one layer out: the sweep and
+the generator are two readers of "is this incident obsolete?", and only one of them knew that
+`failed` is a deliberate open condition.
