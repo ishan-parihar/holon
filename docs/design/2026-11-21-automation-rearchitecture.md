@@ -3956,3 +3956,51 @@ Both are operator/Chair actions. Both are now reported for the cause they actual
 `isolation.reach` checked the leaf. It now walks the parents: if the agent has any right on a file
 but no `x` on a parent, the grant is broken in exactly the way that error lies about. A source guard
 pins that the check walks parents and that the message names the parent as the cause.
+
+## 5bn. Round 103: the script lane's identity is the kernel's, and its reach is the agent's
+
+Three new `command_error` runs since 23:00. Read the logs -- they are NOT the round-89
+`HOME: unbound variable` bug, which is fixed and whose runs predate the fix:
+
+    $ python3 -m holon --home /home/ishanp/holon capability doctor
+    [exit] 1
+    holon: OperationalError: unable to open database file
+
+### Traced path
+
+1. The operation is **script lane**, correctly -- `tests/test_choice_confidence.py` records the model
+   choosing `script` for it at 0.825, the confident third of eight.
+2. `_spawn` starts `holon run-script` under the **kernel's own env** (`subprocess.Popen` with
+   `kernel_env`). So the process identity is the kernel's.
+3. `run-script` calls `_exec`, which takes `isolation.run(...)` whenever isolation is on. So the
+   **command's** identity is the agent's.
+4. The isolation plan grants `x` on `execution/runtime` (traverse) and a default `---`, so `work.db`'s
+   live ACL is `u:<agent>:---`.
+
+Step 4 is right and must not be undone: an agent that can read `work.db` can read every work on the
+estate. So this is not a permission mistake.
+
+### The defect
+
+BYLAWS §11 line 328: **script = "the KERNEL runs an approved command in the workdir (`holon
+run-script`, spawned by the heartbeat)"**. The process is the kernel; the command's reach is the agent's.
+A kernel-duty job placed in the script lane cannot run.
+
+### Scope, measured
+
+    4 script-lane command_error failures in 24h  (2 the old HOME bug, 2 this)
+    3 script-lane execute works currently ready
+    796 script-lane tasks total
+
+### Why this is a decision, not a patch
+
+**Option A -- the script lane runs its command with the kernel identity.** Every script command becomes
+kernel-privileged, which is what the contract already says but a large blast radius: any operator-
+authored `--command` would run as the Chair user.
+
+**Option B -- a command needing the DB belongs in a lane with DB reach.** A `full` body lane (the agent
+then asks the broker), or a kernel-owned operation the heartbeat runs itself.
+
+Neither is mine to choose: this is a security-boundary question about what a script lane command may
+run as, and the blast radius of A is the organization's credentials. Recorded, so the Chair chooses
+with the numbers in front of them.
