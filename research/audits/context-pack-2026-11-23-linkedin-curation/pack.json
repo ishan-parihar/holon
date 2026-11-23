@@ -1,0 +1,37 @@
+{
+  "docs": [
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-curation/B-DELTA.md",
+      "role": "delta",
+      "name": "B-DELTA",
+      "purpose": "what changed since the prior round: the three roles found, the tenure recomputed, the retracted headline"
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-curation/A-ASK.md",
+      "role": "ask",
+      "name": "A-ASK",
+      "purpose": "the six curation decisions, with the redundancy audit as the load-bearing one"
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-curation/C-LAW.md",
+      "role": "law",
+      "name": "C-LAW",
+      "purpose": "binding constraints plus the prior round's settled rulings"
+    },
+    {
+      "path": "/home/ishanp/holon/capabilities/identity/sub-systems/professional/data/candidate-profile.yaml",
+      "role": "state",
+      "name": "E-PROFILE",
+      "purpose": "experience, education, eligibility, markets and all twelve key_projects",
+      "slices": [
+        "@  experience:..@  evidence_base:"
+      ]
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-23-linkedin-curation/../context-pack-2026-11-23-linkedin-profile/RESPONSE.md",
+      "role": "evidence",
+      "name": "E-PRIOR",
+      "purpose": "the prior reviewer's reply, packed so its rulings are not re-litigated"
+    }
+  ]
+}

@@ -7,6 +7,7 @@ guarantees do not hold right now and need the Chair.
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 import stat
@@ -16,6 +17,7 @@ from pathlib import Path
 from holon.core.paths import distribution_root as _distribution_root
 from holon.core import vocab
 from holon.core.db import connect, now
+from holon.execution.org import approver_ref
 from holon.execution import autonomy
 from holon.execution.service import operation_commands
 import time
@@ -549,6 +551,25 @@ def _telegram_surface(k, add) -> None:
                     add("warning", "telegram.unreachable",
                         f"the dashboard's inbox could not be read: "
                         f"{str(line).split(':', 1)[-1].strip()[:160]}")
+        beat = probe.get("heartbeat") or {}
+        age = beat.get("age_s")
+        if probe.get("token") and age is not None and age > 180:
+            # THE PROBE'S OWN PULSE, AND THE CHECK THAT WOULD HAVE CAUGHT THE 43-HOUR OUTAGE.
+            # The serve writes a heartbeat every poll, including a failed one, so a pulse older
+            # than three minutes means the loop is not turning. `systemctl is-active` cannot see
+            # this: a unit whose `getUpdates` never returns is active, and its journal's last
+            # line looks exactly like a clean stop.
+            add("error", "telegram.poller",
+                f"the dashboard's poller is WEDGED: it last beat {age:g}s ago (pid "
+                f"{beat.get('pid') or 'unknown'}, {beat.get('errors') or 0} consecutive errors)"
+                + (f", last error: {str(beat.get('last_error'))[:160]}" if beat.get("last_error")
+                   else "")
+                + ". Nothing is reading the Chair's taps. Restart it: `systemctl --user restart "
+                  "holon-telegram-dashboard.service`")
+        elif beat.get("errors"):
+            add("warning", "telegram.poller",
+                f"the dashboard's poller is running but failing: {beat.get('errors')} consecutive "
+                f"errors, last: {str(beat.get('last_error'))[:160]}")
         if probe.get("poller") == "free":
             add("error", "telegram.poller",
                 f"NOTHING is consuming the Chair's inbox: the dashboard's own getUpdates answered "
@@ -598,10 +619,13 @@ def _telegram_surface(k, add) -> None:
             hz = os.sysconf("SC_CLK_TCK")
             import time as _time
             started = _time.time() - uptime_s + start_ticks / hz
-            if adapter.stat().st_mtime > started:
+            renderer = root / "adapters" / "telegram" / "render.py"
+            newer = [p.name for p in (adapter, renderer)
+                     if p.exists() and p.stat().st_mtime > started]
+            if newer:
                 add("error", "telegram.serve",
-                    "the dashboard serve is running STALE code: the process started before "
-                    "holon_telegram.py was last modified, so every fix since is live for the "
+                    f"the dashboard serve is running STALE code: the process started before "
+                    f"{' and '.join(newer)} was last modified, so every fix since is live for the "
                     "`deliver` process and NOT for the buttons. Restart it: `systemctl --user "
                     "restart holon-telegram-dashboard.service`")
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -1278,7 +1302,39 @@ def run(k) -> list[dict]:
                     f"{r[1]} stage {r[0]}: its task class {r[4]!r} is held by no active employee in reach — "
                     "no one may claim it (give an employee that class, or change the work's class)")
 
-    # A VACANT SLOT IS A DEPARTMENT THAT CANNOT DO ITS OWN WORK, AND `dept roles` HAS SAID SO FOR
+    # A JOB DESCRIPTION THAT NAMES A GRADE IS A CLAIM, AND NOTHING CHECKED IT AGAINST THE AUTHORITY
+    # TABLE. Measured live 2026-11-23: the CEO's own card said "your initial authority is G4 (the CEO
+    # slot's `ceo_initial_max`)", and the authority table said G1 -- because `hire` writes the number
+    # from the live autonomy policy (`supervised` gives `ceo_initial_max = 1`) while the PROSE was
+    # hand-written at hire time and has no generator. Behaviour was correct (routing reads the table),
+    # so nothing failed; the organization's own description of itself was simply wrong, and the
+    # sentence an employee reads to decide what it may sign off was the one place nobody looked.
+    #
+    # The rule: if a job description names a grade, that grade must be the authority the table holds.
+    # A mismatch is an error -- it is the employee's own instructions contradicting the mechanism
+    # that enforces them, and an employee that believes it may sign off a G4 plan when it holds G1
+    # will attempt it, be refused, and read the refusal as a bug.
+    try:
+        for _e in q("SELECT id, name, title, job_description, dept_id FROM employees "
+                    "WHERE status IN ('active','probation')"):
+            _m = re.search(r"authority is G(\d)", _e[3] or "")
+            if not _m:
+                continue
+            _claims = int(_m.group(1))
+            _held = k.org.authority_of(approver_ref(_e[0]), None)
+            if _held != _claims:
+                add("error", "card.authority",
+                    f"{_e[1]}'s job description says its authority is G{_claims} but the authority "
+                    f"table holds G{_held}: the card is hand-written prose with no generator, so it "
+                    f"drifts the moment the autonomy profile changes. The employee will attempt work "
+                    f"it may not sign off and read the refusal as a defect. Fix the card "
+                    f"(`UPDATE employees SET job_description=...`) or the grant "
+                    f"(`holon hr authority`)")
+            parts["cards"] = parts.get("cards", 0) + 1
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "card.unreadable", f"a job description could not be checked: {e}")
+
+    # A VACANT SLOT IS A DEPARTMENT CANNOT DO ITS OWN WORK, AND `dept roles` HAS SAID SO FOR
     # DAYS WITH NOBODY READING IT. Measured live 2026-11-23: the executive bylaws declare a
     # `charter` slot holding `["steward"]`, and `steward` is the ONLY role that performs `repair`
     # and `retro`. No employee fills it -- Ava is head+planner, Uma researcher, Vik verifier -- and
@@ -2069,6 +2125,25 @@ def run(k) -> list[dict]:
                      + " — the chain is not healed, and the rows after the break are accepted")
         add("error", "audit.chain", f"event {b['seq']} breaks the hash chain ({b['reason']}: edited, "
                                      f"deleted, or inserted){more}")
+
+    # K-1: AN APPLIED MIGRATION THE SHIPPED FILE NO LONGER MATCHES. The live 2026-11-23 outage was
+    # exactly this -- `automation_gates` 0037 applied with one CHECK, the file shipped another -- and
+    # it crashed `holon tick` for two days while doctor reported the schema clean, because the only
+    # checksum comparison lived in `holon lint`, which cannot see $HOLON_HOME. Doctor runs the SAME
+    # rule (db.edited_applied_migrations, called by lint too) against the live databases, so a fresh
+    # install that hits this class fails loud here instead of silently crash-looping the heartbeat.
+    from holon.core.db import edited_applied_migrations
+    for db_name, conn in (("work", k.wconn), ("memory", k.mconn)):
+        try:
+            for name, _sum in edited_applied_migrations(conn, db_name):
+                add("error", "schema.migration",
+                    f"{db_name}/{name} was edited after it was applied: the live database's CHECK/schema "
+                    f"no longer matches the shipped migration, so code that writes the new shape crashes "
+                    f"on the old constraint. Restore the file (`git checkout -- "
+                    f"holon/migrations/{db_name}/{name}`) or mint a new migration that repairs the live "
+                    f"table -- do not edit an applied migration (law 6)")
+        except Exception:
+            pass
 
     # security
     if not k.auth.configured:

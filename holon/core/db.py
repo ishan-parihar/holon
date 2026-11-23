@@ -169,6 +169,34 @@ def pending(conn: sqlite3.Connection, db_name: str) -> list[str]:
     return [f.name for f in migration_files(db_name) if f.name not in done]
 
 
+def edited_applied_migrations(conn: sqlite3.Connection, db_name: str) -> list[tuple[str, str]]:
+    """Applied migrations whose shipped file no longer matches the checksum recorded at apply time.
+
+    THE ONE RULE, called by both `holon lint` (offline, against a checkout) and `holon doctor`
+    (live, against $HOLON_HOME) so the two cannot disagree — the 2026-11-23 live outage was an
+    edited applied migration (`automation_gates` 0037 shipped a three-state CHECK but the live row
+    carried a two-state one, applied checksum != shipped checksum) that crashed `holon tick` for two
+    days while `doctor` reported the schema clean, because the checksum comparison lived only in
+    lint and lint cannot see the live instance. Law 6 says an edited applied migration fails; this
+    is where that law is checked against a real database.
+
+    Returns `(name, recorded_checksum)` for each mismatch. A migration applied before checksums
+    were recorded (checksum IS NULL) is NOT a mismatch — `migrate()` adopts the shipped file as the
+    baseline once — so it is excluded here; the caller decides whether to warn on it.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT name, checksum FROM schema_migrations WHERE checksum IS NOT NULL").fetchall()
+    except sqlite3.OperationalError:
+        return []                                   # no ledger yet: nothing has been applied
+    recorded = {r[0]: r[1] for r in rows}
+    out: list[tuple[str, str]] = []
+    for mf in migration_files(db_name):
+        if mf.name in recorded and recorded[mf.name] != checksum(mf.read_text()):
+            out.append((mf.name, recorded[mf.name]))
+    return out
+
+
 class SchemaBehind(RuntimeError):
     """The database needs migrations, and only an explicit `holon migrate` may apply them.
 

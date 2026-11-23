@@ -1,0 +1,20 @@
+{
+  "round": "2026-11-23-linkedin-curation",
+  "subject": "curation of one LinkedIn profile: what goes where, and what must not appear twice",
+  "transport": "manual",
+  "venue": null,
+  "model": null,
+  "pack_bytes": 59243,
+  "pack_tokens_approx": 19700,
+  "delta_of": "context-pack-2026-11-23-linkedin-profile",
+  "sections": [
+    {"name": "B-DELTA", "what": "three roles found, tenure recomputed, my '7 yrs engineering' retracted"},
+    {"name": "A-ASK", "what": "six curation decisions; the redundancy audit is load-bearing"},
+    {"name": "C-LAW", "what": "constraints + the prior round's settled rulings"},
+    {"name": "E-PROFILE", "source_lines": "experience..evidence_base", "what": "profile truth, 12 key_projects"},
+    {"name": "E-PRIOR", "what": "the prior reviewer's reply, packed so it is not re-litigated"}
+  ],
+  "excluded_private": ["phone", "email", "tax", "ats_sessions", "email_accounts", "blocked_fields", "street_address"],
+  "privacy_sweep": "clean -- python regex over 10 private patterns, 0 hits",
+  "return_path": "research/audits/context-pack-2026-11-23-linkedin-curation/RESPONSE.md"
+}

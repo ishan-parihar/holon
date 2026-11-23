@@ -181,6 +181,50 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
         self.assertEqual([("Nothing needs you.", [])], R.fit("", []))
 
 
+class CallbackDataFitsWhatTelegramAccepts(unittest.TestCase):
+    """64 BYTES, not 64 characters, or the tap is rejected before it reaches us.
+
+    A failure class and a department slug are the two callbacks that carry real prose. Clipped
+    naively, two classes sharing a prefix would collapse onto one button that opens the wrong
+    group, so the renderer clips AND hashes and the adapter matches the hash back.
+    """
+
+    def test_a_short_callback_is_left_alone(self):
+        self.assertEqual(R._button("Status", "nav:home")["callback_data"], "nav:home")
+
+    def test_a_long_failure_class_still_fits_and_stays_distinct(self):
+        a = "open:incidents:" + "doctor reports the telegram surface is dead " * 4 + "alpha"
+        b = "open:incidents:" + "doctor reports the telegram surface is dead " * 4 + "beta"
+        ba, bb = R._button("A", a), R._button("B", b)
+        for button in (ba, bb):
+            self.assertLessEqual(len(button["callback_data"].encode()), R.MAX_CALLBACK_BYTES)
+        self.assertNotEqual(ba["callback_data"], bb["callback_data"],
+                            "two classes sharing a prefix must not become one button")
+
+    def test_multibyte_prose_is_budgeted_in_bytes(self):
+        # 40 Devanagari characters are 120 bytes: a character count would let this through.
+        long_slug = "वि" * 40
+        button = R._button("V", f"nav:people:dept:{long_slug}")
+        self.assertLessEqual(len(button["callback_data"].encode()), R.MAX_CALLBACK_BYTES)
+
+    def test_the_hash_round_trips_through_the_adapter(self):
+        """The adapter resolves a clipped callback back by recomputing the same hash."""
+        import importlib.util
+        import sys
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[1] / "adapters" / "telegram" / "holon_telegram.py"
+        spec = importlib.util.spec_from_file_location("_ht_roundtrip", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        value = "doctor reports " * 20 + "tail"
+        clipped = R._button("D", f"open:incidents:{value}")["callback_data"]
+        short = clipped.split(":", 2)[2]
+        self.assertEqual(mod.Bot._unclip(short, {"something else", value}), value)
+        # and a value that matches nothing is left as it arrived, not guessed at
+        self.assertEqual(mod.Bot._unclip(short, {"unrelated"}), short)
+
+
 class SubjectIsTheLineAThumbReads(unittest.TestCase):
 
     def test_the_trailing_command_and_id_are_stripped(self):

@@ -29,6 +29,7 @@ read, not a thing to press.
 """
 
 import calendar
+import hashlib
 import re
 from datetime import datetime
 
@@ -103,13 +104,53 @@ low=🟢
 info=🟢
 """)
 _SEVERITY_ORDER = "critical high medium low info".split()
+
 # an unknown severity claims no opinion: it does not render as fine and it does not render as broken
 _UNKNOWN_SEVERITY = "⚪"
 
 # ── small helpers ────────────────────────────────────────────────────────────
 
+def callback_hash(value: str) -> str:
+    """The 8 hex chars that stand in for a clipped callback's VALUE.
+
+    Public because the ADAPTER has to resolve a clipped callback back to the value it came
+    from: it recomputes this over the candidates the kernel just gave it and matches. Living
+    here keeps the clip and the match on one algorithm -- if they drifted, every long failure
+    class would open the wrong group or none.
+    """
+    return hashlib.sha1(str(value).encode()).hexdigest()[:8]
+
+
+# Telegram rejects a callback_data over 64 BYTES -- bytes, not characters, so a failure class
+# holding a Devanagari or CJK phrase runs out three times faster than its length suggests.
+MAX_CALLBACK_BYTES = 64
+
+
 def _button(text: str, callback_data: str) -> dict:
-    return {"text": text, "callback_data": callback_data}
+    """Every button is built here, so the cap is enforced in exactly one place.
+
+    A long value is CLIPPED AND HASHED rather than merely clipped: `open:incidents:<class>`
+    carries a whole failure class and `nav:people:dept:<slug>` a department slug, and two
+    classes that share a 40-character prefix are ordinary. Truncating alone would silently
+    merge them into one button that opens the wrong thing -- the failure this surface exists
+    to end. The hash keeps distinct values distinct and stays readable in a journal.
+    """
+    data = str(callback_data or "")
+    if len(data.encode()) <= MAX_CALLBACK_BYTES:
+        return {"text": text, "callback_data": data}
+    # THE HASH IS OVER THE VALUE, NOT THE CALLBACK. Every long callback on this surface is
+    # `namespace:action:<value>`, and the value is what the kernel later hands back to be
+    # matched -- a failure class, a department slug. Hashing the value means the adapter
+    # recomputes the same digest over the candidates it already has and finds the original.
+    # Hashing the whole callback would hash the prefix too, and the prefix is a renderer
+    # decision the adapter would then have to restate.
+    prefix, sep, value = data.rpartition(":")
+    if not sep:
+        prefix, value = "", data
+    digest = callback_hash(value)
+    used = len(f"{prefix}:~{digest}".encode())
+    clipped = value.encode()[:max(1, MAX_CALLBACK_BYTES - used)].decode("utf-8", "ignore")
+    return {"text": text, "callback_data": f"{prefix}:{clipped}~{digest}"}
 
 
 def _nav_rows() -> list[list[dict]]:
