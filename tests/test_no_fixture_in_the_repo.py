@@ -170,18 +170,111 @@ class AReprIsNeverAHomePath(unittest.TestCase):
                 tree = _ast.parse(path.read_text())
             except SyntaxError:
                 continue
-            for node in _ast.walk(tree):
-                if not (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name)
+            for node in _ast_mod.walk(tree):
+                if not (isinstance(node, _ast.Call) and isinstance(node.func, _ast_mod.Name)
                         and node.func.id == "str" and node.args):
                     continue
                 arg = node.args[0]
                 # only the attribute shape: str(X.home) where X is self/k/kernel -- a Home
                 # object's attribute. A bare name (str(home)) is a local Path, not the shape.
-                if (isinstance(arg, _ast.Attribute) and arg.attr == "home"):
+                if (isinstance(arg, _ast_mod.Attribute) and arg.attr == "home"):
                     hits.append(f"{path.name}:{node.lineno}")
         self.assertEqual([], hits,
                          "str(X.home) on a Home object yields its repr: " + ", ".join(hits)
                          + ". Pass the root instead: str(home.root)")
+
+
+import ast as _ast_mod
+
+def _bound_to_a_name(tree, target):
+    """The name a `Path(...)` call is assigned to, or None when it is used inline.
+
+    `ast` carries no parent links, so the ancestry is built here. A class-level constant like
+    `ADAPTER = Path("adapters") / ...` is bound; `mig = Path("holon/migrations/work")` inside a
+    test body is ALSO an Assign, which is why binding alone is not the test -- see the caller.
+    """
+    for node in _ast_mod.walk(tree):
+        if not isinstance(node, (_ast_mod.Assign, _ast_mod.AnnAssign)):
+            continue
+        value = node.value
+        # the call may sit under a chain of `/` joins, and it may be one element of a
+        # list/tuple constant (`UNITS = [Path("adapters") / ..., ...]` in test_install) --
+        # the same shape, one node further from the assignment
+        while isinstance(value, _ast_mod.BinOp):
+            value = value.left
+        if not (value is target or
+                (isinstance(value, (_ast_mod.List, _ast_mod.Tuple))
+                 and any(_contains(el, target) for el in value.elts))):
+            continue
+        for t in node.targets:
+            if isinstance(t, _ast_mod.Name):
+                return t.id
+            if isinstance(t, _ast_mod.Attribute):
+                return t.attr
+    return None
+
+
+def _contains(node, target) -> bool:
+    """Is `target` anywhere inside `node`? (the `/`-join chain or a list element)"""
+    if node is target:
+        return True
+    for child in _ast_mod.iter_child_nodes(node):
+        if _contains(child, target):
+            return True
+    return False
+
+def _bound_but_joined_to_file(tree, target):
+    """True when the path is bound to a name that is later joined onto `__file__`.
+
+    That is the difference between the two shapes this guard must tell apart:
+      SAFE  `ADAPTER = Path("adapters") / ...` then `Path(__file__)... / self.ADAPTER`
+      BROKEN `mig = Path("holon/migrations/work")` then `_lifecycle_migrations(mig)`
+    Both are assignments. Only the first is anchored, and the anchor is the join.
+    """
+    name = _bound_to_a_name(tree, target)
+    if not name:
+        return False
+    for node in _ast_mod.walk(tree):
+        # `__file__` appearing in the same expression as the name
+        if isinstance(node, _ast_mod.BinOp) and isinstance(node.op, _ast_mod.Div):
+            text = _ast_mod.dump(node)
+            if (f"id='{name}'" in text or f"attr='{name}'" in text) and "__file__" in text:
+                return True
+    # A LIST CONSTANT IS JOINED THROUGH ITS ELEMENTS, ONE INDIRECTION FURTHER.
+    # `UNITS = [Path("adapters")/...]` is consumed as `[(root / u) for u in self.UNITS ...]`,
+    # so the join names the loop variable, never the constant. When the bound name is iterated
+    # and the loop target is divided onto `__file__`, the elements are anchored.
+    for node in _ast_mod.walk(tree):
+        if not isinstance(node, _ast_mod.comprehension):
+            continue
+        if name not in _ast_mod.dump(node.iter):
+            continue
+        for t in _ast_mod.walk(node.target):
+            var = getattr(t, "id", None) or getattr(t, "attr", None)
+            if not var:
+                continue
+            for use in _ast_mod.walk(tree):
+                if isinstance(use, _ast_mod.BinOp) and isinstance(use.op, _ast_mod.Div):
+                    d = _ast_mod.dump(use)
+                    if f"id='{var}'" not in d and f"attr='{var}'" not in d:
+                        continue
+                    if "__file__" in d:
+                        return True
+                    # THE ANCHOR MAY BE ONE HOP AWAY. `root = Path(__file__)...` then
+                    # `root / u` -- the join names a local that carries `__file__`. Follow the
+                    # left-hand name to its own assignment before giving up.
+                    left = use.left
+                    base = getattr(left, "id", None)
+                    if not base:
+                        continue
+                    for asn in _ast_mod.walk(tree):
+                        if not isinstance(asn, _ast_mod.Assign):
+                            continue
+                        if not any(getattr(t, "id", None) == base for t in asn.targets):
+                            continue
+                        if "__file__" in _ast_mod.dump(asn.value):
+                            return True
+    return False
 
 
 class AGuardReadsTheRepoNotTheCwd(unittest.TestCase):
@@ -244,15 +337,15 @@ class AGuardReadsTheRepoNotTheCwd(unittest.TestCase):
                 tree = _ast.parse(path.read_text())
             except SyntaxError:
                 continue
-            for node in _ast.walk(tree):
+            for node in _ast_mod.walk(tree):
                 if not isinstance(node, _ast.Call):
                     continue
                 func = node.func
                 # Path("holon") / pathlib.Path("holon")
-                if isinstance(func, _ast.Name) and func.id == "Path":
+                if isinstance(func, _ast_mod.Name) and func.id == "Path":
                     pass
-                elif (isinstance(func, _ast.Attribute) and func.attr == "Path"
-                      and isinstance(func.value, _ast.Name) and func.value.id == "pathlib"):
+                elif (isinstance(func, _ast_mod.Attribute) and func.attr == "Path"
+                      and isinstance(func.value, _ast_mod.Name) and func.value.id == "pathlib"):
                     pass
                 else:
                     continue
@@ -261,7 +354,22 @@ class AGuardReadsTheRepoNotTheCwd(unittest.TestCase):
                 arg = node.args[0]
                 if isinstance(arg, _ast.Constant) and isinstance(arg.value, str) \
                         and arg.value.split("/")[0] in trees:
-                    hits.append(f"{path.name}:{node.lineno} {arg.value!r}")
+                    # A MODULE CONSTANT IS NOT A CWD-RELATIVE READ. The defect this
+                    # guard exists for is a test that opens the tree through a path
+                    # that depends on where the process stands. A class-level
+                    # `Path("adapters") / ...` that is only ever joined onto
+                    # `Path(__file__)...` is not one -- measured 2026-11-23, three
+                    # of the five hits were exactly that (test_adapters' `ADAPTER`,
+                    # test_install's `UNITS`), read as violations by a guard that
+                    # could not tell a literal from its join.
+                    #
+                    # The discriminator is the JOIN, not the assignment:
+                    # `test_lifecycle_behaviour.py:51` binds its path to a local
+                    # and hands it straight to a reader, which is the real thing.
+                    # So a hit is excused only when the name it is bound to is
+                    # later joined onto `__file__` somewhere in the same file.
+                    if not _bound_but_joined_to_file(tree, node):
+                        hits.append(f"{path.name}:{node.lineno} {arg.value!r}")
         self.assertEqual([], hits,
                          "a guard that reads the tree under test through a cwd-relative path "
                          "reads nothing when run from anywhere else: " + ", ".join(hits)

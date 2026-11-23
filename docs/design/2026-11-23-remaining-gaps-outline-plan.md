@@ -151,10 +151,17 @@ Ordered by consequence.
   record (`OUTLINE-PLAN-9`, resume/identity) that merely shares nouns. Verified: the invariant is
   green again with no baseline change.
 - **What is genuinely open:** whether to merge the 23-pair family into one owner. That is an
-  **operator** decision — those records belong to concurrent sessions and the baseline explicitly
-  pins them as known. An agent archiving peers' records unilaterally would be the wrong move.
+  **operator** decision, and the evidence for that is now concrete rather than a preference:
+  **four live citations name `2026-11-19-outline-plan-remaining-gaps.md` by path and section** —
+  `holon/integrity/imports.py:1` and `:59` (§10.5, the falsifier that *justifies*
+  `DELIBERATE_UPWARD`), `tests/test_tick_lock.py:1`, and `tests/test_import_direction.py:1`. Moving
+  that record to `docs/archive/` would break all four, including the one that is the stated
+  authority for a decision now in the code. A tombstone is therefore not a file move: it is a
+  move **plus** rewriting the citations of every module that rests on it, in the same commit. That
+  is an operator's call about their own design history, not an agent tidying a directory.
 - **Owner:** `operator`. **Acceptance:** if merged, the pinned baseline in
-  `tests/test_integrity.py` SHRINKS (the test says so), and `genome.W006` reports no collision.
+  `tests/test_integrity.py` SHRINKS (the test says so), `genome.W006` reports no collision, and
+  the four citations above are rewritten in the same commit.
 
 ---
 
@@ -195,6 +202,22 @@ Ordered by consequence.
 ---
 
 ## 4. Reserved to the Chair (an agent may prepare, never decide)
+
+**Measured live 2026-11-23, re-verified this round.** These are the two ERRORs whose fix is an
+autonomy grant or an authority decision, so no agent may make them:
+
+- **`breaker.unreleasable` (ERROR):** 53 automation gates carry no bound check, so **none can
+  re-arm automatically** and the only exit is `holon lifecycle release`. The cause is
+  `[breaker] class_checks` being **UNSET** — and BYLAWS §6 documents that as deliberate: a bound gate
+  re-arms when a *named check* passes, so the name is an autonomy grant, the same class of decision
+  as the lifecycle flip. Not a coding gap; the Chair's.
+- **`approvals.unreachable` (ERROR) is GROWING:** 339 → 385 → **387** ready approvals at unsignable
+  grades (G2 280, G3 107) across three measurements in one day, against a highest active authority of
+  **G1 (Tess)**. G1(b) now names each new one *at mint time* (so the queue is visible as it forms),
+  but the underlying choice — widen an employee's authority or lower the grading floors — is the
+  Chair's.
+
+
 
 These are listed so they are not mistaken for open engineering work. Each was surfaced with evidence
 in the predecessor record's Part 5 and is unchanged:
@@ -281,6 +304,12 @@ output is a hypothesis until tracing shows which rows can still fire.
 | **MY OWN REGRESSION, CORRECTED** | **fixed** | The earlier full-suite run reported `tests.test_adapters.Conformance` / `SupervisorConformance` failures as **pre-existing ordering artifacts**. That was WRONG: they were my N-4 guard (`machine checks would run as the Chair user`) firing on the conformance fixtures, which build their own scratch instance with no trust boundary. Both fixtures now carry `[healing] allow_unisolated_exec = true` with the reason recorded. **Recording the correction here rather than leaving the earlier claim standing** — an audit that mis-attributes its own regression is the exact drift the WHOLE full-suite run was meant to catch. |
 | **U2/U3 triage** | **measured** | `metrics.unpriced` ×9 and every `smoke.check` ×8 are stack-B/department facts (career-pipeline, freelance-agency, opportunity-recon genomes and pools failing *their own* suites). Per law 10, a finding about one is never evidence about the other. Verdict: **not kernel work**; the honest action is to keep doctor's wording that names the department, not to build anything. |
 
+## EXECUTION RECORD — round 1 (2026-11-23): G1(b) and R3 landed; the full suite re-balanced
+
+| row | status | what landed, and the evidence |
+|---|---|---|
+| **G1(b)** mint-time over-grade warning | **done** | `Work.propose` now names a grade no active employee can sign, at the moment it is minted: an event on the work row's own hash chain reading *"over-grade approval: G2 cannot be signed by any active employee (highest is G1) … widen an employee's authority or lower the grading floor."* One rule, three consumers — `Org.max_employee_grade` (the authority table's `*` max) and `Work.max_employee_grade` (the same number in SQL) and `doctor`'s `approvals.unreachable` (which used to recompute it inline) now share **one** number, so the finding an operator reads and the warning a proposal emits cannot describe different worlds. A WARNING, **not a refusal** — the grade is correct (the floor is right) and refusing would strand the work. **Live:** ceiling is G1 and **387 approvals already sit above it**, so the premise is the instance's own arithmetic. Guard: `tests/test_overgrade_warning.py` (7 tests incl. the shared-rule identity), mutation-verified twice. |
+| **R3** the redundancy pack's own baseline described itself wrongly | **done (kernel half)** | The pinned `EXPECTED` set held **33** title-overlap pairs while the comment above it said *"these seven pairs."* A baseline whose prose lags its contents reads small and complete when it is large and growing — the same stale-wording class this pack catches, in the pack's own guard. Corrected the prose and pinned the count as a constant a test asserts. Mutation-verified. The wider family retirement stays an operator decision. |
 ## 7. Exit criteria
 
 This outline is closed when every `kernel`/`operate` row above is either done (with its acceptance

@@ -501,6 +501,18 @@ def _drop_malformed_annotations(env: dict) -> dict:
         if isinstance(out.get(key), list):
             kept = []
             for e in out[key]:
+                # A BARE STRING IS THE ANNOTATION, IN THE FORM `memory.consolidate` DOCUMENTS.
+                # `Memory.consolidate` has always accepted one -- `if isinstance(e, str): e =
+                # {"content": e}` -- but this filter ran FIRST and dropped every non-dict, so that
+                # branch was dead code and the lesson was silently lost. Measured 2026-11-23:
+                # `tests/test_pipeline` failed with `promotions[0]` IndexError because two employees'
+                # lessons never reached memory at all -- `live_items` read empty after a run whose
+                # envelope carried a learning. Accept the string for the same reason the `text` slip
+                # below is accepted: the annotation's PURPOSE is the text, not the shape it arrived in.
+                if isinstance(e, str):
+                    if e.strip():
+                        kept.append({"content": e})
+                    continue
                 if not isinstance(e, dict):
                     continue
                 txt = e.get("content")
