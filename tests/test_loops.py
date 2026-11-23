@@ -1,5 +1,6 @@
 """R5: the feedback loops. Every loop has a sensor, a comparator, and an actuator that is work."""
 
+import json
 import unittest
 
 from holon.core.vocab import CHAIR, EXECUTIVE
@@ -1281,3 +1282,49 @@ class AnEscalationIsNotBlockedByItsOwnSubjectCase(KernelCase):
         st = self.k.wconn.execute("SELECT status FROM tasks WHERE parent_id=? AND stage='repair'",
                                   (w["id"],)).fetchone()
         self.assertIsNotNone(st, "the repair stage must exist")
+
+
+class TheApprovalRowCarriesItsOwnDerivationCase(KernelCase):
+    """A grade the reader must not have to go and find.
+
+    MEASURED LIVE 2026-11-23. The plan row got `grade_floor`/`grade_proposed`/`grade_reasons` and
+    the approve row got `grade` alone. So `holon plan queue --json` -- the surface a Chair scans to
+    decide, and every programmatic consumer -- returned `"grade": 3` with all three derivation
+    fields null. `holon task show` printed five `why:` lines only because the CLI reads the PLAN
+    stage to find them: one surface worked by a workaround the next reader would not know to repeat.
+
+    BYLAWS §10 says "the approver reads the command and the reasons". The approver's own row is
+    where they belong.
+    """
+
+    def test_the_approve_row_carries_floor_proposed_and_reasons(self):
+        w = self.add("graded work", dept="eng", task_class="improvement", risk="low")
+        a = self.plan(w, grade="G2")
+        row = self.k.work.get(a["id"])
+        self.assertIsNotNone(row["grade_floor"],
+                             "the floor that produced the grade must ride the approval row")
+        self.assertIsNotNone(row["grade_proposed"],
+                             "and what the planner proposed, so the two can be compared")
+        reasons = json.loads(row["grade_reasons"] or "[]")
+        self.assertTrue(reasons, "the reasons must be on the row the approver reads")
+        self.assertTrue(any("floor" in r for r in reasons),
+                        f"a grade-floor decision must say so in its own reasons: {reasons}")
+
+    def test_the_queue_json_carries_them_too(self):
+        """The other reader, and the one with no workaround: a consumer that walks the queue."""
+        w = self.add("queued work", dept="eng", task_class="improvement", risk="low")
+        self.plan(w, grade="G2")
+        row = self.k.work.awaiting_approval(None)[0]
+        self.assertIsNotNone(row.get("grade_floor"),
+                             "a queue row that cannot say why it is G2 is a queue that asks for a "
+                             "decision it will not explain")
+        self.assertTrue(json.loads(row.get("grade_reasons") or "[]"))
+
+    def test_the_plan_row_keeps_its_own_copy(self):
+        """The derivation is not MOVED, it is carried: the plan is the record of the reasoning and
+        the approval is the decision that relied on it. A reader of either must get the answer."""
+        w = self.add("both rows", dept="eng", task_class="improvement", risk="low")
+        a = self.plan(w, grade="G2")
+        plan_row = self.k.work.get(self.k.work.plan_for_approval(a["id"])["id"])
+        self.assertTrue(json.loads(plan_row["grade_reasons"] or "[]"),
+                        "the plan row must keep its reasons; the approval carries a copy")
