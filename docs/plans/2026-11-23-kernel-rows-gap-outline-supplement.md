@@ -130,16 +130,26 @@ pins it.
 
 ---
 
-## 9. A correction to that record's §5.3
+## 9. A correction to that record's §5.3 — and a correction to my own §9
 
-§5.3 lists the suite's red profile as an accepted state. **Partly accepted, partly not.** The 4
-`test_token_economy` errors and 2 `test_autonomy_and_skills` errors are **not** environmental: the
-fixture's config omits `allow_unisolated_exec`, so `run_checks` refuses with *"machine checks would
-run as the Chair user"*. That is a fixture bug with a one-line fix, and it is the same class as the
-`test_venture_argument_refusals` loader error the register closed as H14.
+§5.3 lists the suite's red profile as an accepted state. Six of those 20 findings were **not**
+environmental and are now fixed, but **my first reading of them was wrong about half**: I grouped
+all six as one cause (`allow_unisolated_exec`) when only four of them were. The two
+`test_autonomy_and_skills` errors were a `LifecycleError` -- the fixture flips to `production`
+without `probed`, which R5 made mandatory. Both fixes are one line, and both leave the rule
+untouched; what was stale was the fixtures.
 
-The remaining failures do match §5.3's profile. Recommend moving those six off the accepted list and
-onto §1.
+Recorded because the mis-grouping is the r112 shape again (one measurement that looks right for the
+first member of a set, generalised to the set), and because a plan that corrects a record's
+accepted-states list while getting that correction half wrong is worse than one that says nothing.
+
+| module | was | actually | fix |
+|---|---|---|---|
+| `test_token_economy` | 4 errors | fixture's config omitted `allow_unisolated_exec`, so `run_checks` refused | add the flag |
+| `test_autonomy_and_skills` | 2 errors | fixture flipped to `production` with no `probed` | pass `probed=True`, keep the rule |
+
+Baseline after: 6 of 20 cleared. The remaining 14 do match §5.3's profile and stay on the accepted
+list.
 
 ## 10. Order, and what closes this
 

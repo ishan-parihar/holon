@@ -97,11 +97,17 @@ class VerifySampling(KernelCase):
         # production gate (R4, and the round-34 split-brain closure named in the comment at
         # service.py:1893). Declaring the row here keeps the test about sampling, which is what it
         # was written to measure, instead of about who may flip a lifecycle.
+        #
+        # `probed=True` is the SAME move for R5, which landed after this fixture was written: only
+        # `testing -> production` needs the twice-run regression probe (`lifecycle.set_state`), and
+        # without it the flip raises -- measured 2026-11-23, these two tests errored with
+        # "has a dossier attached but its twice-run regression probe never ran". The rule is
+        # deliberate and stays; the fixture asserts the precondition instead of tripping over it.
         lc = self.k.lifecycle
         if lc is not None:
             lc.declare("operation", t["id"], actor="chair")
             lc.set_state("operation", t["id"], "testing", actor="chair")
-            lc.set_state("operation", t["id"], "production", actor="chair", dossier="d")
+            lc.set_state("operation", t["id"], "production", actor="chair", dossier="d", probed=True)
         c = self.k.claim("execute", self.dev1)
         return t, c, self.k.submit(c.run["id"], self.exec_env())
 
@@ -146,7 +152,7 @@ class VerifySampling(KernelCase):
         if lc is not None:
             lc.declare("operation", t3["id"], actor="chair")
             lc.set_state("operation", t3["id"], "testing", actor="chair")
-            lc.set_state("operation", t3["id"], "production", actor="chair", dossier="d")
+            lc.set_state("operation", t3["id"], "production", actor="chair", dossier="d", probed=True)
         c3 = self.k.claim("execute", self.dev1)
         out3 = self.k.submit(c3.run["id"], self.exec_env(
             refusals=[{"tool": "terminal", "reason": "rm -rf denied by policy", "rule": "writes"}]))
