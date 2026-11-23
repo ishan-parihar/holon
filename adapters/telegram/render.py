@@ -191,6 +191,12 @@ def _row_subject(row: dict) -> str:
     pre = str((row or {}).get(F_SUBJECT) or "").strip()
     if pre:
         return _clip(pre, SUBJECT_CHARS)
+    # A `task list` row names its subject `title`, not `text` or `subject`. Without this the board
+    # and anything else fed raw task rows rendered "(no subject)" for every single row -- the
+    # subject was there, under the key the renderer did not read.
+    titled = str((row or {}).get("title") or "").strip()
+    if titled:
+        return _clip(titled, SUBJECT_CHARS)
     return subject(str((row or {}).get(F_TEXT) or "(no subject)"))
 
 
@@ -480,6 +486,14 @@ def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict
         # bullet at all) goes to the last bullet line rather than vanishing.
         if at < len(content) and bullet_idx:
             per_line[bullet_idx[-1]] = per_line[bullet_idx[-1]] + content[at:]
+    elif content:
+        # A SCREEN WITH NO BULLETS STILL HAS BUTTONS. The whole distribution above is keyed on
+        # bullet lines, because every list screen emits one row of buttons per bullet. A screen
+        # that is not a list -- the routing card, a confirmation, any screen whose body is prose
+        # -- has no bullets, so every non-nav row was assigned to nothing and silently dropped.
+        # The reader got the sentence and no buttons at all. Put them on the first line, which
+        # is where a prose screen's actions belong.
+        per_line[0] = list(content)
 
     ki = 0
     cur: list[str] = []
@@ -634,10 +648,10 @@ def _screen_inbox(rows: list[dict], page: int, kw: dict):
         if _kind(r) == DECISION:
             keyboard.append([_button("✅ Approve", f"act:approve:{rid}"),
                              _button("✖ Reject", f"act:reject:{rid}"),
-                             _button("👁", f"act:show:{rid}")])
+                             _button("👁 Open", f"act:show:{rid}")])
         else:
             keyboard.append([_button("💬 Answer", f"act:answer:{rid}"),
-                             _button("👁", f"act:show:{rid}")])
+                             _button("👁 Open", f"act:show:{rid}")])
     return body, _with_nav("inbox", keyboard, page, pages)
 
 
@@ -696,7 +710,10 @@ def _screen_incidents(rows: list[dict], page: int, kw: dict):
         rid = _id(r)
         if not rid:
             continue
-        keyboard.append([_button(_clip(_row_subject(r), 40), f"act:show:{rid}")])
+        # The label used to be the row's own subject, clipped to 40 -- the line the reader had
+        # just read, on a button that does something the label never named. Every other Open
+        # button says Open; this one says what it opens.
+        keyboard.append([_button("👁 Open", f"act:show:{rid}")])
     return "\n".join(lines), _with_nav("incidents", keyboard, page, pages)
 
 
@@ -710,7 +727,7 @@ def _screen_approvals(rows: list[dict], page: int, kw: dict):
         rid = _id(r) or "unnamed"
         keyboard.append([_button("✅ Approve", f"act:approve:{rid}"),
                          _button("✖ Reject", f"act:reject:{rid}"),
-                         _button("👁 Read", f"act:show:{rid}")])
+                         _button("👁 Open", f"act:show:{rid}")])
     return body, _with_nav("approvals", keyboard, page, pages)
 
 
@@ -724,7 +741,10 @@ def _screen_item(rows: list[dict], page: int, kw: dict):
         title = _row_subject(row)
     else:
         title = "Item"
-    title = _clip(title, SUBJECT_CHARS)
+    # NO SUBJECT CAP HERE, and this is the whole of "the lines are cropped at a hard-cap, why?".
+    # The list row above it is capped at SUBJECT_CHARS because a list is scanned; the item is
+    # what the reader OPENED to read, and capping it at the same 96 characters means the escape
+    # hatch leads to the same cropped sentence. The message budget below is the real limit.
     kind = _kind(row) or str(kw.get("kind") or "").strip().lower()
 
     body_bits: list[str] = []
@@ -738,14 +758,13 @@ def _screen_item(rows: list[dict], page: int, kw: dict):
     if not body_bits:
         body_bits = str(row.get(F_TEXT) or row.get(F_SUBJECT) or "No detail yet.").splitlines()
 
-    body = "\n".join(_redact_and_clip(bit, _LINE_CHARS) for bit in body_bits if bit.strip())
-    # The footer is part of the contract: the id is shown once, at the end, so the body is
-    # budgeted to leave room for it instead of being clipped away with it.
+    # The body is NOT clipped per line. A 280-character line cap on a field the reader opened
+    # to read turns an 800-character `intent` into three words and an ellipsis; the budget that
+    # matters is the message's, and `_edit` splits an over-long item rather than cropping it.
+    body = "\n".join(bit.rstrip() for bit in body_bits if bit.strip())
+    # The footer is part of the contract: the id is shown once, at the end.
     head = f"*{title}*\n\n"
     foot = f"\n\n🆔 {_short_id(rid) if rid else '—'}"
-    room = ITEM_CHARS - len(head) - len(foot)
-    if len(body) > room:
-        body = body[:max(1, room - 1)].rstrip() + "…"
     text = head + body + foot
 
     keyboard = []
@@ -830,6 +849,216 @@ def _screen_health(rows: list[dict], page: int, kw: dict):
     return text, _with_nav("health", [], page, pages)
 
 
+def _screen_board(rows: list[dict], page: int, kw: dict):
+    """The ready work, GROUPED BY STAGE, with a door per group.
+
+    It rendered as `• [plan] title` -- the stage as a prefix on every line, 15 lines, no group
+    and no count. A board is a map: every lane named with what is waiting in it, and one button
+    that opens that lane. A group of one still offers its row directly, because a class of one
+    must not hide its only row behind a second screen.
+    """
+    if not rows:
+        return absence("empty", hint="Nothing is ready right now.")
+
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        if isinstance(r, dict):
+            groups.setdefault(str(r.get("stage") or "?").strip() or "?", []).append(r)
+    # The kernel emits stages in dependency order; sort by size then name so the lanes a reader
+    # can act on come first and the order does not change between taps.
+    order = sorted(groups, key=lambda s: (-len(groups[s]), s))
+
+    pages = _pages(len(order))
+    page = min(max(int(page or 0), 0), pages - 1)
+    start = page * MAX_ROWS
+    page_groups = order[start:start + MAX_ROWS]
+
+    # The total is ITEMS and the unit says so. It read "300 stages" because the unit was the
+    # grouping key: 300 ready items across 5 lanes is not 300 stages, and a reader who trusts the
+    # header goes looking for 295 lanes that do not exist.
+    lines = [_header(f"Ready now · {len(order)} stages", len(rows), page, pages, "item")]
+    keyboard: list[list[dict]] = []
+    for stage in page_groups:
+        group = groups[stage]
+        who = str((group[0] or {}).get("assignee") or "unclaimed")
+        # THE LINE NAMES THE COUNT, WHO HOLDS IT, AND ONE EXAMPLE. A group that names only its
+        # lane is a category with no referent -- the same rule the incidents screen follows. The
+        # example is the STAGE-ID STRIPPED subject: `_list_view` prefixes a stage row's subject
+        # with its own name, so the raw one reads "plan: Incident: schedule …" and says the lane
+        # the reader is already looking at, twice.
+        example = _clip(_row_subject(group[0]).split(": ", 1)[-1], 60) if group else ""
+        lines.append(f"• {stage.replace('_', ' ')} · {len(group)} — {who}"
+                     + (f"\n  {example}" if example else ""))
+        keyboard.append([_button(f"Open · {len(group)}", f"open:board:{stage}")])
+        if len(group) <= 3:
+            for r in group:
+                rid = _id(r)
+                if rid:
+                    keyboard.append([_button(_clip(_row_subject(r), 40), f"act:show:{rid}")])
+    return "\n".join(lines), _with_nav("board", keyboard, page, pages)
+
+
+def _screen_approvals(rows: list[dict], page: int, kw: dict):
+    """Whose queue this is, and the one row of buttons that changes the answer.
+
+    THE ADAPTER DECIDES WHOSE ROWS THESE ARE, AND THE RENDERER RENDERS THEM. This screen used to
+    compare each row's `approver` against the word "chair", which meant a pure renderer
+    restating a kernel actor name -- lint `surface.vocab` fails it, and rightly: a rename in the
+    kernel would render a queue of nobody's. The adapter now marks each row `mine` (it is the
+    side that knows who the reader is, the same division as `_row_kind`), and passes `view` to
+    say which of the two it asked for.
+
+    A ROW WITH NO APPROVER IS UNROUTED, AND UNROUTED WORK IS OWED TO THE CHAIR: the adapter marks
+    it `mine`. Treating a blank approver as "not mine" is the A9 defect in a smaller font.
+    """
+    all_view = str(kw.get("view") or "yours").strip().lower() == "all"
+    owner_of = lambda r: str((r or {}).get("approver") or "").strip()      # noqa: E731
+    if all_view:
+        shown = [r for r in rows if isinstance(r, dict)]
+    else:
+        shown = [r for r in rows if isinstance(r, dict) and r.get("mine")]
+    if not shown:
+        return absence("empty", hint="No approvals are waiting for you.")
+
+    title = "Approvals · all" if all_view else "Approvals · yours"
+    body, page_rows, page, pages = _list_view("approvals", title, shown, page, "item")
+    # EVERY ROW SAYS WHOSE IT IS. The queue asked `--approver all` and labelled nothing, so 218
+    # Chair-routed rows and 2 emp-routed ones were one undifferentiated list of 220.
+    lines = body.split("\n")
+    head, bullets = lines[0], lines[1:]
+    if len(bullets) == len(page_rows):
+        lines = [head] + [f"{b} → {'you' if r.get('mine') else owner_of(r) or 'unassigned'}"
+                          for b, r in zip(bullets, page_rows)]
+        body = "\n".join(lines)
+    keyboard: list[list[dict]] = []
+    for r in page_rows:
+        rid = _id(r) or "unnamed"
+        keyboard.append([_button("✅ Approve", f"act:approve:{rid}"),
+                         _button("✖ Reject", f"act:reject:{rid}"),
+                         _button("👁 Open", f"act:show:{rid}")])
+    # The toggle IS the label: which queue you are reading is the first fact about the screen.
+    view = ([_button("👤 Mine", "nav:approvals")] if all_view
+            else [_button("👥 All", "nav:approvals:all")])
+    keyboard.insert(0, view)
+    return body, _with_nav("approvals", keyboard, page, pages)
+
+
+def _screen_window(payload, page: int, kw: dict):
+    """T-14. What happened while nobody was watching, as counts and the reasons.
+
+    `holon window --hours N` already computes this. The renderer's job is to lead with what a
+    reader acts on -- runs, failures, and the refusal that explains itself -- and to say how long
+    the window covers, because a count with no window is not comparable.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    runs = data.get("runs") or {}
+    dispatches = data.get("dispatches") or {}
+    span = (data.get("window") or {}).get("hours")
+    total = int(runs.get("total") or 0)
+    refused = int(dispatches.get("total") or 0) - int(dispatches.get("dispatched") or 0)
+    if not total and not refused:
+        return absence("empty", hint="Nothing happened in this window.")
+
+    lines = []
+    if span:
+        lines.append(f"Window · {float(span):g} hours")
+    lines.append(f"• {total} runs")
+    for status, n in sorted((runs.get("by_status") or {}).items(), key=lambda kv: -kv[1]):
+        lines.append(f"  • {status} · {n}")
+    for klass, n in sorted((runs.get("failures_by_class") or {}).items(),
+                           key=lambda kv: -kv[1])[:MAX_ROWS]:
+        lines.append(f"  • failed: {klass} · {n}")
+    if refused:
+        lines.append(f"• {refused} dispatches refused")
+        # The refusal that explains itself is the line a reader acts on; a bare count is a shrug.
+        for why, n in sorted((dispatches.get("refusals_by_reason") or {}).items(),
+                             key=lambda kv: -kv[1])[:3]:
+            lines.append(f"  • {why} · {n}")
+    pages = _pages(len(lines))
+    page = min(max(int(page or 0), 0), pages - 1)
+    shown = lines[page * MAX_ROWS:(page + 1) * MAX_ROWS]
+    text = "\n".join([_header("The window", len(lines), page, pages, "line")] + shown)
+    return text, _with_nav("window", [], page, pages)
+
+
+def _screen_messages(rows: list[dict], page: int, kw: dict):
+    """T-15. The inbox as threads, not as 50 unthreaded rows.
+
+    `msg inbox` returns `thread_id`, `to_ref`, `ack_required`. A reader answers a conversation,
+    so the conversation is the unit -- the question first, its replies under it, and an
+    acknowledgement offered where the kernel requires one.
+    """
+    if not rows:
+        return absence("empty", hint="No messages are waiting for you.")
+    threads: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        tid = str(r.get("thread_id") or r.get("id") or "").strip()
+        if tid not in threads:
+            threads[tid] = []
+            order.append(tid)
+        threads[tid].append(r)
+
+    pages = _pages(len(order))
+    page = min(max(int(page or 0), 0), pages - 1)
+    shown = order[page * MAX_ROWS:(page + 1) * MAX_ROWS]
+    lines = [_header("Messages", len(rows), page, pages, "thread")]
+    keyboard: list[list[dict]] = []
+    for tid in shown:
+        group = sorted(threads[tid], key=lambda r: str((r or {}).get("ts") or ""))
+        first = group[0]
+        lines.append(f"• {str(first.get('to_ref') or '?')} — "
+                     f"{_clip(str(first.get('body') or ''), _LINE_CHARS - 40)}")
+        for reply in group[1:]:
+            lines.append(f"  ↳ {_clip(str(reply.get('body') or ''), _LINE_CHARS - 6)}")
+        # AN ACK BUTTON, NOW THAT `holon msg ack` EXISTS (T-20). It did not exist when this
+        # screen was written, so the requirement was shown and the verb withheld -- a button that
+        # calls a command the kernel lacks is the promise-nobody-keeps defect. The verb is in, so
+        # the button is too; it takes the same two taps as every other mutation.
+        needs_ack = (str(first.get("ack_required") or "") in ("1", "True", "true")
+                     and not first.get("acked_at"))
+        if needs_ack:
+            lines.append("  ⏳ needs an acknowledgement")
+            keyboard.append([_button("✓ Acknowledge", f"act:ack:{first.get('id') or tid}")])
+        keyboard.append([_button("💬 Reply", f"act:answer:{first.get('id') or tid}"),
+                         _button("🧵 Open", f"open:thread:{tid}")])
+    return "\n".join(lines), _with_nav("messages", keyboard, page, pages)
+
+
+def _screen_thread(payload, page: int, kw: dict):
+    """One conversation, question first and every reply under it, in the order it happened."""
+    data = payload if isinstance(payload, dict) else {}
+    msgs = data.get("messages") or []
+    if not msgs:
+        return absence("empty", hint="This thread has no messages.")
+    lines = [f"*{_clip(str(data.get('subject') or 'Thread'), SUBJECT_CHARS)}*", ""]
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        who = str(m.get("sender") or "?")
+        body = _clip(str(m.get("body") or ""), _LINE_CHARS)
+        lines.append(f"{who}: {body}")
+    return "\n".join(lines), _with_nav("thread", [_back_row()], 0, 1)
+
+
+def _screen_route(rows, page: int, kw: dict):
+    """T-16. A typed sentence gets a way forward, not a dead end.
+
+    The old answer was `"Send /help to see what I can do."` -- instructions for escaping a dead
+    end, which is not an answer. These are the four things the kernel can actually do with a
+    sentence, and NONE of them writes: a write needs a target and a confirm (R4).
+    """
+    text = ("I don't know a command for that.\n\n"
+            "I can look something up, message someone, or ask a department for work.")
+    keyboard = [
+        [_button("🔎 Find", "route:search"), _button("✉ Message", "route:message")],
+        [_button("📋 Request", "route:request"), _button("✖ Discard", "route:discard")],
+    ]
+    return text, keyboard + _nav_rows()
+
+
 def _screen_home_name(name: str) -> str:
     return str(name or "home").strip().lower() or "home"
 
@@ -839,17 +1068,29 @@ _SCREENS = {
     "inbox": _screen_inbox,
     "incidents": _screen_incidents,
     "approvals": _screen_approvals,
+    "board": _screen_board,
     "item": _screen_item,
     "people": _screen_people,
     "health": _screen_health,
+    "window": _screen_window,
+    "messages": _screen_messages,
+    "thread": _screen_thread,
+    "route": _screen_route,
 }
 
 
-def screen(name: str, rows: list[dict], page: int = 0, **kw):
-    """Render a named screen. An unknown name renders home: never raise, never render nothing."""
+def screen(name: str, rows=None, page: int = 0, **kw):
+    """Render a named screen. An unknown name renders home: never raise, never render nothing.
+
+    `rows` is the list-shaped input every list screen takes. A screen whose kernel answer is an
+    OBJECT (`window`, `thread`) takes it as `payload=` and is passed no rows, because forcing a
+    dict through `list()` would silently hand it an empty list and render "nothing happened".
+    """
     key = _screen_home_name(name)
     renderer = _SCREENS.get(key)
     if renderer is None:
         renderer = _screen_home
         key = "home"
+    if key in ("window", "thread"):
+        return renderer(kw.get("payload"), page, kw)
     return renderer(list(rows or []), page, kw)

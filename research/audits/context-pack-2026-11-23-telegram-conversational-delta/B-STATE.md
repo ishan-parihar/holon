@@ -48,6 +48,7 @@ self-description**, then test it against EVIDENCE.
 | row actions | `act:approve` `act:reject` `act:show` `act:answer` (4) |
 | group actions | `open:incidents` (1) |
 | screens the renderer owns | `home` `inbox` `incidents` `approvals` `item` `people` `health` (7) |
+| **distinct verbs, total** | **22** — 8 slash + 9 nav + 4 row actions + 1 group action |
 
 ## The renderer's own limits (`adapters/telegram/render.py`)
 

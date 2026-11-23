@@ -57,9 +57,16 @@ The operator's report:
 > Moreover, the lines are cropped at a hard-cap, why?
 
 The current design's answer is "a thumb reads a short line, and the full text is one tap away".
-But the tap target — the `👁` button — is unlabelled in two of its three occurrences
-(`render.py:637`, `:640`), and the item it opens shows the same cropped title with the body
-clipped at `_LINE_CHARS`. So the design's escape hatch may not actually exist.
+But the tap target is unreliable: there are **four** call sites for the one action, two of them
+a bare `👁` glyph (`render.py:637`, `:640`), one the row's own subject on a button
+(`:699`), one the word `Open` (`:713`) — and the item they open re-cropped the same title to the
+same 96 characters with the body clipped at `_LINE_CHARS`. So the design's escape hatch did not
+actually exist.
+
+**Corrected after the reviewer caught the arithmetic:** this section said "two of its three
+occurrences". `E-EVIDENCE` §7 counts four sites. The four is right; the three was written from a
+grep for the glyph, which misses the one whose label is computed. The corrected count is in both
+files.
 
 **The question for the reviewer:** is a 96-character subject defensible for a control surface, or
 is it a number inherited from a different medium? If it is inherited, what should it be derived
