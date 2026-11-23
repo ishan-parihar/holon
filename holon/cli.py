@@ -4909,7 +4909,13 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
                   "(`--mode ro`); drop the flag to run it", file=sys.stderr)
             return FORBIDDEN
-        k = Kernel(home, actor="anonymous", readonly=ro)
+        # THE RECOVERY COMMAND MUST BE ABLE TO OPEN ITS OWN VICTIM. `cmd_migrate` is handed a Kernel
+        # like every other verb, and the Kernel's schema gate raises on a database with a pending
+        # migration -- so `holon migrate` refused on exactly the state it exists to clear, naming
+        # itself in its own refusal, and no test in the suite ran the command to find out.
+        # One verb, one flag, and the flag is derived from the command path rather than trustable.
+        allow_behind = getattr(cmd, "path", None) == ("migrate",)
+        k = Kernel(home, actor="anonymous", readonly=ro, allow_behind=allow_behind)
         principal = k.auth.agent_principal(broker.get("token"), broker.get("key")) if broker is not None \
             else k.auth.principal(args.token)
         if principal.kind == "anonymous" and getattr(args, "intake_key", None):

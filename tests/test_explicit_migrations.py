@@ -102,3 +102,88 @@ class AnExplicitMigrationIsNotASideEffect(unittest.TestCase):
             db.init_or_check(c, "work")
         self.assertIn("newer Holon", str(cm.exception))
         c.close()
+
+
+class TheRecoveryCommandCanOpenItsOwnVictimCase(unittest.TestCase):
+    """`holon migrate` must be able to open the database that is refusing every other command.
+
+    MEASURED LIVE 2026-11-23. `Kernel.__init__` calls `db.init_or_check`, which raises
+    `SchemaBehind` on any writable open of a database with a pending migration -- and `cmd_migrate`
+    is handed an ALREADY-CONSTRUCTED Kernel. So the one command whose entire purpose is to resolve
+    that state refused to run, naming itself in its own refusal:
+
+        holon: SchemaBehind: ... Run `holon migrate` -- it snapshots first.
+
+    Every command on such an instance is dead until someone edits the database by hand. No test
+    caught it, because the suite proves the REFUSAL (above) and never runs the recovery. This is
+    the round-73 shape -- a documented mechanism with no reachable caller -- applied to the escape
+    hatch itself.
+    """
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-recover-"))
+        self.path = self.tmp / "work.db"
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _conn(self):
+        return db.connect(self.path)
+
+    def _behind(self):
+        from holon.core import db as _db
+        shipped = _db.migration_files("work")
+        fake = types.SimpleNamespace(name="9999_pending.sql", read_text=lambda: "SELECT 1;")
+        return mock.patch.object(_db, "migration_files",
+                                 return_value=list(shipped) + [fake])
+
+    def test_a_writable_open_still_refuses(self):
+        """The gate is untouched for every path that is not the recovery."""
+        from holon.core import db as _db
+        c = self._conn(); _db.init_or_check(c, "work"); c.close()
+        with self._behind():
+            c = self._conn()
+            with self.assertRaises(_db.SchemaBehind):
+                _db.init_or_check(c, "work")
+            c.close()
+
+    def test_the_kernel_flag_opens_a_behind_database(self):
+        """A real scratch HOME, not a bare db file: the Kernel needs a home to resolve, and the
+        point is the whole construction path, which is where the refusal actually happened."""
+        import tempfile
+        from holon.core import db as _db
+        from holon.core.paths import Home
+        from holon.execution.service import Kernel
+        tmp = Path(tempfile.mkdtemp(prefix="holon-behind-"))
+        try:
+            home = Home(tmp)
+            k = Kernel(home, actor="chair")          # a fresh home initialises itself
+            k.wconn.close()
+            with self._behind():
+                k2 = Kernel(home, allow_behind=True, actor="chair")
+                self.assertTrue(k2.wconn is not None,
+                                "the recovery command's kernel must open a behind database")
+                k2.wconn.close()
+                with self.assertRaises(_db.SchemaBehind):
+                    Kernel(home, actor="chair")      # and every other path still refuses
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_flag_is_not_default(self):
+        """A default-on flag would be the 2026-11-18 outage: any writable process opening an
+        instance would migrate it as a side effect."""
+        import inspect
+        from holon.execution.service import Kernel
+        sig = inspect.signature(Kernel.__init__)
+        self.assertIs(sig.parameters["allow_behind"].default, False,
+                      "allow_behind must be opt-in, never the default")
+
+    def test_only_the_migrate_verb_passes_it(self):
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli)
+        self.assertIn('getattr(cmd, "path", None) == ("migrate",)', src,
+                      "the flag must be derived from the command path, so no other verb can reach it")
