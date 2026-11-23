@@ -102,23 +102,34 @@ class AllThreeReadersAgreeAboutAPopulationCase(unittest.TestCase):
     """
 
     def test_every_reader_uses_the_shared_population(self):
+        """EVERY function that reads runs, not a list of the ones I knew about.
+
+        Round 143's version named three readers and this guard passed while `runs_summary` -- the
+        fourth -- still built the work-id join by hand. It was found by the round-145 context-pack
+        review reading the same file cold. So the test now derives the set from the SOURCE: any
+        function whose body queries `runs` must call `_population(`, or it is an offender. A fifth
+        reader cannot be added without appearing here.
+        """
         import ast
         import inspect
         from holon.execution import dossier as d
         src = inspect.getsource(d)
         tree = ast.parse(src)
-        # functions that read runs and must not build their own join
-        readers = {"measured_writes", "_token_summary", "probe_from_own_runs"}
         offenders = []
         for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef) or node.name not in readers:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "_population":
                 continue
             body = ast.get_source_segment(src, node) or ""
+            # a function that reads the runs table must resolve its population through the helper
+            if "runs r" not in body and "FROM runs" not in body:
+                continue
             if "_population(" not in body:
                 offenders.append(node.name)
         self.assertEqual(offenders, [],
-                         f"these readers build their own runs-join and will drift from the "
-                         f"others: {offenders}. Call _population(subject).")
+                         f"these functions query `runs` without calling _population(subject), so "
+                         f"they will drift from the others: {offenders}")
 
     def test_the_helper_names_all_three_kinds(self):
         """A kind the helper forgets silently falls into the work-id arm -- the original hole."""

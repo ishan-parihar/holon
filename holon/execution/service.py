@@ -6465,10 +6465,27 @@ class Kernel:
             self.org.dept(dept)
         except LookupError:
             dept = EXECUTIVE
-        if self._incident_open(title):
-            return None
-        w = self.work.add_work(title, intent, dept=dept, source="kernel", requested_by="kernel", priority=1,
-                               task_class="incident", acceptance="the cause is fixed and the failing path works again")
+        # THE DEDUPE CHECK AND THE INSERT MUST BE ONE TRANSACTION. `_incident_open` reads, then
+        # `add_work` writes, and between them another process can do the same thing: two writers
+        # both see no open incident for a cause and both open one. MEASURED LIVE 2026-11-24: every
+        # doctor run that found `code.dirty` on 2026-11-23 opened TWO incidents, 7-21 ms apart --
+        # `Incident: doctor reports code.dirty` and `research: Incident: doctor reports code.dirty`
+        # -- four times that day. `incident_key` already normalises the two titles to one key, so
+        # this was not a wording drift; it was a race.
+        #
+        # `write_txn` is BEGIN IMMEDIATE, so the second writer blocks until the first has
+        # committed and then sees its row. That is the whole fix: the read and the write share one
+        # lock, which is what `write_txn`'s own docstring says it is for.
+        with write_txn(self.wconn):
+            if self._incident_open(title):
+                return None
+            # `_add_work`, not `add_work`: the public one opens its own transaction and nesting it
+            # inside this one raises "cannot start a transaction within a transaction". The
+            # private one is the same body without the wrapper, and the wrapper is what this
+            # method is now supplying.
+            w = self.work._add_work(title, intent, dept=dept, source="kernel", requested_by="kernel",
+                                    priority=1, task_class="incident",
+                                    acceptance="the cause is fixed and the failing path works again")
         return {"incident": w["id"], "title": title}
 
     @staticmethod
