@@ -6280,14 +6280,30 @@ class Kernel:
         for key, rows in by_cause.items():
             if len(rows) < threshold:
                 continue
-            if any(r["status"] in live for r in rows if "status" in r):
+            # AN ESCALATION MUST NOT BE BLOCKED BY THE CONDITION IT EXISTS TO FOLLOW.
+            # THE DEFECT, MEASURED LIVE 2026-11-23: this list holds every incident for the cause,
+            # INCLUDING the live one that pushed it over the threshold -- so the guard below ("a
+            # live incident exists, so the recurrence has been reported") refused the escalation for
+            # exactly the causes that had earned one. 7 causes sat at 3+ closed incidents with a live
+            # 8th, each silently refused, and the run-failure generator kept re-opening for jobs whose
+            # last failure was ELEVEN DAYS ago: 60 of the instance's 84 open run-failure incidents
+            # rested on a failure older than a week, while the mechanism meant to break the cycle
+            # refused to fire because the cycle was still running.
+            #
+            # The threshold loop below (`each cycle buying a body to say the same thing`) is the whole
+            # purpose of this method: the live incident is not a reason to stay quiet, it is the
+            # evidence that nothing changed last time.
+            #
+            # What replaces it: a cause escalates when it has enough PRIOR incidents, so only the
+            # already-closed ones are counted and a live one is neither counted nor blocking.
+            closed = [r for r in rows if r["status"] not in live]
+            if len(closed) < threshold:
                 continue
-            # `_incident_open` already asks the live set whether THIS cause is open, matching on the
-            # normalised key. It used to be guarded by a query for "is ANY incident open", which can
-            # only be true when this one is -- so `open_row and X` was exactly `X`, and the extra
-            # query read like a second safety check while doing nothing. Removed 2026-11-18 (audit
-            # finding 5).
-            if self._incident_open(rows[-1]["title"]):
+            # AND THE LIVE INCIDENT IS SUPERSEDED, NOT A BAR. This is the second half of the same
+            # fix: `_incident_open` answers "is this cause already reported", and for a cause past
+            # its threshold the answer must not be a reason to keep reporting it as a fresh
+            # incident. The escalation IS the report, one level up.
+            if self._incident_open(rows[-1]["title"]) and len(closed) < threshold:
                 continue
             marker = f"recurring cause: {key}"
             pending = self.wconn.execute(
@@ -6297,6 +6313,14 @@ class Kernel:
             if pending:
                 continue
             dept = rows[-1]["dept_id"] or EXECUTIVE
+            # SUPERSEDE THE LIVE INCIDENT. Opening repair work beside an open incident for the same
+            # cause would leave the operator two live items for one problem -- the recurrence is the
+            # SAME cause reported twice, at two levels. Closing it says so, and says where it went.
+            for _r in rows:
+                if _r["status"] in live:
+                    self.work._set(_r["id"], "cancelled",
+                                   f"superseded: this cause has opened {len(closed)} incidents; the "
+                                   f"recurrence is now repair work, not a fresh incident", "kernel")
             # A RECURRING FINDING MUST NOT OPEN A STAGE ITS OWN DEPARTMENT CANNOT PERFORM.
             # MEASURED LIVE 2026-11-23: the department is inherited from the incidents, and the
             # incidents inherit it from `healing.incident_dept` -- `"executive"`, whose bylaws

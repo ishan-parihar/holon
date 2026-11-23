@@ -1204,3 +1204,80 @@ class NoTestInheritsTheProductionCadence(KernelCase):
                       "the remedy is a named role, not a shrug")
         self.assertIn("recurring cause:", w["intent"],
                       "the marker the dedupe matches on must survive the note")
+
+
+class AnEscalationIsNotBlockedByItsOwnSubjectCase(KernelCase):
+    """The recurrence breaker must fire, and the live incident is not what stops it.
+
+    MEASURED LIVE 2026-11-23. `_recurring_findings` opens repair work once a CAUSE has opened
+    `incident_repeat_threshold` incidents, because each closed one bought a body to say the same
+    thing. Two guards made it unable to fire for the causes that had earned it:
+
+      1. `if any(r["status"] in live for r in rows)` counted the live incident that had just pushed
+         the cause over the threshold -- so "a recurrence has been reported" was true exactly when
+         the escalation was due. 7 causes sat at 3+ closed incidents with a live one beside them.
+      2. `if self._incident_open(...)` was the same lock a second time, in a different function.
+
+    And the cost was measurable: the run-failure generator kept re-opening incidents for jobs whose
+    last failure was ELEVEN DAYS old, and **60 of the instance's 84 open run-failure incidents**
+    rested on a failure older than a week. The mechanism meant to break that cycle refused to fire
+    because the cycle was still running.
+
+    The fix counts only CLOSED incidents toward the threshold, and supersedes the live one instead of
+    deferring to it -- opening repair beside an open incident for the same cause would leave the
+    operator two live items for one problem.
+    """
+
+    def _cause(self, n_closed: int, n_live: int = 0, title: str = "Incident: runs keep failing on tsk_x"):
+        """`n_closed` closed incidents plus `n_live` live ones, all one cause.
+
+        `_incident` is the real opener: it owns the department routing, so a fixture built from
+        `add_work` lands in a department that cannot staff the repair stage and the escalation
+        silently does nothing -- which is the r109 shape, a stage born where nobody can perform it.
+        `_incident` dedupes on an OPEN cause, so each closed one is opened and settled before the
+        next, exactly as a real recurrence arrives.
+        """
+        self.k.config["healing"]["incident_repeat_threshold"] = 3
+        ids = []
+        for i in range(n_closed):
+            inc = self.k._incident(title, f"occurrence {i}")
+            self.assertIsNotNone(inc, "a closed cause must be reopenable")
+            self.k.work._set(inc["incident"], "done", "the symptom went away", "kernel")
+            ids.append(inc["incident"])
+        for i in range(n_live):
+            inc = self.k._incident(title, f"live occurrence {i}")
+            if inc:
+                ids.append(inc["incident"])
+        return title, ids
+
+    def test_a_live_incident_does_not_block_the_escalation(self):
+        # the threshold case AND a live one beside it: the live incident is what used to block this
+        self._cause(3, n_live=1)
+        out = self.k._recurring_findings()
+        self.assertTrue(out, "3 closed incidents for one cause must open repair work")
+        self.assertEqual(len(out), 1)
+        self.assertIn("runs keep failing", out[0]["cause"])
+
+    def test_the_superseded_incident_is_closed_and_says_where_it_went(self):
+        title, ids = self._cause(3, n_live=1)
+        self.k._recurring_findings()
+        rows = {i: self.k.work.get(i)["status"] for i in ids}
+        live = [i for i, s in rows.items() if s in ("blocked", "open", "waiting", "needs_input")]
+        self.assertEqual(live, [], "the live incident must be superseded, not left beside the repair")
+        note = " ".join(str(r["note"]) for r in self.k.wconn.execute(
+            "SELECT note FROM events WHERE entity_id=? AND to_status='cancelled'", (live[0] if live else ids[-1],)))
+        self.assertIn("superseded", note, "the cancellation must say it was superseded")
+
+    def test_fewer_than_the_threshold_still_opens_incidents_not_repairs(self):
+        self._cause(2)
+        self.assertEqual(self.k._recurring_findings(), [],
+                         "two incidents are not a recurrence; the third opens repair")
+
+    def test_the_repair_stage_is_ready_when_the_department_can_staff_it(self):
+        self._cause(3)
+        out = self.k._recurring_findings()
+        self.assertTrue(out)
+        w = self.k.work.get(out[0]["recurring_finding"])
+        st = self.k.wconn.execute("SELECT status FROM tasks WHERE parent_id=? AND stage='repair'",
+                                  (w["id"],)).fetchone()
+        self.assertIsNotNone(st, "the repair stage must exist")

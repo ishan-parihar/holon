@@ -4305,3 +4305,51 @@ branch and ignored by the next.
 
 Clause 3 of the objective was verified as **not** met in the code path despite the config table
 reading correctly. That is round 110's record.
+
+## 5bv. Round 117: the escalation that could not fire
+
+Acting on the `incidents` term of the success condition -- 94 of the 444 human interventions.
+
+### Measured
+
+The 84 open run-failure incidents, by the age of the failure behind each:
+
+    8+ days     60
+    3-7 days    16
+    1-2 days     4
+    today        4
+
+The generator's query has **no time bound**, so it re-opens "runs keep failing" for jobs dead since
+11-12. One job carried three closed incidents and got a fourth.
+
+### The mechanism that should have stopped it
+
+`_recurring_findings` exists for exactly this: once a CAUSE has opened `incident_repeat_threshold`
+incidents, the third occurrence opens repair work instead of a fourth incident, because each closed
+one bought a body to say the same thing.
+
+Two guards made it unable to fire for the causes that had earned it:
+
+1. `if any(r["status"] in live for r in rows)` -- the list includes the live incident that just
+   pushed the cause over the threshold, so "a recurrence has been reported" was true exactly when
+   the escalation was due.
+2. `if self._incident_open(...)` -- the same lock a second time, in a different function.
+
+Seven causes sat at 3+ closed incidents with a live one beside them, each silently refused.
+
+### The fix, two halves
+
+Only **closed** incidents count toward the threshold, and the live incident is **superseded** rather
+than deferred to. Opening repair beside an open incident for the same cause would leave the operator
+two live items for one problem; closing it says the recurrence moved up a level, with a hash-chained
+event naming the cause count.
+
+### Rehearsed on a copy
+
+149 -> 147 open incidents, 2 recurring findings opened, each with a `ready` repair stage, and the
+supersede events read `open -> cancelled` with the reason.
+
+Live: 25 causes now escalation-eligible, up from 7 blocked.
+
+Both halves mutation-verified: restoring the live-block guard fails 2 tests, removing the supersede
+fails 1.
