@@ -3683,3 +3683,68 @@ source guard is stable -- the durable assertion is that `queues` READS the share
 `holon census` reports 5 `[undeclared]` classes (adapter, design-record, docs, skill, test, tools).
 That is by design: its own docstring says the distance between the Manifest's declaration and what
 is on disk IS the finding, and `--check` fails only on a declared class with nothing on disk.
+
+## 5bi. Round 99: the Chair's queue, the exact decision, and why it is the Chair's
+
+The remaining term of the success condition is `awaiting Chair 259`. This round measured it precisely
+and established that nothing under the kernel's own authority can reduce it.
+
+### The queue, measured
+
+    grade 1  approver emp:…  1     (employees DO sign their own G1 work)
+    grade 1  approver emp:…  1
+    grade 2  approver chair  182
+    grade 3  approver chair  77
+
+So all 259 are grades no employee can reach. 9 active employees hold authority 1; 20 hold -1 (none).
+
+### Why the work is G2 (round 91's chain, re-confirmed)
+
+`task class 'X' has fewer than 3 verified successes (novel work): floor G2`. `verified_in_class` needs
+three works with an `execute` output at `verified=1`; only one class in the instance has any.
+
+### The three candidate decisions, each measured
+
+**(a) Promote the mode.** `autonomy.mode` is `supervised` (the default). The designed ladder:
+
+| mode | `ceo_initial_max` | `auto_promote_cap` | `widen_approver` |
+|---|---|---|---|
+| supervised | 1 | 2 | chair |
+| delegated | 2 | 3 | ceo |
+| autonomous | 2 | 4 | auto |
+
+Moving to `delegated` gives employees G2 and routes widenings to the CEO, which would clear the 182
+G2 rows (the CEO is an employee, not the Chair). `autonomous` lets earners widen themselves to G4.
+
+**(b) Widen by hand.** `holon authority set` per approver and class — the Chair applies a widening
+directly, no proposal, with a recorded reason.
+
+**(c) Lower the floor.** `[grading] novelty_min_verified` is 3; the Chair may set it to 0 for a class
+that is no longer novel.
+
+**(d) No change.** 259 stay; the Chair signs them.
+
+### What I checked so as NOT to recommend blind
+
+1. **The queue is not self-feeding.** `_earned_authority` turns an earned promotion into a workflow
+   proposal with `approver=decider` and `grade=max_grade`, and in `supervised` that decider is the
+   Chair -- so a promotion would ADD a G2/G3 approval. Measured: **0 "Widen authority:" rows in the
+   queue**, so that feedback loop is not what is filling it. The rows are operational plans.
+2. **Promotion is asymptotic, not a fix.** `promote_after` is 10 clean verified successes. Milo has
+   4 verified and authority -1; most employees have 0. So even the longest horizon will not lift a
+   class to G1 while 4% of execute outputs are verified.
+3. **The last silent failure is provably stale.** `company-kb-regrade`'s 6 failures are all
+   `command_error` (`HOME: unbound variable`), the last at 2026-11-22T07:42:36Z, and the fix commit
+   `04378aa` landed at 2026-11-22T12:56:34Z -- every failure PREDATES the fix. `failure_streak=0` on
+   the next firing at 07:40Z. Nothing to do.
+4. **A false lead I deleted.** I counted 76 enabled schedules whose template was "missing"; the query
+   was NULL-inclusive, and a `wake` schedule's `template_id` is correctly NULL. Real count: **0**.
+
+### The recommendation, in one line
+
+The Chair's decision is `autonomy.mode = delegated`: it clears the 182 G2 rows to the CEO without
+touching G3 (which the Chair should keep), and it uses a preset the kernel already ships and tests,
+rather than a new mechanism.
+
+**I did not make this change.** Widening authority is Chair-class and the approval policy is to ask
+for no approval; this line is the record a decision can be taken from.
