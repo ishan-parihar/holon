@@ -844,6 +844,43 @@ class DoctorDisarmedBody(KernelCase):
 
 class Doctor(KernelCase):
 
+    def _surface(self, state, probe=None):
+        """Run the telegram check with the ADAPTER's probe and systemd both stubbed.
+
+        Doctor does not read the token or call Telegram any more: it asks the adapter, which is
+        the only thing that knows which token it will use. So a test states what the probe
+        reported and what systemd said, and asserts on the findings the reader gets.
+        """
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        import json as _json
+
+        if probe is None:
+            probe = {"token": True, "token_source": "/instance/telegram.json",
+                     "bot": {"username": "holon_bot", "name": "Holon"},
+                     "poller": "held", "errors": []}
+
+        def fake_run(cmd, **kw):
+            joined = " ".join(str(c) for c in (cmd or []))
+            if "probe" in joined and "holon_telegram.py" in joined:
+                return types.SimpleNamespace(returncode=0, stdout=_json.dumps(probe), stderr="")
+            if "is-active" in joined:
+                return types.SimpleNamespace(returncode=0 if state == "active" else 3,
+                                             stdout=state + "\n", stderr="")
+            if "unittest" in joined:
+                return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        found = []
+
+        def add(sev, check, msg):
+            found.append({"severity": sev, "check": check, "message": msg})
+
+        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            doc._telegram_surface(self.k, add)
+        return found
+
     def test_the_dashboard_surface_is_checked_as_a_hard_blocker(self):
         """A dead dashboard unit means messages arrive and every button is dead.
 
@@ -857,60 +894,65 @@ class Doctor(KernelCase):
         nothing answers taps. The Chair sees work, taps Approve, and nothing happens forever.
         That is an ERROR, because `_doctor` escalates only errors and a warning is one of the 26
         nobody is woken for.
-
-        It calls the check directly rather than `doctor.run`: the whole doctor is 15s of
-        unrelated probes per call, and this test is about one function.
         """
-        from unittest import mock
-        from holon.integrity import doctor as doc
-        import json as _json
-
-        # the check asks the instance where its token lives (Kernel.home), so the fixture goes
-        # in this test's own home -- never in the repo's tree
-        (self.home.root / "telegram.json").write_text(_json.dumps({"bot_token": "123:abc"}))
-        os.environ["HOLON_HOME"] = str(self.home.root)
-
-        class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_a):
-                return False
-
-            def read(self):
-                return _json.dumps({"ok": True, "result": {"username": "x"}}).encode()
-
-        def probe(state):
-            def fake_run(cmd, **kw):
-                joined = " ".join(str(c) for c in (cmd or []))
-                if "is-active" in joined:
-                    return types.SimpleNamespace(
-                        returncode=0 if state == "active" else 3,
-                        stdout=state + "\n", stderr="")
-                if "unittest" in joined:
-                    return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
-                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-
-            found = []
-
-            def add(sev, check, msg):
-                found.append({"severity": sev, "check": check, "message": msg})
-
-            with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
-                 mock.patch("subprocess.run", side_effect=fake_run), \
-                 mock.patch("urllib.request.urlopen", return_value=Resp()):
-                doc._telegram_surface(self.k, add)
-            return found
-
         # a live unit: no telegram finding at all
-        self.assertEqual([f for f in probe("active") if f["check"].startswith("telegram.")], [],
+        self.assertEqual([f for f in self._surface("active")
+                          if f["check"].startswith("telegram.")], [],
                          "a healthy dashboard must not raise a finding")
-        # a dead unit: exactly one, and an error
-        dead = [f for f in probe("inactive") if f["check"] == "telegram.buttons"]
+        dead = [f for f in self._surface("inactive") if f["check"] == "telegram.buttons"]
         self.assertEqual(len(dead), 1, "a dead dashboard unit must be reported exactly once")
         self.assertEqual(dead[0]["severity"], "error",
                          "a warning is one of the 26 nobody reads")
         self.assertIn("taps", dead[0]["message"])
+
+    def test_a_token_nobody_is_polling_is_reported_even_when_the_unit_is_active(self):
+        """`systemctl is-active` cannot see a wedged poller; the wire can (2026-11-23).
+
+        Telegram allows ONE long-poll consumer per token, so the adapter's own `getUpdates`
+        answered `ok` means nothing is holding it. The live instance had BOTH bots stopped for
+        43 hours -- no `409` in either journal, both pollers dead, every other check green, and
+        the Chair's taps accepted by Telegram and never read. A unit can be `active` with its
+        loop wedged, which is why this reads the poller and not systemd.
+        """
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "free", "errors": []})
+        polling = [f for f in findings if f["check"] == "telegram.poller"]
+        self.assertEqual(len(polling), 1, "a token nobody polls must be reported once")
+        self.assertEqual(polling[0]["severity"], "error",
+                         "a dead inbound surface is the Chair's whole tap path")
+        self.assertIn("getUpdates", polling[0]["message"])
+        self.assertIn("holon_bot", polling[0]["message"],
+                      "the reader must be told WHICH bot is unpolled")
+
+    def test_a_rejected_token_does_not_silence_the_button_checks(self):
+        """One bad credential must not hide a dead unit (2026-11-23).
+
+        Doctor used to `return` at each token branch, so a missing or rejected token skipped the
+        unit and renderer checks entirely. The live outage was exactly that shape: the token was
+        already reported, so the poller going dead 43 hours earlier changed nothing anyone saw.
+        """
+        findings = self._surface("inactive", probe={
+            "token": True, "token_source": "/instance/telegram.json", "bot": None,
+            "poller": "unknown", "errors": ["getMe: Unauthorized"]})
+        self.assertEqual([f["check"] for f in findings].count("telegram.token"), 1,
+                         "the credential is still reported")
+        self.assertEqual([f["check"] for f in findings].count("telegram.buttons"), 1,
+                         "a rejected token must not hide a dead unit")
+
+    def test_a_missing_token_is_an_error_and_says_where_it_looked(self):
+        """The token check names its own search order, because that is what a reader needs."""
+        findings = self._surface("active", probe={
+            "token": False, "token_source": "", "bot": None, "poller": "unknown",
+            "errors": ["no bot token in: /checkout/telegram.json"]})
+        tok = [f for f in findings if f["check"] == "telegram.token"]
+        self.assertEqual(len(tok), 1)
+        self.assertEqual(tok[0]["severity"], "error")
+        self.assertIn("TELEGRAM_BOT_TOKEN", tok[0]["message"])
+        self.assertNotIn("telegram.poller", [f["check"] for f in findings],
+                         "with no token there is no inbox to probe")
+
 
     def test_a_dirty_working_tree_the_heartbeat_runs_is_an_error(self):
         """The heartbeat must not run untested code without saying so (2026-11-14).
@@ -1245,8 +1287,12 @@ class Doctor(KernelCase):
         # fixed the same day, because a health check that answers about another instance's
         # credentials is worse than one that cannot answer. This fixture is that fix's honest
         # consequence: a fresh home has no token, so the check says so.
+        # `telegram.buttons` joins `telegram.token` as a deployment warning: a bare instance has
+        # no token, so its probe reports none, and the serve unit that would answer taps is not
+        # installed. Both are the same missing configuration seen from two sides, which is what
+        # a fresh instance looks like BEFORE anyone has connected a phone to it.
         deployment = {"isolation.off", "backup.same_device", "guards.empty", "metrics.unpriced",
-                      "code.dirty", "telegram.token"}
+                      "code.dirty", "telegram.token", "telegram.buttons"}
         self.assertNotIn("extstore.missing", found,
                          "an absent optional store is the normal state, not a finding")
         self.assertNotIn("extstore.version", found)

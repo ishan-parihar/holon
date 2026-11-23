@@ -142,6 +142,29 @@ class ChunkBudgetsAreHeld(unittest.TestCase):
                           if str(b["callback_data"]).startswith("act:")]
         self.assertEqual(2 * n, len(action_buttons), "every row's buttons survive the split")
 
+    def test_the_nav_rows_are_counted_against_the_button_bill(self):
+        """The nav is appended to every piece, so it has to be budgeted BEFORE the split.
+
+        The budget was checked against the content rows alone and the nav rows were added
+        afterwards, so a full screen shipped 90 content buttons plus its nav -- and Telegram
+        refuses a keyboard over 100. The fitter now reserves room for the nav first.
+        """
+        # 45 rows x 2 buttons is exactly the cap; the nav's two more put it over.
+        n = 45
+        rows = _rows_of(incidents=n)
+        text = "\n".join(f"• number {i}" for i in range(1, n + 1))
+        nav = [[{"text": "Home", "callback_data": "nav:home"},
+                {"text": "People", "callback_data": "nav:people"}]]
+        pieces = R.fit(text, _key_rows(rows, buttons_per_row=2) + nav)
+        self.assertGreater(len(pieces), 1, "45 rows plus a two-button nav cannot be one message")
+        for body, keyboard in pieces:
+            self.assertLessEqual(sum(len(r) for r in keyboard), R.MAX_BUTTONS,
+                                 "the keyboard on the wire exceeds Telegram's cap")
+        # and nothing was dropped to make it fit
+        acts = [b for _b, kb in pieces for row in kb for b in row
+                if str(b["callback_data"]).startswith("act:")]
+        self.assertEqual(2 * n, len(acts))
+
     def test_a_headline_too_long_for_one_message_gets_its_own_pieces(self):
         line = "• " + "x" * (R.MAX_MESSAGE_CHARS + 400)
         rows = [_decision(1)]

@@ -3907,17 +3907,44 @@ class Kernel:
             dream_report = self._dream_if_due()
         except Exception:
             pass
-        swept = self.work.sweep_leases()
+        # N-1: THE PRE-CHAIN HOUSEKEEPING IS FAULT-ISOLATED, like the `triggers()` chain below.
+        # `sweep_leases`, `breaker.revert_stale_probes` and `sweep_orphans` run BEFORE the chain,
+        # and until 2026-11-23 they were unguarded: a single raising row -- measured live, a stale
+        # `automation_gates` CHECK that made `revert_stale_probes` raise `IntegrityError` -- aborted
+        # the WHOLE tick. Lease reclamation, dispatch, due-schedule firing, retros, the backup and
+        # the liveness stamp all stopped for two days, and `holon-tick.service` crash-looped. The
+        # steps the chain never reached took the engine down with them. Each housekeeping step now
+        # gets the chain's own boundary: contained, recorded in `degraded` (never a silent `pass`,
+        # which is the dead-letter self-heal Hydrogen's audit named), and opened as an incident --
+        # but the tick still sweeps, dispatches, fires schedules, and stamps liveness.
+        degraded: list[dict] = []
+
+        def _housekeep(name: str, fn):
+            try:
+                return fn()
+            except Exception as e:  # one bad housekeeping step must not end the heartbeat
+                degraded.append({"step": name, "error": f"{type(e).__name__}: {e}"})
+                try:
+                    self._incident(f"Incident: the {name} housekeeping step failed",
+                                   f"`{name}` raised {type(e).__name__}: {e}\n\nEvery later step in "
+                                   f"the tick still ran -- the heartbeat is fault-isolated -- but this "
+                                   f"one did nothing this tick. The traceback is in the journal for the "
+                                   f"heartbeat unit.")
+                except Exception:               # an incident path that fails is not worth dying for
+                    pass
+                return None
+
+        swept = _housekeep("sweep_leases", self.work.sweep_leases) or []
         # A PROBE THAT NEVER RAN MUST GO BACK TO `gated`, or a release silently becomes a free pass:
         # `release` moves a subject to `probing` so it gets ONE run, and if that run never happens
         # the subject would sit ungated forever. The heartbeat is the only thing that runs often
         # enough to notice.
         if self.work.breaker is not None:
-            self.work.breaker.revert_stale_probes()
+            _housekeep("revert_stale_probes", self.work.breaker.revert_stale_probes)
         # BEFORE anything claims: a stage whose work is already closed can never land, and a
         # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
         # 883 of 2,106 ready stages were orphaned this way.
-        orphaned = self.work.sweep_orphans()
+        orphaned = _housekeep("sweep_orphans", self.work.sweep_orphans) or []
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()

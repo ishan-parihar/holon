@@ -26,7 +26,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
 
-from holon_telegram import (Bot, FakeApi, Holon, render_digest, _render,  # noqa: E402
+import holon_telegram as _adapter                                    # noqa: E402
+from holon_telegram import (Bot, FakeApi, Holon, probe, render_digest, _render,  # noqa: E402
                             _escape_markdown)
 
 from holon.core import vocab                      # noqa: E402
@@ -307,6 +308,85 @@ def _subject_of(line: str) -> str:
     """The subject half of a kernel digest line, without its trailing command."""
     import re as _re
     return _re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", line)
+
+
+class TheAdapterAnswersForItself(unittest.TestCase):
+    """`probe` is the adapter's own report: which token, which bot, and whether it is polled.
+
+    WHY THIS EXISTS. Doctor used to resolve the token itself and probe Telegram directly, so
+    two processes answered "which bot is this surface?" and they disagreed on the live host:
+    doctor verified one bot while the digest left on another, and the check that existed to
+    catch a dead poller was watching the wrong one. The adapter is the only thing that knows
+    which token it will actually use, so the report comes from here and nowhere else.
+    """
+
+    def _cfg(self, token="123:abc", source="/instance/telegram.json"):
+        return {"bot_token": token, "_token_from": source,
+                "_sources": ["/checkout/telegram.json", source]}
+
+    def _probe(self, api, cfg=None):
+        """Run `probe` with the wire replaced by `api`; capture stdout."""
+        import io
+        from contextlib import redirect_stdout
+        cfg = self._cfg() if cfg is None else cfg
+        buf = io.StringIO()
+        with mock.patch.object(_adapter, "Telegram", return_value=api), \
+             redirect_stdout(buf):
+            rc = probe(cfg, only_json=True)
+        return rc, json.loads(buf.getvalue() or "{}")
+
+    def test_a_token_nobody_polls_is_reported_as_free(self):
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot",
+                                                       "first_name": "Holon"}},
+                               {"ok": True, "result": []}]
+        rc, out = self._probe(api)
+        self.assertEqual(rc, 0, "a probe that produced a report did its job")
+        self.assertEqual(out["poller"], "free")
+        self.assertEqual(out["bot"]["username"], "holon_bot")
+        self.assertTrue(out["token"])
+
+    def test_a_conflict_is_the_healthy_answer_and_not_an_error(self):
+        """409 means a serve holds the token's one long-poll. That is the good case."""
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
+                               {"ok": False, "error_code": 409, "description": "Conflict"}]
+        _rc, out = self._probe(api)
+        self.assertEqual(out["poller"], "held")
+        self.assertEqual(out["errors"], [])
+
+    def test_the_token_value_is_never_in_the_report(self):
+        """The report names the SOURCE of the token, never the token. It is printed and pasted."""
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "x"}},
+                               {"ok": False, "error_code": 409}]
+        _rc, out = self._probe(api)
+        self.assertNotIn("123:abc", json.dumps(out))
+        self.assertEqual(out["token_source"], "/instance/telegram.json")
+
+    def test_no_token_is_a_report_and_not_a_crash(self):
+        rc, out = self._probe(mock.Mock(), cfg=self._cfg(token=""))
+        self.assertEqual(rc, 0)
+        self.assertFalse(out["token"])
+        self.assertEqual(out["poller"], "unknown")
+        self.assertTrue(out["errors"], "the report must say why it could not resolve one")
+
+    def test_the_updates_probe_peeks_and_does_not_consume(self):
+        """`offset=-1` reads the last update without confirming it.
+
+        A probe that confirmed updates would eat the tap the serve was about to read -- the
+        check would cause the failure it exists to detect.
+        """
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "x"}},
+                               {"ok": False, "error_code": 409}]
+        self._probe(api)
+        method, params = api.get.call_args_list[-1][0]
+        self.assertEqual(method, "getUpdates")
+        self.assertEqual(params["offset"], -1)
+        self.assertLessEqual(params["limit"], 1,
+                             "the probe asks for one update, not the whole inbox")
+        self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
 class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):

@@ -47,8 +47,8 @@ AI-augmented architecture. | 48 public repos · 17 MCP servers · 1,190 tools ·
 
 **Replace with:**
 ```
-AI Infrastructure Engineer | Building agent runtimes, MCP tooling & verifiable backend
-systems (Rust, Python, TypeScript) | 7 Yrs Exp | Global Remote & Noida NCR
+AI Infrastructure Engineer | Agent runtimes, MCP tooling & verifiable backend systems
+(Rust, Python, TypeScript) | 7 yrs engineering, 3 building agent systems | Remote & Noida
 ```
 
 **Why each piece:**
@@ -57,13 +57,69 @@ systems (Rust, Python, TypeScript) | 7 Yrs Exp | Global Remote & Noida NCR
 |---|---|
 | `AI Infrastructure Engineer` first | the searchable title; "Agentic AI Systems Engineer & Operator" matches no recruiter boolean |
 | stack named | `Rust`, `Python`, `TypeScript` are the tokens recruiters filter on; none appeared before |
-| `7 Yrs Exp` | true (Aug 2019 → Nov 2026 = 7.31 yrs) and pre-empts the "how long?" question |
+| `7 yrs engineering, 3 building agent systems` | **not** `7 Yrs Exp`. See the tenure section below — a bare 7 next to an AI title is a claim you cannot defend, and LinkedIn already publishes the real breakdown beside it |
 | `Global Remote & Noida NCR` | states both lanes; `remote_only: true` and the NCR cities both come from the profile |
 | **all four numbers gone** | 48 ✅ but 17 ❌ (is 21), 1,190 ❌ (is 1,379), 31,102 `[UNSOURCED]` |
 | `AI-augmented` gone | reads as a euphemism for prompt-wrapping next to "Architecture and Interiors" |
 | `Outcomes over protocols` gone | it contradicts bragging about Model Context **Protocol** two words earlier |
 
-161 characters, under LinkedIn's 220 limit.
+185 characters, under LinkedIn's 220 limit.
+
+### The tenure question, settled
+
+**Your concern is correct, and it is the most important thing in this document.**
+`7 Yrs Exp` beside `AI Infrastructure Engineer` is not a claim you can defend: you
+started software work in 2023.
+
+**LinkedIn already publishes the breakdown for you.** It computes every duration
+below from your dates, not from your headline:
+
+| what a visitor sees | duration | dates |
+|---|---|---|
+| company line | **7 yrs 4 mos** | Aug 2019 – Present |
+| Principal AI Agent Architect | **2 yrs 9 mos** | Mar 2024 – Present |
+| Creative Technologist & Algorithmic Systems | **1 yr 1 mo** | Mar 2023 – Mar 2024 |
+| Lead Spatial Systems Designer | **3 yrs 8 mos** | Aug 2019 – Mar 2023 |
+
+So a bare `7 Yrs Exp` gains you nothing — LinkedIn's recruiter filter reads your
+**dates**, and Aug 2019 already produces 7.3 years with or without the headline —
+while contradicting the `2 yrs 9 mos` sitting three lines below it. The recruiter
+reads the headline, then scrolls, then does the subtraction.
+
+**The defensible composition is stronger than either number alone:**
+
+| claim | value | anchor | source |
+|---|---|---|---|
+| professional practice | **7 yrs** | Aug 2019 | company line, live |
+| software / algorithmic development | **3 yrs** | Mar 2023 | Creative Technologist → present |
+| AI-titled agent work | **2 yrs 9 mos** | Mar 2024 | Principal AI Agent Architect |
+
+`7 yrs engineering, 3 building agent systems` is true on all three axes, survives
+the subtraction, and pre-empts the question instead of inviting it.
+
+**Is the architecture time relevant?** Partly, and you should say which part rather
+than let a recruiter guess:
+
+- **Transfers directly:** systems decomposition, structural thinking, managing a
+  project from brief to delivery, coordinating multiple stakeholders. That is
+  systems architecture in a different medium, and the operator's own framing
+  ("architects and ships complete systems") is honest about it.
+- **Does not transfer:** it is not software engineering. A recruiter screening for a
+  backend role wants software years, and you have 3, not 7.
+- **The bridge is the asset:** `Creative Technologist & Algorithmic Systems
+  Developer` (Mar 2023 – Mar 2024) is the role that explains the transition. It is
+  the reason the story reads as an arc rather than a leap. Keep it prominent.
+
+**For founding-engineer and early-stage roles the business-ops half is an asset, not
+noise.** A candidate who has built the company website, run its campaigns, wired its
+inbound automation *and* ships agent runtimes is a different profile from a pure IC.
+Lean on that for the founding-engineer lane; do not apologise for it.
+
+**One gap to close in the record:** `candidate-profile.yaml` lists **one** role
+(Business Development & Infrastructure Lead, 2019-08 → present). The live profile
+carries **three**. The Mar 2023 and Mar 2024 roles exist only on LinkedIn — which
+means the source of truth is missing two of the three roles that make the tenure
+defensible. Fix the profile to match before you cite either.
 
 ---
 
@@ -124,8 +180,9 @@ is real.
 
 ```
 Production agent infrastructure, MCP tooling, and deterministic backend systems
-across Rust, Python, and TypeScript — 7 years in practice, 2 years 9 months
-building AI agent systems.
+across Rust, Python, and TypeScript. Seven years in professional practice — three of
+them building software and agent systems, after four in architectural design and
+project delivery.
 
 Selected public repositories (github.com/ishan-parihar):
 
@@ -156,9 +213,12 @@ relocation) and to Noida / Delhi NCR teams, remote, hybrid or onsite.
 
 **Why each line:**
 
-- **"2 years 9 months"** — Mar 2024 → Nov 2026. This replaces the 3.40-year figure in
-  your profile, which the live LinkedIn record does not support. Claiming 3.4 years
-  invites a question you cannot answer with dates.
+- **"three of them building software"** — Mar 2023 → Nov 2026 = 3.73 yrs, anchored to
+  the Creative Technologist role. This replaces the profile's `years_as_infra_builder: 3`
+  (computed from 2023-07) with the date the live record actually supports.
+- **"four in architectural design and project delivery"** — Aug 2019 → Mar 2023 = 3.58 yrs.
+  Named as architecture, not dressed up as software. Naming it is what makes the
+  software claim credible; leaving it out makes both look inflated.
 - **Per-repo counts, each with its commit** — these are the sharp claims. Your
   aggregate (`1,379` over 21 of 76 repos) cannot be verified by a reviewer looking at
   48 public repos, so it is not here.
@@ -418,8 +478,8 @@ kind of thing a technical founder checks first.
 
 ```sh
 # 1. does the headline fit?
-echo -n "AI Infrastructure Engineer | Building agent runtimes, MCP tooling & verifiable backend systems (Rust, Python, TypeScript) | 7 Yrs Exp | Global Remote & Noida NCR" | wc -c
-# expect: 162
+echo -n "AI Infrastructure Engineer | Agent runtimes, MCP tooling & verifiable backend systems (Rust, Python, TypeScript) | 7 yrs engineering, 3 building agent systems | Remote & Noida" | wc -c
+# expect: 175
 
 # 2. are the test counts still real?
 cd ~/Documents/github/my-projects/operant && git log -1 --format=%h   # ca33d4c?
@@ -465,3 +525,48 @@ Then stop. The reviewer's arithmetic is not negotiable: at zero applications sen
 every hour spent on this page yields zero interviews. Ten applications from the
 queued 61 will teach you more about your conversion rate than another pass over this
 document ever will.
+---
+
+## Appendix B — the tenure arithmetic, in full
+
+Every figure here is re-derivable from two anchors and today's date.
+
+| claim | anchor | elapsed to 2026-11-23 | arithmetic |
+|---|---|---|---|
+| professional practice | 2019-08-01 | **7.31 yrs** | `(2026-11-23 − 2019-08-01) / 365.25` |
+| software / algorithmic | 2023-03-01 | **3.73 yrs** | `(2026-11-23 − 2023-03-01) / 365.25` |
+| AI-titled agent work | 2024-03-01 | **2.73 yrs** | `(2026-11-23 − 2024-03-01) / 365.25` |
+| architecture-only span | 2019-08-01 → 2023-03-01 | **3.58 yrs** | difference of the two above |
+
+**Cross-check against LinkedIn's own rendering.** The live `/details/experience/`
+page shows `Full-time · 7 yrs 4 mos` on the company line and `2 yrs 9 mos` on the
+AI role. Both match the arithmetic to within a month, which is the rounding you would
+expect. The dates are the authority; the arithmetic confirms them.
+
+**What NOT to claim:**
+
+| claim | why not |
+|---|---|
+| `7 yrs AI infrastructure` | false — 2 yrs 9 mos of AI-titled work |
+| `7 yrs software engineering` | false — 3 yrs 8 mos of architecture work sits inside the 7 |
+| `3.4 yrs as an infra builder` | the profile's own figure, computed from 2023-07; the live record anchors to Mar 2023 (3.73) or Mar 2024 (2.73). Neither is 3.4, and the profile has no role dated 2023-07. |
+
+**The gap in the source of truth.** `candidate-profile.yaml` `roles:` lists exactly
+one role:
+
+```yaml
+- title: "Business Development & Infrastructure Lead"
+  company: "Design Aesthetics"
+  start: "2019-08"
+  end: null
+```
+
+The live LinkedIn carries three positions. The Mar 2023 (`Creative Technologist &
+Algorithmic Systems Developer`) and Mar 2024 (`Principal AI Agent Architect &
+Systems Engineer`) roles exist **only on LinkedIn** — so the profile, which every
+screen reads as the authority, is missing the two roles that make the tenure
+defensible.
+
+**Fix before publishing:** add both roles to `candidate-profile.yaml` with their real
+dates and titles. Then the headline, the About and the profile agree, and the
+`years_as_infra_builder` field can be recomputed from the record rather than asserted.

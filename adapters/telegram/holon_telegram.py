@@ -91,7 +91,8 @@ def _load_renderer():
 
 
 _render = _load_renderer()
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 # Telegram's API is IPv4-only FROM HOSTS LIKE THIS ONE. The Wi-Fi router advertises an
@@ -200,6 +201,29 @@ class Telegram:
             # no trace, so the Chair's taps went unanswered and nothing anywhere said why.
             # One stderr line -- the journal carries it, and `journalctl -u
             # holon-telegram-dashboard` is where the next reader looks.
+            sys.stderr.write(f"holon-telegram: {method} failed: {e}\n")
+            return {"ok": False, "description": str(e)}
+
+    def get(self, method: str, params: dict | None = None) -> dict:
+        """A read-only GET, for the probes.
+
+        Telegram answers its most important poller signal with HTTP 409, which urlopen raises
+        rather than returns -- so this reads the body of an HTTPError and hands the API's own
+        answer back, exactly as `_post` does for a network failure. A probe that turned 409
+        into "could not probe" would report an error on a working surface.
+        """
+        url = f"https://api.telegram.org/bot{self.token}/{method}"
+        if params:
+            url += "?" + urlencode(params)
+        try:
+            with urlopen(Request(url), timeout=self.timeout) as r:
+                return json.loads(r.read().decode())
+        except HTTPError as e:
+            try:
+                return json.loads(e.read().decode())
+            except Exception:
+                return {"ok": False, "error_code": int(e.code or 0)}
+        except (URLError, OSError, ValueError) as e:
             sys.stderr.write(f"holon-telegram: {method} failed: {e}\n")
             return {"ok": False, "description": str(e)}
 
@@ -1017,8 +1041,16 @@ def main(argv: list[str] | None = None) -> int:
         # reads `returncode == 0` as delivered and advances its cursor, so returning 0 here
         # loses those rows permanently and records the loss as a success.
         return 1 if bot.deliver(text, digest) else 0
+    if argv and argv[0] == "probe":
+        # The adapter owns its own truth: which bot this token answers as, whether anything is
+        # consuming its inbox, and who the Chair chats with. Doctor used to re-derive all of it
+        # from raw HTTP against a token it read on its own, which is exactly how it ended up
+        # declaring a poller alive on a machine where both had been dead for 43 hours.
+        only_json = "--json" in argv
+        return probe(cfg, only_json=only_json)
     Bot(Telegram(cfg["bot_token"]), Holon(home), OFFSET).serve()
     return 0
+
 
 
 def _config(home: str) -> dict:
@@ -1071,7 +1103,80 @@ def _config(home: str) -> dict:
     if env_token:
         cfg["bot_token"] = env_token
     cfg.setdefault("bot_token", os.environ.get("TELEGRAM_BOT_TOKEN", ""))
+    # WHERE the token came from is part of the answer, not a detail: the live incident was two
+    # surfaces resolving two different bots, with every check green on both. `probe` reports the
+    # source so a reader can see which bot a process is about to talk to without the token.
+    cfg["_sources"] = [str(CFG), str(Path.home() / ".config" / "holon" / "telegram.json"),
+                       str(Path(home).expanduser() / "telegram.json")]
+    # the source is where a token was actually FOUND, not merely a file that exists: an instance
+    # may keep a tokenless placeholder, and reporting that as the source would send the next
+    # reader to the wrong file.
+    cfg["_token_from"] = ("environment" if os.environ.get("TELEGRAM_BOT_TOKEN") else "")
+    if not cfg["_token_from"]:
+        for path in reversed(cfg["_sources"]):
+            try:
+                if json.loads(Path(path).read_text() or "{}").get("bot_token"):
+                    cfg["_token_from"] = path
+                    break
+            except (OSError, ValueError):
+                continue
     return cfg
+
+
+def probe(cfg: dict, only_json: bool = False) -> int:
+    """What this surface can prove about itself, on the wire: the token, the bot, the poller.
+
+    WHY THE ADAPTER ANSWERS THIS AND NOT THE DOCTOR. Doctor used to re-derive the token from
+    its own list of paths and probe `api.telegram.org` directly. Two resolutions of "the token"
+    is the defect the live outage had: doctor verified one bot while the digest left on another,
+    so a dead poller on the live one was invisible to the check that existed to catch it. The
+    adapter is the only thing that knows which token it will actually use, so it is the only
+    thing that can answer which bot that is.
+
+    Three facts, each with the failure it exists to name:
+
+      token        -- resolved, and FROM WHERE (a path or the environment; never the value)
+      bot          -- who Telegram says this token answers as. A token that resolves to a
+                      different bot than the one the Chair talks to is a split surface.
+      poller       -- `held` when a process holds this token's one allowed long-poll,
+                      `free` when NOTHING does (taps are accepted and never read), `unknown`
+                      when the wire could not answer.
+
+    Exit is 0 whenever it produced a report: a probe that failed is a report, not a crash.
+    """
+    token = str(cfg.get("bot_token") or "").strip()
+    out: dict = {"token": bool(token), "token_source": str(cfg.get("_token_from") or ""),
+                 "bot": None, "poller": "unknown", "errors": []}
+    if not token:
+        out["errors"].append("no bot token in: " + ", ".join(cfg.get("_sources") or []))
+    else:
+        api = Telegram(token)
+        me = api.get("getMe")
+        if me.get("ok"):
+            who = me.get("result") or {}
+            out["bot"] = {"username": str(who.get("username") or ""),
+                          "name": str(who.get("first_name") or "")}
+        else:
+            out["errors"].append(f"getMe: {str(me.get('description'))[:200]}")
+        # `offset=-1` PEEKS at the last update without confirming it, so the probe cannot
+        # consume a tap the serve was about to read.
+        got = api.get("getUpdates", {"offset": -1, "limit": 1, "timeout": 0})
+        if got.get("ok"):
+            out["poller"] = "free"
+        elif int(got.get("error_code") or 0) == 409:
+            out["poller"] = "held"
+        else:
+            out["errors"].append(f"getUpdates: {str(got.get('description'))[:200]}")
+    if only_json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        who = (out.get("bot") or {}).get("username") or "—"
+        print(f"token:     {'yes' if out['token'] else 'NO'} (from {out['token_source'] or '—'})")
+        print(f"bot:       {who}")
+        print(f"poller:    {out['poller']}")
+        for line in out["errors"]:
+            print(f"error:     {line}")
+    return 0
 
 
 if __name__ == "__main__":
