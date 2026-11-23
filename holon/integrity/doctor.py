@@ -461,7 +461,7 @@ def _lifecycle_coverage(k, add) -> None:
         if _ready:
             parts.append(f"{_ready} of {_testing} testing automation(s) have a PROVED dossier and may "
                          f"be flipped to production (`holon lifecycle list` marks them; the flip is "
-                         f"`holon lifecycle set <ref> production` and it is the Chair's)")
+                         f"`holon lifecycle promote <ref>` and it is the Chair's)")
     except Exception:
         pass
     if parts:
@@ -1541,7 +1541,7 @@ def run(k) -> list[dict]:
     # only way out of all of them at once.
     #
     # Reported here because no surface carries it. BYLAWS §6 states the consequence in one sentence;
-    # `holon cli` never mentions `class_checks`, `doctor` never did before this row, and the gate
+    # no command surface mentions `class_checks`, `doctor` never did before this row, and the gate
     # surface itself is honest per-row (`re-arms when: the Chair releases it`). The ESTATE-WIDE cause
     # was invisible, so 34 growing gates read as 34 separate Chair decisions rather than one missing
     # binding. Measured live the same day: 5 gates at 02:00, 13 by 14:00, 34 by 20:00, and 48 total.
