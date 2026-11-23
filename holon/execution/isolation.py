@@ -1347,6 +1347,39 @@ systemctl restart {unit}
 # Idempotent (`-m` is a set), and it belongs to the SAME script that creates the agent user, so
 # the boundary's two halves arrive together or not at all.
 {root_grants}"""
+    # THE SECRETS GET THE LAST WORD, AND THIS PLAN IS WHY THAT HAS TO BE EXPLICIT. MEASURED LIVE
+    # 2026-11-23: `community-loo` declares `.config/holon` as a scope ROOT -- it needs `loo.env`,
+    # so it named the whole directory -- and a root is granted RECURSIVELY (`setfacl -R`), which
+    # handed the agent read on `telegram.json`, `model.key`, `notion.token`, `classifier*.key` and
+    # every other credential beside it. `holon isolation apply` then re-applied that grant and the
+    # doctor's `isolation.secrets` rule reported TEN files the agent could read -- a boundary the
+    # same plan had just opened. The plan's own docstring says why a deny elsewhere is not enough:
+    # "the last setfacl for that user wins", so an earlier deny is inert under a later grant.
+    #
+    # So the denies go at the END of the list, after every recursive grant, where they are the last
+    # command to touch each path. `secrets(k)` is the kernel's own statement of what an agent must
+    # never read, and no reach grant may override it -- a root that CONTAINS a secret is a root the
+    # agent may write and traverse, not a licence to read the secret inside it.
+    for _s in secrets(k):
+        acl.append(["setfacl", "-m", f"u:{agent}:---", _s])
+    # AND THE KEY DIRECTORY ITSELF, NOT ONLY THE FILES IN IT. The recursive grant above descends
+    # into `keys/` and leaves it 0o770, so denying the files was not enough: `security.key_dir`
+    # came straight back after `holon keys secure` had fixed it, because the next `isolation apply`
+    # re-widened the directory in one pass. A deny on the directory is what makes the two
+    # mechanisms agree instead of undoing each other every other run.
+    _kd = Path(k.auth.chair_key_path()).expanduser().resolve().parent
+    # STRIP AND SET, RATHER THAN DENY ONE NAMED ENTRY. A named `u:agent:---` leaves the ACL's MASK at
+    # `rwx`, and the mode bits follow the mask -- so the directory still reads 0o770 and
+    # `security.key_dir` still fails on it. That is why `holon keys secure` uses `-b -k` plus
+    # `chmod 0700`, and why `isolation apply` has to do the SAME two things: two mechanisms that
+    # each fix the directory in a different way will undo each other on every other run, which is
+    # exactly the loop measured here (secure -> 0700, apply -> 0770, secure -> 0700).
+    acl.append(["setfacl", "-b", "-k", str(_kd)])
+    acl.append(["chmod", "0700", str(_kd)])
+    for _f in sorted(x for x in _kd.rglob("*") if x.is_file()):
+        acl.append(["setfacl", "-b", str(_f)])
+        acl.append(["chmod", "0600", str(_f)])
+
     return {"agent_user": agent, "proposed": proposed, "runner": runner_addr,
             "root_script": root, "acl": acl, "runner_unit": unit,
             # the paths root owns, which this plan does not fence: named, so the plan says
@@ -1364,14 +1397,28 @@ systemctl restart {unit}
 
 def secrets(k) -> list[str]:
     """What an agent must never read: the Chair key and its directory's files, the databases, the config
-    and the dashboard's credentials."""
+    and the dashboard's credentials.
+
+    A PATH THE OPERATOR DECLARED READABLE IS NOT A SECRET FROM THE AGENT. MEASURED LIVE 2026-11-23:
+    this listed every file in `~/.config/holon`, so denying the list also denied `loo.env` -- and
+    community-loo's own lane authenticates with `TELEGRAM_BOT_TOKEN` from that file, by design (its
+    config says so: "the lane cannot ground or post without it"). The rule was simultaneously too
+    broad (it fenced a department's own credential) and too narrow (it said nothing about WHOSE
+    secret a file is).
+
+    So the declaration wins. `[isolation] reads` is the operator's explicit statement that the agent
+    may read a path; a file named there is a shared credential, not the Chair's. Everything else in
+    the config dir stays denied -- the Chair's bot token, the provider keys, the Notion token.
+    """
     key = k.auth.chair_key_path()
     out = {key, k.home.work_db, k.home.memory_db, k.home.config_file}
     for d in {key.parent, key.parent.parent}:
         if d.is_dir():
             out |= {p for p in d.iterdir() if p.is_file()}
     out |= set(k.home.root.glob("adapters/notion/*.json"))
-    return sorted(str(p) for p in out if p.exists())
+    declared = [str(x).rstrip("/") for x in (k.config.get("isolation", {}).get("reads") or [])]
+    return sorted(str(p) for p in out if p.exists()
+                  and not any(str(p) == d or str(p).startswith(d + "/") for d in declared))
 
 
 def probe(k) -> dict:

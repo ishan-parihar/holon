@@ -4124,3 +4124,56 @@ so a check names a readable file and fails on a directory. The durable output is
 calls but `doctor._smoke_paths_outside_reach`, which now reports every critical check that names a path
 outside the declared reach -- 7 paths before the fix, and the number is the evidence rather than the
 narrative.
+
+## 5br. Round 108: the recursive grant that opened the boundary it was closing
+
+Clearing `isolation.reach` in round 107 with the documented `holon isolation apply --force` opened
+TEN `isolation.secrets` errors -- `telegram.json`, `model.key`, `notion.token`, `classifier*.key`,
+`loo.env`, `memory.db` and the rest.
+
+    A fix that closes one error by opening ten is not a fix.
+    -- the shape this round is
+
+### The cause
+
+`community-loo` declares `~/.config/holon` as a **scope ROOT**, because it needs `loo.env` -- so it
+named the directory. A scope root is granted **recursively** (`setfacl -R -m u:<agent>:rwX`), which
+hands the agent read on every credential beside the one it wants. And `secrets(k)` -- the kernel's
+own statement of what an agent must never read -- lists every file in that directory.
+
+So `apply` created exactly what the probe reports.
+
+The plan's own docstring says why a deny elsewhere is inert: **"the last setfacl for that user
+wins."**
+
+### The fix, three parts
+
+1. **The secret denies are appended at the END of the acl list**, where they are the last command to
+   touch each path.
+2. **The key directory is stripped and chmod'd**, not denied one named entry. A named
+   `u:agent:---` leaves the ACL mask at `rwx`, the mode bits follow the mask, and the directory still
+   read `0o770` -- so `holon keys secure` and `isolation apply` undid each other on every other run
+   (measured: secure -> 0700, apply -> 0770, secure -> 0700). Both now do `setfacl -b -k` plus
+   `chmod 0700`.
+3. **The converse.** `secrets()` listed every file in the config dir, so denying the list also denied
+   community-loo's OWN `loo.env`, which its lane reads by design. So `[isolation] reads` subtracts:
+   a path the operator declared readable is a shared credential, not the Chair's.
+
+### And the lesson that cost a fourth pass
+
+My round-102 and round-105 grants on `holon/scripts` and `.agents` were **hand-applied `setfacl`**,
+and the next `isolation apply` re-fenced both -- the plan's deny sweep fences every tree no reach
+declares. So the checks went straight back to "Permission denied" and "not found", and the
+departments they block stayed blocked.
+
+**A hand-applied ACL is not a fix.** The durable form is the declaration: both trees are now in
+`[isolation] reads`.
+
+### Measured after
+
+| | before | after |
+|---|---|---|
+| critical smoke failures | 2 | **0** |
+| readable_secrets | 10 | **0** |
+| unwritable / unreadable | — | **0 / 0** |
+| doctor errors | 37 | **28** |
