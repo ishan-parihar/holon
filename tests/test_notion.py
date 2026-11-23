@@ -491,6 +491,29 @@ class TheMirrorsHealthIsVisible(KernelCase):
         self.assertTrue(findings, "a mirror failing on every pass is reported")
         self.assertIn("failing on every pass", findings[0]["message"])
 
+    def test_a_mirrors_failure_names_when_its_newest_row_was_written(self):
+        """MEANING THE TENSE, NOT ONLY THE FACTS.
+
+        MEASURED LIVE 2026-11-23: the mirror's newest log row was 2026-11-12 -- ELEVEN DAYS old -- and
+        the finding read "is failing on every pass", present tense. A reader checking the unit finds it
+        stopped, then has to reconcile "failing" with "not running", and that reconciliation is the
+        whole diagnosis. The 20 rows are a HISTORY of one outage; the sentence must say so, or the
+        operator spends the first minutes believing the mirror is alive and burning.
+        """
+        from holon.integrity import doctor
+        from datetime import datetime, timedelta, timezone
+        for _ in range(5):
+            self.sync.log("error", "Notion 404: Could not find data_source with ID: d588…")
+        old = (datetime.now(timezone.utc) - timedelta(minutes=15581)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.sync.db.execute("UPDATE log SET ts=?", (old,))
+        self._stamp(0)
+        findings = [f for f in doctor.run(self.k) if f["check"] == "notion.mirror"]
+        self.assertTrue(findings, "the failing mirror is still reported")
+        msg = findings[0]["message"]
+        self.assertIn("STOPPED mirror", msg,
+                      "the reader must be told this is the log of a stopped mirror, not a live one")
+        self.assertIn("2026-", msg, "and given the timestamp of its newest row")
+
     def test_a_mirror_failing_on_every_pass_is_an_error_not_a_warning(self):
         """THE SEVERITY IS THE DELIVERY MECHANISM, so it is the contract.
 

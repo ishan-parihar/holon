@@ -4268,3 +4268,40 @@ ladder is consulted. It catches the mutation: FAILED when deleted, OK when resto
 
 **`_add_stage` takes the work dict and `_finish` takes a row.** A fixture passing ids raised
 `TypeError: string indices must be integers` -- a fixture bug that reads like a product bug.
+
+## 5bu. Round 111: the tense of a finding
+
+Checking the two doctor errors that are not Chair-decision-shaped.
+
+`notion.mirror` read **"is failing on every pass"** -- present tense -- about a mirror whose newest
+log row was **2026-11-12**, eleven days and 15,581 minutes earlier.
+
+The 20 rows are all `Notion 404: Could not find data_source with ID: d588b86f-…`. They are a
+**history** of one outage, not a live signal.
+
+### Why it matters
+
+The check's own liveness branch computes `age_min` and reports a stopped mirror correctly. The log
+branch did not use it, so the same walk that *knew* the age printed a sentence that implied *now*.
+
+A reader who trusts the message hunts a live failure and finds none. A reader who checks the unit
+finds a stopped one and must reconcile "failing" with "not running". That reconciliation is the whole
+diagnosis, and the sentence made the reader do it.
+
+### The fix
+
+The finding names the age and the timestamp of the newest row, and says explicitly that this is the
+log of a **STOPPED** mirror:
+
+    the Notion mirror is failing on every pass: 20 errors in its last 20 log rows,
+    newest 15581 minutes ago (2026-11-12T13:48:58) -- this is the log of a STOPPED
+    mirror, not a live one; the liveness stamp above says whether it is running
+
+The same `age_min` the liveness branch already computed, reused rather than re-derived -- a reminder
+that the round-100 shape (one fact, two readers) also runs in the small: a value computed for one
+branch and ignored by the next.
+
+### Also this round
+
+Clause 3 of the objective was verified as **not** met in the code path despite the config table
+reading correctly. That is round 110's record.
