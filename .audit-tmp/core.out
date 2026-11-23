@@ -1,0 +1,55 @@
+........................<frozen importlib._bootstrap>:491: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bfd43b40>
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<frozen importlib._bootstrap>:491: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bfd750d0>
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<frozen importlib._bootstrap>:491: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8c002c2f0>
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<frozen importlib._bootstrap>:491: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8c002dbe0>
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+..........holon: authentication is not configured (open mode); run `holon init` to create the Chair key
+............................./home/ishanp/Documents/github/my-projects/holon/holon/core/db.py:358: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bfccbd10>
+  conn.execute("INSERT INTO events (ts, entity, entity_id, from_status, to_status, actor, note, prev_hash, hash)"
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+........./usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7ff8bfa69d50>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7ff8bf5f63e0>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa7ad0>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa6f90>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa7bf0>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa6e70>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa7d10>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8bffa6d50>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8c01af410>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/pathlib/__init__.py:330: ResourceWarning: unclosed database in <holon.core.db._ReadWrite object at 0x7ff8c01af770>
+  @property
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+...............
+----------------------------------------------------------------------
+Ran 87 tests in 22.628s
+
+OK
+itm_01M82YZ0VXJVS2R8NKNCNQXFHV restored
+{
+  "channels": [
+    "notion:user-7",
+    "telegram:123456"
+  ]
+}
+chair channels: notion:user-7, telegram:123456

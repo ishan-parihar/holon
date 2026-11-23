@@ -3746,6 +3746,23 @@ def cmd_doctor(args, k):
     return 1 if errors else 0
 
 
+@command("watchdog", "any", "an OUT-OF-TICK liveness check: if the heartbeat's clock (.clock/last_tick) "
+         "has stopped, open an incident the dead tick could not open for itself. Meant to run on its OWN "
+         "timer, independent of `holon tick`, so a wedged or crash-looping heartbeat still reaches the "
+         "Chair. Silent and exit 0 when the clock is fresh; exit 1 when it opened an incident",
+         mutates=True)
+def cmd_watchdog(args, k):
+    out = k.watchdog()
+    hb = out.get("heartbeat")
+    if hb in ("stale", "unreadable"):
+        inc = (out.get("incident") or {}).get("incident")
+        _out(args, out,
+             f"the heartbeat's clock is {hb} (last_tick {out.get('age_min')} min old): "
+             + (f"opened incident {inc}" if inc else "an incident for this is already open"))
+        return 1
+    _out(args, out, f"the heartbeat's clock is {hb}")
+
+
 @command("backup", "chair", "a consistent copy of this instance (databases, config, skills, bylaws; never secrets)",
          arg("--to", required=True, metavar="DIR", path=True), arg("--with-runs", action="store_true", help="include run directories"))
 def cmd_backup(args, k):

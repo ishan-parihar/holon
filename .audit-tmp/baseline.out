@@ -1,0 +1,574 @@
+.......................................................E....EEE...E........E....EEE...E...........EEE...E...EEEE...E...........E...EEE...E..........E.......EEE...E.....................................................sssssss..s.
+======================================================================
+ERROR: test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro (tests.test_loops.AuditHoldout.test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro)
+G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 130, in test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_departments_without_a_steward_get_no_retro (tests.test_loops.AuditHoldout.test_departments_without_a_steward_get_no_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 68, in test_departments_without_a_steward_get_no_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_failed_verification_triggers_a_retro_whose_actions_become_work (tests.test_loops.AuditHoldout.test_failed_verification_triggers_a_retro_whose_actions_become_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 39, in test_failed_verification_triggers_a_retro_whose_actions_become_work
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_metrics_pair_every_sensor_with_a_counter (tests.test_loops.AuditHoldout.test_metrics_pair_every_sensor_with_a_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 379, in test_metrics_pair_every_sensor_with_a_counter
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_proposals_reach_the_steward_through_a_department_retro (tests.test_loops.AuditHoldout.test_proposals_reach_the_steward_through_a_department_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 81, in test_proposals_reach_the_steward_through_a_department_retro
+    self.k.submit(c.run["id"], self.exec_env(
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro (tests.test_loops.BuildRegression.test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro)
+G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 130, in test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_departments_without_a_steward_get_no_retro (tests.test_loops.BuildRegression.test_departments_without_a_steward_get_no_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 68, in test_departments_without_a_steward_get_no_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_failed_verification_triggers_a_retro_whose_actions_become_work (tests.test_loops.BuildRegression.test_failed_verification_triggers_a_retro_whose_actions_become_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 39, in test_failed_verification_triggers_a_retro_whose_actions_become_work
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_metrics_pair_every_sensor_with_a_counter (tests.test_loops.BuildRegression.test_metrics_pair_every_sensor_with_a_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 379, in test_metrics_pair_every_sensor_with_a_counter
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_proposals_reach_the_steward_through_a_department_retro (tests.test_loops.BuildRegression.test_proposals_reach_the_steward_through_a_department_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 81, in test_proposals_reach_the_steward_through_a_department_retro
+    self.k.submit(c.run["id"], self.exec_env(
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_closed_incident_needs_a_guard_or_a_waiver (tests.test_loops.GuardLoop.test_a_closed_incident_needs_a_guard_or_a_waiver)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 658, in test_a_closed_incident_needs_a_guard_or_a_waiver
+    w, out = self._fixed_incident()                     # fixed, but registered no guard
+             ~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 619, in _fixed_incident
+    self.k.submit(c.run["id"], self.exec_env(**({"guard": guard} if guard else {})))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_dead_check_class_fails_its_guard (tests.test_loops.GuardLoop.test_a_dead_check_class_fails_its_guard)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 651, in test_a_dead_check_class_fails_its_guard
+    w, out = self._fixed_incident(guard={"name": "disk free", "check": "disk"})
+             ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 619, in _fixed_incident
+    self.k.submit(c.run["id"], self.exec_env(**({"guard": guard} if guard else {})))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_failing_guard_reopens_the_incident_once (tests.test_loops.GuardLoop.test_a_failing_guard_reopens_the_incident_once)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 643, in test_a_failing_guard_reopens_the_incident_once
+    w, out = self._fixed_incident(guard={"name": "disk free", "check": "disk"})
+             ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 619, in _fixed_incident
+    self.k.submit(c.run["id"], self.exec_env(**({"guard": guard} if guard else {})))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro (tests.test_loops.GuardLoop.test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro)
+G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 130, in test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_verified_incident_fix_registers_its_guard (tests.test_loops.GuardLoop.test_a_verified_incident_fix_registers_its_guard)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 625, in test_a_verified_incident_fix_registers_its_guard
+    w, out = self._fixed_incident(guard={"name": "disk free", "check": "disk", "timeout": 5})
+             ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 619, in _fixed_incident
+    self.k.submit(c.run["id"], self.exec_env(**({"guard": guard} if guard else {})))
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_departments_without_a_steward_get_no_retro (tests.test_loops.GuardLoop.test_departments_without_a_steward_get_no_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 68, in test_departments_without_a_steward_get_no_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_failed_verification_triggers_a_retro_whose_actions_become_work (tests.test_loops.GuardLoop.test_failed_verification_triggers_a_retro_whose_actions_become_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 39, in test_failed_verification_triggers_a_retro_whose_actions_become_work
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_metrics_pair_every_sensor_with_a_counter (tests.test_loops.GuardLoop.test_metrics_pair_every_sensor_with_a_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 379, in test_metrics_pair_every_sensor_with_a_counter
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_proposals_reach_the_steward_through_a_department_retro (tests.test_loops.GuardLoop.test_proposals_reach_the_steward_through_a_department_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 81, in test_proposals_reach_the_steward_through_a_department_retro
+    self.k.submit(c.run["id"], self.exec_env(
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro (tests.test_loops.Loops.test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro)
+G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 130, in test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_departments_without_a_steward_get_no_retro (tests.test_loops.Loops.test_departments_without_a_steward_get_no_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 68, in test_departments_without_a_steward_get_no_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_failed_verification_triggers_a_retro_whose_actions_become_work (tests.test_loops.Loops.test_failed_verification_triggers_a_retro_whose_actions_become_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 39, in test_failed_verification_triggers_a_retro_whose_actions_become_work
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_metrics_pair_every_sensor_with_a_counter (tests.test_loops.Loops.test_metrics_pair_every_sensor_with_a_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 379, in test_metrics_pair_every_sensor_with_a_counter
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_proposals_reach_the_steward_through_a_department_retro (tests.test_loops.Loops.test_proposals_reach_the_steward_through_a_department_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 81, in test_proposals_reach_the_steward_through_a_department_retro
+    self.k.submit(c.run["id"], self.exec_env(
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro (tests.test_loops.SetDriver.test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro)
+G0's effector (docs/design/2026-11-18-the-two-drives-in-tandem.md §3 F8).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 130, in test_a_metric_breach_opens_repair_and_a_failure_still_opens_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_departments_without_a_steward_get_no_retro (tests.test_loops.SetDriver.test_departments_without_a_steward_get_no_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 68, in test_departments_without_a_steward_get_no_retro
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_failed_verification_triggers_a_retro_whose_actions_become_work (tests.test_loops.SetDriver.test_failed_verification_triggers_a_retro_whose_actions_become_work)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 39, in test_failed_verification_triggers_a_retro_whose_actions_become_work
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_metrics_pair_every_sensor_with_a_counter (tests.test_loops.SetDriver.test_metrics_pair_every_sensor_with_a_counter)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 379, in test_metrics_pair_every_sensor_with_a_counter
+    t = self._executed()
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 35, in _executed
+    self.k.submit(c.run["id"], self.exec_env())
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+======================================================================
+ERROR: test_proposals_reach_the_steward_through_a_department_retro (tests.test_loops.SetDriver.test_proposals_reach_the_steward_through_a_department_retro)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ishanp/Documents/github/my-projects/holon/tests/test_loops.py", line 81, in test_proposals_reach_the_steward_through_a_department_retro
+    self.k.submit(c.run["id"], self.exec_env(
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        proposals=[{"title": "automate restarts", "intent": "the ops lead asked for it"}]))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1688, in submit
+    out.update(self.post_execute(work["id"]))
+               ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 1758, in post_execute
+    checks = self.run_checks(self.work.get(work_id))
+  File "/home/ishanp/Documents/github/my-projects/holon/holon/execution/service.py", line 4455, in run_checks
+    raise PermissionError(
+    ...<4 lines>...
+        "deliberately (a scratch instance or a test).")
+PermissionError: machine checks would run as the Chair user: the isolation boundary is absent, so a `[checks]` command in an agent-authored workdir executes with the kernel's own privileges. Stand the boundary up (`holon isolation apply`), or set `[healing] allow_unisolated_exec = true` in holon.toml to run unisolated deliberately (a scratch instance or a test).
+
+----------------------------------------------------------------------
+Ran 227 tests in 170.423s
+
+FAILED (errors=29, skipped=8)
