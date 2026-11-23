@@ -21,6 +21,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from holon import __version__
+from holon.core.env import env_run_token
 
 PROTOCOL = "2025-06-18"
 
@@ -175,7 +176,7 @@ def _result_schema() -> dict:
 
 def _run_stage() -> str | None:
     """The stage of the run this server belongs to, from its run token."""
-    token = os.environ.get("HOLON_RUN_TOKEN")
+    token = env_run_token()
     if not token:
         return None
     try:

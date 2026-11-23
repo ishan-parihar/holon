@@ -650,24 +650,18 @@ class TheDialogueSurvivesEveryTap(unittest.TestCase):
         self.assertTrue(wire.msgs[mid]["kb"],
                         f"{label}: the tap ERASED the keyboard, so the dialogue is gone")
 
-    def test_an_edit_with_no_keyboard_argument_keeps_the_reader_mobile(self):
-        """`_edit(keys=None)` used to omit reply_markup, which CLEARS the keyboard.
-
-        Its docstring said "leaves its keyboard alone" -- a sentence a caller trusts right before
-        it empties the screen. Telegram has no unchanged state for `reply_markup`, so the default
-        has to be something safe. A reader who taps a button that empties the message they are
-        reading has lost the thread: the taps are what make this a control surface.
+    def test_the_keyboard_argument_cannot_be_forgotten(self):
+        """`_edit` used to default `keys=None`, and its docstring claimed that "left the keyboard
+        alone". Telegram has no such state: omitted `reply_markup` CLEARS the buttons. A
+        defaulted destructive argument is a defect waiting for the caller who trusts the sentence,
+        so the argument is required and a caller must say which keyboard it means.
         """
         bot, wire = self._bot()
         mid = self._digest(bot, wire)
-        # one message carrying no keyboard at all: there is nothing to preserve
-        wire.msgs[mid]["kb"] = None
-        bot._edit(7, mid, "a message with no keyboard argument")
+        with self.assertRaises(TypeError):
+            bot._edit(7, mid, "no keyboard argument")          # type: ignore[call-arg]
         self.assertTrue(wire.msgs[mid]["kb"],
-                        "an edit that defaults its keyboard argument ERASED the buttons: "
-                        "the reader is left with a dead message")
-        self.assertIn("Status", [b["text"] for r in wire.msgs[mid]["kb"] for b in r],
-                      "the default must leave the reader a way to move, not a dead message")
+                        "a refused edit must not have touched the message")
 
     def test_a_caller_can_clear_the_keyboard_deliberately(self):
         bot, wire = self._bot()

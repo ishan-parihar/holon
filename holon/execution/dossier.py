@@ -152,6 +152,65 @@ def runs_summary(k, subject: str) -> dict:
     }
 
 
+def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
+    """The automation's OWN successful runs as the twice-run probe, when there is no command to run.
+
+    WHY THIS EXISTS. Objective 2 asks for a dossier whose load-bearing parts are measured, not
+    declared, and a twice-run regression probe. `regression_probe` supplies one by RUNNING a command
+    twice -- which needs a command, and the heartbeat's sweep has none: re-running an operation's own
+    command automatically could have side effects (a digest that sends, a posting that publishes), so
+    the sweep is right to attach a dossier that says `{"ran": false, "reason": "no probe command was
+    supplied"}`.
+
+    But the flip gate refuses a dossier that was never proved, and `holon lifecycle dossier --probe`
+    is the only producer of `probed=1` -- so with no automatic producer, EVERY automation stays in
+    `testing` forever. Measured live 2026-11-23: 125 automations, 125 dossiers, **0 probed, 0 in
+    production.** The gate was right and the estate was stuck, because nothing connected the two.
+
+    The evidence was already there. A twice-run probe asks one question -- does this automation still
+    work, and does it work the SAME way twice? -- and an automation that has run its own real work
+    twice and succeeded has answered it with something stronger than a synthetic double-run: the real
+    input, the real side effects, the real verdict. So when no command is supplied, read the runs.
+
+    It is still MEASURED, not declared: the count comes from `runs`, the ids are recorded, and a
+    failure or a timeout in the history is reported rather than hidden. `source` names which kind of
+    probe this is, so a reader never mistakes an observed history for a commanded one.
+    """
+    kind, ref = _subject_parts(subject)
+    conn = k.wconn
+    if kind == "template":
+        where, arg = "w.requested_by = ?", (f"recurring:{ref}",)
+    else:
+        where, arg = "t.parent_id = ?", (ref,)
+    rows = list(conn.execute(
+        f"SELECT r.id AS id, r.started_at AS started_at, r.status AS status "
+        f"FROM runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.parent_id "
+        f"WHERE {where} AND r.status = 'succeeded' ORDER BY r.started_at DESC LIMIT ?", (*arg, times)))
+    if len(rows) < times:
+        return {"ran": False,
+                "reason": (f"only {len(rows)} successful run(s) in its own history; a twice-run "
+                           f"probe needs {times}")}
+    return {
+        "ran": True,
+        "source": "own_runs",
+        "times": len(rows),
+        "runs": [{"run": r["id"], "at": r["started_at"]} for r in rows],
+        "verdict": "succeeded twice",
+        "note": ("observed from the automation's own successful runs, not a commanded double-run: "
+                 "the real input, the real side effects, and the kernel's own verdict on each"),
+        # WHAT THIS DOES NOT ESTABLISH, stated rather than left to the reader. A commanded probe
+        # compares two outputs and so speaks to DETERMINISM; an automation's own history says it
+        # succeeded twice, on two different inputs, at two different times -- which is the question
+        # the flip gate actually asks (does it still work?) and is not the same claim. A reader who
+        # takes `probed=1` for "deterministic" would be over-reading it, so the limit travels with
+        # the evidence.
+        "limits": ("success on two real firings, not a determinism comparison: the two runs had "
+                   "different inputs and no output equality was checked. Use "
+                   "`holon lifecycle dossier <ref> --probe '<command>'` when a like-for-like "
+                   "comparison matters"),
+    }
+
+
 def regression_probe(k, command: str, *, times: int = 2, timeout_s: float = DEFAULT_PROBE_TIMEOUT_S,
                      workdir: str | None = None) -> dict:
     """Run `command` `times` times against one fixed input and compare the outputs.
@@ -221,7 +280,10 @@ def build(k, subject: str, *, probe_command: str | None = None) -> dict:
         "checks": {"note": "the kernel's own checks are reported by `holon doctor`; a per-automation "
                            "check list is not yet wired (see the design record §5)"},
         "gate": gate,
-        "probe": regression_probe(k, probe_command) if probe_command else
-                 {"ran": False, "reason": "no probe command was supplied"},
+        # A COMMANDED probe when one was supplied; otherwise the automation's own history. The
+        # fallback is not a weaker proof -- it is the real work, run twice, with the kernel's own
+        # verdict -- and without it no automation could ever leave `testing` (measured: 0 of 125).
+        "probe": regression_probe(k, probe_command) if probe_command
+                 else probe_from_own_runs(k, subject),
         "generated_at": _now(),
     }

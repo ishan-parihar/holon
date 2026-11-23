@@ -463,14 +463,32 @@ class ScreensPaginateAndNavigate(unittest.TestCase):
 
 class ItemFitsAndNamesItsId(unittest.TestCase):
 
-    def test_detail_view_stays_inside_one_message(self):
+    def test_the_detail_view_carries_the_whole_body_and_the_fitter_splits_it(self):
+        """THE CONTRACT THIS REPLACES. It asserted the item was CAPPED at 2600 characters.
+
+        That cap is the defect the operator reported -- "the lines are cropped at a hard-cap,
+        why?" -- and the test was holding it in place: an item is what a reader deliberately
+        OPENED, so truncating it to the same budget as a scanned list row throws away the reason
+        they tapped. The honest contract is: the renderer emits the whole thing, and `fit()`
+        cuts it into Telegram-sized messages. So this asserts both halves.
+        """
         rows = [{"text": "approve? Operation: the weekly digest routine, runs once a day, full lane (holon plan show tsk_01M7HKY9RHYV58KJCBX95JXZCX)",
                  "id": "tsk_01M7HKY9RHYV58KJCBX95JXZCX", "kind": "decision"}]
         body = "\n".join(f"line {i}: " + "detail " * 12 for i in range(120))
         text, keyboard = R.screen("item", rows, id="tsk_01M7HKY9RHYV58KJCBX95JXZCX", body=body)
-        self.assertLessEqual(len(text), 2600)
+        # 1. nothing was cropped: the last line is present
+        self.assertIn("line 119:", text, "the item cropped its body instead of carrying it")
+        self.assertNotIn("…", text.split("🆔 ")[0].split("*", 2)[-1][:2000],
+                         "the body was cut with an ellipsis")
+        # 2. the id is still shown once, at the end
         self.assertIn("🆔 tsk_01M7…5JXZCX", text)
         self.assertNotIn("tsk_01M7HKY9RHYV58KJCBX95JXZCX", text.split("🆔 ", 1)[0])
+        # 3. and the fitter is what makes it sendable: every piece is inside the message budget
+        pieces = R.fit(text, list(keyboard))
+        self.assertGreater(len(pieces), 1, "a 11,000-character item cannot be one message")
+        for piece, _keys in pieces:
+            self.assertLessEqual(len(piece.encode()), 4096,
+                                 "a piece Telegram would refuse: MarkdownV2 escapes count too")
 
     def test_id_is_shown_once_at_the_end(self):
         rows = [{"text": "something (holon task show tsk_01M7HKY9RHYV58KJCBX95JXZCX)",

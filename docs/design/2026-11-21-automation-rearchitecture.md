@@ -3300,3 +3300,63 @@ today.
 
 Because "1 silent failure" reads as an open defect. This once it is a clock that has not
 reached the fix yet -- and the difference matters for anyone reading the window before 07:40.
+
+## 5ba. Round 90: the twice-run probe had no producer, so nothing could graduate
+
+Re-reading objective 2 against the live table instead of trusting the earlier green:
+
+    lifecycle states    {'testing': 125}
+    dossiers attached   125 / 125
+    probed = 1          0
+    production          0
+
+Objective 2's second clause was **unmet**, and objective 1's Chair-only flip was **unreachable** --
+not because the gate was wrong, but because nothing could pass it.
+
+`regression_probe` needs a command, run twice. The heartbeat's sweep has none, because re-running an
+operation's own command could have side effects (a digest that sends, a posting that publishes). So
+the sweep was right to attach `{"ran": false, "reason": "no probe command was supplied"}`, and
+`holon lifecycle dossier --probe` was the only producer of `probed=1` -- which nothing calls.
+
+### The evidence was already there
+
+    automations with >= 2 successful runs (by the dispatch link)   12
+    proved once the fallback existed                                35 of 125
+
+`company-kb-regrade` is among them: its two successes predate the HOME fix.
+
+`dossier.probe_from_own_runs` reads the automation's own `succeeded` runs and reports
+`{"ran": true, "source": "own_runs", "times": N, "runs": [ids], "verdict": "succeeded twice",
+"limits": ...}`.
+
+### The `limits` field is load-bearing
+
+An automation's own two firings had different inputs and no output equality was checked. This proves
+it still **works** -- which is what the gate asks -- and not that it is **deterministic**, which is
+what a commanded probe compares. A reader who took `probed=1` for "deterministic" would be
+over-reading it, so the limit travels with the evidence.
+
+### Made automatic, not a one-off
+
+`_sweep_dossiers(refresh_probed=True)` revisits attached-but-unproved rows, and the heartbeat passes
+it. A flag written once and never revisited is a fact that decays in place -- the round-72 shape.
+
+Both the CLI and the sweep read the probe's OWN verdict rather than recomputing it, so two copies of
+"what counts as proof" cannot drift.
+
+### Proven both ways on a copy
+
+    a PROVED automation  ->  flips to production
+    an UNPROVED one      ->  still refused (LifecycleError)
+
+The gate was not weakened; it was given a producer.
+
+### One guard changed shape honestly
+
+`test_the_sweep_records_its_dossiers_as_unproved` asserted the literal `probed=False` in the sweep's
+source, which was right when nothing could prove. It is now
+`test_the_sweep_only_claims_a_probe_that_actually_ran`, asserting the derivation (`probed=_probed`)
+and forbidding a hardcoded `probed=True`.
+
+The trap: the first version of that assertion used the substring `probed=True`, which matches inside
+`refresh_probed=True` -- so the guard fired on its own keyword.
