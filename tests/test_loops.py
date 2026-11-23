@@ -1165,3 +1165,42 @@ class NoTestInheritsTheProductionCadence(KernelCase):
                          "a fixture restates [healing] without all three cadence keys, so the "
                          "omitted one keeps the production default and every tick pays for it "
                          f"(lint runs the repo's own genome checks, 2.10 s a call): {bad}")
+
+    def test_a_recurring_finding_names_the_slot_its_department_cannot_fill(self):
+        """A stage must not be born in a department that cannot perform it, silently.
+
+        MEASURED LIVE 2026-11-23: `healing.incident_dept = "executive"`, whose bylaws declare a
+        `charter` slot holding `steward` -- the only role that reaches `repair` -- and it was EMPTY.
+        The incidents inherited that department, this generator inherited it from them, and 23
+        `repair` stages accumulated in the one department that could not claim one. `graph.unstaffed`
+        reported them, so it was not silent; what was missing is that the WORK did not say why, so a
+        reader had to re-derive the whole chain from the doctor's message.
+
+        Both the config value and the department validated -- `lint`'s `pack_names` resolves a value
+        to a real department, which is how the old `"it"` default was caught, but it cannot ask
+        whether the department can staff the stage. A name that resolves is not a target that works.
+
+        Two rules pinned: the reach comes from FILLED slots only (a slot declares its roles whether
+        or not anyone holds them, so unioning declarations answers "could it, if fully staffed" --
+        the question that let all 23 through), and the intent still carries the `recurring cause:`
+        marker, because the pending-work dedupe matches on it.
+        """
+        self.k.config["healing"]["incident_repeat_threshold"] = 2
+        # executive's charter slot is unfilled in a fresh instance: nobody holds `steward` there
+        exec_dept = self.k.org.dept("executive")["id"]
+        self.k.config["healing"]["incident_dept"] = "executive"
+        title = "Incident: the audit chain is stale"
+        for i in range(3):
+            inc = self.k._incident(title, f"run {i}")
+            if inc:
+                self.k.work._set(inc["incident"], "done", f"patched {i}", "chair")
+        out = self.k.tick()["triggered"]
+        repair = [x for x in out if x.get("recurring_finding")]
+        self.assertTrue(repair, f"the pattern opened nothing: {out}")
+        w = self.k.work.get(repair[0]["recurring_finding"])
+        self.assertIn("CAN PERFORM 'repair'", w["intent"],
+                      "a stage nobody can claim must say so, and name the slot")
+        self.assertIn("steward", w["intent"],
+                      "the remedy is a named role, not a shrug")
+        self.assertIn("recurring cause:", w["intent"],
+                      "the marker the dedupe matches on must survive the note")

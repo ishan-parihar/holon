@@ -4177,3 +4177,49 @@ departments they block stayed blocked.
 | readable_secrets | 10 | **0** |
 | unwritable / unreadable | — | **0 / 0** |
 | doctor errors | 37 | **28** |
+
+## 5bs. Round 109: 23 repair stages in the one department that cannot repair
+
+Tracing the 24 `graph.unstaffed` `repair` findings to cause rather than symptom.
+
+    org.staffing("executive")
+      ceo       roles=['head','planner']      ok=True   Ava
+      strategy  roles=['researcher']          ok=True   Uma
+      audit     roles=['verifier']            ok=True   Vik
+      charter   roles=['steward']             ok=False  (empty)
+
+`steward` is the only role that reaches `repair`. Eight employees hold it; all eight are in other
+departments.
+
+### The chain
+
+1. `_incident` routes every incident to `healing.incident_dept` -- `"executive"`.
+2. `_recurring_findings` takes `dept = rows[-1]["dept_id"] or EXECUTIVE`.
+3. It adds a `repair` stage in that department.
+
+So the department is inherited twice, and the second inheritance is from the first.
+
+### Why nothing refused
+
+`lint`'s `pack_names` resolves a config value to a **real** department -- that is how the old `"it"`
+default was caught. But it cannot ask whether the department can **staff** the stage. A name that
+resolves is not a target that works.
+
+### The fix
+
+The reach is computed from **filled** slots only. A slot *declares* its roles whether or not anyone
+holds them, so unioning declarations answers "could it, if fully staffed" -- which is the question
+that let all 23 through. My first version did exactly that and reported
+`executive can_repair=True`.
+
+When the department cannot repair, the work still opens -- silence would be worse, and the clause is
+"every refusal explained" -- but its intent names the missing slot and its remedy, so the finding
+carries its own answer instead of waiting for someone to re-derive this chain.
+
+### Two failures worth the row
+
+**Wrong layer first.** I edited `_incident` to fall back to EXECUTIVE when the department could not
+staff repair -- which is the same department. Reverted.
+
+**Mutation-verified.** Flipped the filled-only rule and watched the new guard fail with
+`"CAN PERFORM 'repair'" not found`, so the test measures the rule rather than the tree.
