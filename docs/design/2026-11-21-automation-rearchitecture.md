@@ -2792,3 +2792,51 @@ than rediscovered:
 
 Both are coherent. What is not coherent is the queue growing without anyone having chosen which
 one is in force.
+
+## 5aq. Round 80: the slot was declared, the slot was vacant, nobody read the vacancy
+
+`graph.unstaffed` had been reporting 8+ repair stages with no active employee who could claim them.
+Tracing the claim path found the cause one layer down, and the estate had been saying it out loud:
+
+    $ holon dept roles executive
+    executive: profile executive — INCOMPLETE
+      ok  ceo          head+planner           Ava
+      ok  strategy     researcher             Uma
+      ok  audit        verifier               Vik
+      --  charter      steward                vacant (needs 1)
+
+`holon/bylaws/executive.toml` declares a `charter` slot holding `["steward"]`. `vocab.ROLE_STAGES`
+gives `head -> [approve, shape]` and `steward -> [repair, retro]`. So the Executive Office -- the
+estate's default department, 1,633 works -- **cannot perform repair at all.**
+
+Confirmed through the kernel's own `claimant()`:
+
+    Ava   ['approve', 'plan', 'shape']    can_claim_repair=False
+    Uma   ['research']                    can_claim_repair=False
+    Vik   ['verify']                      can_claim_repair=False
+    Tess  ['approve','repair','retro','shape']   (Tools: has a steward)
+
+The 8 waiting stages were all `Recurring finding: Incident: ...` raised on 11-18 and waiting since.
+One of them is a repair stage for `doctor reports graph.unstaffed` -- the doctor's unstaffed error
+producing a repair stage that is itself unstaffable.
+
+### The shape, a fourth time
+
+A correct, complete, automated mechanism with **no automatic caller**. `reconcile_if_due` (round 62),
+`classify_failures` (73), `dossier.build` (73), and now `org.staffing`'s `complete` flag (80). The
+signal was never missing; the reader was.
+
+### The fix
+
+`slots.vacant` in the doctor: read `org.staffing(slug)` for every department, translate the vacant
+slots' roles into the stages they perform, compare against stages some **ready** work actually needs,
+and report only then. A profile choice that costs nothing stays quiet -- an incomplete profile is not
+automatically a defect.
+
+Three fire live: Executive Office (repair, retro), Pioneer and Operations (all seven each).
+
+### What it is not
+
+A routing bug. No code path can move work a department cannot perform; the roster is the fix, and
+hiring or reassigning is the Chair's. The check names the slot, the roles, the stages lost and the
+command that reports it, so the finding arrives with its own next step.
