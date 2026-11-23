@@ -271,6 +271,13 @@ class Breaker:
     def sweep_orphans(self) -> int:
         """Drop gates whose subject has no work left to gate. Returns the count dropped.
 
+        THE RETURN IS THE WHOLE COUNT, NOT ONE ARM'S. Three DELETE loops run here -- `work:`,
+        `schedule:` and `adopted:` -- and only the first was accumulated, so the method
+        under-reported every schedule and adopted gate it dropped. Measured 2026-11-23: three
+        orphan gates inserted (one per population) produced `sweep_orphans() == 1` while three
+        rows were deleted. A count that describes one arm of a three-arm operation reads as the
+        whole, which is the same reader-vs-writer shape as a probe that cannot reach its subject.
+
         WHY A SWEEP. A `work:` gate is written when a one-off work fails, and a one-off work can be
         cancelled, replanned or garbage-collected. Nothing then clears its gate: `gated_task_ids()`
         finds no ready task to exclude, and the claim path stops consulting it — while
@@ -337,6 +344,7 @@ class Breaker:
                 continue
             for r in rows:
                 self.conn.execute("DELETE FROM automation_gates WHERE subject_key=?", (r[0],))
+            gone.extend(r[0] for r in rows)
         return len(gone)
 
     def record_success(self, subject: str, stage: str) -> None:
