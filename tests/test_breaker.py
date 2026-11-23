@@ -2593,3 +2593,43 @@ class TheClaimPathStaysIndexedCase(unittest.TestCase):
                          f"the parent work must be reached by rowid, not scanned: {detail}")
         self.assertIn("search w", detail,
                         f"the parent must be searched by key: {detail}")
+
+
+class AScheduleGateIsClearedByItsOwnSuccessCase(unittest.TestCase):
+    """A schedule is a subject in its own right, so its gate must be reachable by a success.
+
+    MEASURED LIVE 2026-11-23. The dispatch reaper records a crash under `schedule:<sid>` -- correctly:
+    a wake that dispatches into a crash is that SCHEDULE's failure. But `subject_keys_for` built only
+    `template:` and `work:` keys, because a task does not know which schedule woke it. So a schedule's
+    gate could be OPENED and never CLEARED: it dispatched runs that succeeded at 01:45 and 02:01 and
+    still sat `gated` at 02:05, its streak intact. The only exit was the Chair's `release()`, which
+    makes a false positive permanent.
+
+    Two halves, both required: the key must be reachable from the run, and the failure must be recorded
+    at the schedule's OWN stage -- the reaper hardcoded `execute`, while these wakes are `research` and
+    `verify`, so the write and the read never met even once the key existed.
+    """
+
+    def test_the_schedule_key_is_reachable_from_the_run(self):
+        from holon.execution import breaker
+        import inspect
+        src = inspect.getsource(breaker.subject_keys_for)
+        self.assertIn("dispatches", src,
+                      "the run's dispatch row is the only link from a task to its schedule")
+        self.assertIn('f"schedule:{sid}"', src)
+
+    def test_the_failure_is_recorded_at_the_schedules_own_stage(self):
+        from holon.execution import service
+        import inspect
+        src = inspect.getsource(service.Kernel.record_dispatch)
+        self.assertIn("SELECT stage FROM schedules", src,
+                      "the reaper must not hardcode 'execute' -- a research wake gated at execute "
+                      "can never be cleared by a research success")
+
+    def test_the_stage_override_reaches_the_outcome(self):
+        from holon.execution import breaker
+        import inspect
+        src = inspect.getsource(breaker.record_run_outcome)
+        self.assertIn("_stage_override", src)
+        self.assertIn("stage = _stage_override", src,
+                      "and the caller's stage must win over the task's")

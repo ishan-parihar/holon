@@ -484,6 +484,34 @@ def subject_keys_for(conn: sqlite3.Connection, task_id: str) -> list[tuple[str, 
     if row["stage"] and row["stage"] not in stages:
         stages.append(row["stage"])
     out: list[tuple[str, str]] = [(k, st) for k in keys for st in stages]
+    # A SCHEDULE IS A SUBJECT IN ITS OWN RIGHT, AND NOTHING HERE COULD REACH IT. Round 86 measured
+    # it: the dispatch reaper records a crash under `schedule:<sid>` -- correctly, a wake that
+    # dispatches into a crash is that SCHEDULE's failure -- and this function built only `template:`
+    # and `work:` keys, because a task does not know which schedule woke it. So a schedule's gate
+    # could be OPENED but never CLEARED: it dispatched runs that SUCCEEDED at 01:45 and 02:01 and
+    # still sat `gated` at 02:05, its streak intact, because every success cleared `work:<task>`
+    # and none of them cleared `schedule:<sid>`. The gate's only exit was the Chair's `release()`,
+    # which makes a false positive permanent.
+    #
+    # The link is the run: `dispatches.run_id` names it, and the dispatch row names the schedule.
+    # Measured live 2026-11-23: 10 dispatches spawned 11-21 15:46 were reaped 11-23 02:05 as
+    # crashes, gating 5 schedules whose runs had succeeded in between.
+    # DEFENSIVE ABOUT THE TABLE, because this helper is called from tests and tools that build a
+    # minimal schema: twenty breaker tests failed with "no such table: dispatches" the moment the
+    # join was unconditional. A subject-key helper that raises on a schema without dispatch rows is
+    # a helper that cannot be used outside the full kernel.
+    _sids: list[str] = []
+    try:
+        _has = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('dispatches','runs')"
+        ).fetchall()
+        if len(_has) == 2:
+            _sids = [r[0] for r in conn.execute(
+                "SELECT DISTINCT d.schedule_id FROM dispatches d JOIN runs r ON r.id = d.run_id "
+                "WHERE r.task_id=? AND d.schedule_id IS NOT NULL", (task_id,))]
+    except sqlite3.Error:
+        _sids = []
+    out.extend((f"schedule:{sid}", st) for sid in _sids for st in stages)
     # The boundaries are where a gate can SIT, so a probe must be looked for there -- but a failure
     # must not be RECORDED at all of them. An execution failure says nothing about the rubric, and
     # gating `contract_rubric` because `execute` failed would stop work for a reason nobody wrote.
@@ -498,7 +526,8 @@ def _stage_of(conn: sqlite3.Connection, task_id: str) -> str | None:
 
 def record_run_outcome(conn: sqlite3.Connection, task_id: str, status: str,
                        failure_class: str | None, check: str | None = None,
-                       _subject_override: str | None = None) -> str | None:
+                       _subject_override: str | None = None,
+                       _stage_override: str | None = None) -> str | None:
     """Feed a finished run to the breaker. Returns the resulting state, or None if not applicable.
 
     A run that SUCCEEDED clears its subject's streak for that stage -- a verified success is the
@@ -527,7 +556,11 @@ def record_run_outcome(conn: sqlite3.Connection, task_id: str, status: str,
     # the ready-task query, so its first stage is whichever stage the work happens to list first --
     # using it would clear a `plan` gate because `execute` succeeded.
     own = conn.execute("SELECT stage FROM tasks WHERE id=?", (task_id,)).fetchone()
-    stage = own["stage"] if own else subjects[0][1]
+    # The caller's stage wins when it holds one. `task_id` may not be a task at all -- the
+    # `_subject_override` arm passes a SCHEDULE id, and a schedule's gate is at the schedule's own
+    # stage (research, verify), not at the hardcoded `execute` the dispatch reaper used to write.
+    # Writing at one stage and clearing at another is a gate that never meets its own repair.
+    stage = _stage_override or (own["stage"] if own else subjects[0][1])
     key = subjects[0][0]
     b = Breaker(conn)
     if status == "succeeded":

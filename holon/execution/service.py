@@ -4327,6 +4327,17 @@ class Kernel:
                 drow = self.wconn.execute("SELECT schedule_id FROM dispatches WHERE id=?",
                                           (dispatch_id,)).fetchone()
                 sid = drow["schedule_id"] if drow else None
+                # THE SCHEDULE'S OWN STAGE, NOT A HARDCODED "execute". Measured live 2026-11-23: a
+                # `research` wake whose dispatch reaped as a crash was gated at stage `execute`,
+                # and every success the wake then had cleared its OWN stage (`research`) -- so the
+                # write and the read never met, and the gate's only exit was the Chair's
+                # `release()`. A schedule whose stage is NULL dispatches for a template, where
+                # `task_id` carries the stage; keep the fallback.
+                _stage = "execute"
+                if sid:
+                    _srow = self.wconn.execute("SELECT stage FROM schedules WHERE id=?",
+                                               (sid,)).fetchone()
+                    _stage = (_srow["stage"] or "execute") if _srow else "execute"
                 # THE DISPATCH BOUNDARY IS NOT THE EXECUTION BOUNDARY. A dispatch that died is one
                 # retry, not zero -- the distinction is what the failure IS, and the boundary is
                 # the only thing that is always present. `disposition_for` was written for exactly
@@ -4341,13 +4352,14 @@ class Kernel:
                     # on the first failure -- budget 0 would have gated every schedule on its
                     # first crash, and nothing clears a gate on a clock.
                     if mode == "operational":
-                        b.record_failure(key, "execute", mode, retry_after=budget,
+                        b.record_failure(key, _stage, mode, retry_after=budget,
                                          note=(why_text or "dispatch died")[:400],
                                          check_id=self.breaker_check_for(cls))
                     elif sid:
                         _bk.record_run_outcome(self.wconn, task_id or sid, "failed", cls,
                                                check=self.breaker_check_for(cls),
-                                               _subject_override=f"schedule:{sid}")
+                                               _subject_override=f"schedule:{sid}",
+                                               _stage_override=_stage)
                     elif task_id:
                         _bk.record_run_outcome(self.wconn, task_id, "failed", cls,
                                                check=self.breaker_check_for(cls))

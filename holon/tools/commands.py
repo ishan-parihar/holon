@@ -65,7 +65,7 @@ FAMILY_ORDER = [
     # what happened while nobody was watching. Same question, same reader.
     ("the Chair's surface", "digest", "chair-check", "window"),
     ("communication", "msg"),
-    ("intactness", "lint", "doctor", "gc", "backup", "restore", "keys", "guards", "incident"),
+    ("intactness", "lint", "doctor", "watchdog", "gc", "backup", "restore", "keys", "guards", "incident"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
     ("the harness contract", "contract", "classify", "route"),
     # `queues` sits with `status`/`metrics` because it is the same question at a different
