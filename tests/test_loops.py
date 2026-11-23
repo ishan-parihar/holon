@@ -875,6 +875,52 @@ class TheIncidentLoopDoesNotChurn(KernelCase):
                                     (work_id, stage)).fetchall()
         return rows[0]["id"] if rows else None
 
+    def test_a_job_that_succeeded_after_its_failures_opens_no_incident(self):
+        """A cumulative counter read as current state is the round-114 shape, in a second place.
+
+        The generator counted EVERY failed run a job ever had, with no time bound. A retry is a
+        new stage, so the earlier failures stay in `runs` while the work moves on -- and a job
+        that succeeded after them still matched the threshold. MEASURED LIVE 2026-11-24: 21 of
+        the 89 rows the query matched had a `succeeded` run AFTER their last failure.
+
+        THE FIXTURE MUST DISCRIMINATE. A first version failed twice and then succeeded on the
+        SAME stage -- which leaves that stage `done`, so the row stops matching the outer WHERE
+        and the test passed with the window DELETED. The real shape is a success elsewhere on
+        the job while the counted stage is still live, so the fixture puts one there.
+        """
+        w = self.add("recovers", dept="ops", task_class="demo")
+        stage = self._stage_of(w["id"], "research")
+        self.assertIsNotNone(stage, "the research stage exists")
+        # THREE, not two: the threshold is `run_failures_for_incident` (3) for a work that is
+        # still open, and only 2 when the work has already `failed`. A first version used two and
+        # the loop correctly stayed silent -- the test passed with the window deleted, which is
+        # the "passed for the wrong reason" trap.
+        for _ in range(3):
+            c = self.k.claim("research", self.researcher, task_id=w["id"])
+            rd = self.home.run_dir(c.run["id"])
+            rd.mkdir(parents=True, exist_ok=True)
+            (rd / "driver.log").write_text("Error: failed to spawn: Permission denied (os error 13)\n")
+            self.k.work.set_run_paths(c.run["id"], str(rd / "BRIEF.md"), str(rd / "driver.log"))
+            self.k.work.release(c.run["id"], "failed", "the harness died")
+        # a LATER success on the same job, recorded the way a real one is
+        from holon.execution.work import Claimant
+        ok = self.k.work._open_run(
+            {"id": stage, "stage": "research", "attempt": 1},
+            Claimant(id=self.researcher), None, None)["id"]
+        self.k.work._close_run(ok, "succeeded", 0)
+        self.assertTrue(
+            self.k.wconn.execute("SELECT 1 FROM runs WHERE id=? AND status='succeeded'",
+                                 (ok,)).fetchone(),
+            "the fixture must record a succeeded run, or the window has nothing to anchor on")
+        self.assertEqual(
+            self.k.wconn.execute("SELECT status FROM tasks WHERE id=?", (stage,)).fetchone()[0],
+            "ready", "and the counted stage must still be live, or the query never matched")
+
+        opened = [t["title"] for t in self.k.triggers()
+                  if str(t.get("title", "")).startswith("Incident: runs keep")]
+        self.assertEqual(opened, [],
+                         "a job that succeeded after its failures is not still failing")
+
     def test_an_incidents_own_failing_stage_opens_no_second_incident(self):
         """The recursion: the incident's research stage fails, and it used to open another
         incident naming that stage — whose own research stage failed, and opened another. Each
