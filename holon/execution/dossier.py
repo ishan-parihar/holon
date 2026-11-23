@@ -165,26 +165,31 @@ def runs_summary(k, subject: str) -> dict:
     Grouped by class rather than by count alone, because 711 failures that are all one mechanism is
     one repair and 711 failures spread over seven is seven.
     """
-    kind, ref = _subject_parts(subject)
+    # THE FOURTH READER. Round 143 routed three of the four through `_population` and this one was
+    # missed, because the guard named the three it knew about rather than every function that reads
+    # runs. A READER FOUND INDEPENDENTLY by the round-145 context-pack review, which read the same
+    # file with no knowledge of rounds 123/139/143 and reported this exact branch -- the review
+    # method earning its keep on the same defect three rounds of my own auditing had walked past.
+    pop = _population(subject)
     conn = k.wconn
-    if kind == "template":
-        where, arg = "w.requested_by = ?", (f"recurring:{ref}",)
-    else:
-        where, arg = "t.parent_id = ?", (ref,)
+    if pop is None:
+        # An adopted unit has no runs, so no history and no failure classes. Zeros with a reason,
+        # not zeros that read as "looked and found nothing".
+        return {"total": 0, "by_status": {}, "failures_by_class": {}, "last_run_at": None,
+                "note": _NO_RUNS_NOTE}
+    join, where, arg = pop
     by_status = {r["status"]: r["n"] for r in conn.execute(
-        f"SELECT r.status AS status, count(*) AS n FROM runs r JOIN tasks t ON t.id = r.task_id "
-        f"JOIN tasks w ON w.id = t.parent_id WHERE {where} GROUP BY r.status", arg)}
+        f"SELECT r.status AS status, count(*) AS n {join} "
+        f"WHERE {where} GROUP BY r.status", arg)}
     by_class = {r["failure_class"] or "(none)": r["n"] for r in conn.execute(
         f"SELECT coalesce(r.failure_class,'(none)') AS failure_class, count(*) AS n "
-        f"FROM runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.parent_id "
-        f"WHERE {where} AND r.status IN ('failed','timeout') GROUP BY 1 ORDER BY n DESC", arg)}
+        f"{join} WHERE {where} AND r.status IN ('failed','timeout') GROUP BY 1 ORDER BY n DESC", arg)}
     return {
         "total": sum(by_status.values()),
         "by_status": by_status,
         "failures_by_class": by_class,
         "last_run_at": (conn.execute(
-            f"SELECT max(r.started_at) FROM runs r JOIN tasks t ON t.id = r.task_id "
-            f"JOIN tasks w ON w.id = t.parent_id WHERE {where}", arg).fetchone()[0]),
+            f"SELECT max(r.started_at) {join} WHERE {where}", arg).fetchone()[0]),
     }
 
 

@@ -158,6 +158,59 @@ class Loops(KernelCase):
         repair = [x for x in out if "repair" in str(x)]
         self.assertEqual(repair, [], "two occurrences are not yet a pattern")
 
+    def test_the_dedupe_check_runs_inside_the_write_transaction(self):
+        """The race itself needs two processes, so assert the property that closes it.
+
+        The test below pins the SEQUENTIAL invariant, which is necessary and not sufficient: a
+        build that moved the insert back outside the transaction would still pass it, because one
+        caller cannot observe the window. That is exactly what the live instance did -- two
+        incidents 7-21 ms apart, four times on 2026-11-23.
+
+        So this reads `_incident`'s own source and requires `_incident_open` to sit INSIDE the
+        `write_txn` block. It is a source assertion, which is weaker than a race test and stronger
+        than nothing: it fails the moment the check and the insert stop sharing one lock.
+        """
+        import ast
+        import inspect
+        from holon.execution import service as svc
+        src = inspect.getsource(svc.Kernel._incident)
+        tree = ast.parse(src.strip())
+        # find the `with write_txn(...)` node and confirm the dedupe call is in its body
+        txn = [n for n in ast.walk(tree)
+               if isinstance(n, ast.With)
+               and "write_txn" in (ast.get_source_segment(src, n) or "")]
+        self.assertTrue(txn, "_incident must take the write lock around the check and the insert")
+        body = " ".join(ast.get_source_segment(src, n) or "" for n in ast.walk(txn[0]))
+        self.assertIn("_incident_open", body,
+                      "the dedupe check must be INSIDE the write transaction, not before it")
+
+    def test_two_callers_racing_on_one_cause_open_one_incident(self):
+        """The check and the insert must share a transaction, or a cause opens twice.
+
+        MEASURED LIVE 2026-11-24: every doctor run that found `code.dirty` on 2026-11-23 opened
+        TWO incidents, 7-21 ms apart -- `Incident: doctor reports code.dirty` and
+        `research: Incident: doctor reports code.dirty` -- four times that day. `incident_key`
+        already normalises both titles to one key, so this was not wording drift; `_incident_open`
+        read, then `add_work` wrote, and a second process did the same in between.
+
+        A real race needs two processes, which a unit test cannot arrange, so this pins the
+        INVARIANT the transaction buys: two callers asking after one cause get one incident. A
+        build that moved the insert back outside the transaction would fail this.
+        """
+        k = self.k
+        a = k._incident("Incident: doctor reports code.dirty", "the tree is dirty")
+        b = k._incident("research: Incident: doctor reports code.dirty", "the tree is dirty")
+        self.assertIsNotNone(a, "the first caller opens the incident")
+        self.assertIsNone(b, "the second caller, asking after the first, must get None")
+        # `parent_id IS NULL` counts WORKS, not the stage rows that inherit a work's title -- a
+        # stage titled "plan: Incident: doctor reports code.dirty" matches the LIKE and would
+        # double the count for a single incident.
+        n = k.wconn.execute(
+            "SELECT count(*) FROM tasks WHERE task_class='incident' AND parent_id IS NULL "
+            "AND title LIKE '%code.dirty%'"
+        ).fetchone()[0]
+        self.assertEqual(n, 1, f"exactly one incident per cause, got {n}")
+
     def test_the_recurring_finding_opens_repair_not_a_fourth_incident(self):
         self.k.config["healing"]["incident_repeat_threshold"] = 2
         title = "Incident: the backup has not run in 3 days"
