@@ -6282,12 +6282,48 @@ class Kernel:
             if pending:
                 continue
             dept = rows[-1]["dept_id"] or EXECUTIVE
+            # A RECURRING FINDING MUST NOT OPEN A STAGE ITS OWN DEPARTMENT CANNOT PERFORM.
+            # MEASURED LIVE 2026-11-23: the department is inherited from the incidents, and the
+            # incidents inherit it from `healing.incident_dept` -- `"executive"`, whose bylaws
+            # declare a `charter` slot holding `steward`, the only role that reaches `repair`. That
+            # slot was EMPTY (Ava head+planner, Uma researcher, Vik verifier), so this generator
+            # added a `repair` stage inside the only department that could not perform one: 23 of
+            # them, all `task_class='repair'`, all `ready`, none claimable.
+            #
+            # Nothing refused, because both the config value and the department validated.
+            # `lint`'s `pack_names` resolves the VALUE to a real department (that is how the old
+            # `"it"` default was caught), but a name that resolves is not a target that works --
+            # it cannot ask whether the department can staff the stage.
+            #
+            # So the work still opens -- silence would be worse, and the clause this serves is
+            # "every refusal explained" -- but its intent NAMES THE MISSING SLOT, so the finding
+            # carries its own remedy instead of waiting for someone to re-derive this.
+            _st = None
+            try:
+                _st = self.org.staffing(dept)
+            except Exception:
+                pass                       # a department we cannot read is not one we second-guess
+            # FILLED slots only. A slot DECLARES its roles whether or not anyone holds them, so
+            # unioning every slot's roles answers "could this department do it if fully staffed" --
+            # which is the question that let all 23 through. `staffing()` already computes `ok` per
+            # slot; the reach is what the department can do TODAY.
+            _reach: set[str] = set()
+            for _slot in (_st or {}).get("slots", []):
+                if not _slot.get("ok"):
+                    continue
+                for _role in _slot.get("roles", []):
+                    _reach |= set(vocab.ROLE_STAGES.get(_role, ()))
+            _note = "" if not _st or "repair" in _reach else (
+                f" NOBODY IN {self.org.dept(dept)['slug'].upper()} CAN PERFORM 'repair': its profile "
+                f"declares no filled `steward` slot, so this stage has no claimant and will wait. "
+                f"Fill it (`holon hr hire` / `holon hr reassign --roles steward`), or re-point "
+                f"[healing] incident_dept at a department that has one.")
             with write_txn(self.wconn):
                 w = self.work._add_work(
                     f"Recurring finding: {rows[-1]['title'][:120]}",
                     f"This cause has opened {len(rows)} incidents. Each one closed when the symptom "
                     f"went away and nothing structural changed, so it came back.\n"
-                    f"{marker}\n"
+                    f"{marker}\n{_note}\n"
                     "Find what should change so it stops recurring: a rule, a check, a brief line, a "
                     "guard -- something that makes the next occurrence impossible rather than "
                     "explained again.",
