@@ -650,6 +650,35 @@ class TheDialogueSurvivesEveryTap(unittest.TestCase):
         self.assertTrue(wire.msgs[mid]["kb"],
                         f"{label}: the tap ERASED the keyboard, so the dialogue is gone")
 
+    def test_an_edit_with_no_keyboard_argument_keeps_the_reader_mobile(self):
+        """`_edit(keys=None)` used to omit reply_markup, which CLEARS the keyboard.
+
+        Its docstring said "leaves its keyboard alone" -- a sentence a caller trusts right before
+        it empties the screen. Telegram has no unchanged state for `reply_markup`, so the default
+        has to be something safe. A reader who taps a button that empties the message they are
+        reading has lost the thread: the taps are what make this a control surface.
+        """
+        bot, wire = self._bot()
+        mid = self._digest(bot, wire)
+        # one message carrying no keyboard at all: there is nothing to preserve
+        wire.msgs[mid]["kb"] = None
+        bot._edit(7, mid, "a message with no keyboard argument")
+        self.assertTrue(wire.msgs[mid]["kb"],
+                        "an edit that defaults its keyboard argument ERASED the buttons: "
+                        "the reader is left with a dead message")
+        self.assertIn("Status", [b["text"] for r in wire.msgs[mid]["kb"] for b in r],
+                      "the default must leave the reader a way to move, not a dead message")
+
+    def test_a_caller_can_clear_the_keyboard_deliberately(self):
+        bot, wire = self._bot()
+        mid = self._digest(bot, wire)
+        bot._edit(7, mid, "buttons removed on purpose", keys=[])
+        self.assertEqual(wire.msgs[mid]["kb"], [],
+                         "an explicit [] must still be honoured")
+        sent = [p for m, p in wire.sent if m == "editMessageText"][-1]
+        self.assertEqual((sent.get("reply_markup") or {}).get("inline_keyboard"), [],
+                         "the empty keyboard is the signal, and it must be on the wire")
+
     def test_the_eye_button_does_not_erase_the_dialogue(self):
         self._assert_dialogue_survives(f"act:show:{self.RID}", "👁 on a row")
 

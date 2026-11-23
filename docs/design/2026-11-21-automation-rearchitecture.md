@@ -3153,3 +3153,51 @@ nothing; and `q()` takes varargs, not a tuple.
 Either widen an employee's authority to G2 for their own class, or lower the script-lane and
 novel-class floors. Both are coherent. What is not coherent is a queue that grows without anyone
 having chosen which is in force.
+
+## 5ax. Round 87: a schedule's gate could be opened but never cleared
+
+Chasing what the 5 new `gated` rows mean -- they appeared at 02:05 while the breaker read
+`gated 5, retrying 21`.
+
+The runs they named **succeeded**, at 01:45 and 02:01, on the very schedules the gate closed.
+
+### Two defects, both required
+
+**(1) The key was unreachable.** The dispatch reaper records a crash under `schedule:<sid>` --
+correctly: a wake that dispatches into a crash is that SCHEDULE's failure. But
+`subject_keys_for` built only `template:` and `work:` keys, because a task does not know which
+schedule woke it. Verified on a copy: for a run of `sch_01M77A3PCVJA7ZYKZ971JEWBNX` the keys the
+reader matched were six `work:tsk_…` pairs and the `schedule:` key was **absent**.
+
+So the gate's only exit was the Chair's `release()` -- which makes a false positive permanent.
+
+**(2) The stage was wrong.** `record_dispatch`'s crash arm hardcoded `execute`, while those wakes
+are `research` and `verify`. Even once the key existed, a success cleared its own stage and never
+met the gate.
+
+### The fix
+
+`subject_keys_for` links the run to its dispatch's schedule, guarded on the table's presence --
+the unconditional join broke 20 breaker fixtures with `no such table: dispatches`, which is the
+lesson that a helper called from tests and tools cannot assume the full kernel schema.
+
+The reaper records at the SCHEDULE's own stage, plumbed through a new `_stage_override` on
+`record_run_outcome`, whose `_subject_override` arm passes a schedule id rather than a task.
+
+### Proven in the order the failures happen
+
+    record_failure(schedule:…, 'research', operational, retry_after=1)   ->  retrying
+    a SUCCEEDED run                                                     ->  CLEARED
+
+### Cause of the original crashes
+
+10 dispatches spawned 11-21 15:46 and never finished, reaped 11-23 02:05 -- two days.
+**Reaping them is correct.** What was not correct is that a stale crash could close a schedule
+that was demonstrably healthy.
+
+### The shape
+
+The reader-vs-writer family again, one stage over: the reaper writes a subject the success path
+cannot reach, and writes it at a stage the success path does not clear. Round 33 and round 40
+fixed the same family for `template:`/`work:`; the schedule key was the one they left, because
+nothing linked a task back to the schedule that woke it.

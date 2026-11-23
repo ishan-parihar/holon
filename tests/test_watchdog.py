@@ -44,9 +44,11 @@ class TheOutOfTickWatchdog(KernelCase):
         self.assertEqual(out["heartbeat"], "stale")
         self.assertIn("incident", out)
         self.assertTrue(out["incident"].get("incident"), "a stale clock opens an incident")
+        # the incident itself (an incident also spawns a downstream `plan:` stage row, as every
+        # incident does -- count the exact incident title, not the whole pipeline it starts)
         n = k.wconn.execute(
-            "SELECT count(*) c FROM tasks WHERE task_class='incident' AND title LIKE '%heartbeat has stopped%'"
-        ).fetchone()["c"]
+            "SELECT count(*) c FROM tasks WHERE task_class='incident' AND status='open' "
+            "AND title='Incident: the heartbeat has stopped'").fetchone()["c"]
         self.assertEqual(n, 1, "exactly one incident is opened")
 
     def test_the_watchdog_dedupes_a_repeatedly_stale_clock(self):
@@ -54,10 +56,12 @@ class TheOutOfTickWatchdog(KernelCase):
         self._stamp(age_min=30)
         k.watchdog()
         out2 = k.watchdog()                       # the timer fires again, still stale
-        # `_incident` de-dupes by title: the second call opens nothing new
+        # `_incident` de-dupes by title: the second call opens nothing new (returns no incident)
+        self.assertFalse((out2.get("incident") or {}).get("incident"),
+                         "a second watch of the same stale clock opens no NEW incident")
         n = k.wconn.execute(
-            "SELECT count(*) c FROM tasks WHERE task_class='incident' AND title LIKE '%heartbeat has stopped%'"
-        ).fetchone()["c"]
+            "SELECT count(*) c FROM tasks WHERE task_class='incident' AND status='open' "
+            "AND title='Incident: the heartbeat has stopped'").fetchone()["c"]
         self.assertEqual(n, 1, "a repeatedly-stale clock leaves ONE incident, not one per tick")
 
     def test_an_absent_stamp_is_silent(self):
