@@ -1356,6 +1356,48 @@ class TheApprovalRowCarriesItsOwnDerivationCase(KernelCase):
         self.assertTrue(any("floor" in r for r in reasons),
                         f"a grade-floor decision must say so in its own reasons: {reasons}")
 
+    def test_a_kernel_proposal_carries_the_derivation_too(self):
+        """ONE WRITER FIXED IS NOT THE RULE FIXED -- the round-105 shape, one call site over.
+
+        Round 122 put `grade_floor`/`grade_proposed`/`grade_reasons` on the approve stage
+        `plan_for_approval` writes, and left `Work.propose` and `Work._script_work` writing
+        `grade` alone. MEASURED LIVE 2026-11-24: **0 of 851** approve stages carried
+        `grade_proposed`, including rows created that afternoon -- because the improvements
+        that fill the Chair's queue come through `propose`, not through `plan_for_approval`.
+        The plan stage had the reasons; the row the Chair scans did not.
+        """
+        a = self.k.work.propose(
+            title="proposed by the kernel", intent="a kernel-authored improvement",
+            steps="do the thing", approver=CHAIR, grade=2,
+            apply={"kind": "authority", "approver": "emp_01M4RAJZB7EPSJDH2HKE17F0JN",
+                   "task_class": "*", "max_grade": 1, "reason": "a test grant"},
+            task_class="improvement", reasons=["routed by the autonomy policy"])
+        row = self.k.work.get(a["id"])
+        self.assertIsNotNone(row["grade_floor"],
+                             "a kernel proposal's approve row must carry the floor")
+        self.assertIsNotNone(row["grade_proposed"],
+                             "and what was proposed, so the two can be compared")
+        reasons = json.loads(row["grade_reasons"] or "[]")
+        self.assertTrue(reasons, "and the reasons, on the row the approver reads")
+
+    def test_a_script_work_carries_the_derivation_too(self):
+        """The third writer, and the one with no plan stage a reader could fall back on.
+
+        `_script_work` writes a plan stage whose `grade_*` are set and then an approve stage
+        that had `grade` alone. With no `decided_by` the approval is the ONLY row, so a
+        reader had nowhere else to look.
+        """
+        w = self.k.work._script_work(
+            title="script work", intent="runs a command", command="true",
+            approver=CHAIR, task_class="improvement")
+        a = [t for t in self.k.work.stages(w["id"], "approve")][0]
+        row = self.k.work.get(a["id"])
+        self.assertIsNotNone(row["grade_floor"],
+                             "a script work's approve row must carry the floor")
+        self.assertIsNotNone(row["grade_proposed"], "and the proposed grade")
+        self.assertTrue(json.loads(row["grade_reasons"] or "[]"),
+                        "and the reasons")
+
     def test_the_queue_json_carries_them_too(self):
         """The other reader, and the one with no workaround: a consumer that walks the queue."""
         w = self.add("queued work", dept="eng", task_class="improvement", risk="low")

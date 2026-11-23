@@ -1382,8 +1382,19 @@ class Work:
             self._set(plan["id"], "done", "kernel proposal", "kernel", outcome="plan", grade=grade, grade_floor=grade,
                       grade_proposed=grade,
                       grade_reasons=_dumps(reasons or [f"{task_class}: routed by the autonomy policy"]))
+            # THE APPROVE ROW CARRIES THE DERIVATION TOO. Round 122 put
+            # `grade_floor`/`grade_proposed`/`grade_reasons` on the approve stage that
+            # `plan_for_approval` writes -- and left this one, and the two below, writing
+            # `grade` alone. MEASURED LIVE 2026-11-24: **0 of 851** approve stages carried
+            # `grade_proposed`, including rows created that afternoon, because every one of
+            # them came through here rather than through `plan_for_approval`. The plan stage
+            # had the reasons; the row the Chair actually scans did not, and every
+            # programmatic consumer read a bare number. One writer fixed is not the rule
+            # fixed -- the same shape as round 105, one call site over.
             approval = self._add_stage(work, "approve", [plan["id"]], approver=approver,
-                                       grade=grade)
+                                       grade=grade, grade_floor=grade, grade_proposed=grade,
+                                       grade_reasons=_dumps(
+                                           reasons or [f"{task_class}: routed by the autonomy policy"]))
             # G1(b): NAME AN UNSIGNABLE GRADE AT MINT TIME, NOT AT 385. `doctor approvals.unreachable`
             # measures this the same way -- max over active/probation employees of the `*` authority
             # an approval at an unlisted task class falls back to -- and reported 385 ready approvals
@@ -1455,13 +1466,18 @@ class Work:
             # is recorded on it.
             approval = self._add_stage(work, "approve", [plan["id"]], approver=decided_by,
                                        assignee=decided_by[4:] if decided_by.startswith("emp:") else None,
-                                       grade=grade)
+                                       grade=grade, grade_floor=grade, grade_proposed=grade,
+                                       grade_reasons=_dumps(
+                                           reasons or [f"a script work runs unattended: floor G{grade}"]))
             self._set(approval["id"], "done", "approved with the decomposition that declared it",
                       decided_by, outcome="approve", decided_by=decided_by, decided_at=now())
             self._add_stage(work, "execute", [approval["id"]])
         else:
             self._add_stage(work, "approve", [plan["id"]], approver=approver,
-                            assignee=approver[4:] if approver.startswith("emp:") else None, grade=grade)
+                            assignee=approver[4:] if approver.startswith("emp:") else None,
+                            grade=grade, grade_floor=grade, grade_proposed=grade,
+                            grade_reasons=_dumps(
+                                reasons or [f"a script work runs unattended: floor G{grade}"]))
         return self.get(work["id"])
 
     # ── recurring work ────────────────────────────────────────────────────
