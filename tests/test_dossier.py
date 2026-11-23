@@ -19,6 +19,7 @@ probe "pass" when the two runs differ each turn a test red.
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -375,6 +376,66 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
             ("recurring:" + plan["id"],)).fetchone()[0])
 
 
+class AProofThatCannotLapseIsNotEvidenceCase(KernelCase):
+    """A flag written once and never revisited is a fact that decays in place.
+
+    MEASURED LIVE 2026-11-23. `_sweep_dossiers(refresh_probed=True)` selected
+    `dossier IS NULL OR trim(dossier)='' OR probed = 0`, so a row the probe once satisfied was
+    never read again. `grep -rn "SET probed"` found the write and NO clear: nothing in the tree
+    ever took the flag back down. So `probed=1` asserted a fact about the present using evidence
+    from the past -- and it is the flag the Chair's flip gate reads.
+
+    The selection now visits proved rows too, and `set_dossier` recomputes `probed` from the
+    probe's own verdict. Latent at the time of the fix (35 proved rows, all 35 with 2+ succeeded
+    runs of their own), which is exactly when a correctness gap should be closed.
+    """
+
+    def _schedule(self):
+        s = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.hod, stage="plan")
+        self.k.lifecycle.declare("wake", s["id"], actor="chair")
+        self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
+        self.k.wconn.execute("UPDATE automation_lifecycle SET probed=1 WHERE ref=?", (s["id"],))
+        self.k.wconn.commit()
+        return s
+
+    def test_a_row_with_no_successful_runs_loses_the_flag(self):
+        s = self._schedule()
+        out = self.k._sweep_dossiers(limit=50, refresh_probed=True)
+        row = [o for o in out if o["ref"] == s["id"]]
+        self.assertTrue(row, "a proved row must be visited, not skipped for being proved")
+        self.assertFalse(row[0]["probed"], "a row with no successful runs cannot stay proved")
+        self.assertEqual(
+            self.k.wconn.execute("SELECT probed FROM automation_lifecycle WHERE ref=?",
+                                 (s["id"],)).fetchone()[0], 0,
+            "and the column must actually be cleared, or the flag outlives its evidence")
+
+    def test_a_row_whose_runs_still_succeed_keeps_the_flag(self):
+        """The other half. A sweep that cleared every flag it visited would make the flip gate
+        unreachable -- the fix must re-derive, not reset."""
+        s = self._schedule()
+        w = self.add("firing work", requested_by=f"recurring:{s['id']}")
+        for _ in range(2):
+            c = self.k.claim("execute", self.dev1, task_id=w["id"]) if False else None
+        # two succeeded runs reachable the way a WAKE's actually are: through
+        # `dispatches.schedule_id`, which is the only join that reaches them
+        for _ in range(2):
+            st = self.k.work._add_stage(w, "execute", [])
+            rid = self.k.work._open_run(st, type("C", (), {"id": self.dev1, "ref": f"emp:{self.dev1}"})(),
+                                        None, None)["id"]
+            self.k.work._close_run(rid, "succeeded", 0)
+            self.k.wconn.execute(
+                "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, run_id) "
+                "VALUES (?,?,?,?,?,?)",
+                (f"dsp_{rid}", s["id"], self.dev1, "execute", "2026-11-23T00:00:00Z", rid))
+        self.k.wconn.commit()
+        out = self.k._sweep_dossiers(limit=50, refresh_probed=True)
+        row = [o for o in out if o["ref"] == s["id"]]
+        self.assertTrue(row, "the row must still be visited")
+        self.assertTrue(row[0]["probed"],
+                        "two succeeded runs of its own are the proof; clearing them would make the "
+                        "flip gate unreachable")
+
+
 class TheProbeIsAnsweredByTheAutomationsOwnRunsCase(unittest.TestCase):
     """A twice-run probe that nothing can supply is a gate nothing can pass.
 
@@ -418,14 +479,28 @@ class TheProbeIsAnsweredByTheAutomationsOwnRunsCase(unittest.TestCase):
                       "and name which kind of probe it is, so an observed history is never mistaken "
                       "for a commanded one")
 
-    def test_the_sweep_can_revisit_an_unproved_row(self):
+    def test_the_sweep_can_revisit_a_row_already_marked_proved(self):
         """The flag is not written once and left: `refresh_probed` is how a fact that the runs have
-        since satisfied stops reading as an open gap."""
+        since satisfied stops reading as an open gap.
+
+        THE GUARD ITSELF IS THE LESSON. It read `self.assertIn("probed = 0", src)` -- and when the
+        selection was widened to visit proved rows too, the string was still there: in the COMMENT
+        explaining the old restriction. A source guard that matches a keyword passes on prose, so it
+        reports a behaviour the code no longer has. Measured 2026-11-23 by removing the restriction
+        and watching this assertion stay green.
+
+        So the guard names the SQL, not the words.
+        """
         import inspect
         from holon.execution.service import Kernel
         src = inspect.getsource(Kernel._sweep_dossiers)
+        sql_bits = [ln.strip() for ln in src.splitlines()
+                    if "automation_lifecycle WHERE state" in ln or "dossier IS NULL" in ln]
         self.assertIn("refresh_probed", src)
-        self.assertIn("probed = 0", src)
+        joined = " ".join(sql_bits)
+        self.assertNotIn("probed = 0", joined,
+                         f"a proved row must stay visitable, or the flag decays in place; the SQL "
+                         f"is now:\n{joined}")
 
     def test_the_flip_still_refuses_an_unproved_dossier(self):
         """The gate must not have been weakened by giving it a producer: an automation with no
