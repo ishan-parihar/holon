@@ -376,6 +376,36 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
             ("recurring:" + plan["id"],)).fetchone()[0])
 
 
+class AnAdoptedUnitSaysWhyItCannotBeProvedCase(unittest.TestCase):
+    """An adopted unit has no kernel runs, and the dossier must SAY so rather than read false.
+
+    MEASURED LIVE 2026-11-24: 37 of 178 lifecycle rows -- 21% of the estate -- are adopted units,
+    and `probe_from_own_runs` answers every one with `ran: false`. That is honest, and it is not
+    yet actionable: nothing tells a reader that systemd holds the evidence instead.
+
+    This guard pins the HONESTY, not the gap. It fails if the reason is ever dropped or replaced
+    with a bare false, because a `ran: false` with no reason is indistinguishable from "we looked
+    and it failed" -- and a reader would then go looking for a fault that is not there.
+    """
+    def test_the_probe_names_the_reason_it_cannot_run(self):
+        from holon.execution.dossier import probe_from_own_runs
+        out = probe_from_own_runs(type("K", (), {"wconn": None})(), "adopted:loo-events-notify.timer")
+        self.assertFalse(out.get("ran"), "an adopted unit has no kernel runs to count")
+        reason = out.get("reason") or ""
+        self.assertTrue(reason.strip(), "and it must say why, not merely report false")
+        self.assertIn("adopted", reason.lower(),
+                      f"the reason must name the kind it is: {reason!r}")
+
+    def test_the_reason_does_not_claim_the_unit_is_broken(self):
+        """The distinction that matters: unproved is not failed."""
+        from holon.execution.dossier import probe_from_own_runs
+        out = probe_from_own_runs(type("K", (), {"wconn": None})(), "adopted:some.timer")
+        reason = (out.get("reason") or "").lower()
+        for word in ("failed", "broken", "unhealthy", "error"):
+            self.assertNotIn(word, reason,
+                             f"an unprovable unit is not a failing one; the reason said {word!r}")
+
+
 class TheDossierSweepReachesEveryRowCase(KernelCase):
     """A LIMIT over a non-unique key with no rotation covers a FIXED subset, not a sample.
 
