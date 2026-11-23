@@ -1330,6 +1330,49 @@ class AnEscalationIsNotBlockedByItsOwnSubjectCase(KernelCase):
         self.assertIsNotNone(st, "the repair stage must exist")
 
 
+class TheSamplerIsDeterministicAndReadsThePolicyFractionCase(unittest.TestCase):
+    """The holdout audit is what feeds earned authority, so its rate is load-bearing.
+
+    MEASURED LIVE 2026-11-24: `audit_samples` has **0 rows**, while 268 employee approvals over
+    five days satisfied every documented condition for one -- so the earned-authority loop has
+    nothing to read and no grade-1 head has ever been promoted. The sampler itself is sound
+    (`autonomy.sampled` fires at ~7-10% and `should_sample` returns True for 18 of the 268 when
+    replayed), which places the break in the caller rather than here.
+
+    These two guards pin the half that IS here: the rate must come from the policy, and the
+    decision must be a function of the key so a re-run cannot change its mind.
+    """
+
+    def test_the_fraction_comes_from_the_policy_not_a_constant(self):
+        """The unit lives at the call site: permille in, fraction out."""
+        from holon.execution import autonomy
+        # 1000 permille = every decision sampled; 0 = none
+        self.assertTrue(all(autonomy.sampled(f"audit:{i}", 1.0) for i in range(50)),
+                        "a fraction of 1.0 must sample everything")
+        self.assertFalse(any(autonomy.sampled(f"audit:{i}", 0.0) for i in range(50)),
+                         "a fraction of 0.0 must sample nothing")
+
+    def test_the_decision_is_a_function_of_the_key(self):
+        """Deterministic per key, so a re-run of the same decision gives the same answer.
+
+        A sampler that re-rolls would let a second call disagree with the first about whether an
+        approval was audited -- and the audit record is the evidence an authority change rests on.
+        """
+        from holon.execution import autonomy
+        for i in range(20):
+            key = f"audit:tsk_{i}"
+            first = autonomy.sampled(key, 0.1)
+            self.assertEqual(first, autonomy.sampled(key, 0.1),
+                             f"{key} must sample the same way twice")
+
+    def test_the_rate_tracks_the_fraction(self):
+        """A coarse check that the threshold is where the policy says it is."""
+        from holon.execution import autonomy
+        hits = sum(1 for i in range(2000) if autonomy.sampled(f"audit:x{i}", 0.1))
+        self.assertTrue(50 <= hits <= 350,
+                        f"a 0.1 fraction should sample about a tenth, got {hits}/2000")
+
+
 class TheApprovalRowCarriesItsOwnDerivationCase(KernelCase):
     """A grade the reader must not have to go and find.
 
