@@ -777,6 +777,14 @@ def _disk_refusals(run_dir) -> list[dict]:
     return out
 
 
+class SkillExportError(RuntimeError):
+    """A skill file the kernel could not land where it said it did.
+
+    Raised by the export writer when the boundary's write fails: the file a harness loads is gone,
+    and an export that reports success for it is a stale skill nobody can see (the failure the
+    write-routing was introduced to end). Callers surface this rather than swallow it, so
+    `holon skill export` and the refresh on a skill change both stop loudly.
+    """
 class KernelRules(Rules):
     """The department bylaws deciding which optional stages a piece of work goes through, and the
     feedback loops that fire when work goes wrong."""
@@ -2076,7 +2084,32 @@ class Kernel:
                 # call per file keeps a failure attributable to the file that caused it.
                 cmd = ('umask 022 && mkdir -p ' + shlex.quote(str(p.parent)) +
                        ' && printf %s "$HOLON_EXPORT_BODY" > ' + shlex.quote(str(p)))
-                isolation.run(iso["runner"], cmd, str(p.parent), {**self._check_env(), env_name: body}, 60)
+                env = {**self._check_env(), env_name: body}
+                # THE EXIT CODE IS THE ANSWER, NOT A DETAIL. Measured live 2026-11-23: this call's
+                # result was discarded, so a REFUSED write returned normally and `export` reported
+                # the skill as materialised -- three of fourteen skills never appeared in a harness
+                # home and `doctor` counted 783 stale files with nothing anywhere saying why. A
+                # harness on missing skills looks exactly like a harness with no new skills, which
+                # is the silent failure the routing itself was introduced to end. Check it, and
+                # name the file: an export that cannot write must stop, not shrug.
+                # CWD MUST EXIST. The runner spawns the command IN `cwd`, and the skill directory is
+                # the thing the command is about to create — so `cwd = p.parent` refused with exit
+                # 127 ("can't cd there") on a harness home the kernel cannot mkdir in itself. Measured
+                # live 2026-11-23: three of fourteen skills vanished and `doctor` counted 783 stale
+                # files. The destination root exists (the boundary grants the agent the whole tree),
+                # so walk up to the nearest ancestor that does and let the command's own `mkdir -p`
+                # create the rest. One fix, and the routed write finally lands where it claims to.
+                anchor = p.parent
+                while not anchor.exists():
+                    parent = anchor.parent
+                    if parent == anchor:
+                        break
+                    anchor = parent
+                code, _out, err = isolation.run(iso["runner"], cmd, str(anchor), env, 60)
+                if code != 0:
+                    raise SkillExportError(
+                        f"could not export {p.name} to {p.parent}: the boundary's write failed "
+                        f"(exit {code}){' -- ' + err.strip() if err.strip() else ''}")
             else:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(body)
@@ -2187,6 +2220,14 @@ class Kernel:
         """An employee that did not honor the result contract. Observe-stage runs fail and the stage returns
         to ready; execution output is wrapped as 'partial' for an independent verifier to judge."""
         note = "result contract breach: " + "; ".join(problems)
+        # A body that passes a large envelope as a TOOL ARGUMENT gets it truncated by the harness's
+        # output cap, and the kernel reads the cut as missing fields: measured on a real research run
+        # (2026-11-14) whose log shows the agent resubmitting after "missing 'summary', 'terrain'".
+        # The file is the contract's own path and has no cap; say so where the breach is read.
+        if any(p.startswith("missing ") for p in problems):
+            note += ("; the envelope is a FILE (runs/%s/result.json), not a tool argument — a large "
+                     "argument is truncated and reads as missing fields; put summary and terrain first"
+                     % run["id"])
         tail = (driver_output or {}).get("stdout_tail", "")
         if run["kind"] == "execute":
             env = {"outcome": "partial", "summary": f"Output did not satisfy the result contract ({problems[0]}).",
@@ -2343,8 +2384,24 @@ class Kernel:
         # With `refresh_probed`, the attached-but-UNPROVED rows are visited too, so a flag that the
         # automation's own runs have since satisfied stops reading as an open gap.
         if refresh_probed:
+            # AND PROVED ROWS TOO, BECAUSE A PROOF THAT CANNOT LAPSE IS A DECLARATION. The selection
+            # stopped at `probed = 0`, so a row the probe once satisfied was never read again --
+            # nothing in the tree ever cleared `probed` (measured 2026-11-23: `grep -rn
+            # "SET probed"` found the write and no clear), and the flag then asserted a fact about
+            # the present using evidence from the past. The comment above says the rule: "a flag
+            # that is written once and never revisited is a fact that decays in place."
+            #
+            # `set_dossier` writes `probed=?` unconditionally, so recomputing it from the probe's
+            # own verdict (`_pr["ran"]` and the run count, both read from `runs`) clears the flag the
+            # moment the automation stops succeeding twice. The dossier is rebuilt from runs either
+            # way -- that is what `dossier.build` is -- so this makes the PROVED rows behave like
+            # the unproved ones already do, rather than introducing a new kind of write.
+            #
+            # LATENT TODAY, AND WORTH FIXING ANYWAY: measured 35 proved rows, all 35 with 2+
+            # succeeded runs of their own, 0 stale. It bites the first time an automation degrades
+            # after being proved, and objective 2 is the clause it would break.
             sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
-                   "AND (dossier IS NULL OR trim(dossier)='' OR probed = 0) ORDER BY since LIMIT ?")
+                   "ORDER BY since LIMIT ?")
         else:
             sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
                    "AND (dossier IS NULL OR trim(dossier)='') ORDER BY since LIMIT ?")
@@ -3586,6 +3643,104 @@ class Kernel:
             if self.work.breaker.is_gated_at_any_stage(key):
                 return True
         return False
+
+    def duplicate_automations(self) -> list[dict]:
+        """R1: which automations are the same job twice — the shared rule, with the keep/retire split.
+
+        `automations.duplicate_groups` computes the grouping doctor reports; this resolves it into a
+        keep/retire decision for the one case where the decision is a rule, and flags the case where
+        it is not. `same_firing` (same job, same clock) is unambiguous: keep one, retire the rest.
+        `same_purpose` (different jobs, one purpose) carries NO proposal -- doctor's own text says
+        both may be wanted, so which one survives is a judgement.
+
+        THE KEEPER IS CHOSEN BY MERIT, NOT BY POSITION. The first version kept the first ref in the
+        group, and `list_all` sorts oldest-first -- which on the live estate meant keeping the STALE
+        row and retiring the WORKING one: the `research` and `retro` wake pairs are each an old
+        `enabled=0` row beside a newer `enabled=1` row, so "oldest wins" would have switched a live
+        wake off and left the dead one. So the ranking is: (1) in service (`enabled=on`) over not,
+        (2) furthest along the lifecycle, (3) most recent next-fire. A pair where one is disabled
+        keeps the enabled one, which is what an operator means by "the live one".
+        """
+        from holon.execution import automations as _auto
+        meta = {r["ref"]: r for r in _auto.list_all(self)}
+
+        def _rank(ref: str):
+            r = meta.get(ref) or {}
+            adopted = r.get("tier") == "adopted"
+            enabled = 0
+            if adopted:
+                enabled = 1 if r.get("state") not in ("off", "unknown") else 0
+            else:
+                enabled = 1 if r.get("state") == "on" else 0
+            lc = None
+            if self.lifecycle is not None:
+                for kind in vocab.AUTOMATION_KINDS:
+                    row = self.lifecycle.row(kind, ref)
+                    if row is not None:
+                        lc = row["state"]
+                        break
+            rank = {"production": 3, "testing": 2, "proposed": 1}.get(lc or "", 0)
+            return (enabled, rank, r.get("next") or "", ref)
+
+        groups = []
+        for g in _auto.duplicate_groups(self):
+            if g["kind"] != "same_firing":
+                groups.append(dict(g, keep=[], retire=[]))
+                continue
+            refs = sorted(g["refs"], key=_rank, reverse=True)
+            groups.append(dict(g, keep=[refs[0]], retire=refs[1:]))
+        return groups
+
+    def dedup_plan(self) -> dict:
+        """What `lifecycle dedup` WOULD retire, with the reason per row. Nothing is written."""
+        proposals = []
+        for g in self.duplicate_automations():
+            if g["kind"] != "same_firing":
+                continue
+            for ref in g["retire"]:
+                proposals.append({
+                    "ref": ref, "kind": "same_firing", "job": g["job"], "clock": g["clock"],
+                    "keep": g["keep"][0], "reason": "same job at the same clock",
+                })
+        return {"proposals": proposals,
+                "groups": [g for g in self.duplicate_automations() if g["kind"] == "same_firing"],
+                "ambiguous": [g for g in self.duplicate_automations() if g["kind"] != "same_firing"]}
+
+    def dedup_apply(self, *, actor: str) -> dict:
+        """Retire the redundant extras. Chair only, idempotent, reversible (`retired -> testing`).
+
+        Retiring an automation is a lifecycle transition, so the actor rule is the one
+        `lifecycle retire` follows — the kernel may PROPOSE, only the Chair may APPLY. Rows already
+        retired (or not declared at all) are skipped rather than failing, which is what makes a second
+        apply a no-op: the deduplication is a convergence, not a one-way door.
+        """
+        if actor != vocab.CHAIR:
+            raise PermissionError(
+                f"only the Chair may retire a redundant automation (tried {actor!r}); "
+                "`lifecycle dedup` reports what it would do for anyone")
+        if self.lifecycle is None:
+            return {"retired": [], "skipped": [], "reason": "no lifecycle table on this instance"}
+        retired, skipped = [], []
+        for p in self.dedup_plan()["proposals"]:
+            ref = p["ref"]
+            row = (self.lifecycle.row("operation", ref)
+                   or self.lifecycle.row("wake", ref)
+                   or self.lifecycle.row("adopted", ref))
+            if row is None:
+                # Nothing to retire: a schedule no lifecycle row governs is already inert for firing
+                # purposes (`_retired_automations` reads the lifecycle table, not the schedules table).
+                skipped.append({"ref": ref, "why": "no lifecycle row"})
+                continue
+            if row["state"] == "retired":
+                skipped.append({"ref": ref, "why": "already retired"})
+                continue
+            self.lifecycle.set_state(row["kind"], ref, "retired", actor=actor,
+                                     note=f"duplicate of {p['keep']}: {p['reason']}")
+            self.work._event("automation", ref, None, None,
+                             f"dedup: retired as a duplicate of {p['keep']} ({p['reason']})",
+                             actor=actor)
+            retired.append(ref)
+        return {"retired": retired, "skipped": skipped}
 
     def _retired_automations(self) -> list[str]:
         """Which automation refs must not fire: `retired`, and `proposed` before it is live.

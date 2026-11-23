@@ -178,13 +178,35 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
     """
     kind, ref = _subject_parts(subject)
     conn = k.wconn
-    if kind == "template":
+    # THREE POPULATIONS, THREE JOINS. An `operation` is a template and its firings name it in
+    # `requested_by`; an `adopted` unit has no kernel runs at all, so it cannot be proved here and
+    # says so; and a WAKE'S runs are reachable ONLY through `dispatches.schedule_id` --
+    # `tasks.parent_id` holds the WORK a stage belongs to, never a schedule id, so the old
+    # `t.parent_id = <schedule id>` arm matched nothing at all.
+    #
+    # MEASURED LIVE 2026-11-23: the 35 proved rows were **all 35 `operation`**, and 0 of 79 wakes and
+    # 0 of 37 adopted rows could ever be proved -- while 77 of the 79 wakes had runs reachable through
+    # `dispatches` (177, 176, 175 of them on the busiest three). The flip gate requires `probed`, so
+    # objective 2's twice-run probe was structurally unavailable to 116 of the estate's automations,
+    # and nothing said why. The join was the same one `gated_task_ids` uses for its schedule arm.
+    if kind == "schedule":
+        where = ("r.id IN (SELECT d.run_id FROM dispatches d WHERE d.schedule_id = ? "
+                 "AND d.run_id IS NOT NULL)")
+        arg = (ref,)
+        join = "runs r"
+    elif kind == "template":
         where, arg = "w.requested_by = ?", (f"recurring:{ref}",)
+        join = "runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.parent_id"
     else:
-        where, arg = "t.parent_id = ?", (ref,)
+        # `adopted:<unit>`: the kernel observes an adopted unit's existence, not its runs. There is
+        # no history to count, and inventing one would be the declared-not-measured failure this
+        # module exists to prevent. The reason names it so a reader is not left guessing.
+        return {"ran": False,
+                "reason": (f"an adopted unit ({ref}) has no kernel runs to read: the kernel "
+                           f"observes that it exists and when it was last seen, not what it ran")}
     rows = list(conn.execute(
         f"SELECT r.id AS id, r.started_at AS started_at, r.status AS status "
-        f"FROM runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.parent_id "
+        f"FROM {join} "
         f"WHERE {where} AND r.status = 'succeeded' ORDER BY r.started_at DESC LIMIT ?", (*arg, times)))
     if len(rows) < times:
         return {"ran": False,
