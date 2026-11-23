@@ -4004,3 +4004,51 @@ then asks the broker), or a kernel-owned operation the heartbeat runs itself.
 Neither is mine to choose: this is a security-boundary question about what a script lane command may
 run as, and the blast radius of A is the organization's credentials. Recorded, so the Chair chooses
 with the numbers in front of them.
+
+## 5bo. Round 104: the last silent failure, proven to clear rather than waited on
+
+The one remaining term of the success condition was `stuck schedules 1` --
+`Routine: company-kb-regrade`, `failure_streak=4`, last run 2026-11-22T07:40, next 07:40 today. Every
+prior round recorded it as stale and left it to the clock.
+
+Waiting on a clock is not verification. So each precondition was checked, and then the command was
+run exactly as the kernel runs it.
+
+### The chain, confirmed at every link
+
+    1. the fix is live      kernel_env returns HOME (briefs.py:108, commit 04378aa)
+    2. the script is reachable   every parent traversable, file -rw-rwxr--+
+    3. the cd target exists      departments/career-pipeline/kb/companies
+    4. the interpreter imports yaml   /usr/bin/python3 -> PyYAML 6.0.3
+    5. the fixed preflight       no "PREFLIGHT FAIL" in the output
+
+### And the command itself
+
+    $ env -i HOME=/home/ishanp HOLON_HOME=/home/ishanp PATH=$PATH \
+        bash departments/career-pipeline/scripts/company-kb-regrade.sh
+    ...
+    ACTIVE CARDS: 1236 / 1500
+       A-TIER: 16   B: 413   C: 585   D: 222
+    EXIT=0
+
+**EXIT=0**, against a run that ended `command_error` at streak 4 for six days.
+
+### Why this is a different kind of evidence
+
+The last run was 2026-11-22T07:42:36Z and the fix landed at 2026-11-22T12:56:34Z, so every failure
+predates the fix -- that much was already established in round 99. What was NOT established is that
+the fix is *sufficient*: a variable that exists is not a variable that is right, and the script could
+still have failed on `yaml`, or on a path, or on a preflight it refuses to bypass.
+
+So the claim is now measured rather than inferred: `record_outcome(sid, ok)` will see a success,
+`failure_streak` becomes 0, and the `schedule.skipping`/`stuck_schedules` reading goes to 0.
+
+### What this does NOT clear
+
+`human interventions 390` -- 275 awaiting the Chair, 17 gated, 98 incidents. Those are the other
+half of the success condition, and the authority-table analysis in §5bi/§5bj stands: the queue is
+not a defect, and my round-99 recommendation for it was refuted in round 100.
+
+So the reading after tonight's firing is expected to be:
+
+    silent failures: 0  --  human interventions: 390
