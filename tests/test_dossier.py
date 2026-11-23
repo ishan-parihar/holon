@@ -376,6 +376,57 @@ class MeasuredWritesAgreeWithTheDatabaseCase(unittest.TestCase):
             ("recurring:" + plan["id"],)).fetchone()[0])
 
 
+class TheDossierSweepReachesEveryRowCase(KernelCase):
+    """A LIMIT over a non-unique key with no rotation covers a FIXED subset, not a sample.
+
+    MEASURED LIVE 2026-11-24. `_sweep_dossiers(refresh_probed=True)` selected
+    `ORDER BY since LIMIT ?`, and **121 of the 173** testing rows share the single value
+    `2026-11-21 01:23:07`. So every tick returned an arbitrary-but-STABLE two of them: the sweep
+    re-read the same two rows forever and never reached the other 119.
+
+    That is why 39 wakes with two or more succeeded runs of their own still read `probed=0` a day
+    after the join that would prove them landed -- the wake probe was fixed and the sweep never
+    arrived to run it. A sweep that covers a fixed subset looks identical, from the outside, to a
+    sweep that is working.
+    """
+
+    def _many(self, n=12):
+        """`n` declared wakes, all with the SAME `since`, so the tie is the whole test."""
+        refs = []
+        for i in range(n):
+            s = self.k.schedules.add("wake", f"17 {i} * * *", employee_id=self.hod, stage="plan")
+            self.k.lifecycle.declare("wake", s["id"], actor="chair")
+            self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
+            refs.append(s["id"])
+        self.k.wconn.execute("UPDATE automation_lifecycle SET since='2026-11-21 01:23:07' "
+                             "WHERE state='testing'")
+        self.k.wconn.commit()
+        return refs
+
+    def test_the_sweep_visits_every_row_eventually(self):
+        refs = self._many()
+        seen = set()
+        # 12 rows, 3 per tick: four ticks must be enough if the window rotates
+        for _ in range(6):
+            out = self.k._sweep_dossiers(limit=3, refresh_probed=True)
+            seen.update(o["ref"] for o in out)
+        missing = [r for r in refs if r not in seen]
+        self.assertEqual(missing, [],
+                         f"a sweep of limit=3 over {len(refs)} rows must reach all of them "
+                         f"within a few ticks; {len(missing)} never visited: {missing[:3]}")
+
+    def test_a_sweep_with_one_row_does_not_spin(self):
+        """The rotation must not divide by zero or loop when the selection is tiny."""
+        s = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.hod, stage="plan")
+        self.k.lifecycle.declare("wake", s["id"], actor="chair")
+        self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
+        self.k.wconn.commit()
+        for _ in range(3):
+            out = self.k._sweep_dossiers(limit=5, refresh_probed=True)
+            self.assertTrue(any(o["ref"] == s["id"] for o in out),
+                            "the only row must be visited on every pass")
+
+
 class AProofThatCannotLapseIsNotEvidenceCase(KernelCase):
     """A flag written once and never revisited is a fact that decays in place.
 

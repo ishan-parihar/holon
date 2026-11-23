@@ -2410,12 +2410,37 @@ class Kernel:
             # LATENT TODAY, AND WORTH FIXING ANYWAY: measured 35 proved rows, all 35 with 2+
             # succeeded runs of their own, 0 stale. It bites the first time an automation degrades
             # after being proved, and objective 2 is the clause it would break.
+            #
+            # AND THE ORDERING NEEDS A TIEBREAKER, BECAUSE `since` IS NOT UNIQUE AND THE
+            # SWEEP WAS STARVED ON THE TIE. Measured live 2026-11-24: **121 of the 173**
+            # testing rows share the single value `2026-11-21 01:23:07`, so
+            # `ORDER BY since LIMIT 2` returned an arbitrary-but-STABLE two of them on every
+            # tick. The refresh sweep re-read the same two rows forever and never reached the
+            # other 119 -- which is why 39 wakes with two or more succeeded runs of their own
+            # still read `probed=0` a day after the join that would prove them landed. A
+            # LIMIT over a non-unique key with no rotation is a sweep that covers a fixed
+            # subset, and the subset is decided by whichever rows the planner touched first.
+            #
+            # The window rotates on an in-process cursor rather than a stored one: the sweep
+            # is best-effort and a restart re-reading from the top is harmless, while a
+            # column would be a migration for a property that has to hold only within one
+            # heartbeat's lifetime. `since, ref` makes the order total, so the rotation is
+            # deterministic and a test can assert a full cycle.
             sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
-                   "ORDER BY since LIMIT ?")
+                   "ORDER BY since, ref LIMIT ? OFFSET ?")
         else:
             sql = ("SELECT kind, ref FROM automation_lifecycle WHERE state IN ('testing','production') "
-                   "AND (dossier IS NULL OR trim(dossier)='') ORDER BY since LIMIT ?")
-        rows = self.wconn.execute(sql, (max(0, int(limit)),)).fetchall()
+                   "AND (dossier IS NULL OR trim(dossier)='') ORDER BY since, ref LIMIT ? OFFSET ?")
+        _limit = max(0, int(limit))
+        # how many rows the selection holds, so the cursor can wrap
+        _total = self.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state IN ('testing','production')"
+            + ("" if refresh_probed else
+               " AND (dossier IS NULL OR trim(dossier)='')")).fetchone()[0]
+        _step = getattr(self, "_dossier_sweep_at", 0)
+        _off = _step % _total if _total else 0
+        self._dossier_sweep_at = (_step + max(1, _limit)) % _total if _total else 0
+        rows = self.wconn.execute(sql, (_limit, _off)).fetchall()
         if not rows:
             return out
         from holon.execution import dossier
