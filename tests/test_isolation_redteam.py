@@ -1859,3 +1859,63 @@ class ReadOnlyPublishingIsRefused(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThePlanDeniesWhatItGrantsLastCase(KernelCase):
+    """A recursive grant on a directory hands the agent read on every secret inside it.
+
+    MEASURED LIVE 2026-11-23, and it took three rounds to see the shape. `community-loo` declares
+    `~/.config/holon` as a scope ROOT (it needs `loo.env`, so it named the whole directory), and a
+    root is granted RECURSIVELY -- `setfacl -R -m u:<agent>:rwX` -- which handed the agent read on
+    `telegram.json`, `model.key`, `notion.token` and `classifier*.key` too. `holon isolation apply`
+    then re-applied that grant, and the doctor's `isolation.secrets` rule reported TEN files the
+    agent could read: a boundary the same plan had just opened.
+
+    The plan's own docstring says why a deny elsewhere is not enough: "the last setfacl for that user
+    wins", so an earlier deny is inert under a later recursive grant. Hence these two rules:
+
+    1. the secret denies go at the END of the acl list, where they are the last command to touch
+       each path;
+    2. the key DIRECTORY is stripped and chmod'd, not denied one named entry -- a named
+       `u:<agent>:---` leaves the mask at `rwx`, the mode bits follow the mask, and the directory
+       still reads 0o770. That is why `holon keys secure` uses `-b -k` plus `chmod 0700`, and why
+       `isolation apply` has to do the SAME two things; two mechanisms that each fix the directory
+       differently undo each other on every other run (measured: secure -> 0700, apply -> 0770,
+       secure -> 0700).
+
+    And the converse, which cost a fourth round: `secrets()` listed every file in the config dir, so
+    denying the list also denied `loo.env` -- community-loo's OWN credential, which its lane reads by
+    design. So a path `[isolation] reads` names is not a secret from the agent; the declaration is
+    the operator's statement, and the rule that protects the Chair's token must not hide a
+    department's own.
+    """
+
+    def test_the_secret_denies_come_after_every_recursive_grant(self):
+        import inspect
+        src = inspect.getsource(isolation.setup_plan)
+        i_grant = src.rindex('"-R"')
+        i_deny = src.index('f"u:{agent}:---", _s')
+        self.assertGreater(i_deny, i_grant,
+                           "a deny before a recursive grant is inert: the last setfacl wins")
+
+    def test_the_key_directory_is_stripped_not_merely_denied(self):
+        """A named deny leaves the mask at rwx, so the mode still reads 0o770 and security.key_dir
+        still fails. The plan must do what `holon keys secure` does."""
+        import inspect
+        src = inspect.getsource(isolation.setup_plan)
+        self.assertIn('"-b", "-k", str(_kd)', src,
+                      "the key dir's ACL must be stripped, not extended")
+        self.assertIn('["chmod", "0700", str(_kd)]', src,
+                      "and the mode set, so the two mechanisms agree")
+
+    def test_a_declared_read_is_not_a_secret_from_the_agent(self):
+        """`[isolation] reads` is the operator's explicit grant; a file named there is a shared
+        credential, not the Chair's. The rule that protects the Chair's token must not also hide a
+        department's own -- measured live: denying the whole config dir also denied community-loo's
+        `loo.env`, and its lane's own probe failed with "cannot read the credential store"."""
+        import inspect
+        src = inspect.getsource(isolation.secrets)
+        self.assertIn("get(\"isolation\", {}).get(\"reads\")", src,
+                      "the declared reads must be subtracted from the secret set")
+        self.assertIn("declared", src,
+                      "and the subtraction must be named, so a reader sees the rule")
