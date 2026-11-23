@@ -176,3 +176,21 @@ if __name__ == "__main__":
                       "so two surfaces cannot disagree about the number")
         self.assertIn('"employee_approve"', src,
                       "and the employee-owned approvals are counted separately, with their own owner")
+
+    def test_the_employee_queue_is_the_difference_of_two_joined_counts(self):
+        """The two counts must come from the same population.
+
+        FOUND BY THE ROUND-100 EXTERNAL REVIEW, and the defect was MINE from round 98:
+        `_emp_approve` subtracted `awaiting_approval(vocab.CHAIR)` -- which JOINs the parent work --
+        from an UNJOINED `SELECT COUNT(*)`. Any approve row whose parent is gone (orphaned, invisible
+        to `awaiting_approval`) would be reported as "more with employees, who sign their own".
+        Measured at the time: 265 vs 265, so 0 orphans and the bug was LATENT. Fixed while cheap,
+        because the day an orphan appears this line invents an employee who does not exist.
+        """
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_queues)
+        i = src.index("_emp_approve = ")
+        clause = src[i:i + 260]
+        self.assertIn("JOIN tasks w ON w.id = a.parent_id", clause,
+                      "both sides of the subtraction must be the joined population")

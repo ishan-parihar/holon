@@ -793,8 +793,15 @@ def cmd_digest(args, k):
         _mine = k.work.awaiting_approval(vocab.CHAIR)
         _tail = ""
         if _mine:
-            _tail = (f" ({len(_mine)} decision(s) are still waiting -- `holon digest --all` "
-                     f"shows what you have not seen; `holon status` counts the queue)")
+            # GET THE DIRECTION RIGHT. My first version said "`--all` shows what you have not
+            # seen", which is BACKWARDS: `--all` sets the cursor to 0 and returns EVERYTHING owed,
+            # seen or not (measured 2026-11-23: 525 rows), while the DEFAULT view is the
+            # unseen-since-cursor one. Found by the round-100 external review, which then confirmed
+            # the count. A sentence that names the wrong flag sends the Chair to the long list they
+            # have already read.
+            _tail = (f" ({len(_mine)} decision(s) are still waiting -- this view is what is NEW "
+                     f"since you last looked; `holon digest --all` shows everything owed, and "
+                     f"`holon status` counts the queue)")
         _out(args, rows, "nothing NEW needs you" + _tail)
         return
     _out(args, rows, "\n".join(r["text"] for r in rows))
@@ -3740,8 +3747,14 @@ def cmd_queues(args, k):
     approve = len(k.work.awaiting_approval(vocab.CHAIR))
     # The employee-assigned approvals are a DIFFERENT queue with a different owner, so they are
     # counted separately rather than folded in: 2 G1 approvals sit with employees and are theirs.
-    _emp_approve = one("SELECT COUNT(*) FROM tasks WHERE stage = 'approve' "
-                       "AND status IN ('ready', 'claimed')") - approve
+    # THE TWO COUNTS MUST COME FROM THE SAME POPULATION. `approve` is `awaiting_approval`, which
+    # JOINs the parent work; subtracting it from an UNJOINED count means any approve row whose parent
+    # is gone -- orphaned, invisible to `awaiting_approval` -- is reported as "more with employees,
+    # who sign their own". Found by the round-100 external review. Measured at the time: 265 vs 265,
+    # so 0 orphans and the bug was LATENT -- fixed while it is cheap, because the day an orphan
+    # appears this line invents an employee who does not exist.
+    _emp_approve = one("SELECT COUNT(*) FROM tasks a JOIN tasks w ON w.id = a.parent_id "
+                       "WHERE a.stage = 'approve' AND a.status IN ('ready', 'claimed')") - approve
     incidents = one("SELECT COUNT(*) FROM tasks WHERE task_class = 'incident' AND status = 'open'")
     inc_by_class = list(conn.execute(
         "SELECT COALESCE(task_class, '(none)'), COUNT(*) FROM tasks "

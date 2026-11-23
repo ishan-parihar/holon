@@ -60,10 +60,25 @@ def _cutoff(hours: float, column: str) -> str:
     return f"{column} >= ?"
 
 
+# A FAILED QUERY IS NOT A ZERO. These two helpers swallowed every exception and returned 0 / [],
+# so a missing table, a renamed column or a locked database rendered as a GREEN ZERO -- in the module
+# that produces the headline of the success condition. `cmd_queues` says it in its own docstring: "a
+# chokepoint that cannot be measured is the finding, not a crash", and "a tool that reports success
+# for a refusal is worse than one that reports failure". A reader who sees `silent failures: 0`
+# cannot tell a clean estate from a broken query, and that is the most expensive ambiguity in the
+# system. Found by the round-100 external review.
+#
+# So each helper records what failed, and `brief()` counts it. The number a caller reads is still an
+# int -- the shape does not change -- but a failed read is now visible as `unmeasured_reads` rather
+# than hidden inside a plausible zero.
+_UNMEASURED: list[str] = []
+
+
 def _scalar(conn, sql: str, params: tuple = ()) -> int:
     try:
         row = conn.execute(sql, params).fetchone()
-    except Exception:
+    except Exception as e:
+        _UNMEASURED.append(f"{type(e).__name__}: {e}")
         return 0
     if row is None:
         return 0
@@ -73,7 +88,8 @@ def _scalar(conn, sql: str, params: tuple = ()) -> int:
 def _rows(conn, sql: str, params: tuple = ()) -> list:
     try:
         return conn.execute(sql, params).fetchall()
-    except Exception:
+    except Exception as e:
+        _UNMEASURED.append(f"{type(e).__name__}: {e}")
         return []
 
 
@@ -105,6 +121,7 @@ def read(k, hours: float = 24) -> dict:
     # not an AttributeError about a kernel it never reached.
     if hours <= 0:
         raise ValueError("a window must be a positive number of hours")
+    _UNMEASURED.clear()   # this reading's failures, not the last one's
     conn = k.wconn
     # The same instant for every table, in the kernel's own timestamp format.
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime(_FMT)
@@ -158,6 +175,11 @@ def read(k, hours: float = 24) -> dict:
 
     return {
         "window": {"hours": hours, "since": since},
+        # HOW MANY READS FAILED, AND WHAT SAID. Per-round, so a second `read()` in the same process
+        # reports its own failures rather than inheriting the first one's. A count of 0 here is what
+        # licenses a reader to trust every other number in this dict.
+        "unmeasured": len(_UNMEASURED),
+        "unmeasured_detail": "; ".join(_UNMEASURED[:4]) if _UNMEASURED else None,
         "runs": {"total": total_runs, "by_status": by_status, "failures_by_class": by_class},
         "dispatches": {
             "total": _scalar(conn, f"SELECT count(*) FROM dispatches d WHERE {dc}", dp),
@@ -258,9 +280,15 @@ def brief(reading: dict) -> str:
     human = int(h.get("awaiting_chair", 0)) + int(h.get("gated", 0)) + int(h.get("incidents", 0))
     runs = reading.get("runs", {}).get("total", 0)
     refused = reading.get("dispatches", {}).get("refused", 0)
+    # A READ THAT FAILED IS PART OF THE ANSWER. `silent failures: 0` must not be printable when the
+    # query that produced it raised -- otherwise the most expensive number in the system is also the
+    # one most easily faked by a broken table.
+    unmeasured = reading.get("unmeasured")
+    warn = (f" UNMEASURED: {unmeasured} read(s) FAILED, so these counts are not evidence "
+            f"({str(reading.get('unmeasured_detail'))[:200]})" if unmeasured else "")
     return (f"silent failures: {silent} (unexplained runs {s.get('unexplained_runs', 0)}, "
             f"unexplained refusals {s.get('unexplained_refusals', 0)}, "
             f"stuck schedules {s.get('stuck_schedules', 0)}) -- "
             f"human interventions: {human} (awaiting Chair {h.get('awaiting_chair', 0)}, "
             f"gated {h.get('gated', 0)}, incidents {h.get('incidents', 0)}) -- "
-            f"{runs} runs, {refused} refusals in the window")
+            f"{runs} runs, {refused} refusals in the window" + warn)
