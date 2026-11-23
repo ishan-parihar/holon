@@ -820,8 +820,20 @@ class Work:
             self._set(node["id"], "done", f"{env['kind']} G{g['grade']} -> {approver}", actor, outcome=env["kind"],
                       grade=g["grade"], grade_floor=g["floor"], grade_proposed=g["proposed"],
                       grade_reasons=_dumps(g["reasons"]))
+            # THE APPROVAL CARRIES THE DERIVATION, NOT ONLY THE NUMBER. The plan row got
+            # `grade_floor`/`grade_proposed`/`grade_reasons` and the approve row got `grade` alone --
+            # measured live 2026-11-23, `holon plan queue --json` returned `"grade": 3` with all three
+            # derivation fields null, while `holon task show` printed five `why:` lines because the
+            # CLI reads the PLAN stage to find them. So the one surface a Chair scans to decide, and
+            # every programmatic consumer, showed a grade with no reason attached; the readable
+            # surface worked only by a workaround that a second reader would not know to repeat.
+            # BYLAWS §10 says "the approver reads the command and the reasons" -- the approver's own
+            # row is where they belong.
             approval = self._add_stage(work, "approve", [node["id"]], approver=approver,
-                                       assignee=approver[4:] if approver.startswith("emp:") else None, grade=g["grade"])
+                                       assignee=approver[4:] if approver.startswith("emp:") else None,
+                                       grade=g["grade"], grade_floor=g["floor"],
+                                       grade_proposed=g["proposed"],
+                                       grade_reasons=_dumps(g["reasons"]))
         return {"node": self.get(node["id"]), "work": self.get(work["id"]), "approval": approval}
 
     def set_grade(self, approve_id: str, grade: int, approver: str, note: str) -> dict:
