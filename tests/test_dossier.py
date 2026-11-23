@@ -87,6 +87,52 @@ class ANeverRunAndAnAlwaysFailingAutomationAreDifferentFindingsCase(unittest.Tes
         self.assertEqual(out.get("succeeded"), 0)
 
 
+class AllThreeReadersAgreeAboutAPopulationCase(unittest.TestCase):
+    """One join, three readers -- and for three rounds they disagreed.
+
+    `measured_writes`, `_token_summary` and `probe_from_own_runs` each built the
+    runs-join by hand. Round 123 fixed the probe's copy for `schedule:` subjects, round 139
+    fixed `measured_writes`', and `_token_summary` -- the third reader in the same file -- was
+    still wrong: it reported **0 runs for 79 of 79 wakes**, while 46 had runs reachable through
+    `dispatches`. Three rounds, three instances, because each fix repaired the readers I
+    happened to be looking at.
+
+    The rule they now share is `_population(subject)`. These guards pin the RULE: every reader
+    must ask the same join, and a new reader that builds its own will disagree here.
+    """
+
+    def test_every_reader_uses_the_shared_population(self):
+        import ast
+        import inspect
+        from holon.execution import dossier as d
+        src = inspect.getsource(d)
+        tree = ast.parse(src)
+        # functions that read runs and must not build their own join
+        readers = {"measured_writes", "_token_summary", "probe_from_own_runs"}
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef) or node.name not in readers:
+                continue
+            body = ast.get_source_segment(src, node) or ""
+            if "_population(" not in body:
+                offenders.append(node.name)
+        self.assertEqual(offenders, [],
+                         f"these readers build their own runs-join and will drift from the "
+                         f"others: {offenders}. Call _population(subject).")
+
+    def test_the_helper_names_all_three_kinds(self):
+        """A kind the helper forgets silently falls into the work-id arm -- the original hole."""
+        from holon.execution.dossier import _population
+        for subject, expect in (("template:t1", "w.requested_by"),
+                                ("schedule:s1", "d.schedule_id"),
+                                ("work:w1", "t.parent_id")):
+            pop = _population(subject)
+            self.assertIsNotNone(pop, f"{subject} must resolve to a population")
+            self.assertIn(expect, pop[1], f"{subject} must join on {expect}")
+        self.assertIsNone(_population("adopted:a.timer"),
+                          "an adopted unit has no runs, and must say so rather than be counted")
+
+
 class AWakesRunsAreReachableThroughDispatchesCase(KernelCase):
     """`measured_writes` counted a wake's runs through a join that cannot match.
 

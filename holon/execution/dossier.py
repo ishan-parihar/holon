@@ -42,55 +42,68 @@ def _subject_parts(subject: str) -> tuple[str, str]:
     return kind, ref
 
 
+_NO_RUNS_NOTE = ("an adopted unit has no kernel runs to read: the kernel observes that it "
+                 "exists and when it was last seen, not what it ran")
+
+
+def _population(subject: str) -> tuple[str, str, tuple] | None:
+    """How to reach one automation's runs: `(FROM-join, WHERE-clause, params)`.
+
+    ONE HELPER BECAUSE THERE WERE THREE COPIES AND THEY DRIFTED. `measured_writes`,
+    `_token_summary` and `probe_from_own_runs` each built this join by hand. Round 123 fixed the
+    probe's copy for `schedule:` subjects, round 139 fixed `measured_writes`', and `_token_summary`
+    -- the third reader in the same file -- was still wrong: it reported **0 runs for 79 of 79
+    wakes**, while 46 of them had runs reachable through `dispatches`. Three rounds, three
+    instances, because a fix applied to the readers I happened to be looking at is not a fix to the
+    rule.
+
+    THE JOIN IS THE WHOLE POINT. `tasks.parent_id` holds the WORK a stage belongs to and NEVER a
+    schedule id, so a schedule cannot be reached by the work-id query at all.
+
+    Returns None for `adopted:` -- the kernel observes an adopted unit's existence, not its runs,
+    and every reader must say so rather than report a zero that means "looked in the wrong place".
+    """
+    kind, ref = _subject_parts(subject)
+    if kind == "template":
+        return ("FROM runs r JOIN tasks t ON t.id = r.task_id "
+                "JOIN tasks w ON w.id = t.parent_id ",
+                "w.requested_by = ?", (f"recurring:{ref}",))
+    if kind == "schedule":
+        return ("FROM runs r JOIN dispatches d ON d.run_id = r.id ",
+                "d.schedule_id = ?", (ref,))
+    if kind == "work":
+        return ("FROM runs r JOIN tasks t ON t.id = r.task_id ",
+                "t.parent_id = ?", (ref,))
+    return None
+
+
 def measured_writes(k, subject: str) -> dict:
     """What this automation actually wrote, counted from `outputs`.
 
     `has_run` is separate from the count on purpose: "it has never run" and "it ran and wrote
     nothing" are different findings with different repairs, and a single zero collapses them.
     """
-    kind, ref = _subject_parts(subject)
+    pop = _population(subject)
     conn = k.wconn
-    if kind == "template":
-        # A recurring operation's outputs are the outputs of every work it fired.
+    if pop is None:
+        # An adopted unit: no runs, and the reason is stated rather than a zero being reported.
+        return {"outputs": 0, "by_kind": {}, "has_run": False, "runs_seen": 0,
+                "tokens": _token_summary(k, subject)}
+    join, where, arg = pop
+    # The outputs of the same population, counted through the same join. Two queries per reader
+    # would let them drift apart the way the three copies of this join did.
+    if where.startswith("d.schedule_id"):
         rows = conn.execute(
             "SELECT o.kind AS kind, count(*) AS n FROM outputs o "
-            "JOIN tasks t ON t.id = o.task_id JOIN tasks w ON w.id = t.parent_id "
-            "WHERE w.requested_by = ? GROUP BY o.kind", (f"recurring:{ref}",)).fetchall()
-        total_runs = conn.execute(
-            "SELECT count(*) FROM runs r JOIN tasks t ON t.id = r.task_id "
-            "JOIN tasks w ON w.id = t.parent_id WHERE w.requested_by = ?",
-            (f"recurring:{ref}",)).fetchone()[0]
-    elif kind == "schedule":
-        # A WAKE'S RUNS ARE REACHABLE ONLY THROUGH `dispatches`. Round 123 fixed exactly this for
-        # `probe_from_own_runs` -- whose comment names the hole -- and left the function next to it
-        # writing the same wrong join. `tasks.parent_id` holds the WORK a stage belongs to and NEVER
-        # a schedule id (measured live: `SELECT count(*) FROM tasks WHERE parent_id LIKE 'sch_%'` is
-        # 0), so the `else` arm below matched nothing for a wake and the dossier said so.
-        #
-        # MEASURED LIVE 2026-11-24: **79 of 79 wakes reported `has_run: False, runs_seen: 0`**,
-        # while 46 of them had runs reachable through `dispatches` -- one had 177. The dossier's
-        # first load-bearing part is "what it actually wrote, measured, not declared", and for the
-        # whole wake population it was measuring the empty set and reporting a confident zero. A
-        # zero that means "I looked in the wrong place" is worse than no number, because it reads
-        # as a finding about the automation rather than about the reader.
-        rows = conn.execute(
-            "SELECT o.kind AS kind, count(*) AS n FROM outputs o "
-            "JOIN runs r ON r.id = o.run_id "
-            "JOIN dispatches d ON d.run_id = r.id "
-            "WHERE d.schedule_id = ? GROUP BY o.kind", (ref,)).fetchall()
-        total_runs = conn.execute(
-            "SELECT count(*) FROM runs r JOIN dispatches d ON d.run_id = r.id "
-            "WHERE d.schedule_id = ? AND d.run_id IS NOT NULL", (ref,)).fetchone()[0]
+            "JOIN runs r ON r.id = o.run_id JOIN dispatches d ON d.run_id = r.id "
+            "WHERE d.schedule_id = ? GROUP BY o.kind", arg).fetchall()
     else:
-        # `adopted:<unit>`: the kernel observes an adopted unit's existence, not its runs. Falling
-        # through to the work-id query is harmless -- it matches nothing -- but it is also how the
-        # wake hole stayed invisible, so the reason is stated here rather than left to inference.
         rows = conn.execute(
             "SELECT o.kind AS kind, count(*) AS n FROM outputs o "
-            "JOIN tasks t ON t.id = o.task_id WHERE t.parent_id = ? GROUP BY o.kind", (ref,)).fetchall()
-        total_runs = conn.execute(
-            "SELECT count(*) FROM runs r JOIN tasks t ON t.id = r.task_id "
-            "WHERE t.parent_id = ?", (ref,)).fetchone()[0]
+            "JOIN runs r ON r.id = o.run_id " + join[len("FROM runs r "):]
+            + "WHERE " + where + " GROUP BY o.kind", arg).fetchall()
+    total_runs = conn.execute(
+        "SELECT count(*) " + join + "WHERE " + where, arg).fetchone()[0]
     by_kind = {r["kind"]: r["n"] for r in rows}
     return {
         "outputs": sum(by_kind.values()),
@@ -117,15 +130,14 @@ def _token_summary(k, subject: str) -> dict:
     how much of the population that is. An empty population is unknown for the opposite reason:
     nothing has run.
     """
-    kind, ref = _subject_parts(subject)
+    pop = _population(subject)
+    if pop is None:
+        # An adopted unit has no runs to count. `known: False` with a stated reason, rather than
+        # the confident zero the work-id query used to produce for it.
+        return {"known": False, "runs": 0, "runs_with_tokens": 0, "coverage": None,
+                "runs_with_cost": 0, "cost": 0, "note": _NO_RUNS_NOTE}
+    join, where, arg = pop
     conn = k.wconn
-    if kind == "template":
-        where, arg = "w.requested_by = ?", (f"recurring:{ref}",)
-        join = ("FROM runs r JOIN tasks t ON t.id = r.task_id "
-                "JOIN tasks w ON w.id = t.parent_id ")
-    else:
-        where, arg = "t.parent_id = ?", (ref,)
-        join = "FROM runs r JOIN tasks t ON t.id = r.task_id "
     row = conn.execute(
         "SELECT count(*) AS n, sum(r.tokens_in IS NOT NULL) AS with_tokens, "
         "coalesce(sum(r.tokens_in),0) AS tin, coalesce(sum(r.tokens_out),0) AS tout, "
@@ -200,37 +212,17 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
     failure or a timeout in the history is reported rather than hidden. `source` names which kind of
     probe this is, so a reader never mistakes an observed history for a commanded one.
     """
-    kind, ref = _subject_parts(subject)
+    pop = _population(subject)
+    if pop is None:
+        # An adopted unit: no kernel runs to read, and the reason names it. The message lives here
+        # rather than at the call site so a reader cannot report a bare false for a unit it never
+        # looked at.
+        return {"ran": False, "reason": _NO_RUNS_NOTE}
+    join, where, arg = pop
     conn = k.wconn
-    # THREE POPULATIONS, THREE JOINS. An `operation` is a template and its firings name it in
-    # `requested_by`; an `adopted` unit has no kernel runs at all, so it cannot be proved here and
-    # says so; and a WAKE'S runs are reachable ONLY through `dispatches.schedule_id` --
-    # `tasks.parent_id` holds the WORK a stage belongs to, never a schedule id, so the old
-    # `t.parent_id = <schedule id>` arm matched nothing at all.
-    #
-    # MEASURED LIVE 2026-11-23: the 35 proved rows were **all 35 `operation`**, and 0 of 79 wakes and
-    # 0 of 37 adopted rows could ever be proved -- while 77 of the 79 wakes had runs reachable through
-    # `dispatches` (177, 176, 175 of them on the busiest three). The flip gate requires `probed`, so
-    # objective 2's twice-run probe was structurally unavailable to 116 of the estate's automations,
-    # and nothing said why. The join was the same one `gated_task_ids` uses for its schedule arm.
-    if kind == "schedule":
-        where = ("r.id IN (SELECT d.run_id FROM dispatches d WHERE d.schedule_id = ? "
-                 "AND d.run_id IS NOT NULL)")
-        arg = (ref,)
-        join = "runs r"
-    elif kind == "template":
-        where, arg = "w.requested_by = ?", (f"recurring:{ref}",)
-        join = "runs r JOIN tasks t ON t.id = r.task_id JOIN tasks w ON w.id = t.parent_id"
-    else:
-        # `adopted:<unit>`: the kernel observes an adopted unit's existence, not its runs. There is
-        # no history to count, and inventing one would be the declared-not-measured failure this
-        # module exists to prevent. The reason names it so a reader is not left guessing.
-        return {"ran": False,
-                "reason": (f"an adopted unit ({ref}) has no kernel runs to read: the kernel "
-                           f"observes that it exists and when it was last seen, not what it ran")}
     rows = list(conn.execute(
         f"SELECT r.id AS id, r.started_at AS started_at, r.status AS status "
-        f"FROM {join} "
+        f"{join} "
         f"WHERE {where} AND r.status = 'succeeded' ORDER BY r.started_at DESC LIMIT ?", (*arg, times)))
     if len(rows) < times:
         # "0 SUCCESSES" IS TWO DIFFERENT FINDINGS AND THIS USED TO COLLAPSE THEM. The query above
@@ -246,7 +238,7 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
         # fewer than two successes**. The seven are the interesting ones: something is failing them
         # repeatedly, and the dossier said only that they had not succeeded.
         total = conn.execute(
-            f"SELECT count(*) FROM {join} WHERE {where}", (*arg,)).fetchone()[0]
+            f"SELECT count(*) {join} WHERE {where}", (*arg,)).fetchone()[0]
         if not total:
             return {"ran": False, "seen": 0, "succeeded": len(rows),
                     "reason": ("it has never run: no run at all is reachable for this automation, "
