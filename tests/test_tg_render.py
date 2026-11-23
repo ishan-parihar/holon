@@ -416,7 +416,9 @@ class ScreensPaginateAndNavigate(unittest.TestCase):
         if name == "inbox":
             return _rows_of(decisions=n)
         if name == "approvals":
-            return _rows_of(decisions=n)
+            # The adapter marks whose row it is (`mine`); a fixture that omits it is a queue of
+            # nobody's and renders the empty state.
+            return [dict(r, mine=True) for r in _rows_of(decisions=n)]
         if name == "incidents":
             return [_incident(i, f"class_{i}") for i in range(n)]
         if name == "people":
@@ -554,6 +556,247 @@ class PathsNeverLeakWhereTheHostRuns(unittest.TestCase):
 
     def test_plain_prose_is_untouched(self):
         self.assertEqual("no paths here", R.redact_paths("no paths here"))
+
+
+class TheBoardIsGroupedByStage(unittest.TestCase):
+    """T-12. A flat list of 339 ready rows is a wall; a board is a map.
+
+    The board rendered `task list --stages --status ready` as `• [plan] title` -- the stage as a
+    PREFIX on every line, 15 lines max, no group, no count, no way to reach the other 324. A
+    reader asks "what is waiting in each lane", and the screen answers "here are fifteen things".
+    """
+
+    ROWS = ([{"id": f"tsk_{i}", "stage": "plan", "title": f"Plan the thing {i}",
+              "assignee": None} for i in range(9)]
+            + [{"id": f"tsk_{i}", "stage": "research", "title": f"Research the thing {i}",
+                "assignee": "emp:1"} for i in range(4)]
+            + [{"id": "tsk_x", "stage": "execute", "title": "Do the thing",
+                "assignee": "emp:2"}])
+
+    def test_every_stage_on_the_board_is_named_with_its_count(self):
+        text, _ = R.screen("board", self.ROWS)
+        for stage, n in (("plan", 9), ("research", 4), ("execute", 1)):
+            self.assertIn(stage, text, f"{stage} is missing from the board")
+            self.assertRegex(text, rf"{stage}\s*·\s*{n}\b",
+                             f"{stage} does not carry its count: a group with no count is a "
+                             f"category nobody can judge")
+
+    def test_a_group_opens_only_its_own_stage(self):
+        """The point of a group is that it is a door, not a label."""
+        _text, keyboard = R.screen("board", self.ROWS)
+        groups = [b["callback_data"] for row in keyboard for b in row
+                  if str(b["callback_data"]).startswith("open:board:")]
+        self.assertEqual(len(groups), 3, "one button per stage, not one per row")
+        for stage in ("plan", "research", "execute"):
+            self.assertIn(f"open:board:{stage}", groups)
+
+    def test_a_one_row_stage_is_still_reachable_without_a_second_tap(self):
+        """A class of one must not hide its only row behind a screen."""
+        _text, keyboard = R.screen("board", self.ROWS)
+        flats = [b["callback_data"] for row in keyboard for b in row]
+        self.assertIn("act:show:tsk_x",
+                      flats,
+                      "the only execute row is hidden behind its group button")
+
+    def test_the_board_paginates_its_groups(self):
+        rows = [{"id": f"tsk_{i}", "stage": f"stage_{i % 20}", "title": f"t{i}",
+                 "assignee": None} for i in range(40)]
+        first, _ = R.screen("board", rows, 0)
+        second, _ = R.screen("board", rows, 1)
+        self.assertNotEqual(first, second, "twenty stages must paginate")
+        self.assertIn("page 1 of ", first)
+
+    def test_an_empty_board_says_so(self):
+        text, _ = R.screen("board", [])
+        self.assertIn("Nothing is ready", text)
+
+
+class TheApprovalsScreenSaysWhoseQueueItIs(unittest.TestCase):
+    """T-13. 218 Chair-routed rows and 2 emp-routed ones rendered as one list of 220.
+
+    The screen asked `--approver all` and labelled nothing, so a reader could not tell which
+    approvals were theirs to make. Measured read-only on the live instance 2026-11-23.
+    """
+
+    ROWS = [
+        # `mine` is the ADAPTER'S judgement (it knows who the reader is); the renderer renders it.
+        # A renderer that compared `approver` against the word "chair" would restate a kernel actor
+        # name, which `lint surface.vocab` refuses.
+        {"id": "stg_chair", "grade": 3, "mine": True,
+         "text": "G3 · Approve the platform plan", "approver": "chair"},
+        {"id": "stg_head", "grade": 2, "mine": False,
+         "text": "G2 · Approve the design change",
+         "approver": "emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ"},
+    ]
+
+    def test_every_row_names_its_owner(self):
+        """In the ALL view, because that is the only view where both owners coexist."""
+        text, _ = R.screen("approvals", self.ROWS, view="all")
+        self.assertIn("Approve the platform plan", text)
+        self.assertIn("you", text.lower(),
+                      "the Chair's own row must read as theirs")
+        self.assertIn("emp:", text,
+                      "the emp-routed row must name the owner it routes to")
+
+    def test_the_default_view_is_the_chairs_own(self):
+        text, _ = R.screen("approvals", self.ROWS, view="yours")
+        self.assertNotIn("emp:", text,
+                         "the default view showed rows the Chair cannot decide")
+        self.assertIn("Approvals · yours", text,
+                      "the default view must say whose queue it is")
+
+    def test_the_all_view_shows_both_and_says_so(self):
+        text, _ = R.screen("approvals", self.ROWS, view="all")
+        self.assertIn("emp:", text)
+        self.assertIn("all", text.lower())
+
+    def test_a_toggle_exists_between_the_two_views(self):
+        _text, keyboard = R.screen("approvals", self.ROWS, view="yours")
+        data = [b["callback_data"] for row in keyboard for b in row]
+        self.assertIn("nav:approvals:all", data,
+                      "the default view offers no way to see the whole queue")
+        _text, keyboard = R.screen("approvals", self.ROWS, view="all")
+        data = [b["callback_data"] for row in keyboard for b in row]
+        self.assertIn("nav:approvals", data,
+                      "the all view offers no way back to the Chair's own queue")
+
+
+class TheWindowScreenAnswersWhatHappened(unittest.TestCase):
+    """T-14. `holon window --hours N` already computes it; the phone could not ask.
+
+    "What happened while I was away" is the first question a Chair asks, and `_SCREENS` had no
+    entry for it. The kernel's answer is a run/dispatch census with the refusals that explain
+    themselves -- which is exactly the shape a reader acts on.
+    """
+
+    PAYLOAD = {
+        "window": {"hours": 24.0, "since": "2026-11-22T04:06:25Z"},
+        "runs": {"total": 491, "by_status": {"succeeded": 412, "failed": 78, "timeout": 1},
+                 "failures_by_class": {"result_landed": 56, "permission": 15}},
+        "dispatches": {"total": 3440, "refused": 2947, "dispatched": 491,
+                       "refusals_by_reason": {"no claimable work": 13}},
+    }
+
+    def test_the_census_is_rendered_as_counts_not_json(self):
+        text, _ = R.screen("window", payload=self.PAYLOAD)
+        self.assertIn("491", text, "the run total is the headline")
+        self.assertIn("78", text, "failures are what a reader acts on")
+        self.assertNotIn('"by_status"', text, "the screen shipped the kernel's JSON")
+
+    def test_the_failure_classes_are_named(self):
+        text, _ = R.screen("window", payload=self.PAYLOAD)
+        self.assertIn("result_landed", text.replace("_", "_"),
+                      "a class is the handle a reader takes to the incident")
+        self.assertIn("permission", text)
+
+    def test_the_window_says_how_long_it_covers(self):
+        text, _ = R.screen("window", payload=self.PAYLOAD)
+        self.assertIn("24", text, "a count with no window is not comparable")
+
+    def test_the_top_refusal_is_shown_because_it_is_the_explanation(self):
+        text, _ = R.screen("window", payload=self.PAYLOAD)
+        self.assertIn("no claimable work", text)
+
+    def test_an_empty_window_says_so_rather_than_showing_zeroes(self):
+        text, _ = R.screen("window", payload={"window": {"hours": 24.0},
+                                      "runs": {"total": 0, "by_status": {}},
+                                      "dispatches": {"total": 0, "refused": 0}})
+        self.assertIn("Nothing", text)
+
+
+class ThePhoneCanReadAMessageThread(unittest.TestCase):
+    """T-15. The kernel has five `msg` verbs; the phone used one, by id.
+
+    `msg inbox` returns rows carrying `thread_id`, `to_ref` and `ack_required`. A reader cannot
+    reply to a thread they cannot see.
+    """
+
+    ROWS = [
+        {"id": "msg_1", "kind": "proposal", "body": "Should we adopt the new policy?",
+         "sender": "emp:emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ", "to_ref": "dept:engineering",
+         "thread_id": "th_1", "ack_required": True, "acked_at": None,
+         "ts": "2026-11-23T00:47:10Z", "task_id": None},
+        {"id": "msg_2", "kind": "reply", "body": "Yes, with a caveat.",
+         "sender": "emp:emp_01M76Z7B08AESSPVZW0851EPCD", "to_ref": "dept:engineering",
+         "thread_id": "th_1", "ack_required": False, "acked_at": "2026-11-23T01:00:00Z",
+         "ts": "2026-11-23T01:00:00Z", "task_id": None},
+    ]
+
+    def test_the_inbox_names_the_target_and_the_sender(self):
+        text, _ = R.screen("messages", self.ROWS)
+        self.assertIn("Should we adopt", text, "the body is what the reader came for")
+        self.assertIn("dept:engineering", text, "a message with no target cannot be answered")
+
+    def test_a_reply_is_shown_under_its_thread_not_as_a_second_message(self):
+        text, _ = R.screen("messages", self.ROWS)
+        self.assertIn("Yes, with a caveat", text)
+        self.assertLess(text.index("Should we adopt"), text.index("Yes, with a caveat"),
+                        "a reply rendered before its question reads as a new topic")
+
+    def test_a_required_acknowledgement_is_named_and_offered(self):
+        """`holon msg ack` exists (T-20), so the button that calls it can exist too.
+
+        It did not when this screen was written: the requirement was shown and the verb withheld,
+        because a button that calls a command the kernel lacks is a promise nobody keeps. The verb
+        is in, so the button is too -- and it is a mutation, so it takes two taps.
+        """
+        text, keyboard = R.screen("messages", self.ROWS)
+        data = [b["callback_data"] for row in keyboard for b in row]
+        self.assertIn("act:ack:msg_1", data,
+                      "a message that requires an acknowledgement offers none")
+        self.assertIn("acknowledgement", text, "and the requirement is named in the body")
+
+    def test_a_message_nobody_asked_to_ack_offers_no_ack_button(self):
+        rows = [{"id": "msg_9", "kind": "dm", "body": "FYI", "sender": "emp:1",
+                 "to_ref": "dept:eng", "thread_id": "th_9", "ts": "2026-11-23T00:00:00Z"}]
+        _text, keyboard = R.screen("messages", rows)
+        data = [b["callback_data"] for row in keyboard for b in row]
+        self.assertFalse([d for d in data if d.startswith("act:ack")],
+                         "a message with no ack requirement must not offer one")
+
+    def test_a_thread_opens_as_one_screen(self):
+        """`msg thread <id>` exists; the screen must show it as one conversation."""
+        text, _ = R.screen("thread", payload={"id": "th_1", "subject": "Should we adopt the new policy?",
+                                      "messages": [
+                                          {"sender": "emp:a", "body": "Should we adopt?",
+                                           "ts": "2026-11-23T00:47:10Z"},
+                                          {"sender": "emp:b", "body": "Yes.",
+                                           "ts": "2026-11-23T01:00:00Z"}]})
+        self.assertIn("emp:a", text)
+        self.assertIn("emp:b", text)
+        self.assertIn("Yes.", text)
+        self.assertLess(text.index("Should we adopt?"), text.index("Yes."),
+                        "the thread must read in order")
+
+
+class PlainTextGetsAWayForward(unittest.TestCase):
+    """T-16. Every unmatched sentence answered "Send /help to see what I can do."
+
+    That is a dead end with instructions for escaping it, which is not an answer. A card that
+    offers the four things the kernel can actually do with a sentence is.
+    """
+
+    def test_the_card_offers_the_verbs_that_exist(self):
+        text, keyboard = R.screen("route", {})
+        flat = [b["callback_data"] for row in keyboard for b in row]
+        for verb in ("route:message", "route:request", "route:search"):
+            self.assertIn(verb, flat, f"the card does not offer {verb}")
+        self.assertIn("route:discard", flat, "and a way to say no")
+
+    def test_the_card_makes_no_promise_it_cannot_keep(self):
+        """It performs no write. A button that writes before a confirm is the R4 defect."""
+        _text, keyboard = R.screen("route", {})
+        for row in keyboard:
+            for b in row:
+                self.assertNotIn(b["callback_data"].split(":")[0], ("act", "open"),
+                                 "the routing card must not mutate anything")
+
+    def test_the_card_does_not_offer_a_verb_the_kernel_lacks(self):
+        _text, keyboard = R.screen("route", {})
+        flat = [b["callback_data"] for row in keyboard for b in row]
+        self.assertFalse([d for d in flat if d.startswith("route:") and
+                          d.split(":")[1] not in ("message", "request", "search", "discard")],
+                         "a verb with no kernel command behind it is a promise nobody keeps")
 
 
 class EveryScreenFitsOneMessage(unittest.TestCase):

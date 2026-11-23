@@ -1171,3 +1171,53 @@ class ADueWakeWithNothingToClaimRunsNoDriver(KernelCase):
             "SELECT * FROM dispatches ORDER BY spawned_at DESC LIMIT 1").fetchone()
         self.assertEqual(row["outcome"], "refused", "the empty tick must leave a row saying so")
         self.assertTrue(row["why"], "and the row says why")
+
+
+class AnIncidentAboutRunsThatCannotFailAgainIsClosedCase(KernelCase):
+    """An incident nothing can resolve is an incident nobody reads.
+
+    MEASURED LIVE 2026-11-23: 163 open incidents on the Chair's board, and **91 of the 93**
+    `Incident: runs keep failing on <task>` rows named a task that had since reached `failed`. The
+    work is over -- no run is left to fail -- and the incident stayed open forever.
+
+    `_resolve_incidents` closes the doctor family, and its own docstring gives the reason this
+    matters: "an incident someone has already made obsolete stays open, so nobody reads it, and the
+    next real one arrives beside a pile of closed-but-open ones." The incident generator keys a row
+    per stuck task, so one bad afternoon leaves a hundred permanent entries.
+    """
+
+    def _fixture(self, work_status):
+        """A work in `work_status` (None = still open) and an incident naming it, both written
+        through the kernel's own APIs where they exist."""
+        wid = self.k.work.add_work("fixture: a stuck work", "fixture", dept="eng",
+                                   source="kernel", requested_by="kernel")["id"]
+        if work_status:
+            self.k.work._set(wid, work_status, "fixture")
+        inc = self.k._incident(f"Incident: runs keep failing on {wid}", "runs keep failing")
+        self.assertIsNotNone(inc, "the fixture must create the incident, or this proves nothing")
+        return wid, inc["incident"]
+
+    def test_a_terminal_work_closes_its_run_failure_incident(self):
+        wid, inc = self._fixture("failed")
+        closed = self.k._resolve_run_failure_incidents()
+        self.assertEqual(len(closed), 1, "the fixture must reach the sweep, or this proves nothing")
+        self.assertEqual(self.k.work.get(inc)["status"], "done")
+
+    def test_a_live_work_keeps_its_incident(self):
+        """The other direction: a work that is still open can fail again, so its incident is a live
+        condition and must survive the sweep."""
+        wid, inc = self._fixture(None)
+        self.assertEqual(self.k._resolve_run_failure_incidents(), [],
+                         "a live work's incident must not be swept away")
+        self.assertNotEqual(self.k.work.get(inc)["status"], "done")
+
+    def test_the_close_is_hash_chained_and_names_its_reason(self):
+        wid, inc = self._fixture("failed")
+        self.k._resolve_run_failure_incidents()
+        ev = self.k.wconn.execute(
+            "SELECT actor, to_status, note FROM events WHERE entity_id=? AND to_status='done'",
+            (inc,)).fetchall()
+        self.assertEqual(len(ev), 1, "the close must be an event, not only a row")
+        self.assertEqual(ev[0]["actor"], "kernel",
+                         "a kernel close recorded as the Chair's is the 2026-11-04 defect")
+        self.assertIn("no run is left to fail", ev[0]["note"])

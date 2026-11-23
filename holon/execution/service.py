@@ -5973,6 +5973,59 @@ class Kernel:
                                        f"`holon doctor` itself is the re-check, and this close was "
                                        f"made by the kernel's incident sweep on seeing it clean"[:400])
                 out.append({"incident": row["id"], "title": row["title"], "closed": True})
+        out.extend(self._resolve_run_failure_incidents())
+        return out
+
+    def _resolve_run_failure_incidents(self) -> list[dict]:
+        """Close `Incident: runs keep failing on <task>` once that task is TERMINAL.
+
+        MEASURED LIVE 2026-11-23: 163 open incidents on the Chair's board, and **91 of the 93**
+        `runs keep failing` ones named a task that had since reached `failed`. The work is over --
+        there is no run left to fail -- and the incident stayed open forever.
+
+        `_resolve_incidents` above closes the doctor family, and its own docstring says why this
+        matters: "an incident someone has already made obsolete stays open, so nobody reads it, and
+        the next real one arrives beside a pile of closed-but-open ones." That reasoning covers this
+        family exactly; the sweep simply never reached it. The incident generator keys a row per
+        stuck task, so one bad afternoon leaves a hundred permanent entries.
+
+        A guard is NOT registered here, and that is deliberate rather than an oversight: a doctor
+        incident is re-checked by the doctor check that just went clean, but a run-failure incident
+        is re-checked by the task itself -- when the task is terminal there is no live condition to
+        guard, and registering a guard for one would fire forever on a closed work. So the waiver is
+        recorded instead, which is the same escape `_resolve_incidents` uses for a check with no
+        `[checks.class]` entry.
+        """
+        out: list[dict] = []
+        with write_txn(self.wconn):
+            rows = self.wconn.execute(
+                "SELECT id, title FROM tasks WHERE stage IS NULL AND source='kernel' AND "
+                "title LIKE 'Incident: runs keep failing on %' AND status IN "
+                "('open','blocked','waiting','needs_input')").fetchall()
+            for row in rows:
+                ref = row["title"][len("Incident: runs keep failing on "):].strip()
+                if not ref:
+                    continue
+                target = self.wconn.execute("SELECT status FROM tasks WHERE id=?",
+                                            (ref,)).fetchone()
+                if target is None:
+                    # The work is gone -- completed and collected, or deleted. Either way there is
+                    # nothing left to fail, which is the same close.
+                    status = "gone"
+                else:
+                    status = target["status"]
+                    if status not in vocab.TERMINAL:
+                        continue
+                self.work._finish(self.work.get(row["id"]), "done",
+                                  f"the work {ref} is {status}; no run is left to fail",
+                                  actor="kernel")
+                self.auth._put_raw(
+                    f"incident:{row['id']}:waived",
+                    f"the work {ref} this incident named is {status}, so no run is left to fail and "
+                    f"there is no live condition to guard. This close was made by the kernel's "
+                    f"incident sweep; the task itself is the re-check, and a guard would fire "
+                    f"forever on a closed work"[:400])
+                out.append({"incident": row["id"], "title": row["title"], "closed": True})
         return out
 
     def _doctor_guard_exists(self, check: str) -> str | None:

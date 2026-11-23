@@ -222,7 +222,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon lifecycle adopt` `--apply` `--then-testing` `--prune-orphans` | chair | declare every automation the kernel runs that has no lifecycle row, and report the rows whose subject no longer exists. Dry-run unless --apply: declaring starts an automation at proposed, and a proposed automation does not fire |
 | `holon lifecycle dossier` `--probe` `--runs` <ref> | any | one automation's quality dossier: what it actually wrote (measured), its runs by failure class, and how long it ran the last --run |
 | `holon lifecycle gates` | any | every automation the breaker is holding back, with the mode and the reason -- a refusal nothing explains is the failure this surface exists to prevent |
-| `holon lifecycle list` | any | every automation and its lifecycle state: proposed, testing, production or retired |
+| `holon lifecycle list` | any | every automation and its lifecycle state (proposed, testing, production, retired) and whether its quality dossier is proved -- a TESTING row with a proved dossier is one the Chair may flip |
 | `holon lifecycle promote` `--kind` `--dossier` <ref> | chair | flip an automation from testing to production: grant it full autonomy (Chair only) |
 | `holon lifecycle release` `--stage` <ref> | chair | release a gated automation to ONE probe run: it runs once, and a failure re-locks it |
 | `holon lifecycle retire` `--kind` `--why` <ref> | chair | take an automation out of service, with a reason |
@@ -259,6 +259,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 
 | Command | Actor | What it does |
 |---|---|---|
+| `holon msg ack` `--as` <message> | employee | acknowledge a message: `acked_at` is stamped and the heartbeat stops re-offering it |
 | `holon msg inbox` `--as` | employee | your messages (and your department's) |
 | `holon msg reply` `--as` `--literal` <message> <body> | employee | answer a message, in the thread it belongs to |
 | `holon msg request` `--as` `--intent` `--acceptance` `--service` `--priority` <dept> <title> | employee | ask another department for work (it becomes work there) |
