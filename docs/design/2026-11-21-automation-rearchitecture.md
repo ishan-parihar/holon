@@ -3360,3 +3360,63 @@ and forbidding a hardcoded `probed=True`.
 
 The trap: the first version of that assertion used the substring `probed=True`, which matches inside
 `refresh_probed=True` -- so the guard fired on its own keyword.
+
+## 5bb. Round 91: why the work is G2 -- the verification that would graduate it cannot run
+
+Rounds 79, 82 and 86 stopped at the authority table: 206 approvals wait on the Chair because every
+employee holds G1 and the work is graded G2/G3. This round asked the next question -- **why is the
+work G2?**
+
+    ready approvals at G2   144
+    ready approvals at G3    62
+    ready approvals at G1     2   (employees hold G1, and do sign these)
+
+The grade reasons name two floors. One is escapable:
+
+> "task class 'X' has fewer than 3 verified successes (novel work): floor G2"
+
+`grading.verified_in_class` counts distinct works with an `execute` output at `verified=1`. Three
+verified successes and a class stops being novel, dropping to G1 -- which an employee can sign.
+
+### The counter that would graduate it is starved
+
+    execute outputs                226
+    of those, verified=1             9   (4%)
+    of those, in a classed task      1
+
+So the novelty floor almost never lifts.
+
+### Because the verify stage cannot do its job
+
+    verify runs   26 failed   18 succeeded   1 timeout      (58% failure)
+
+The agents' logs named the causes.
+
+**(a) The CLI was not executable by the agent user.** `spawnSync
+/home/ishanp/.local/bin/holon EACCES`, so `holon_tasks`, `holon_status`, `holon_run` and
+`holon_recall` all failed. **Verified already fixed**: the binary is 755 with an ACL of
+`user:<agent>:r-x`, and mentions stop dead after 11-21.
+
+    11-16: 8    11-17: 1    11-20: 9    11-21: 1    since 11-22: 0
+
+**(b) The venture workdir is unreadable.** `/home/ishanp/organism` is `drwx--x---` with
+`user:<agent>:--x` -- traverse without read. A body can `cd` in but cannot `ls`, so every "does the
+claimed artifact exist?" check is unanswerable. The agent said it better than I could:
+
+> my policy grants the root but the OS denies it -- that's a real reach gap
+
+The directory does not exist at all, and `workdir.missing` already warns for it, naming the verify
+stage. So this half is covered, and I **removed a new check I had written** for it rather than add a
+duplicate that finds nothing.
+
+### Recommendation, not done
+
+`workdir.missing` is a WARNING, and `_doctor` opens an incident only for errors. So a work whose
+verify stage can never run reaches nobody. The existing comment justifies the warning -- the run
+falls back to the run directory and still works -- and upgrading it is a severity change that would
+open incidents. That is the Chair's call.
+
+### The chain, in one line
+
+A workdir nobody can read -> a verify stage that cannot verify -> a novelty counter that never
+reaches three -> a class that stays G2 forever -> an approval only the Chair can sign.
