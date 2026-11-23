@@ -27,6 +27,8 @@ import os
 import subprocess
 import sys
 import unittest
+
+from holon.core import vocab
 from pathlib import Path
 
 from tests.helpers import KernelCase
@@ -86,12 +88,19 @@ class TheFiveChokepointsAreCountedFromTheirOwnTables(KernelCase):
         # 'ready' and not 'open', because the schema's CHECK forbids 'open' on a staged row --
         # and the first version of this count queried ('open','claimed'), which reported 0 with
         # two approvals actually waiting on the live instance.
-        task(self.conn, "t_open", stage="approve", status="ready")
-        task(self.conn, "t_done", stage="approve", status="done")
-        task(self.conn, "t_plan", stage="plan", status="ready")
+        # A PARENT is required: the count is taken from `awaiting_approval`, which JOINs the work
+        # the approve stage belongs to. A fixture approve row with no parent is dropped by that
+        # join, so it would assert against a query that never saw it.
+        task(self.conn, "w_open")
+        task(self.conn, "t_open", parent_id="w_open", stage="approve", status="ready",
+             approver=vocab.CHAIR)
+        task(self.conn, "t_done", parent_id="w_open", stage="approve", status="done",
+             approver=vocab.CHAIR)
+        task(self.conn, "t_plan", parent_id="w_open", stage="plan", status="ready")
         self.conn.commit()
         data = json.loads(run(self.k.home.root, "--json", "queues").stdout)
-        self.assertEqual(data["chokepoints"]["chair_approve"], 1)
+        self.assertEqual(data["chokepoints"]["chair_approve"], 1,
+                         "the Chair's one ready approval, and not the done one")
 
     def test_the_incident_queue_counts_open_incidents_only(self):
         # incidents are UNSTAGED work (stage IS NULL), which is what makes them 'open'
@@ -142,3 +151,28 @@ class WhatItCannotSeeIsSaidOutLoud(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+    def test_the_chair_queue_is_taken_from_the_derivation_status_uses(self):
+        """The label names the Chair, so the count must be the Chair's -- from the SAME place
+        `holon status` gets it.
+
+        MEASURED LIVE 2026-11-23: this counted `stage='approve' AND status IN ('ready','claimed')`
+        -- every approve stage, whoever it is assigned to -- and printed it as "waiting on the
+        Chair". The estate read 254 by that query and 252 by `awaiting_approval(vocab.CHAIR)`,
+        because two approvals were assigned to employees, who sign their own G1 work. The two
+        surfaces disagreed by two on a number both labelled the same way, and the larger one was
+        attributed to the wrong person.
+
+        This is a SOURCE guard rather than a behavioural one on purpose: the subprocess fixture
+        builds its own Kernel over the scratch home, and a behavioural assertion here proved brittle
+        against that indirection while the underlying derivation is a one-line fact. The
+        derivation itself is covered by the work tests; what needs pinning is that `queues` reads it
+        rather than a second count of its own.
+        """
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_queues)
+        self.assertIn("awaiting_approval(vocab.CHAIR)", src,
+                      "the Chair's queue must come from the same derivation `holon status` uses, "
+                      "so two surfaces cannot disagree about the number")
+        self.assertIn('"employee_approve"', src,
+                      "and the employee-owned approvals are counted separately, with their own owner")

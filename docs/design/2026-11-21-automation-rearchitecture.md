@@ -3646,3 +3646,40 @@ uses, so the two surfaces cannot disagree about the number.
 Of 178 automations, **35 qualify** for a probe on their own successful runs and **all 35 are
 proved**. `probed=35` is complete, not stalled. The remaining 143 need either more successful runs
 or a commanded probe (`holon lifecycle dossier <ref> --probe '<command>'`).
+
+## 5bh. Round 98: the same number, on a third surface, disagreeing again
+
+After fixing `digest` (round 97), checking whether `status`, `digest` and `queues` agree:
+
+    holon status   awaiting YOUR approval: 252
+    holon queues   chair approve            254 waiting on the Chair
+
+`queues` counted `stage='approve' AND status IN ('ready','claimed')` -- every approve stage,
+whoever it is assigned to -- and printed it as "waiting on the Chair". `awaiting_approval(
+vocab.CHAIR)`, which `status` uses, filters `approver='chair'`.
+
+The 2-row difference is exactly the two G1 approvals assigned to employees, who do sign their own.
+
+So the larger number was attributed to the wrong person, on a line that names him.
+
+### Fixed
+
+The count comes from the same derivation `status` uses, and the employee-owned ones are counted
+SEPARATELY rather than folded in -- they are a different queue with a different owner:
+
+    chair approve   252 waiting on the Chair (2 more with employees, who sign their own)
+
+Both numbers are in `--json` as `chair_approve` / `employee_approve`, and a source guard pins that
+`queues` reads the shared derivation, so a local count cannot drift from `status` again.
+
+### Two fixture lessons
+
+`awaiting_approval` JOINs the parent work, so a fixture approve row needs a parent or the query
+never sees it. And a behavioural assertion through the subprocess fixture proved brittle where a
+source guard is stable -- the durable assertion is that `queues` READS the shared derivation.
+
+### Checked and found correct
+
+`holon census` reports 5 `[undeclared]` classes (adapter, design-record, docs, skill, test, tools).
+That is by design: its own docstring says the distance between the Manifest's declaration and what
+is on disk IS the finding, and `--check` fails only on a declared class with nothing on disk.
