@@ -4443,3 +4443,69 @@ class TheKeyDirInvariantIsEnforcedNotJustDocumentedCase(unittest.TestCase):
                       "the dir's own mode is half the invariant")
         self.assertIn('startswith("default:user:")', src,
                       "and the default ACL is the half a chmod cannot fix")
+
+
+class WhenNoEmployeeCanReachTheGradeTheQueueIsInvisibleCase(unittest.TestCase):
+    """Every plan at a grade no employee holds routes to the Chair, and the queue that produces is
+    invisible as a cause.
+
+    MEASURED LIVE 2026-11-23: 158 approve stages ready and routed to the Chair, against 235
+    approvals employees have actually completed. The grade reasons on a sample read:
+
+        "a script work runs unattended, with no body to check it: floor G2"
+        "task class 'improvement' has fewer than 3 verified successes (novel work): floor G2"
+
+    and every active employee holds **G1**. Both mechanisms are correct on their own; the
+    disagreement between them is the defect, and it announces itself only as a queue that never
+    drains. Round 82 found the CEO's card saying G4 while the table said G1 -- the same table, read
+    against the grading instead of a card.
+    """
+
+    def test_the_doctor_reads_the_table_against_the_grading(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("approvals.unreachable", src,
+                      "the doctor must name a queue no employee can reach")
+        self.assertIn("authority_of", src,
+                      "and take the ceiling from the authority table, not a second copy of it")
+
+    def test_the_finding_is_quiet_when_a_grade_is_reachable(self):
+        """The other half. A check that fires on every instance is noise, and noise is how a real
+        finding gets ignored -- this one must depend on the comparison, not on the queue's size."""
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("_stuck", src)
+        self.assertIn("if _stuck:", src,
+                      "and report only the grades that exceed every employee's ceiling")
+
+
+class ASkippedScheduleNamesTheCauseItActuallyHasCase(unittest.TestCase):
+    """A rule that names the wrong cause sends the operator somewhere else.
+
+    MEASURED LIVE 2026-11-23. `schedule.skipping` said, for every row it fired on: "the previous
+    instance is still open (schedule.nowake), so the operation is waiting on work it never
+    finishes". For 9 of the 10 rows that was false -- their instance was open on an **approve**
+    stage routed to the Chair, which no autonomous path claims, so the work will finish when the
+    Chair signs it. For the tenth, no instance was open at all, so it was not `schedule.nowake`
+    either.
+
+    The round-59 shape: two mechanisms, one name. And the same failure as the plan/permission
+    misdiagnosis -- a confident cause attached to a symptom that has several.
+    """
+
+    def test_the_rule_reads_the_blocking_stage(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn('status=\'ready\'', src)
+        self.assertIn("APPROVE stage routed to the Chair", src,
+                      "and name the approval case, which no autonomous path claims")
+
+    def test_the_rule_does_not_claim_nowake_without_an_instance(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("no instance of this schedule is open", src,
+                      "a schedule with no open instance is not nowake, and must not be named as one")

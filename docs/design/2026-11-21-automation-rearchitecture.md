@@ -3098,3 +3098,58 @@ Proven against a deliberately broken copy: all four findings fire. The live esta
 A documented invariant that no mechanism enforces is not an invariant. It is a comment that reads
 like a guarantee -- and in a security argument, that is worse than no comment at all, because a
 reader stops looking.
+
+## 5aw. Round 86: the grading floors sit above every employee, so the queue can only grow
+
+Investigating 10 `schedule.skipping` errors found 11 recon schedules sharing one shape:
+
+    [research done, plan done, approve READY]      no live run, not abandonable
+
+The approve stage routes to the Chair and no autonomous path claims Chair-assigned work, so the
+schedule skips forever. That is not a bug in `_recurring_instance_abandoned` -- it correctly
+requires no live run AND no ready stage, and a ready approve is exactly what it must protect.
+
+### Why the queue only grows
+
+    ready approve stages routed to the Chair     158
+    approvals employees have actually completed  235
+
+Employees do sign. They just cannot sign these. Grade reasons from a live sample:
+
+> "a script work runs unattended, with no body to check it: floor G2"
+> "task class 'improvement' has fewer than 3 verified successes (novel work): floor G2"
+
+and the highest authority any active employee holds is **G1**.
+
+Both mechanisms are correct on their own. The disagreement between them is the defect, and it
+announces itself only as a queue that never drains -- 107 ready at G2, 52 at G3, nobody able to
+sign any of them.
+
+### `approvals.unreachable`
+
+Compares the authority table to the grades of ready Chair-routed approvals, reports the grades that
+exceed every employee's ceiling with counts, and says plainly that widening authority or lowering a
+floor is the Chair's. Proven both directions on a copy: fires at 159, silent after granting one
+employee G3.
+
+This is round 82's table read against the grading instead of against a card.
+
+### And the message was wrong
+
+`schedule.skipping` asserted a cause: "the previous instance is still open (schedule.nowake), so the
+operation is waiting on work it never finishes." For 9 of the 10 rows that was false -- their
+instance was open on an approve stage. For the tenth, no instance was open at all.
+
+A rule that names the wrong cause sends the operator to `schedule.nowake` for a condition that has
+nothing to do with it. The round-59 shape (two mechanisms, one name), and the same failure as round
+83's plan/permission misdiagnosis.
+
+Now it reads the blocking stage. Two bugs on the way, both mine, both caught by running it rather
+than by reading it: `_prev` is already the id, so `_prev[0]` took its first character and matched
+nothing; and `q()` takes varargs, not a tuple.
+
+### The standing decision this leaves with the Chair
+
+Either widen an employee's authority to G2 for their own class, or lower the script-lane and
+novel-class floors. Both are coherent. What is not coherent is a queue that grows without anyone
+having chosen which is in force.
