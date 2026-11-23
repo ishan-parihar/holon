@@ -6906,11 +6906,26 @@ class Kernel:
         # `failed`, not `ready` — and a command that fails every night ended its work `failed` and
         # told nobody. A job that later SUCCEEDED is not counted: its failed stages are `failed`
         # but its work is `done`, so the second condition does not hold.
+        #
+        # AND THE COUNT IS WINDOWED AT THE LAST SUCCESS, because a cumulative counter read as
+        # current state is the round-114 shape in a second place. Measured live 2026-11-24: this
+        # query had NO time bound, so a work whose runs failed on 11-17 and every one since
+        # SUCCEEDED still matched -- 21 of the 89 rows it would have opened or refreshed an
+        # incident for are exactly that, because a `retry` leaves the earlier failures in `runs`
+        # while the work moved on. An incident for a condition that ended six days ago is not
+        # news; it is a report that costs a body a session to investigate and finds nothing.
+        #
+        # The anchor is the job's own last SUCCESS, not a wall clock: a job that has never
+        # succeeded is counted in full (its first failures are its history), and one that has
+        # succeeded is counted only from its last success forward.
         for r in self.wconn.execute(
                 "SELECT w.id AS job_id, max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp "
-                "FROM runs r JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id WHERE r.status='failed' "
-                "AND (t.status IN ('ready','claimed') OR w.status='failed') GROUP BY t.parent_id, t.stage "
-                "HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
+                "FROM runs r JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id "
+                "WHERE r.status='failed' AND (t.status IN ('ready','claimed') OR w.status='failed') "
+                "AND r.started_at > (SELECT coalesce(max(r2.started_at), '') "
+                "                    FROM runs r2 JOIN tasks t2 ON t2.id=r2.task_id "
+                "                    WHERE t2.parent_id=t.parent_id AND r2.status='succeeded') "
+                "GROUP BY t.parent_id, t.stage HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
                 (int(h["run_failures_for_incident"]),)).fetchall():
             # The title names the JOB, not the stage that failed: a retry is a new stage, so a
             # stage-named title opened a new incident on every attempt and the dedupe never
