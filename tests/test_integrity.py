@@ -4308,3 +4308,36 @@ class AVacantSlotIsWorkNobodyCanMoveCase(unittest.TestCase):
                       "compare against ready work")
         self.assertIn("if not _lost", src,
                       "and stay quiet when no ready work needs what the slot would perform")
+
+
+class AJobDescriptionThatNamesAGradeIsAClaimCase(unittest.TestCase):
+    """A card that names a grade must match the authority table, or the employee is misinstructed.
+
+    MEASURED LIVE 2026-11-23. The CEO's own job description said "your initial authority is G4 (the
+    CEO slot's `ceo_initial_max`)", and the authority table said G1. Both were produced by the same
+    `hire` call: the NUMBER comes from the live autonomy policy (`supervised` gives
+    `ceo_initial_max = 1`), the PROSE was hand-written and has no generator. Behaviour was correct --
+    routing reads the table -- so nothing failed. What was wrong was the organization's description
+    of itself, in the one sentence an employee reads to decide what it may sign off. An employee that
+    believes it holds G4 will attempt a G4 approval, be refused, and read the refusal as a defect.
+
+    The rule: a named grade is a claim, and the doctor checks it against the grant.
+    """
+
+    def test_the_doctor_compares_the_card_to_the_table(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("card.authority", src,
+                      "the doctor must report a job description whose named grade is not the grant")
+        self.assertIn("authority_of", src,
+                      "and read the grant from the authority table, not from another copy of the number")
+
+    def test_the_check_is_silent_when_the_card_matches(self):
+        """The other half: a check that fires on every card is noise, and noise is how a real finding
+        gets ignored."""
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("if _held != _claims", src,
+                      "and stay quiet when the prose and the grant agree")

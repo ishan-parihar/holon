@@ -2876,3 +2876,53 @@ contract was ever consulted, so the era of real contract validation only began a
 
 Recording it so the next agent who finds `missing 'terrain[0].source'` does not re-investigate
 a change that is working as designed.
+
+## 5as. Round 82: the card said G4, the table said G1
+
+Following the 88-item Chair queue back to its cause.
+
+`resolve_approver` is correct -- HOD, then CEO, then Chair, and nobody approves their own plan.
+So the queue is the authority table, and the table is stark:
+
+    chair                              G4
+    every employee                     G1
+
+Then the CEO's own card:
+
+> Approve within authority: your initial authority is **G4** (the CEO slot's `ceo_initial_max`).
+> Approvals beyond it route to the Chair; never approve your own plan.
+
+and the grant:
+
+    org.authority_of(ceo, None)  ->  1
+
+Both were written by the same `hire` call. `org.py:277` writes the *number* from
+`self.policy(EXECUTIVE)["ceo_initial_max"]`, which is **1** while the autonomy profile is
+`supervised`. The *prose* was hand-written when Ava was hired on 2026-10-21 and has no generator.
+
+### Why it matters when nothing failed
+
+Routing reads the table, so behaviour was correct the whole time. What was wrong was the
+organization's description of itself, in the one sentence an employee reads to decide what it
+may sign off. An employee that believes it holds G4 will attempt a G4 approval, be refused, and
+read the refusal as a defect.
+
+### The fix
+
+Corrected the live card to name G1 and the profile that produces it, and added `card.authority`
+to the doctor: a job description matching `authority is G(\d)` must name the grade
+`org.authority_of` actually holds. Proven both directions on a copy -- silent on a match, fires
+on a reintroduced mismatch.
+
+### An instrument note worth keeping
+
+The copy-based rehearsal first read **stale data**: `cp work.db` does not carry the WAL, so the
+live write was invisible to the rehearsal and the check appeared not to fire. The fix is
+`PRAGMA wal_checkpoint(TRUNCATE)` before copying. A rehearsal that reads a stale copy is worse
+than no rehearsal, because it reports a pass for a check that never ran.
+
+### Still the Chair's
+
+Widening an employee's authority is the Chair's decision, and the queue stays until they either
+grant department heads a G2 ceiling for their own class or accept that interventions scale with
+throughput. Both are coherent; the queue growing without anyone having chosen is not.
