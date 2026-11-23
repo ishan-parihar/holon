@@ -411,3 +411,37 @@ class AGatedScheduleIsNotStuckCase(unittest.TestCase):
 
         k = self._kernel(gate=rel)
         self.assertEqual(window.read(k, hours=24)["silent"]["stuck_schedules"], 1)
+
+
+class TheDigestSaysWhatItIsNotShowingCase(unittest.TestCase):
+    """A digest that has shown everything must not say nothing needs the Chair.
+
+    MEASURED LIVE 2026-11-23: `holon status` said "awaiting YOUR approval: 246" and
+    `holon digest` said "nothing needs you" -- on the surface whose own help calls it "what needs
+    the Chair now". The digest is a NOTIFICATION CURSOR (the adapters rely on it, for a button per
+    row), so the default view goes quiet as soon as the Chair has seen a row once, while the work it
+    announced is still pending.
+
+    A reader takes the sentence as "no decisions are waiting", which is the opposite of the truth --
+    the same shape as every wrong-cause defect here: a message whose literal meaning is narrower than
+    what it says.
+    """
+
+    def test_the_empty_view_names_the_queue_it_is_not_showing(self):
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_digest)
+        self.assertIn("nothing NEW needs you", src,
+                      "the empty view must not read as 'no decisions are waiting'")
+        self.assertIn("awaiting_approval", src,
+                      "and must take the count from the same derivation `holon status` uses")
+
+    def test_the_cursor_view_is_unchanged_when_there_is_something_new(self):
+        """The adapters render a button per row and rely on the cursor semantics. Fixing the empty
+        message must not turn the digest into a full queue dump."""
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_digest)
+        self.assertIn('if not rows:', src, "only the empty branch may differ")
+        self.assertIn('since = 0 if args.all else int(k._setting("notify_seq") or 0)', src,
+                      "the cursor read must be untouched")

@@ -778,7 +778,26 @@ def cmd_digest(args, k):
     # locked out of the surface it draws.
     since = 0 if args.all else int(k._setting("notify_seq") or 0)
     rows = k.digest_rows(since)
-    _out(args, rows, "\n".join(r["text"] for r in rows) or "nothing needs you")
+    # "NOTHING NEEDS YOU" IS FALSE WHEN THE QUEUE IS FULL, AND THE CURSOR IS WHY. The digest is a
+    # NOTIFICATION cursor -- "what is new since you last looked" -- and the adapters rely on that,
+    # because a button per row is how the Chair acts. But the default view therefore goes quiet as
+    # soon as the Chair has seen a row once, while the work it announced is still pending. Measured
+    # live 2026-11-23: `holon status` said "awaiting YOUR approval: 246" and `holon digest` said
+    # "nothing needs you" -- on the surface whose own help says it is "what needs the Chair now".
+    #
+    # A reader takes the sentence as "no decisions are waiting", which is the opposite of the truth,
+    # and it is the exact shape as every wrong-cause defect here: a message whose literal meaning is
+    # narrower than what it says. So the empty view names the queue it is not showing, through the
+    # SAME derivation `holon status` uses, so the two surfaces cannot disagree about the count.
+    if not rows:
+        _mine = k.work.awaiting_approval(vocab.CHAIR)
+        _tail = ""
+        if _mine:
+            _tail = (f" ({len(_mine)} decision(s) are still waiting -- `holon digest --all` "
+                     f"shows what you have not seen; `holon status` counts the queue)")
+        _out(args, rows, "nothing NEW needs you" + _tail)
+        return
+    _out(args, rows, "\n".join(r["text"] for r in rows))
 
 
 @command("chair-check", "chair", "is this channel identity the Chair? the seam an inbound channel "
