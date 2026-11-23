@@ -3952,6 +3952,12 @@ class Kernel:
         # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
         # 883 of 2,106 ready stages were orphaned this way.
         orphaned = _housekeep("sweep_orphans", self.work.sweep_orphans) or []
+        # IG-3: CLOSE THE DISPATCHES THAT DIED BEFORE THEY CLAIMED. A child killed on the way to
+        # `claim` (OOM, SIGKILL, a crash in the interpreter) leaves a `finished_at IS NULL` row
+        # forever; the reaper closes each as `crashed` through the same path a death-report uses, so
+        # the dead count stops growing and the breaker sees it. Fault-isolated like every housekeeping
+        # step: a reap that raises is named in `degraded`, never takes the tick with it.
+        _housekeep("reap_dead_dispatches", self._reap_dead_dispatches)
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()
@@ -4347,6 +4353,40 @@ class Kernel:
                                                check=self.breaker_check_for(cls))
         except sqlite3.Error as e:
             self._dispatch_log(f"could not record the outcome of {dispatch_id}: {e}")
+
+    def _reap_dead_dispatches(self) -> list[dict]:
+        """Close out dispatches that started and never reported (IG-3's pre-claim reaper).
+
+        The heartbeat writes the dispatch row BEFORE it spawns the child, so a child that dies on the
+        way to `claim` -- an OOM kill, a SIGKILL, a crash in the interpreter itself -- leaves a row
+        with `finished_at IS NULL` forever. `doctor dispatch.dead` COUNTS those, but until now nothing
+        CLOSED them, so the count only grew (the live instance carried 28) and any schedule slot a
+        dead dispatch wedged stayed wedged.
+
+        The reaper runs in the tick's pre-chain (beside `sweep_leases` / `revert_stale_probes`) and
+        closes each dead dispatch as `crashed` via the SAME `record_dispatch` path the child's own
+        death-report would have used: the outcome vocabulary stays closed, the breaker sees the
+        failure (schedule subject), and the dead count stops growing. A row younger than the
+        threshold is NOT reaped -- it may be mid-claim; an already-finished row is left. Reaping is
+        best-effort and contained by the housekeeping fault boundary, like every other pre-chain step.
+        """
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        try:
+            rows = self.wconn.execute(
+                "SELECT id, spawned_at FROM dispatches WHERE finished_at IS NULL AND spawned_at<? "
+                "ORDER BY spawned_at LIMIT 200", (cutoff,)).fetchall()
+        except sqlite3.Error:
+            return []
+        reaped = []
+        for r in rows:
+            try:
+                self.record_dispatch(r["id"], "crashed",
+                                     "reaped: dispatched and never claimed a run (the child died before "
+                                     "it could report its own death)")
+                reaped.append(r["id"])
+            except Exception:
+                continue
+        return [{"trigger": "dispatch_reaper", "reaped": len(reaped)}] if reaped else []
 
     def _dispatch_subject(self, dispatch_id: str) -> str | None:
         """The task this dispatch was for, resolved through the run, or None.

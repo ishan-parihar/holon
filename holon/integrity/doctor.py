@@ -27,6 +27,28 @@ import time
 # reported, not guessed at
 EXTERNAL_STORE_VERSIONS = ("1",)
 
+# Three tick cadences (2 min each) without a stamp: the heartbeat is dead. One rule, called by both
+# the `heartbeat.stale` doctor check AND the out-of-tick `holon watchdog` — so a watchdog can never
+# disagree with the doctor about what "stale" means.
+HEARTBEAT_STALE_MIN = 6
+
+
+def heartbeat_age_minutes(k) -> tuple[str, float | None]:
+    """The age of `.clock/last_tick` in minutes, and its state: 'fresh' | 'stale' | 'absent' | 'unreadable'.
+
+    An ABSENT stamp is NOT a dead clock (a young instance has not ticked yet); an UNREADABLE one is
+    the same exposure as a stale one (the heartbeat cannot prove it is alive). Only a stamp that
+    exists, reads, and is older than `HEARTBEAT_STALE_MIN` is 'stale'. Returns `(state, age_min)`.
+    """
+    stamp = k.home.root / ".clock" / "last_tick"
+    if not stamp.exists():
+        return ("absent", None)
+    try:
+        age = (time.time() - int(stamp.read_text().strip())) / 60
+    except (ValueError, OSError):
+        return ("unreadable", None)
+    return ("stale" if age > HEARTBEAT_STALE_MIN else "fresh", age)
+
 
 def _isolation(k, add) -> dict:
     """The trust boundary (docs/BYLAWS.md §11), checked from the agent's side: the runner is asked, as the
@@ -1336,6 +1358,50 @@ def run(k) -> list[dict]:
                     f"{r[1]} stage {r[0]}: its task class {r[4]!r} is held by no active employee in reach — "
                     "no one may claim it (give an employee that class, or change the work's class)")
 
+    # WHEN NO EMPLOYEE CAN REACH THE GRADE, EVERY SUCH PLAN ESCALATES TO THE CHAIR -- AND THE QUEUE
+    # THAT PRODUCES IS INVISIBLE AS A CAUSE. Measured live 2026-11-23: 158 approve stages ready and
+    # routed to the Chair, against 235 approvals employees have actually completed. The grade reasons
+    # on a sample read:
+    #
+    #   "a script work runs unattended, with no body to check it: floor G2"
+    #   "task class 'improvement' has fewer than 3 verified successes (novel work): floor G2"
+    #
+    # and every employee holds **G1**. So the two structural floors sit one above every employee's
+    # ceiling, and the whole script-lane and novel-work estate can only be signed off by the Chair.
+    # Both mechanisms are correct on their own; the disagreement between them is the defect, and it
+    # announces itself only as a queue that never drains. Round 82 found the CEO's card said G4 and
+    # the table said G1 -- this is the same table, read against the grading instead of a card.
+    #
+    # Reported as a finding with counts, not fixed: widening an employee's authority is the Chair's
+    # (set_authority's own contract), and so is changing the floors. What the kernel can do is stop
+    # the cause from being silent.
+    try:
+        _emp_max = -1
+        _who = None
+        for _e in q("SELECT id, name FROM employees WHERE status IN ('active','probation')"):
+            _g = k.org.authority_of(approver_ref(_e[0]), None)
+            if _g > _emp_max:
+                _emp_max, _who = _g, _e[1]
+        _wait = {}
+        for _t in q("SELECT grade, count(*) FROM tasks WHERE stage='approve' AND status='ready' "
+                    "AND approver=? GROUP BY grade", vocab.CHAIR):
+            _wait[_t[0]] = _t[1]
+        _stuck = {g: n for g, n in _wait.items() if g is not None and g > _emp_max}
+        if _stuck:
+            _n = sum(_stuck.values())
+            _grades = ", ".join(f"G{g}: {n}" for g, n in sorted(_stuck.items()))
+            add("error", "approvals.unreachable",
+                f"{_n} ready approval(s) sit at a grade no employee can sign ({_grades}), so every "
+                f"one routes to the Chair: the highest authority any active employee holds is "
+                f"G{_emp_max} ({_who}), and the grading floors that produce these grades -- "
+                f"script-lane work and novel task classes among them -- sit above it. The queue grows "
+                f"without bound and no code path can clear it. Either widen an employee's authority "
+                f"(`holon hr authority <emp> <class> <grade> <reason>`) or lower the floors; both are "
+                f"the Chair's, and this is the measurement that makes the choice visible")
+            parts["approvals"] = parts.get("approvals", 0) + 1
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "approvals.unreadable", f"approval reach could not be read: {e}")
+
     # A JOB DESCRIPTION THAT NAMES A GRADE IS A CLAIM, AND NOTHING CHECKED IT AGAINST THE AUTHORITY
     # TABLE. Measured live 2026-11-23: the CEO's own card said "your initial authority is G4 (the CEO
     # slot's `ceo_initial_max`)", and the authority table said G1 -- because `hire` writes the number
@@ -1673,10 +1739,50 @@ def run(k) -> list[dict]:
         n = q("SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
               "AND note LIKE 'skipped: %'", sid)[0][0]
         if n >= 2:
+            # SAY THE ACTUAL CAUSE, OR SAY NONE. This message used to assert one -- "the previous
+            # instance is still open (schedule.nowake), so the operation is waiting on work it never
+            # finishes" -- and measured live 2026-11-23 that was false for 11 of the 13 rows it
+            # fired on. Their instance was open, and it was waiting on an APPROVE stage routed to the
+            # Chair, which no autonomous path claims. The work will finish; only the Chair can finish
+            # it. A rule that names the wrong cause sends the operator to `schedule.nowake` for a
+            # condition that has nothing to do with it -- the round-59 shape (two mechanisms, one
+            # name) and the same failure as the plan/permission misdiagnosis in round 83.
+            #
+            # So read the blocking stage instead of assuming it. An approve is the Chair's to sign;
+            # anything else is genuinely work the instance is sitting on.
+            # `recurring:<template id>` is how a recurring instance names its origin -- the same key
+            # `schedule.nowake` uses. Passing the bare id finds nothing and falls through to the
+            # generic wording, which is how the first version of this fix still printed the old text.
+            _tpl = (q("SELECT template_id FROM schedules WHERE id=?", sid) or [[None]])[0][0]
+            _found = (q("SELECT id FROM tasks WHERE stage IS NULL AND requested_by=? "
+                        "AND status NOT IN ('done','failed','cancelled') "
+                        "ORDER BY created_at LIMIT 1", f"recurring:{_tpl}")
+                      if _tpl else [])
+            _prev = _found[0][0] if _found else None
+            _stage = None
+            if _prev:
+                # `_prev` is already the id; indexing it took its first character, so the
+                # query matched nothing and every row fell through to the generic wording.
+                _row = q("SELECT stage FROM tasks WHERE parent_id=? AND status='ready' "
+                         "ORDER BY rowid LIMIT 1", _prev)
+                _stage = _row[0][0] if _row else None
+            if _prev is None:
+                # A schedule whose instance is NOT open is not `schedule.nowake` at all -- measured
+                # live 2026-11-23, `company-kb-regrade` had no open instance and the message still
+                # said the previous one was still open. It is skipping for a cause this rule does not
+                # know, so say that instead of naming one.
+                _why = ("no instance of this schedule is open, so the skip is not `schedule.nowake` "
+                        "-- the firing itself is failing; read the schedule's own last events")
+            elif _stage == "approve":
+                _why = ("its previous instance is open on an APPROVE stage routed to the Chair, "
+                        "which no autonomous path claims -- it will finish when the Chair signs it")
+            else:
+                _why = ("the previous instance is still open "
+                        f"{'on stage ' + _stage if _stage else ''} (schedule.nowake), so the "
+                        f"operation is waiting on work it never finishes")
             add("error", "schedule.skipping",
                 f"enabled schedule {sid} ({(r[1] or sid).removeprefix('Operation: ')}) has "
-                f"skipped {n} windows and started none: the previous instance is still open "
-                f"(schedule.nowake), so the operation is waiting on work it never finishes")
+                f"skipped {n} windows and started none: {_why}")
 
     # WHY A RUN FAILED, AND WHETHER ANYONE CAN STILL TELL. Measured 2026-11-15:
     # `grep -cE "failure_class|failure_streak|backed_off" integrity/doctor.py` returned 0. The class
