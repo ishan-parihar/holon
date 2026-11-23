@@ -68,5 +68,96 @@ class TheHeartbeatReapsDeadDispatches(KernelCase):
         self.assertEqual(row["outcome"], "dispatched", "an already-finished dispatch is not reaped")
 
 
+class AStaleRowIsNotACrashedChild(KernelCase):
+    """A dead dispatch superseded by a success is history, not a live failure.
+
+    MEASURED LIVE 2026-11-23, and it cost five gates. Five dispatches spawned 2026-11-21T14:01 sat
+    `finished_at IS NULL` for ~36 HOURS and were all reaped at 02:05 on 11-23 -- while every one of
+    those schedules had run SUCCEEDED many times since (02:01, 01:45, 01:15, ...). `record_dispatch`
+    drives the breaker on the schedule subject, so reaping a 36-hour-old row GATED five working
+    schedules, and only the Chair's `release()` clears a gate with no bound check.
+
+    The reaper's job is to close a child that died on the way to `claim` -- not to judge a row that
+    has been superseded. Two conditions, tested separately below.
+    """
+
+    def _schedule(self, slug="reaper-test"):
+        d = self.k.org.dept(slug) if any(x["slug"] == slug for x in self.k.org.depts()) else None
+        return d["id"] if d else None
+
+    def _work_with_schedule(self):
+        """A work whose template a schedule fires -- the join the reaper reads.
+
+        Written as a raw row rather than through `schedules.add`, which refuses a recurring schedule
+        without an approved `--recurring` plan. That approval is a whole other mechanism and this
+        fixture is about the reaper's SQL, not about how a schedule is created.
+        """
+        w = self.k.work.add_work("fixture: reaper subject", "fixture",
+                                 dept="eng", source="kernel", requested_by="kernel")["id"]
+        sid = "sch_reaper_" + w[-6:]
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, template_id, enabled, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (sid, "recurring", "*/15 * * * *", w, 1, _iso_now()))
+        self.k.wconn.commit()
+        return w, sid
+
+    def _succeeded_run(self, sid, at, task_id):
+        """A succeeded run and the dispatch that carried it -- what proves a schedule is alive.
+
+        `task_id` is NOT NULL, so the run must name the stage it was for; a synthetic row would be
+        a schema shortcut that makes the fixture illegal rather than stubby.
+        """
+        self.k.wconn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ("run_ok_" + sid[-6:], task_id, "execute", "succeeded", at, at))
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, run_id) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("dsp_ok_" + sid[-6:], sid, None, "execute", at, at, "dispatched",
+             "run_ok_" + sid[-6:]))
+        self.k.wconn.commit()
+
+    def test_a_dispatch_the_schedule_has_succeeded_since_is_not_reaped(self):
+        k = self.k
+        w, sid = self._work_with_schedule()
+        old = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        _insert_dispatch(k.wconn, "dsp_superseded", old, schedule_id=sid)
+        k.wconn.commit()
+        stage = self.k.wconn.execute(
+            "SELECT id FROM tasks WHERE parent_id=? AND stage='execute'", (w,)).fetchone()
+        self._succeeded_run(sid, _iso_now(), stage["id"] if stage else w)
+        self.assertEqual(k._reap_dead_dispatches(), [],
+                         "a schedule that has succeeded since must not be gated by a stale row")
+        row = k.wconn.execute("SELECT finished_at FROM dispatches WHERE id='dsp_superseded'").fetchone()
+        self.assertIsNone(row["finished_at"], "the superseded row is left for dispatch.dead to report")
+
+    def test_a_row_past_the_ceiling_is_left_for_the_doctor(self):
+        """Not reaped even when the schedule never succeeded: at 36 hours the row is a bookkeeping
+        artefact, and closing it as a crash would blame the schedule for a stale fact."""
+        k = self.k
+        _w, sid = self._work_with_schedule()
+        ancient = (datetime.now(timezone.utc) - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        _insert_dispatch(k.wconn, "dsp_ancient", ancient, schedule_id=sid)
+        k.wconn.commit()
+        self.assertEqual(k._reap_dead_dispatches(), [])
+        row = k.wconn.execute("SELECT finished_at FROM dispatches WHERE id='dsp_ancient'").fetchone()
+        self.assertIsNone(row["finished_at"], "a row past the ceiling is the doctor's finding, not a crash")
+
+    def test_a_fresh_dead_dispatch_is_still_reaped(self):
+        """The control. The reaper must keep doing its actual job: a child that died on the way to
+        claim, recently, on a subject with no success behind it."""
+        k = self.k
+        _w, sid = self._work_with_schedule()
+        old = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        _insert_dispatch(k.wconn, "dsp_real_dead", old, schedule_id=sid)
+        k.wconn.commit()
+        out = k._reap_dead_dispatches()
+        self.assertTrue(out, "a fresh dead dispatch with no success behind it is still reaped")
+        row = k.wconn.execute("SELECT outcome FROM dispatches WHERE id='dsp_real_dead'").fetchone()
+        self.assertEqual(row["outcome"], "crashed")
+
+
 if __name__ == "__main__":
     unittest.main()

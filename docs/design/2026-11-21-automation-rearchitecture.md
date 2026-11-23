@@ -3854,3 +3854,57 @@ Two causes, both predating this session:
 Neither is a defect this round introduced, and neither blocks the objective: `lint --strict` on a
 scratch home reports **0 errors** throughout, which is the gate the goal's clauses are measured
 against. They are recorded here so the next reader does not re-investigate them as a regression.
+
+## 5bl. Round 101: the reaper gated five healthy schedules
+
+Acting on the round-100 finding I had confirmed but not fixed, then measuring it rather than
+trusting the note.
+
+Five `operational` gates at 02:05 on 11-23 all read `reaped: dispatched and never claimed a run`.
+Traced each:
+
+    schedule most recent runs:  02:01  succeeded
+                                01:45  succeeded
+                                01:15  succeeded
+                                01:02  succeeded
+                                00:45  succeeded
+
+The gate was four minutes old and the schedule had succeeded four minutes after it.
+
+The reaped dispatches spawned **2026-11-21T14:01** and sat `finished_at IS NULL` for **~36 hours**.
+The reaper's cutoff is 15 minutes with no upper bound and no success check, so every one was closed
+as `crashed` in a single pass at 02:05:20.
+
+### Why that is wrong on the reaper's own terms
+
+Its docstring says the job is to close a child that died **on the way to `claim`** -- an OOM kill, a
+SIGKILL, a crash in the interpreter. A row that old is a bookkeeping artefact, and closing it as a
+crash blames the schedule for a fact that stopped being true a day and a half earlier. And because
+`record_dispatch` drives the breaker on the **schedule** subject, the cost is five gated schedules
+that only the Chair's `release()` can clear -- with no bound check, so no automatic path either.
+
+### Two conditions
+
+1. **Not reaped if the subject succeeded after it.** `_subject_succeeded_since` joins
+   `dispatches.schedule_id` to `runs` and looks for a `succeeded` run at or after the dispatch's
+   `spawned_at` -- the same join `subject_keys_for` uses, so the reaper reads the schedule's own
+   history rather than re-deriving it.
+2. **Not reaped past a six-hour ceiling.** At 36 hours the row is `doctor dispatch.dead`'s finding,
+   and the doctor already counts it.
+
+### Proven on a copy, all three cases
+
+| case | expected | actual |
+|---|---|---|
+| superseded (succeeded since) | left | left |
+| 36h old, never succeeded | left | left |
+| fresh 30min, no success | **reaped** | **crashed** |
+
+The third is the control. Without it, the fix could be read as disabling the reaper.
+
+### Two fixture lessons
+
+`schedules.add` refuses a recurring schedule without an approved `--recurring` plan, so the fixture
+writes the row directly -- the reaper's SQL is the subject, not schedule creation. And `runs.task_id`
+is NOT NULL, so a synthetic run must name a real stage; a schema shortcut would make the fixture
+illegal rather than stubby.
