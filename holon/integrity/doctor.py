@@ -370,6 +370,28 @@ def _lifecycle_coverage(k, add) -> None:
                      f"({detail})")
     if stopped:
         parts.append(f"{stopped} row(s) at proposed, which is declared but NOT firing")
+    # READY TO FLIP, SAID WHERE THE CHAIR LOOKS. A `testing` row whose dossier is proved is exactly
+    # what may be flipped to production, and until round 90 nothing could produce one -- so 125
+    # automations sat at testing with 0 proved and no surface distinguished them. The sweep now
+    # proves them from their own successful runs (round 90), and the count is reported here because
+    # this is the check that reaches the Chair without anyone running a command.
+    #
+    # It is a count, not a list: the list is `holon lifecycle list`, which marks each proved row.
+    # And it is NOT a finding -- a proved automation waiting for a decision is the lifecycle working,
+    # not a defect, so it rides along in the coverage line rather than opening an incident.
+    try:
+        _ready = k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state='testing' AND probed=1"
+        ).fetchone()[0]
+        _testing = k.wconn.execute(
+            "SELECT count(*) FROM automation_lifecycle WHERE state='testing'"
+        ).fetchone()[0]
+        if _ready:
+            parts.append(f"{_ready} of {_testing} testing automation(s) have a PROVED dossier and may "
+                         f"be flipped to production (`holon lifecycle list` marks them; the flip is "
+                         f"`holon lifecycle set <ref> production` and it is the Chair's)")
+    except Exception:
+        pass
     if parts:
         add("warning", "lifecycle.coverage",
             "; ".join(parts)
