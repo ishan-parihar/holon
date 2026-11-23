@@ -3264,3 +3264,39 @@ meant to do, and the discipline failure is worth more than the incident:
 
 The general form: a command that prints an absolute path is telling you which tree it acted on.
 Read that line before running it again.
+
+## 5az. Round 89: the last silent failure was a clock that had not reached the fix
+
+With silent failures at 1, traced it rather than re-fixing it.
+
+    sch_01M6NG948Z1E13GVHAQPVKX78P   Routine: company-kb-regrade   40 7 * * *
+    failure_streak = 4               (the breaker's agent threshold -- so: STUCK)
+    last_run_at    = 2026-11-22T07:40:34
+
+The runs were `command_error`, twice, both with an EMPTY `failure_evidence` -- a script-lane
+failure's evidence is the log, not the column. The log said it plainly:
+
+    company-kb-regrade.sh: line 12: HOME: unbound variable
+
+The script begins `set -uo pipefail` and then `cd "$HOME/holon/..."`. The script lane handed it
+an allowlist with no `HOME`. The script was right to fail loudly; the environment was wrong.
+
+### It was already fixed
+
+Commit `04378aa` added `HOME` to `briefs.kernel_env`, with two guards (the allowlist carries
+HOME; it still carries no credential). `Kernel._check_env` -- the path the script lane runs
+through -- is `kernel_env` plus `HOLON_HOME`. So the fix is live for this exact schedule.
+
+Verified rather than assumed:
+
+    0   command_error runs since 23:00
+    last_run_at 07:40 on 11-22   -- PREDATES the fix
+
+So the streak is stale state, not an open defect. `schedule enable` recomputes `next_run_at`,
+but this schedule already points at its next real occurrence; it clears on its own at 07:40
+today.
+
+### Why it is a row at all
+
+Because "1 silent failure" reads as an open defect. This once it is a clock that has not
+reached the fix yet -- and the difference matters for anyone reading the window before 07:40.

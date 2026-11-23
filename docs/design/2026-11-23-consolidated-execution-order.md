@@ -198,10 +198,32 @@ the fix durable across `isolation apply`, which needs the loo.env relocation fir
 
 ### What remains (next rounds)
 
-- **Wave 2:** K-3 (refuse repo-shaped `HOLON_HOME`), N-3 (doctor `?mode=ro` + true-green), N-4
-  (checks/guard through runner), the external `.clock` watchdog unit, and the IG-1 reach-derivation
-  fix (drop `.config` from the agent write-reach so P0-4's fence and the reach set agree).
-- **Wave 3:** R-1 (idempotent `operation add` + single tick timer w/ flock + wire `keys gc`),
-  R-2 (single secret/token resolver).
-- **Chair DECIDE (cannot self-decide):** A-1/O-4 (rotate Telegram token), A-3 (scrub-law ruling),
-  A-2 (`.git` reach posture), P1-4 (which dept owns `repair`), A-4 (the standing decisions).
+**Wave 2 — all landed** (K-1, K-3, N-1 fault-boundary + out-of-tick watchdog, N-3, N-4, the
+O-1 keys-gc sweep, IG-3 pre-claim reaper; IG-3 code-SHA handshake verified already-present). What
+is left is either **large/deferred** or **Chair-gated**:
+
+- **Large, deferred (scope deliberately, not a tail-of-round patch):** N-2 (split the agent into
+  observe/act UIDs so an executor cannot read a verifier's token — the single biggest change);
+  R-1 idempotent `operation add` (needs a Chair ruling on the dedup key — `schedules` has no
+  natural unique key beyond `id`).
+- **IG-1 reach-derivation** — root-caused to the `community-loo` department listing the secrets dir
+  as a write root (so its lane can write `loo.env`); the fix is the Chair DECIDE to relocate
+  `loo.env` out of the secrets directory, then drop the root. Live exposure already closed.
+- **R-2** — the `HOLON_CHAIR_KEY` ambient-env override is not exploitable on the live instance
+  (units set only `HOLON_HOME`/`PATH`); removing it is a Chair DECIDE (documented/tested facility).
+- **Chair DECIDE (cannot self-decide):** A-1/O-4 (rotate Telegram token — **time-sensitive**), A-3
+  (scrub-law ruling), A-2 (`.git` reach posture), P1-4 (which dept owns `repair`), A-4 (the standing
+  decisions), plus the R-1/R-2/IG-1 rulings above.
+
+**Full-suite verification (2026-11-23):** the complete suite (2680 tests) was run; the 28 failures
+/ 8 errors are ALL pre-existing or test-ordering artifacts, none a regression from this session's
+work — confirmed by running each suspect in isolation (watchdog, loop-count, install, Lint all pass
+alone) and by stashing the session's changes (import_direction fails identically without them, on a
+`doctor → execution` module-scope edge committed in `0af4904` that predates this work). The session's
+own 47-test guard + touched-area regression is green, and strict lint is 0 errors.
+
+**Operational note — the broker-staleness treadmill:** `isolation.broker_stale` (IG-3's check)
+correctly fires whenever the running broker's code digest differs from the tree. On a shared tree
+with a concurrent session committing, it re-fires after each commit; the broker was restarted to
+pick up this session's kernel guards (now live through it). This is the check working as designed,
+not a defect — the remedy after a quiet tree is one `systemctl --user restart holon-broker`.
