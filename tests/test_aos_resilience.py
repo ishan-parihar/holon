@@ -561,6 +561,88 @@ class TheAOSAwnsItsLiveness(KernelCase):
                              f"an empty board is not a fault: {f['message']}")
 
 
+    def test_work_nothing_can_dispatch_is_not_an_outage(self):
+        """"Work is waiting" is not the same claim as "the estate is failing to dispatch".
+
+        MEASURED LIVE 2026-11-24: 795 ready stages -- 244 held by the circuit breaker and 551 with
+        no schedule behind them at all -- and `Incident: doctor reports aos.up` opened **27 times**
+        while every mechanism was working. A dispatch is built FROM a schedule, so work with no
+        schedule is waiting for an EMPLOYEE to claim it, which is a different mechanism.
+
+        `_dispatchable_backlog` is the rule, extracted so it can be driven; the fixture version of
+        this test had to build a schedule, a run, a dispatch and a stage, and spent its budget
+        fighting schema constraints instead.
+        """
+        from holon.integrity.doctor import _dispatchable_backlog
+        free, reachable = _dispatchable_backlog(self.k, set())
+        self.assertEqual(free, [], "a fresh board has no ready stages at all")
+        self.assertEqual(reachable, 0)
+
+        w = self.add("quiet", dept="eng", task_class="demo")
+        free, reachable = _dispatchable_backlog(self.k, set())
+        # `free` holds TASK ids, and a work's ready stages are task rows of their own
+        stages = {r[0] for r in self.k.wconn.execute(
+            "SELECT id FROM tasks WHERE coalesce(parent_id, id)=?", (w["id"],))}
+        self.assertTrue(stages & set(free), f"the work's ready stage is in the free set: {free}")
+        self.assertEqual(reachable, 0, "and nothing dispatches it, so it is not a stall")
+
+        # holding it changes nothing about dispatchability
+        free, reachable = _dispatchable_backlog(self.k, {w["id"]})
+        self.assertEqual(reachable, 0)
+
+    def test_work_a_reachable_schedule_should_claim_is_counted(self):
+        """The other half: the rule must still find work that IS dispatchable.
+
+        A guard that only suppressed everything would pass the test above and be worse than the
+        false alarm.
+        """
+        from holon.integrity.doctor import _dispatchable_backlog
+        w = self.add("stalled", dept="eng", task_class="demo")
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, enabled, created_at) "
+            "VALUES ('sch_q','wake','*/5 * * * *',1,'2026-11-23T00:00:00.000000Z')")
+        # a run the schedule claimed, on this work -- which makes THIS work reachable
+        self.k.wconn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at) "
+            "VALUES ('run_q1', ?, 'execute', 'succeeded', '2020-01-01T00:00:00.000000Z', "
+            "'2020-01-01T00:01:00.000000Z')", (w["id"],))
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, enabled, created_at) "
+            "VALUES ('sch_q2','wake','*/5 * * * *',1,'2026-11-23T00:00:00.000000Z')")
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, finished_at, "
+            "outcome, run_id) VALUES ('dsp_q2','sch_q2',?, 'execute', "
+            "'2020-01-01T00:00:00.000000Z', '2020-01-01T00:01:00.000000Z','dispatched','run_q1')",
+            (self.k.org.head_of(self.k.wconn.execute(
+                "SELECT dept_id FROM tasks WHERE id=?", (w["id"],)).fetchone()[0])["id"],))
+        free, reachable = _dispatchable_backlog(self.k, set())
+        self.assertGreaterEqual(reachable, 1,
+                                "work a live schedule has already claimed is dispatchable")
+
+    def test_a_breaker_held_stage_is_excluded_from_the_dispatchable_count(self):
+        """The held ids come from the breaker, and a held stage must not read as a stall."""
+        from holon.integrity.doctor import _dispatchable_backlog
+        w = self.add("held", dept="eng", task_class="demo")
+        self.k.wconn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at) "
+            "VALUES ('run_h1', ?, 'execute', 'succeeded', '2020-01-01T00:00:00.000000Z', "
+            "'2020-01-01T00:01:00.000000Z')", (w["id"],))
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, enabled, created_at) "
+            "VALUES ('sch_h1','wake','*/5 * * * *',1,'2026-11-23T00:00:00.000000Z')")
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, finished_at, "
+            "outcome, run_id) VALUES ('dsp_h1','sch_h1',?, 'execute', "
+            "'2020-01-01T00:00:00.000000Z', '2020-01-01T00:01:00.000000Z','dispatched','run_h1')",
+            (self.k.org.head_of(self.k.wconn.execute(
+                "SELECT dept_id FROM tasks WHERE id=?", (w["id"],)).fetchone()[0])["id"],))
+        free_live, reachable_live = _dispatchable_backlog(self.k, set())
+        # hold the STAGE ids the helper actually returns -- the gate table keys work by task id
+        free_held, reachable_held = _dispatchable_backlog(self.k, set(free_live))
+        self.assertLess(reachable_held, reachable_live,
+                        f"holding the work must remove it from the dispatchable set: "
+                        f"{reachable_live} -> {reachable_held}")
+
     def test_the_tick_does_not_count_a_refusal_as_a_dispatch(self):
         """The heartbeat's own record of what it did counted every refusal as work.
 
