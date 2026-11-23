@@ -437,6 +437,25 @@ class CollectiveMemory(KernelCase):
         c = self.k.claim("execute", executor)
         return self.k.submit(c.run["id"], self.exec_env(learnings=[lesson]))
 
+    def test_the_bare_string_annotation_is_not_dropped(self):
+        """A learning may arrive as a plain string, and that form must reach memory.
+
+        MEASURED LIVE 2026-11-23. `memory.consolidate` has always accepted one --
+        `if isinstance(e, str): e = {"content": e}` -- but `contract._drop_malformed_annotations`
+        ran FIRST and dropped every non-dict entry, so the branch was dead code and the lesson was
+        silently lost. The tell was this class's own promotion test failing with an IndexError while
+        `live_items` read empty after a run whose envelope carried a learning.
+
+        The contract already accepts the `text` slip for the same reason: the annotation's PURPOSE
+        is the text, not the shape it arrived in.
+        """
+        out = self._run_lesson(self.dev1, "a lesson written as a bare string")
+        stored = self.k.memory.live_items([f"emp:{self.dev1}"])
+        self.assertTrue(stored, "a bare-string learning must reach memory, not vanish")
+        self.assertIn("a lesson written as a bare string",
+                      [i["content"] for i in stored],
+                      "and it must keep its text")
+
     def test_lesson_recurring_across_employees_is_promoted_to_department(self):
         out = self._run_lesson(self.dev1, "Always run the migration dry-run before applying it")
         self.assertEqual(out["memory"]["promotions"], [])
