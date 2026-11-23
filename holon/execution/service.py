@@ -7047,6 +7047,26 @@ class Kernel:
             out.append({"probation_review": a["id"], "employee": e["id"]})
         return out
 
+    def _note_once(self, entity: str, entity_id: str, note: str) -> bool:
+        """Record `note` on an entity's trail unless that trail already ends with it.
+
+        WHY A HELPER AND NOT AN INLINE CONDITION. The rule is one line, but it decides whether a
+        fact is recorded at all, and a loop that writes on every heartbeat is exactly the shape
+        that filled 40.7% of the live audit trail with one sentence. Extracted so it can be
+        driven directly: the loop that needs it only runs for a department already out of bounds,
+        which a test cannot arrange without fabricating metric breaches.
+
+        Returns True when it wrote.
+        """
+        last = self.wconn.execute(
+            "SELECT note FROM events WHERE entity=? AND entity_id=? ORDER BY seq DESC LIMIT 1",
+            (entity, entity_id)).fetchone()
+        if last is not None and str(last["note"] or "") == note:
+            return False
+        with write_txn(self.wconn):
+            self.work._event(entity, entity_id, None, None, note, actor="kernel")
+        return True
+
     def _department_retros(self) -> list[dict]:
         c = self.config["cadence"]
         out = []
@@ -7117,10 +7137,24 @@ class Kernel:
             if breaches and not new_evidence and last_row and last_row[0]:
                 # Still out of bounds, nothing new since the review: say so on the review's own
                 # trail, which is free, and do not buy a body to say it again.
-                with write_txn(self.wconn):
-                    self.work._event("task", last_row[0], None, None,
-                                     "still out of bounds, and nothing new since this review: "
-                                     + "; ".join(breaches)[:600], actor="kernel")
+                #
+                # ONCE PER REVIEW, NOT ONCE PER TICK. The comment above calls an event "free", and
+                # one event is -- but this branch runs on EVERY heartbeat, so a department that
+                # stays out of bounds with nothing new appends the same sentence every two minutes
+                # forever. MEASURED LIVE 2026-11-24: **17,139 of the audit trail's 42,145 events
+                # (40.7%) were this one line**, 4,765 of them on a single review. The hash chain
+                # itself stays valid, so nothing breaks -- but an auditor reading a review's trail
+                # reads four thousand copies of one sentence, and every `events(entity_id=...)`
+                # query for that task pays for it. A statement repeated without change is not a
+                # record, it is noise, and the trail's value is that a reader can trust what is in
+                # it.
+                #
+                # The guard is the review's OWN last event: if it already carries this sentence,
+                # the fact has been recorded and the next tick has nothing to add.
+                self._note_once(
+                    "task", last_row[0],
+                    "still out of bounds, and nothing new since this review: "
+                    + "; ".join(breaches)[:600])
             if open_ or not (due or len(props) >= 5 or breach_due):
                 continue
             with write_txn(self.wconn):

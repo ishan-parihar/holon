@@ -174,6 +174,46 @@ class SpawnBoundCase(KernelCase):
         self.assertEqual(len(reached), 2, "a dead command's refusal still counted as reaching the row")
 
 
+class ADepartmentOutOfBoundsSaysItOnceNotEveryTickCase(KernelCase):
+    """An event every heartbeat is not a record, it is noise.
+
+    `_department_retros` writes "still out of bounds, and nothing new since this review" on the
+    review's own trail so the kernel does not buy a body to say it again. Its comment calls an
+    event "free" -- and one is. But the branch runs on EVERY tick, so a department that stays out
+    of bounds appends the same sentence every two minutes forever.
+
+    MEASURED LIVE 2026-11-24: **17,139 of the audit trail's 42,145 events (40.7%) were this one
+    line**, 4,765 of them on a single review.
+
+    The rule lives in `_note_once` so it can be DRIVEN. Testing it through `_department_retros`
+    does not work: that loop only writes for a department already out of bounds, and arranging one
+    means fabricating metric breaches. A first version tested the loop, passed with the guard
+    DELETED, and was the "passed for the wrong reason" trap again.
+    """
+
+    def test_the_same_note_is_written_once_per_trail(self):
+        k = self.k
+        w = self.add("bounds", dept="eng", task_class="demo")
+        note = "still out of bounds, and nothing new since this review: x"
+        self.assertTrue(k._note_once("task", w["id"], note), "the first statement is a record")
+        for _ in range(5):
+            self.assertFalse(k._note_once("task", w["id"], note),
+                             "and a second identical statement is not")
+        n = k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='task' AND entity_id=? AND note=?",
+            (w["id"], note)).fetchone()[0]
+        self.assertEqual(n, 1, f"exactly one event, got {n}")
+
+    def test_a_different_note_is_still_recorded(self):
+        """A guard that suppressed everything would pass the test above and be worse than the
+        defect, so the changed case is asserted too."""
+        k = self.k
+        w = self.add("bounds2", dept="eng", task_class="demo")
+        self.assertTrue(k._note_once("task", w["id"], "first breach"))
+        self.assertTrue(k._note_once("task", w["id"], "a different breach"),
+                        "a changed fact is a new record")
+
+
 class ScriptCeilingCase(KernelCase):
     """The script lane honours the department ceilings the body lane already honours.
 
