@@ -3748,3 +3748,73 @@ rather than a new mechanism.
 
 **I did not make this change.** Widening authority is Chair-class and the approval policy is to ask
 for no approval; this line is the record a decision can be taken from.
+
+## 5bj. Round 100: an external review, and my own recommendation refuted
+
+A context pack (87,202 B, 7 sections, page 106) went to a fresh reviewer at gemini-4-hydrogen/xhigh
+with one question: rounds 97 and 98 had already fixed the `digest` and `queues` surfaces — where is
+the FOURTH?
+
+It returned 13,855 chars across four ranked findings. Each was verified against the tree.
+
+### 1. My round-99 recommendation was wrong
+
+I recommended `autonomy.mode = delegated` to clear the 182 G2 rows. It clears **zero**.
+
+- `resolve_approver` (org.py:431) computes the approver **at plan time** and stores it on the row.
+- `ceo_initial_max` (org.py:277) is written **only inside `hire`**, and only for the Executive head.
+
+So flipping the mode changes no existing employee's authority and re-routes none of the 259 rows
+already stamped `approver='chair'`. What would clear them is re-running `resolve_approver` over the
+open rows, or widening authority per approver — a different action from the one I recommended.
+
+The record in §5bi is corrected, not deleted. It is the measurement that made the error visible, and
+deleting it would hide the more useful fact: a recommendation derived from a preset table rather than
+from the write path is a guess.
+
+### 2. A defect I introduced in round 98
+
+`_emp_approve` subtracted `len(awaiting_approval(vocab.CHAIR))` — which JOINs the parent work — from
+an UNJOINED `SELECT COUNT(*)`. Any orphaned approve row would have been reported as "more with
+employees, who sign their own".
+
+Measured: 265 vs 265. Zero orphans, so the bug was **latent** — fixed while cheap, because the day an
+orphan appears, the line invents an employee who does not exist.
+
+### 3. `window._scalar` / `_rows` swallowed every exception
+
+A DB or SQL failure returned 0 / []. In the module that produces the success condition's headline,
+a broken query read as a green zero. `cmd_queues` says the rule in its own docstring — "a chokepoint
+that cannot be measured is the finding, not a crash" — and this was that rule broken in the one place
+it matters most.
+
+Now each records what failed, `read()` returns `unmeasured`, and `brief()` appends:
+
+    UNMEASURED: 5 read(s) FAILED, so these counts are not evidence (OperationalError: no such table…)
+
+Proven against an empty database. On the live estate the count is 0 and the line is unchanged, so the
+silence still means something.
+
+### 4. My round-97 digest text was backwards
+
+I wrote "`holon digest --all` shows what you have not seen". `--all` sets the cursor to 0 and returns
+**everything owed**, seen or not — 525 rows. The DEFAULT view is the unseen-since-cursor one.
+
+### Also confirmed, and worth carrying
+
+- **`probed=1` is sticky.** Nothing clears it, so `company-kb-regrade` is simultaneously proved and
+  at `failure_streak=4`. 143 of 178 automations remain unproved.
+- **`backed_off()` still unions the class-blind ladder with the breaker**, so objective 3 is
+  partially unmet.
+- **`incidents_by_class` groups by the column it filters on**, so it can only restate the total.
+
+### Dropped, on the reviewer's advice
+
+- Weakening `enter_probing`'s no-check-no-rearm guard would open a gate on nothing. It is right.
+- Keeping the lifecycle flip Chair-only is right, and objective 1 depends on it.
+
+### The meta-lesson
+
+Three of the four findings were about **my own recent work** — a recommendation, a count, a sentence.
+A reviewer with no session history is the only instrument that can see that, because I had read each
+of those lines as correct at the time I wrote them.

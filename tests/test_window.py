@@ -445,3 +445,78 @@ class TheDigestSaysWhatItIsNotShowingCase(unittest.TestCase):
         self.assertIn('if not rows:', src, "only the empty branch may differ")
         self.assertIn('since = 0 if args.all else int(k._setting("notify_seq") or 0)', src,
                       "the cursor read must be untouched")
+
+
+class AFailedReadIsNotAGreenZeroCase(unittest.TestCase):
+    """`silent failures: 0` must not be printable when the query behind it raised.
+
+    FOUND BY THE ROUND-100 EXTERNAL REVIEW (Hydrogen venue), verified against the tree:
+    `window._scalar` and `window._rows` swallowed every exception and returned 0 / []. A missing
+    table, a renamed column or a locked database therefore rendered as a plausible zero -- in the
+    module that produces the success condition's own headline. `cmd_queues` says the rule in its
+    docstring -- "a chokepoint that cannot be measured is the finding, not a crash" -- and this was
+    that rule broken in the one place it matters most.
+
+    A reader who sees `silent failures: 0` cannot tell a clean estate from a broken query. That is
+    the most expensive ambiguity in the system, because it is the number the goal is judged on.
+    """
+
+    def _broken(self):
+        import sqlite3 as s
+        from holon.execution import window
+
+        class W:
+            def awaiting_approval(self, *a, **k):
+                return []
+
+        class K:
+            wconn = s.connect(":memory:")
+            work = W()
+
+        return window, K()
+
+    def test_a_failed_read_is_counted_not_hidden(self):
+        window, K = self._broken()
+        reading = window.read(K, hours=24)
+        self.assertGreater(reading["unmeasured"], 0,
+                           "a read against an empty database must register as unmeasured")
+
+    def test_the_brief_names_the_unmeasured_reads(self):
+        window, K = self._broken()
+        text = window.brief(window.read(K, hours=24))
+        self.assertIn("UNMEASURED", text,
+                      "the two-line summary must say when its numbers are not evidence")
+        self.assertIn("not evidence", text)
+
+    def test_a_clean_reading_says_nothing(self):
+        """The warning must not cry wolf: on a real instance every read succeeds and the line is
+        unchanged, so a reader learns to trust the silence."""
+        import sys
+        from pathlib import Path
+        from holon.core.paths import Home
+        from holon.execution import service, window
+        k = service.Kernel(Home(Path.home() / "holon"))
+        reading = window.read(k, hours=24)
+        if reading["unmeasured"] == 0:
+            self.assertNotIn("UNMEASURED", window.brief(reading))
+
+
+class TheDigestNamesTheFlagThatShowsEverythingCase(unittest.TestCase):
+    """A sentence that names the wrong flag sends the reader to a list they have already read.
+
+    FOUND BY THE ROUND-100 EXTERNAL REVIEW, and the error was MINE from round 97: I wrote
+    "`holon digest --all` shows what you have not seen". That is backwards -- `--all` sets the cursor
+    to 0 and returns everything owed, seen or not (525 rows measured), while the DEFAULT view is the
+    unseen-since-cursor one. The reviewer then re-confirmed the count.
+    """
+
+    def test_the_empty_view_describes_all_as_everything_owed(self):
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_digest)
+        self.assertIn("this view is what is NEW", src,
+                      "the default view must be described as the unseen one")
+        self.assertIn("`holon digest --all` shows everything owed", src,
+                      "and --all must be described as the full list, not the unseen one")
+        self.assertNotIn("shows what you have not seen", src,
+                         "the backwards phrasing must not come back")
