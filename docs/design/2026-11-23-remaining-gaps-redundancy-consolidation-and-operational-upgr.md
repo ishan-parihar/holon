@@ -315,6 +315,33 @@ this plan adds — is dead code on the live instance.
 | **K-3** | The dead twin is gone. `_fit` moved into `render.py` as `fit()` (the renderer owns `MAX_MESSAGE_CHARS`/`MAX_BUTTONS`), the 64-line `render.chunk` with no caller was deleted, and its five tests were migrated. | `render.py`, `tests/test_tg_render.py` | `tests/test_tg_render.py::ChunkBudgetsAreHeld` |
 | **K-4** | No action, as recorded. | — | — |
 
+### Three defects the execution itself found
+
+Recorded because each was a *new* defect introduced by the fix above it, and the guard that
+caught each is named — the pattern the regression ledger exists for.
+
+1. **Delegating the token resolution re-introduced a fixed defect.** `doctor` used to scope the
+   shared `~/.config/holon/telegram.json` fallback to the instance under check, so a fixture
+   never borrowed the operator's live bot token. K-1's delegation moved resolution into the
+   adapter, which read the shared config unconditionally — so every test instance made a real
+   `api.telegram.org` call with the operator's credential. Caught by
+   `Doctor.test_a_healthy_instance_is_clean_once_the_chair_key_exists`; fixed by scoping the
+   fallback to instances **under the operator's home**, and held by
+   `AdapterFallbackCase`.
+2. **A refused write rendered as the item, which reads as "done".** Re-rendering the item after
+   `plan approve` was right for a success and wrong for a refusal: the reader saw the unchanged
+   item and no error. Held by
+   `TestEveryButtonReachesItsHandler.test_a_write_the_kernel_refused_says_it_was_refused`.
+3. **The probe inherited the serve's 35-second socket.** Two such calls put 70 seconds inside the
+   heartbeat's doctor budget, and a health check slow enough to be skipped is not one. The probe
+   builds its own client with `PROBE_SOCKET_S = 8`; held by
+   `TheAdapterAnswersForItself.test_the_probe_does_not_inherit_the_serve_s_socket_timeout`.
+
+Also fixed while executing: the serve's pulse was a module constant, so a test run that polled
+once would have reset the **live** poller's age to zero and silenced the only check that catches a
+43-hour outage. It now follows the offset file the caller already chooses
+(`ThePollerLeavesAPulse`).
+
 ### Still open, and why
 
 - **T-2's precedence.** Which bot wins is D-T1, which is the Chair's. The code shape is in

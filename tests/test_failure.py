@@ -402,3 +402,53 @@ class ScriptLaneFailuresClassifyCase(unittest.TestCase):
         from holon.execution.failure import classify_log
         log = self._log("[exit] 1\nPermission denied (os error 1)\n")
         self.assertEqual(classify_log(log)[0], "permission")
+
+
+class TheDriverSpeaksAboutFateTheBodySpeaksAboutProseCase(unittest.TestCase):
+    """"The result was already in" is the DRIVER's statement about the run's fate, and outranks a
+    phrase the body wrote.
+
+    MEASURED LIVE 2026-11-23. 18 of the 124 failed runs whose log says the result landed were
+    classed `permission` instead. Every occurrence of "permission denied" in those logs is the
+    AGENT'S OWN PROSE -- quoting a memory record, or reasoning about a refusal it had already
+    worked around. One plan run says it outright ("an ACL/seat denial, not a mode denial"), re-ran
+    the probe as separate calls, recorded the refusal, and submitted. The classifier read the phrase
+    as the cause of death and named a permission fault that never happened.
+
+    The rule: a class the driver states about the run's fate beats a phrase the agent wrote about
+    something else. Prose quotes.
+    """
+
+    def _log(self, text):
+        import tempfile
+        d = tempfile.mkdtemp()
+        p = Path(d) / "driver.log"
+        p.write_text(text)
+        return p
+
+    def test_a_landed_result_outranks_a_phrase_the_body_quoted(self):
+        from holon.execution import failure
+        p = self._log(
+            "dsh: reasoning:\n"
+            "Memory says 'permission denied at 75258 bytes'. Let me verify.\n"
+            "stat says -rw-r-xr-- so other has read: it was an ACL denial, not a mode denial.\n"
+            "Re-ran the probe as separate calls and recorded the refusal.\n"
+            "Let me submit.\n"
+            "[stopped: the run's result was already in]\n")
+        self.assertEqual(failure.classify_log(str(p))[0], "result_landed")
+
+    def test_a_genuine_permission_fault_is_still_permission(self):
+        """The other half: this must not become a way to lose a real fault. No landed-result marker,
+        so the permission signature stands."""
+        from holon.execution import failure
+        p = self._log("bash: holon.toml: Permission denied\n[exit] 1\n")
+        self.assertEqual(failure.classify_log(str(p))[0], "permission")
+
+    def test_the_marker_is_checked_before_the_permission_signature(self):
+        """The ordering is the fix, so it gets its own assertion -- a reorder would silently restore
+        the defect."""
+        from holon.execution import failure
+        order = [c for c, _ in failure._PATTERNS]
+        self.assertLess(order.index("result_landed"), order.index("permission"),
+                        "the driver's statement about the run's fate must be read before a phrase "
+                        "the body may have quoted")

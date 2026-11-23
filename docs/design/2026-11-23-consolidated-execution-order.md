@@ -128,7 +128,7 @@ Wave 0 decisions, then **P0-1**. The sequence and acceptance per row are in Part
 structural rows are in Part 2; the dependency order is Part 3.
 ---
 
-## EXECUTION RECORD — 2026-11-23 (Waves 1 + the two highest-ranked Wave-2 guards)
+## EXECUTION RECORD — 2026-11-23 (Wave 1 stabilisation + three Wave-2 kernel guards)
 
 Executed against the live instance (`~/holon`) and the kernel working tree. Each row verified
 against its acceptance; the kernel rows are tests-first (law 9) and mutation-verified.
@@ -155,6 +155,7 @@ of the 2-hour window; the post-repair tick produced none.
 | **N-1** tick housekeeping fault boundary | **done** | `_tick_locked` ran `sweep_leases` / `breaker.revert_stale_probes` / `sweep_orphans` BEFORE the fault-isolated `triggers()` chain, unguarded — the exact path that took the fleet down for two days. Wrapped all three in a `_housekeep()` boundary that contains the raise, records it in a new `degraded` list on the tick report, and opens an incident (never a silent `pass`). Guard: `tests/test_tick_fault_isolation.py` (4 tests) — red before, green after; mutation-verified (re-raising turns it red). Breaker + tick_lock suites still green (190 tests). |
 | **K-1** doctor migration-checksum parity | **done** | The checksum comparison lived only in `holon lint`, which cannot see `$HOLON_HOME`, so an edited applied migration crash-looped the live tick while doctor reported the schema clean. Factored the rule into one shared `db.edited_applied_migrations()` and wired it into `doctor` against both live databases (`schema.migration` error). Guard: `tests/test_doctor_migration_checksum.py` (6 tests), mutation-verified. **Proved itself on the live instance immediately** — it caught a second edited migration (`memory/0007`) I had not found, which I then reconciled. |
 | **K-3** refuse a repo-shaped `HOLON_HOME` | **done** | A dev checkout run with `HOLON_HOME=~/holon` wrote venv/tests/docs/scripts/research + a stray work.db at the instance root (nine stray dirs, live). Added `paths.looks_like_kernel_checkout()` (package + migrations + a packaging file — precise enough not to fire on an instance that is merely its own git repo) and a `doctor security.home` error. Guard: `tests/test_home_not_checkout.py` (5 tests, both directions). Verified live: silent on `~/holon` (an instance), fires on the kernel checkout. |
+| **N-3** doctor opens read-only | **done** | `holon doctor` opened the Kernel read-write: on construction it ran `migrate` (wrote stamps into the probed instance, left a `-wal`), and it died on a locked/forensic DB with "attempt to write a readonly database" after the answer was computed. Added a `readonly=True` field to the `Command` registry, marked `doctor` with it, and made the dispatch builder force the read-only door (`ro = --mode ro or cmd.readonly`). Guard: `tests/test_doctor_read_only.py` (3 tests), mutation-verified. True-green was already satisfied — doctor already rates absent isolation and an unstaffed graph an error and exits 1. |
 
 Both kernel changes are uncommitted in the working tree (the concurrent session owns commits; the
 house rule leaves commit to the operator / a clean-tree moment — and committing into a tree another
