@@ -28,6 +28,65 @@ from holon.execution.dossier import probe_from_own_runs
 from tests.helpers import KernelCase
 
 
+class ANeverRunAndAnAlwaysFailingAutomationAreDifferentFindingsCase(unittest.TestCase):
+    """"0 successes" was one sentence for two opposite repairs.
+
+    `probe_from_own_runs` filters its query to `status = 'succeeded'`, so an automation that has
+    NEVER RUN and one that has run ten times and failed every one both arrived at the same branch
+    with zero rows and both were told "only 0 successful run(s) in its own history".
+
+    The repairs are opposite: the first needs its schedule looked at, the second needs its
+    failures read. `measured_writes` states this rule in its own docstring -- "it has never run"
+    and "it ran and wrote nothing" are different findings with different repairs, and a single
+    zero collapses them -- and the function beside it broke it.
+
+    MEASURED LIVE 2026-11-24: 33 wakes have never run at all, and 7 have run and still have fewer
+    than two successes. The seven are the interesting ones.
+    """
+
+    def _conn(self, succeeded, total):
+        """A connection whose `runs` join yields exactly `rows` (status, count)."""
+        class C:
+            def __init__(self, succeeded, total):
+                self.succeeded = succeeded
+                self.total = total
+                self.calls = 0
+
+            def execute(self, sql, params=()):
+                self.calls += 1
+                # call 1 = the succeeded query (a list), call 2 = the total count (a row)
+                n = self.succeeded if self.calls == 1 else self.total
+                class R:
+                    def __init__(self, n): self.n = n
+                    def fetchone(self_inner): return (n,)
+                    def fetchall(self_inner):
+                        return [{"id": f"r{i}", "started_at": "t", "status": "succeeded"}
+                                for i in range(n)]
+                    def __iter__(self_inner):
+                        return iter(self_inner.fetchall())
+                return R(n)
+        return C(succeeded, total)
+
+    def test_a_never_run_automation_says_it_never_ran(self):
+        from holon.execution import dossier
+        k = type("K", (), {"wconn": self._conn(0, 0)})()
+        out = dossier.probe_from_own_runs(k, "schedule:sch_x")
+        self.assertFalse(out["ran"])
+        self.assertIn("never run", out["reason"])
+        self.assertEqual(out.get("seen"), 0, "and the count must say nothing was there")
+
+    def test_an_always_failing_automation_says_it_is_failing(self):
+        from holon.execution import dossier
+        k = type("K", (), {"wconn": self._conn(0, 10)})()
+        out = dossier.probe_from_own_runs(k, "schedule:sch_x")
+        self.assertFalse(out["ran"], "it has no two successes, so it is not proved")
+        self.assertIn("FAILING", out["reason"],
+                      f"ten runs and no successes is a failure, not an absence: {out}")
+
+        self.assertEqual(out.get("seen"), 10, "the run count must travel with the verdict")
+        self.assertEqual(out.get("succeeded"), 0)
+
+
 class AWakesRunsAreReachableThroughDispatchesCase(KernelCase):
     """`measured_writes` counted a wake's runs through a join that cannot match.
 
@@ -624,7 +683,12 @@ class TheProbeIsAnsweredByTheAutomationsOwnRunsCase(unittest.TestCase):
         k = self._k()
         out = probe_from_own_runs(k, "template:does-not-exist")
         self.assertFalse(out["ran"], "no history is not a proof")
-        self.assertIn("only 0", out["reason"])
+        # THE ASSERTION IS ON THE MEANING, NOT THE WORDING. It read `assertIn("only 0", ...)`, which
+        # pinned the collapsed message round 140 split in two: an automation that never ran and one
+        # that always fails both said "only 0 successful run(s)". Asserting the number rather than
+        # which finding it is would have gone green through that fix, so it asserts the finding.
+        self.assertIn("never run", out["reason"],
+                      f"no runs at all must read as never-run, not as a failure: {out['reason']}")
 
     def test_the_limits_travel_with_the_evidence(self):
         """A reader who takes probed=1 for 'deterministic' would be over-reading it: an automation's
