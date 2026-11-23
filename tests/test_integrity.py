@@ -926,6 +926,39 @@ class Doctor(KernelCase):
         self.assertIn("holon_bot", polling[0]["message"],
                       "the reader must be told WHICH bot is unpolled")
 
+    def test_a_free_sample_with_a_live_pulse_is_not_an_error(self):
+        """ONE SAMPLE OF A PERIODIC POLL IS NOT A FACT, AND IT FIRED ON A COIN FLIP.
+
+        MEASURED LIVE 2026-11-23: the serve's long-poll holds for 25 s of every cycle, so an instant
+        getUpdates lands in the gap between polls about half the time -- eight probes in a row
+        returned `free held free held free held free held`, while the serve's own heartbeat showed
+        `errors: 0` and a 15 s pulse. The doctor opened an ERROR on every "free" half -- "every button
+        on every digest is dead" -- which was false, on the Chair's own surface.
+
+        The heartbeat is the designed liveness signal: written on every poll, including a failed one,
+        which is exactly what caught the 43-hour outage. So "free" only means nothing is consuming
+        when the pulse does NOT prove the loop is turning.
+        """
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "free", "errors": [],
+            "heartbeat": {"age_s": 15.0, "pid": 824544, "errors": 0, "last_error": ""}})
+        self.assertEqual([f for f in findings if f["check"] == "telegram.poller"], [],
+                         "a loop that beat 15 s ago is consuming the inbox; the gap between two "
+                         "long-polls is not a dead poller")
+
+    def test_a_free_sample_with_no_pulse_at_all_is_the_error(self):
+        """The other half: `free` with no heartbeat to contradict it means the poller never ran."""
+        findings = self._surface("active", probe={
+            "token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "free", "errors": [],
+            "heartbeat": {"age_s": None, "pid": None, "errors": None, "last_error": ""}})
+        dead = [f for f in findings if f["check"] == "telegram.poller"]
+        self.assertEqual(len(dead), 1, "a free token and no pulse is a dead inbound surface")
+        self.assertEqual(dead[0]["severity"], "error")
+
     def test_a_wedged_poller_is_caught_by_its_own_pulse(self):
         """The check that would have caught the 43-hour outage (2026-11-23).
 
