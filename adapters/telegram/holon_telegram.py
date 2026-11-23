@@ -169,6 +169,9 @@ SOCKET_MARGIN_S = 10
 # its way to the wire. The number was previously written six times as a bare `[:3900]`.
 MAX_EDIT_CHARS = 3900
 
+# The probe's socket. Short on purpose: see `probe`.
+PROBE_SOCKET_S = 8
+
 
 class _KernelDown(Exception):
     """The kernel did not answer. One absence renders it; a screen never guesses.
@@ -182,10 +185,11 @@ class _KernelDown(Exception):
 class Telegram:
     """The real Bot API, and the only place this file speaks HTTP."""
 
-    def __init__(self, token: str, timeout_s: int = 30) -> None:
+    def __init__(self, token: str, timeout_s: int = 30, socket_timeout_s: int | None = None) -> None:
         self.token = token
         # the socket always outlives the longest wait any call can be asked to make
-        self.timeout = max(int(timeout_s), LONGPOLL_TIMEOUT_S + SOCKET_MARGIN_S)
+        self.timeout = int(socket_timeout_s) if socket_timeout_s else \
+            max(int(timeout_s), LONGPOLL_TIMEOUT_S + SOCKET_MARGIN_S)
 
     def _post(self, method: str, payload: dict) -> dict:
         body = json.dumps(payload).encode()
@@ -547,6 +551,16 @@ class Bot:
         return failed
 
     # ── inbound ──
+    @property
+    def heartbeat_file(self) -> Path:
+        """The pulse lives beside the poll offset, because they are the same instance state.
+
+        A module constant would be read from `$HOLON_HOME` even in a test run, and a test that
+        polled once would make the live poller look freshly alive -- the exact false green this
+        check exists to end.
+        """
+        return self.offset_file.parent / "telegram-heartbeat"
+
     def _beat(self, error: str = "") -> None:
         """One line of proof that this process is alive and polling.
 
@@ -557,7 +571,7 @@ class Bot:
         """
         try:
             self._errors = 0 if not error else int(getattr(self, "_errors", 0)) + 1
-            HEARTBEAT.write_text(json.dumps({
+            self.heartbeat_file.write_text(json.dumps({
                 "pid": os.getpid(), "at": time.time(), "errors": self._errors,
                 "last_error": error[:200],
                 "started": getattr(self, "_started", 0),
@@ -791,7 +805,18 @@ class Bot:
         action = parts[1] if len(parts) > 1 else ""
         rid = parts[2] if len(parts) > 2 else ""
         if action == "approve":
-            self.k.run("plan", "approve", rid)
+            out = self.k.run("plan", "approve", rid)
+            # `getattr` for the same reason `_k` uses it: a test double need not carry a
+            # verdict, and an absent verdict reads as "the call answered" -- which is what a
+            # double means. See `Bot._k`.
+            refused = not getattr(self.k, "ok", True)
+            # A WRITE THAT FAILED MUST SAY SO. The approval used to answer with the command's
+            # stdout, so a refusal was visible -- ugly, but visible. Re-rendering the item on
+            # every path would have replaced a refusal with the unchanged item, which is the
+            # surface saying "done" about work it did not do. `Holon.run` marks a non-JSON
+            # answer as a failure; that is the one case that must not fall through to the item.
+            if refused:
+                return _render.absence("error", reason=out[:200])
             return self._item_screen(rid, kind=_render.DECISION)
         if action in ("reject", "show", ""):
             return self._item_screen(rid)
@@ -890,7 +915,7 @@ class Bot:
             return _render.absence("error", reason=self._last_failure)
 
     def _screen_inner(self, name: str, page: int = 0,
-                chat_key: int | None = None) -> tuple[str, list[list[dict]]]:
+                chat_key: int | None = None, **kw) -> tuple[str, list[list[dict]]]:
         """Every screen the renderer's nav row can ask for, served by the renderer.
 
         THE DEFECT THIS REPLACES. `_screen` handled four names -- board, approvals, digest,
@@ -963,7 +988,7 @@ class Bot:
                 rows = [r for r in rows
                         if (r.get("department") or "").lower() == str(want).lower()]
                 if not rows:
-                    return _render.absence("gone", detail=f"no one is in {want}.")
+                    return _render.absence("gone", detail=f"no one is in {want}")
             return _render.screen("people", rows, page=int(page or 0))
         if name == "health":
             # `holon --json doctor` returns {"errors": n, "findings": [...]}. The real seam
@@ -1255,7 +1280,10 @@ def probe(cfg: dict, only_json: bool = False) -> int:
     if not token:
         out["errors"].append("no bot token in: " + ", ".join(cfg.get("_sources") or []))
     else:
-        api = Telegram(token)
+        # A PROBE WAITS FOR NOTHING. The serve's socket is 35 s because it long-polls; a probe
+        # asks two instant questions, and inheriting 35 s each would put 70 seconds inside the
+        # heartbeat's doctor budget -- a health check slow enough to be skipped is not one.
+        api = Telegram(token, socket_timeout_s=PROBE_SOCKET_S)
         me = api.get("getMe")
         if me.get("ok"):
             who = me.get("result") or {}

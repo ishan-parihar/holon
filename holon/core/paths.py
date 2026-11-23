@@ -123,3 +123,23 @@ def distribution_root() -> Path:
         if (parent / "holon").is_dir() and (parent / "docs").is_dir():
             return parent
     return Path(__file__).resolve().parents[1]   # a harness that ships the package alone
+
+
+def looks_like_kernel_checkout(root: Path) -> bool:
+    """True if `root` is a kernel SOURCE checkout, not an instance home (K-3).
+
+    The 2026-11-23 live defect: a dev checkout was run with `HOLON_HOME=~/holon`, so `venv/`,
+    `tests/`, `docs/`, `scripts/`, `research/` and a second empty `work.db` were written at the
+    instance root, and `doctor scope.stray` had to name nine stray directories. An instance home
+    and a kernel checkout are different things, and confusing them is how the leak happened.
+
+    The signal is structural and must not false-positive on an instance that merely *is* a git
+    repo (the live ~/holon is one, with its own .git). A kernel checkout carries the package AND
+    its migrations AND a packaging file; an instance carries `holon.toml` and never the migrations
+    tree. Both present is the ambiguous middle; the migrations tree is the deciding marker, because
+    only the kernel ships `holon/migrations/`.
+    """
+    root = Path(root)
+    return ((root / "holon" / "migrations").is_dir()
+            and (root / "holon" / "__init__.py").exists()
+            and ((root / "pyproject.toml").exists() or (root / "setup.py").exists()))

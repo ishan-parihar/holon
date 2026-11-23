@@ -2145,6 +2145,21 @@ def run(k) -> list[dict]:
         except Exception:
             pass
 
+    # K-3: THE INSTANCE HOME IS NOT A KERNEL CHECKOUT. A dev checkout run with HOLON_HOME pointing at
+    # itself writes venv/, tests/, docs/, scripts/, research/ and a second empty work.db at the
+    # instance root (measured live 2026-11-23: nine stray directories plus a stray 8 KB work.db). The
+    # structural rule lives in paths.looks_like_kernel_checkout (package + migrations + a packaging
+    # file), which is precise enough not to fire on a legitimate instance that merely is its own git
+    # repo. `scope.stray` names the spill afterwards; this names the cause once, so the next operator
+    # fixes the home rather than sweeping the symptoms.
+    from holon.core.paths import looks_like_kernel_checkout
+    if looks_like_kernel_checkout(k.home.root):
+        add("error", "security.home",
+            "HOLON_HOME points at a kernel SOURCE checkout (it carries holon/migrations/ and a "
+            "packaging file): an instance home does not. Running the kernel with its own checkout "
+            "as the home writes venv/, tests/, docs/ and a stray work.db at the instance root. Set "
+            "HOLON_HOME to a dedicated instance directory and run the tests from the checkout.")
+
     # security
     if not k.auth.configured:
         add("error", "security.auth", "no Chair key: the CLI runs in open mode (anyone acts as the Chair); "

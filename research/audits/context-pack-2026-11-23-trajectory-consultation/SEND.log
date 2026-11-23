@@ -1,0 +1,9 @@
+[06:03:10] MANUAL SEND — no automated post was made.
+[06:03:10] pack built and verified: PACK-AS-SENT.md, 100608 B (~33,425 tok), 13 sections
+[06:03:10] drift gate: OK for this round
+[06:03:10] privacy sweep: clean (15 patterns, 0 hits)
+[06:03:10] response path checked BEFORE handover: RESPONSE.md does not exist — a stub is not a reply
+[06:03:10] transport: the operator pastes PACK-AS-SENT.md into a FRESH reviewer chat,
+[06:03:10]           with REVIEWER-PROMPT.md as the instruction.
+[06:03:10]           The reply comes back to this directory as RESPONSE.md.
+[06:03:10] after the reply lands, re-verify before adopting: see VERIFICATION.md

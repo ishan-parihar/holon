@@ -1,0 +1,85 @@
+{
+  "round": "2026-11-23-trajectory-consultation",
+  "subject": "one person's agentic-era wealth trajectory \u2014 the operator of the holon agentic-OS, the portfolio behind it, and the identity model governing it",
+  "venue": "manual",
+  "transport": "operator pastes PACK-AS-SENT.md into a fresh reviewer chat; REVIEWER-PROMPT.md is the instruction",
+  "model": null,
+  "effort": null,
+  "built": "2026-11-23",
+  "pack_bytes": 100608,
+  "pack_tokens_approx": 33426,
+  "sections": [
+    {
+      "name": "A-RULINGS",
+      "what": "the eight rulings: five already the operator's, three this round exists for"
+    },
+    {
+      "name": "B-STATE",
+      "what": "the identity model: telos stated, 4 axes current, 4 eros raw, 4 vectors named, 6 initiatives, 5 open questions"
+    },
+    {
+      "name": "C-LAW",
+      "what": "eight binding rules verbatim + the hard constraints on the agent"
+    },
+    {
+      "name": "D-EVIDENCE",
+      "what": "every figure with class, population, basis, selection constraint, owner"
+    },
+    {
+      "name": "E-TELOS",
+      "what": "the ratified axes and three-process core thesis, operator's words"
+    },
+    {
+      "name": "F-STRATEGY",
+      "what": "portfolio goals and the unruled MCP Gateway to AI Infra OS pathway"
+    },
+    {
+      "name": "G-OFFERINGS",
+      "what": "four sellable offers, measured proof sets, one blank price band"
+    },
+    {
+      "name": "H-IDENTITY",
+      "what": "name, Noida, public links, current employment (2 anchor slices)"
+    },
+    {
+      "name": "I-PROFILE",
+      "what": "narrative, eligibility, markets"
+    },
+    {
+      "name": "I-EXPERIENCE",
+      "what": "education, 7-year record, proof-set ledger"
+    },
+    {
+      "name": "J-COMP",
+      "what": "comp anchors: private floor 100k, public anchor 140k, noida 80k/150k"
+    },
+    {
+      "name": "K-PREFERENCES",
+      "what": "target roles, company types, explicit avoids"
+    },
+    {
+      "name": "L-LENSES",
+      "what": "six instruments, each required to name one finding"
+    }
+  ],
+  "excluded_private": [
+    "phone",
+    "phone_raw",
+    "email",
+    "contact_email",
+    "pan/tax",
+    "token_path",
+    "email_accounts",
+    "ats_sessions",
+    "blocked_fields",
+    "street_address",
+    "emergency_contact",
+    "reference_*",
+    "private logbook bodies (subjective/relational/mood/health)"
+  ],
+  "identity_boundary": "candidate-profile.yaml sliced by ANCHOR: name..email and city:Noida..narrative. The 8-space 'location:' at line 217 made an unanchored location: ambiguous and the build refused it.",
+  "privacy_sweep": "clean \u2014 15 private patterns (phone, PAN, aadhaar, token_path, google_auth, ats_sessions, blocked_fields, street_address, emergency_contact, second gmail, wellfound/greenhouse/workday, email regex) all returned 0; the only 'pan' hits were inside company/companies and 'lever' inside leverage",
+  "drift": "drift gate OK at build time. NOTE: candidate-profile.yaml was edited at 06:02:16, 90s after the first build at 06:00:38 (published_packages retracted to []); the pack was rebuilt at 06:03 and re-verified OK.",
+  "response_path": "research/audits/context-pack-2026-11-23-trajectory-consultation/RESPONSE.md",
+  "response_status": "AWAITING \u2014 no reply file yet"
+}

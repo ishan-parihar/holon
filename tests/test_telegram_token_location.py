@@ -74,10 +74,21 @@ class AdapterFallbackCase(unittest.TestCase):
 class ReaderGuardCase(unittest.TestCase):
     """The other two readers must look in the config dir too, or they report a false empty."""
 
-    def test_the_doctor_scans_the_config_dir(self):
-        src = (REPO / "holon" / "integrity" / "doctor.py").read_text()
-        self.assertIn('Path.home() / ".config" / "holon"', src,
-                      "doctor's telegram.token would report 'no bot token' on an instance that has one")
+    def test_the_doctor_asks_the_adapter_instead_of_resolving_the_token_itself(self):
+        """The intent is unchanged; the mechanism moved (plan row K-1, 2026-11-23).
+
+        This asserted that `doctor.py` contained the config-dir path, because doctor used to
+        resolve the token on its own and would report "no bot token" on an instance that had one.
+        Doctor now delegates: the ADAPTER resolves the token, and doctor runs
+        `holon_telegram.py probe --json`. Two resolvers was the defect the live outage lived in --
+        doctor verified one bot while the digest left on another -- so the guard moves to the
+        delegation, and the adapter's own resolution is held by the three tests above.
+        """
+        doc = (REPO / "holon" / "integrity" / "doctor.py").read_text()
+        self.assertIn('"probe"', doc,
+                      "doctor must ask the adapter which bot this surface is, not resolve a token")
+        self.assertNotIn('json.loads(candidate.read_text()).get("bot_token")', doc,
+                         "a second token resolution in doctor is the K-1 defect returning")
 
     def test_the_backup_carries_the_config_dir_copy(self):
         src = (REPO / "holon" / "integrity" / "backup.py").read_text()

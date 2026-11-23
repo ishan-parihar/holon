@@ -341,6 +341,37 @@ def _subject_of(line: str) -> str:
     return _re.sub(r"\s*\((?:holon )?[a-zA-Z][a-zA-Z ]+? [a-zA-Z][a-zA-Z0-9_]{5,}\)\s*$", "", line)
 
 
+class ThePollerLeavesAPulse(unittest.TestCase):
+    """A test run must not make the LIVE poller look alive.
+
+    The pulse is how the doctor tells a turning loop from a wedged one. If a test run wrote it
+    into `$HOLON_HOME`, one `unittest` invocation would reset the live surface's age to zero and
+    silence the only check that catches a 43-hour outage. So the pulse follows the offset file the
+    caller already chooses, and never a module constant.
+    """
+
+    def test_a_bot_writes_its_pulse_beside_the_offset_it_was_given(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            offset = Path(d) / "telegram-offset"
+            api = FakeApi()
+            k = Holon(home=d, api=api)
+            k.actor = lambda i: "chair"
+            bot = Bot(api, k, offset)
+            self.assertEqual(bot.heartbeat_file, Path(d) / "telegram-heartbeat")
+            bot._beat()
+            self.assertTrue(bot.heartbeat_file.exists(),
+                            "the pulse is what makes a wedged poller visible")
+            import json as _json
+            state = _json.loads(bot.heartbeat_file.read_text())
+            self.assertEqual(state["errors"], 0)
+            self.assertIn("pid", state)
+            # and a failed poll still pulses, because a poller that cannot reach Telegram is
+            # a different repair from one that is not running
+            bot._beat("URLError: timed out")
+            self.assertEqual(_json.loads(bot.heartbeat_file.read_text())["errors"], 1)
+
+
 class TheAdapterAnswersForItself(unittest.TestCase):
     """`probe` is the adapter's own report: which token, which bot, and whether it is polled.
 
@@ -361,10 +392,30 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         from contextlib import redirect_stdout
         cfg = self._cfg() if cfg is None else cfg
         buf = io.StringIO()
-        with mock.patch.object(_adapter, "Telegram", return_value=api), \
+        with mock.patch.object(_adapter, "Telegram", return_value=api) as built, \
              redirect_stdout(buf):
+            self._built = built
             rc = probe(cfg, only_json=True)
         return rc, json.loads(buf.getvalue() or "{}")
+
+    def test_the_probe_does_not_inherit_the_serve_s_socket_timeout(self):
+        """A health check that takes 70 seconds is a health check nobody runs.
+
+        The serve's socket is 35 s because it long-polls for 25 s. The probe asks two instant
+        questions; inheriting that socket would put two 35-second waits inside the heartbeat's
+        doctor budget, and the timeout that kills the probe first is the one that silences it.
+        """
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
+                               {"ok": False, "error_code": 409}]
+        self._probe(api)
+        # the client the probe built was constructed with the short socket
+        self.assertEqual(self._built.call_args.kwargs.get("socket_timeout_s"),
+                         _adapter.PROBE_SOCKET_S,
+                         "the probe must build its own client, not the serve's")
+        self.assertLessEqual(_adapter.PROBE_SOCKET_S, 10)
+        self.assertLess(_adapter.PROBE_SOCKET_S, _adapter.LONGPOLL_TIMEOUT_S,
+                        "the probe must not wait as long as a long-poll")
 
     def test_a_token_nobody_polls_is_reported_as_free(self):
         api = mock.Mock()
@@ -772,6 +823,14 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
         def actor(self, identity):
             return vocab.CHAIR
 
+    def _bot_with(self, rows=None, org=None):
+        """The same fixture with a different digest and org, for the paging and dept tests."""
+        api, kernel = FakeApi(), self.Kernel(rows if rows is not None else self.ROWS)
+        if org is not None:
+            kernel.org = org
+        kernel.actor = lambda i: vocab.CHAIR
+        return Bot(api, kernel, Path("/tmp/holon-telegram-wire-offset")), api, kernel
+
     def _bot(self):
         api, kernel = FakeApi(), self.Kernel(self.ROWS)
         return Bot(api, kernel, Path("/tmp/holon-telegram-contract-offset")), api, kernel
@@ -881,6 +940,80 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
         self._tap(bot, "nav:not-a-screen")
         body = "\n".join(self._texts(api))
         self.assertIn("I don't know a screen", body)
+
+    def test_a_screen_past_the_first_page_is_reachable(self):
+        """The paging arrow carried its page number and the handler threw it away.
+
+        `render.py` emits `nav:<screen>:page:<n>`; `_callback` called
+        `self._screen(action, chat_key=chat)` and dropped the argument, so every arrow re-rendered
+        page 1. A screen past 12 rows was unreachable -- and the live board holds 339 ready rows.
+        """
+        rows = [{"text": f"incident: number {i} (holon task show tsk_01M5QXZ6MY437S0VFQN1KVCW2Y)",
+                 "id": "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y", "kind": "incident", "action": None}
+                for i in range(1, 31)]
+        bot, api, _k = self._bot_with(rows)
+        self._tap(bot, "nav:incidents")
+        first = "\n".join(self._texts(api))
+        self.assertIn("page 1 of 3", first)
+        arrows = [b["callback_data"] for m, p in api.sent
+                  for row in ((p.get("reply_markup") or {}).get("inline_keyboard") or [])
+                  for b in row if b["callback_data"].startswith("nav:incidents:page:")]
+        self.assertTrue(arrows, "30 incidents must offer a second page")
+        api.sent.clear()
+        self._tap(bot, arrows[0])
+        second = "\n".join(self._texts(api))
+        self.assertIn("page 2 of 3", second,
+                      "the arrow re-rendered page 1: the argument was dropped on the floor")
+
+    def test_a_write_the_kernel_refused_says_it_was_refused(self):
+        """A refusal must not render as the unchanged item, which reads as "done".
+
+        The approval used to answer with the command's stdout -- ugly, but a refusal was visible.
+        Re-rendering the item on every path would have replaced it with the item the reader just
+        tried to change, which is the surface claiming a write it did not make.
+        """
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+
+        def refuse(*a):
+            k.ok = False
+            return "holon plan failed (exit 3): not the Chair's grade to approve"
+        k.run = refuse
+        k.actor = lambda i: vocab.CHAIR
+        bot = Bot(api, k, Path("/tmp/holon-telegram-refused-offset"))
+        rid = "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"
+        bot.pending[1] = {"mode": "confirm", "data": f"act:approve:{rid}",
+                          "verb": "approve", "id": rid}
+        self._tap(bot, f"act:approve:{rid}")
+        body = "\n".join(self._texts(api))
+        self.assertIn("didn't work", body.lower())
+        self.assertIn("grade", body, "the kernel's own reason is what the reader needs")
+        self.assertNotIn("Notes digest", body, "the item would read as a completed write")
+
+    def test_a_department_button_shows_that_department(self):
+        """`nav:people:dept:<slug>` was emitted for every department and honoured by none.
+
+        Eleven buttons that each re-rendered all 29 people is a surface that looks navigable and
+        is not. The department filter is the difference between a list and a directory.
+        """
+        org = [{"slug": "design", "name": "Design",
+                "employees": [{"name": "Ada", "title": "Designer", "status": "active"}]},
+               {"slug": "ops", "name": "Operations",
+                "employees": [{"name": "Rook", "title": "Head", "status": "active"}]}]
+        bot, api, _k = self._bot_with(self.ROWS, org=org)
+        self._tap(bot, "nav:people:dept:design")
+        body = "\n".join(self._texts(api))
+        self.assertIn("Ada", body)
+        self.assertNotIn("Rook", body, "the department button showed every department")
+        self.assertIn("1 person", body)
+
+    def test_a_department_with_nobody_in_it_says_so(self):
+        bot, api, _k = self._bot_with(self.ROWS, org=[
+            {"slug": "design", "name": "Design", "employees": []}])
+        self._tap(bot, "nav:people:dept:nosuch")
+        body = "\n".join(self._texts(api))
+        self.assertIn("gone", body.lower())
+        self.assertIn("nosuch", body, "an empty department must be named, not silently blank")
 
     def test_every_renderer_button_is_either_routed_or_explicitly_known(self):
         """A NEW button in render.py must fail here until the handler learns it.
