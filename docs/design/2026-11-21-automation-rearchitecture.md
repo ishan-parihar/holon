@@ -2840,3 +2840,39 @@ Three fire live: Executive Office (repair, retro), Pioneer and Operations (all s
 A routing bug. No code path can move work a department cannot perform; the roster is the fix, and
 hiring or reassigning is the Chair's. The check names the slot, the roles, the stages lost and the
 command that reports it, so the finding arrives with its own next step.
+
+## 5ar. Round 81: the breach class changed, and that was the fix working
+
+After round 78's broker restart the breach class changed:
+
+    before   result contract breach: unknown stage 'repair'      (a stale process)
+    after    result contract breach: missing 'terrain[0].source'  (contract validating for real)
+
+Verified all three sides agree and the kernel is right.
+
+**1. The contract.** `SPECS['research']['terrain']` is a required list of objects with
+`content` required, **`source` required**, plus optional `kind` and `confidence` -- documented
+"one item per fact a planner needs, each with its source".
+
+**2. The brief.** `holon/skills/holon-researcher/briefs/research.md` rule 3: "Every terrain
+item is one fact a planner needs, with its **source** (path:line, command and its output, URL)",
+and the worked example shows `"source": "where you saw it"`.
+
+The two mechanisms agree, so this is **not** the round-59 shape. That round's defect was the
+smoke script and the doctor disagreeing; here the contract and the brief say the same thing.
+
+**3. The run.** `result.json` holds 17 terrain items with keys `['confidence','content','kind']`
+and `source=None` on **every one**. A systematic omission, not a truncation -- the file parsed,
+and the brief warns separately about argument truncation.
+
+And the recovery path is intact: the stage row is back to `ready` with `attempt=1,
+max_attempts=2`, so the kernel re-dispatches and the agent gets another attempt.
+
+### Why this is a ledger row with no fix
+
+Because a changed breach class looks exactly like a new defect. The honest answer here is that
+**the guard is finally running** -- for 5.6 days every repair hand-in was refused before the
+contract was ever consulted, so the era of real contract validation only began at the restart.
+
+Recording it so the next agent who finds `missing 'terrain[0].source'` does not re-investigate
+a change that is working as designed.
