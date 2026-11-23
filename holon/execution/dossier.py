@@ -233,9 +233,28 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
         f"FROM {join} "
         f"WHERE {where} AND r.status = 'succeeded' ORDER BY r.started_at DESC LIMIT ?", (*arg, times)))
     if len(rows) < times:
-        return {"ran": False,
-                "reason": (f"only {len(rows)} successful run(s) in its own history; a twice-run "
-                           f"probe needs {times}")}
+        # "0 SUCCESSES" IS TWO DIFFERENT FINDINGS AND THIS USED TO COLLAPSE THEM. The query above
+        # filters to `status = 'succeeded'`, so an automation that has NEVER RUN and one that has run
+        # ten times and failed every one both arrived here with `len(rows) == 0` and both were told
+        # "only 0 successful run(s) in its own history". The repairs are opposite: the first needs
+        # its schedule looked at, the second needs its failures read. `measured_writes` states this
+        # rule in its own docstring -- "it has never run" and "it ran and wrote nothing" are
+        # different findings with different repairs, and a single zero collapses them -- and the
+        # function next to it broke it.
+        #
+        # MEASURED LIVE 2026-11-24: 33 wakes have never run at all, and **7 have run and still have
+        # fewer than two successes**. The seven are the interesting ones: something is failing them
+        # repeatedly, and the dossier said only that they had not succeeded.
+        total = conn.execute(
+            f"SELECT count(*) FROM {join} WHERE {where}", (*arg,)).fetchone()[0]
+        if not total:
+            return {"ran": False, "seen": 0, "succeeded": len(rows),
+                    "reason": ("it has never run: no run at all is reachable for this automation, "
+                               f"so a twice-run probe needs {times} and there is nothing to read")}
+        return {"ran": False, "seen": total, "succeeded": len(rows),
+                "reason": (f"it has run {total} time(s) but only {len(rows)} succeeded, and a "
+                           f"twice-run probe needs {times}: this automation is FAILING, not "
+                           f"unexercised -- read its failed runs rather than its schedule")}
     return {
         "ran": True,
         "source": "own_runs",
