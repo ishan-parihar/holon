@@ -3727,8 +3727,21 @@ def cmd_queues(args, k):
     # staged row); an unstaged one is open. Measured on the live instance while writing the guard:
     # approve work reads 'ready', so a query counting ('open','claimed') reported 0 with two
     # approvals actually waiting on the Chair.
-    approve = one("SELECT COUNT(*) FROM tasks WHERE stage = 'approve' "
-                  "AND status IN ('ready', 'claimed')")
+    # THE SAME DERIVATION `holon status` USES, BECAUSE THE LABEL NAMES THE CHAIR. This counted
+    # `stage='approve' AND status IN ('ready','claimed')` -- every approve stage, whoever it is
+    # assigned to -- and then printed it as "waiting on the Chair". Measured live 2026-11-23:
+    # 254 by that query against 252 by `awaiting_approval(vocab.CHAIR)`, because two of them were
+    # assigned to employees, who do sign their own G1 work. So the two surfaces disagreed by two on
+    # a number both labelled the same way, and the larger one was attributed to the wrong person.
+    #
+    # `awaiting_approval` is the kernel's own answer to "what is the Chair's to sign", and
+    # `holon status` reads it; taking the count from the same place means a reader who checks one
+    # against the other finds them equal.
+    approve = len(k.work.awaiting_approval(vocab.CHAIR))
+    # The employee-assigned approvals are a DIFFERENT queue with a different owner, so they are
+    # counted separately rather than folded in: 2 G1 approvals sit with employees and are theirs.
+    _emp_approve = one("SELECT COUNT(*) FROM tasks WHERE stage = 'approve' "
+                       "AND status IN ('ready', 'claimed')") - approve
     incidents = one("SELECT COUNT(*) FROM tasks WHERE task_class = 'incident' AND status = 'open'")
     inc_by_class = list(conn.execute(
         "SELECT COALESCE(task_class, '(none)'), COUNT(*) FROM tasks "
@@ -3749,6 +3762,7 @@ def cmd_queues(args, k):
     data = {
         "chokepoints": {
             "chair_approve": approve,
+            "employee_approve": _emp_approve,
             "incidents_open": incidents,
             "claim_leases_live": leases,
             "notify_unacked": outbox,
@@ -3765,7 +3779,9 @@ def cmd_queues(args, k):
         ],
     }
     lines = ["queues (read-only)", "",
-             f"  chair approve            {approve} waiting on the Chair",
+             f"  chair approve            {approve} waiting on the Chair"
+             + (f" ({_emp_approve} more with employees, who sign their own)"
+                if _emp_approve else ""),
              f"  incidents open           {incidents}"]
     for cls, n in inc_by_class[:6]:
         lines.append(f"      {n:>4}  {cls}")
