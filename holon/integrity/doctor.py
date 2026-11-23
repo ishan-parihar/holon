@@ -504,70 +504,59 @@ def _telegram_surface(k, add) -> None:
     if not adapter.exists():
         return          # this checkout does not ship the surface; nothing to check
 
-    # 1. the token, read from the instance exactly as the adapter reads it. The Kernel
-    # exposes `.home` (a Home) and NOT `.root`, so this asks the instance where it lives
-    # rather than guessing — an AttributeError swallowed here would report a missing token
-    # for a token that is present, which is the same "silent empty" this check exists to end.
-    token = ""
+    # 1 + 1b. THE ADAPTER ANSWERS FOR ITSELF. Doctor used to re-derive the token from its own
+    # list of paths and probe Telegram directly. That is two resolutions of "the token", and the
+    # live outage lived in the gap between them: doctor verified the bot its own search found,
+    # the digest left on a different bot, and a dead poller on the live one was invisible to the
+    # only check that existed to catch it (measured 2026-11-23: both pollers stopped for 43 h,
+    # every green). `holon_telegram.py probe --json` reports the token it will really use, who
+    # Telegram says it answers as, and whether anything holds its one allowed long-poll.
+    import json as _json
+    import sys as _sys
+    probe_home = ""
+    for attr in ("root", "home"):
+        val = getattr(k, attr, None)
+        if val is not None:
+            probe_home = str(getattr(val, "root", val))
+            break
+    probe = None
     try:
-        import json as _json
-        homes = []
-        for attr in ("root", "home"):
-            val = getattr(k, attr, None)
-            if val is None:
-                continue
-            homes.append(Path(getattr(val, "root", val)))
-        # THE FALLBACK IS SCOPED TO THE INSTANCE UNDER CHECK. It used to append
-        # `Path.home()/"holon"` and `~/.config/holon` unconditionally, so a FRESH instance home --
-        # every test, and any second instance on the host -- found the operator's live bot token
-        # and made a real `api.telegram.org` call. Measured 2026-11-22: `tests.test_loops` could
-        # not finish, its stack in `_telegram_surface`'s `create_connection`. The check exists to
-        # say whether THIS instance can reach its dashboard, and a check that answers about a
-        # different instance's credentials is worse than one that cannot answer.
-        #
-        # `HOLON_HOME` is the operator's explicit override and stays; the bare `~/.config/holon`
-        # candidate is only added when the instance being checked IS that home.
-        env_home = os.environ.get("HOLON_HOME")
-        if env_home:
-            homes.append(Path(env_home))
-        here = Path(homes[0]) if homes else None
-        for extra in (Path.home() / "holon", Path.home() / ".config" / "holon"):
-            if here is not None and extra.resolve() == here.resolve():
-                homes.append(extra)
-        for candidate in (h / "telegram.json" for h in homes):
-            try:
-                if candidate.exists():
-                    token = str(_json.loads(candidate.read_text()).get("bot_token") or "")
-                    if token:
-                        break
-            except (OSError, ValueError):
-                continue
-    except (OSError, ValueError):
-        token = ""
-    if not token:
-        add("error", "telegram.token",
-            "the Chair's dashboard has no bot token — nothing in $HOLON_HOME/telegram.json, so "
-            "every digest send fails and the Chair receives nothing")
-        return
-    try:
-        import urllib.request
-        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getMe", method="GET")
-        # FIVE SECONDS, NOT TWENTY (2026-11-20, measured). This call took 20.6 s on the live
-        # instance -- the whole of `doctor.run`'s 20.9 s -- because it was hitting its own timeout.
-        # A timeout here is reported as `telegram.unreachable`, a WARNING, so the shorter timeout
-        # detects exactly what the longer one did and says the same thing; it only stops spending 20 s
-        # of every heartbeat proving the network is slow. The next `doctor_every_min` retries it.
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            import json as _json
-            me = _json.loads(resp.read().decode())
-        if not me.get("ok"):
-            add("error", "telegram.token",
-                f"Telegram rejected the dashboard's bot token: {str(me.get('description'))[:120]}")
-            return
-    except Exception as e:      # a network failure is not a credential failure, and says so
+        env = {**os.environ}
+        if probe_home:
+            env["HOLON_HOME"] = probe_home
+        r = subprocess.run([_sys.executable, str(adapter), "probe", "--json"],
+                           capture_output=True, text=True, timeout=30, env=env)
+        probe = _json.loads((r.stdout or "").strip() or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         add("warning", "telegram.unreachable",
-            f"the dashboard's token could not be verified: {type(e).__name__}: {e}")
-        return
+            f"the dashboard's own probe could not be run: {type(e).__name__}: {e}")
+    if probe is not None:
+        who = (probe.get("bot") or {}).get("username") or ""
+        source = probe.get("token_source") or "—"
+        if not probe.get("token"):
+            add("error", "telegram.token",
+                "the Chair's dashboard has no bot token — the adapter resolved none, so every "
+                "digest send fails and the Chair receives nothing. It looks in, in order: "
+                "$TELEGRAM_BOT_TOKEN, the checkout's placeholder, ~/.config/holon/telegram.json, "
+                "$HOLON_HOME/telegram.json")
+        else:
+            for line in (probe.get("errors") or []):
+                if str(line).startswith("getMe"):
+                    add("error", "telegram.token",
+                        f"Telegram rejected the dashboard's token ({source}): "
+                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
+                elif str(line).startswith("getUpdates"):
+                    add("warning", "telegram.unreachable",
+                        f"the dashboard's inbox could not be read: "
+                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
+        if probe.get("poller") == "free":
+            add("error", "telegram.poller",
+                f"NOTHING is consuming the Chair's inbox: the dashboard's own getUpdates answered "
+                f"normally for @{who or 'this token'} (from {source}), so no process holds its one "
+                "allowed long-poll. Messages reach Telegram and are never read, so every button on "
+                "every digest is dead. Check `systemctl --user status "
+                "holon-telegram-dashboard.service` and its journal.")
+
 
     # 2. is anything answering the Chair's taps?
     try:

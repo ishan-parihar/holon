@@ -1,0 +1,101 @@
+"""N-1: the heartbeat's pre-chain housekeeping must be fault-isolated.
+
+THE DEFECT THIS GUARDS (live, 2026-11-23). `_tick_locked` ran a handful of load-bearing
+housekeeping steps BEFORE the fault-isolated `triggers()` chain: `sweep_leases`,
+`breaker.revert_stale_probes`, and `sweep_orphans`. Each was unguarded. When
+`revert_stale_probes` raised `IntegrityError: CHECK constraint failed: state IN ('gated',
+'probing')` -- a stale applied-migration CHECK on the live `automation_gates` table -- the
+whole tick aborted: lease reclamation, dispatch, due-schedule firing, retros, incidents and
+the backup all stopped for two days, and `.clock/last_tick` froze. `holon-tick.service`
+crash-looped with status=1.
+
+The `triggers()` chain already isolates each of its loops (`run(name, fn)` catches, logs,
+opens an incident, continues). The pre-chain steps did not share that boundary, so a single
+bad row in a step the chain never reached took the entire engine down. N-1 brings those steps
+under the same boundary: a raise is contained, recorded in the tick's `degraded` list, and
+opened as an incident -- but the tick still sweeps leases, dispatches, fires schedules, and
+stamps liveness.
+
+These tests are written against the intended behaviour: one raising housekeeping step must
+not abort the heartbeat, and the degrade must be visible (not a silent `pass`).
+"""
+from __future__ import annotations
+
+import unittest
+
+from tests.helpers import KernelCase
+
+
+class TheHeartbeatSurvivesAHousekeepingFault(KernelCase):
+    """One raising pre-chain step must not take dispatch, schedules, or liveness down with it."""
+
+    def test_a_raising_breaker_probe_revert_does_not_abort_the_tick(self):
+        k = self.k
+        # The tick must run and return, not raise, when the breaker's probe-revert explodes.
+        if k.work.breaker is None:
+            self.skipTest("no breaker on this kernel; the guard is about the boundary, not the breaker")
+
+        def boom():
+            raise RuntimeError("CHECK constraint failed: state IN ('gated','probing')")
+
+        k.work.breaker.revert_stale_probes = boom
+        out = k.tick(foreground=True)  # must NOT raise
+
+        # The tick did its critical duty anyway: it stamped liveness and swept.
+        self.assertIn("swept", out)
+        # The degrade is VISIBLE, not a silent pass -- the tick names what it could not do.
+        self.assertIn("degraded", out, "a contained housekeeping fault must be reported, not swallowed")
+        self.assertTrue(
+            any("revert_stale_probes" in str(d) or "probe" in str(d).lower() for d in out["degraded"]),
+            f"the degraded list must name the probe-revert step, got {out.get('degraded')}",
+        )
+
+    def test_a_raising_lease_sweep_is_contained_and_recorded(self):
+        k = self.k
+
+        def boom():
+            raise RuntimeError("lease sweep exploded")
+
+        k.work.sweep_leases = boom
+        out = k.tick(foreground=True)  # must NOT raise
+
+        self.assertIn("degraded", out)
+        self.assertTrue(
+            any("sweep_leases" in str(d) or "lease" in str(d).lower() for d in out["degraded"]),
+            f"the degraded list must name the lease sweep, got {out.get('degraded')}",
+        )
+
+    def test_a_raising_orphan_sweep_is_contained_and_recorded(self):
+        k = self.k
+
+        def boom():
+            raise RuntimeError("orphan sweep exploded")
+
+        k.work.sweep_orphans = boom
+        out = k.tick(foreground=True)  # must NOT raise
+
+        self.assertIn("degraded", out)
+        self.assertTrue(
+            any("sweep_orphans" in str(d) or "orphan" in str(d).lower() for d in out["degraded"]),
+            f"the degraded list must name the orphan sweep, got {out.get('degraded')}",
+        )
+
+    def test_the_tick_still_fires_due_schedules_when_a_housekeeping_step_fails(self):
+        """The outage's real cost was that 75 due schedules never fired. Prove they fire anyway."""
+        k = self.k
+        if k.work.breaker is not None:
+            def boom():
+                raise RuntimeError("probe revert exploded")
+            k.work.breaker.revert_stale_probes = boom
+
+        # A healthy tick fires schedules; the question is whether a degraded one still does.
+        # Compare the fired-count with and without the injected fault over the same starting state
+        # is fragile (schedules advance), so assert the weaker, load-bearing property: the tick
+        # reaches the firing loop and returns a fired list rather than dying in housekeeping.
+        out = k.tick(foreground=True)
+        self.assertIn("fired", out, "the tick must reach the schedule-firing stage")
+        self.assertIsInstance(out["fired"], list)
+
+
+if __name__ == "__main__":
+    unittest.main()
