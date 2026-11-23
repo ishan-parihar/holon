@@ -393,11 +393,19 @@ def _lifecycle_coverage(k, add) -> None:
     except Exception:
         pass
     if parts:
+        # THE ADVICE BELONGS TO THE CLAUSE THAT RAISED IT, not to every clause in the line.
+        # Measured live 2026-11-23: all 178 automations were declared and 0 were undeclared, yet the
+        # readiness clause still ended with "declare them (`holon lifecycle adopt` reports, then
+        # --apply --then-testing writes) before enabling the flags" -- advice for a problem that no
+        # longer existed, bolted onto a sentence about how many dossiers are proved. A reader would
+        # conclude 178 rows need declaring. The same shape as every wrong-cause defect in this
+        # ledger: a message that names a remedy for a condition the line does not describe.
         add("warning", "lifecycle.coverage",
             "; ".join(parts)
-            + ". The lifecycle governs code, not this instance -- declare them "
-              "(`holon lifecycle adopt` reports, then --apply --then-testing writes) before "
-              "enabling the flags in the design record")
+            + (". The lifecycle governs code, not this instance -- declare them "
+               "(`holon lifecycle adopt` reports, then --apply --then-testing writes) before "
+               "enabling the flags in the design record"
+               if any(undeclared.values()) else ""))
 def _code_dirty(add) -> None:
     """The running kernel is a git working tree with uncommitted changes (2026-11-14).
 

@@ -638,3 +638,37 @@ class TheLifecycleSurfaceShowsWhatMayBeFlippedCase(unittest.TestCase):
         src = inspect.getsource(doctor)
         self.assertIn("PROVED dossier", src)
         self.assertIn("may be flipped", src)
+
+
+class TheCoverageLineGivesAdviceForTheProblemItHasCase(unittest.TestCase):
+    """A remedy belongs to the clause that raised it, not to every clause in the line.
+
+    MEASURED LIVE 2026-11-23: all 178 automations were declared and 0 were undeclared, yet the
+    readiness clause still ended with "declare them (`holon lifecycle adopt` reports, then
+    --apply --then-testing writes) before enabling the flags" -- advice for a problem that no longer
+    existed, bolted onto a sentence about how many dossiers are proved. A reader would conclude 178
+    rows need declaring.
+
+    The same shape as every wrong-cause defect in this ledger: a message that names a remedy for a
+    condition the line does not describe.
+    """
+
+    def test_the_declare_advice_is_conditional_on_something_being_undeclared(self):
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        self.assertIn("if any(undeclared.values()) else", src,
+                      "the declare advice must ride the undeclared clause only")
+        self.assertNotIn('+ ". The lifecycle governs code, not this instance -- declare them "',
+                         src, "and must not be appended unconditionally")
+
+    def test_the_readiness_clause_never_tells_the_chair_to_declare(self):
+        """The readiness line is about proved dossiers. It must not carry a remedy for a coverage
+        gap, because on a fully-declared estate that remedy is noise on a correct sentence."""
+        from holon.integrity import doctor
+        import inspect
+        src = inspect.getsource(doctor)
+        i = src.index("PROVED dossier")
+        clause = src[i:i + 400]
+        self.assertNotIn("declare them", clause,
+                         "the readiness clause must not carry the undeclared remedy")

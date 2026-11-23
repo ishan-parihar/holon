@@ -3562,3 +3562,43 @@ re-close forever and report success each time. The tell is a count that goes UP 
 That is the same family as every reader-vs-writer defect in this ledger, one layer out: the sweep and
 the generator are two readers of "is this incident obsolete?", and only one of them knew that
 `failed` is a deliberate open condition.
+
+## 5bf. Round 96: auditing the objective clause by clause
+
+Rather than trusting the earlier greens, each clause against the live estate:
+
+| clause | evidence | verdict |
+|---|---|---|
+| 1 lifecycle states | 178 rows, all `testing` (62 op / 79 wake / 37 adopted) | holds |
+| 2 dossier + probe | 125/178 attached, 35 proved, 0 production | **gap: 53 missing** |
+| 3 ceilings unlimited | `unlimited=True`, `breaker_enabled=True`, 8 gated + 17 retrying, **0 ceiling refusals in 6h** | holds |
+| 4 all kinds covered | after round 92's adoption, 79/79 wakes | holds |
+| 5 refusals explained | **0 unexplained of 3,064** | holds |
+
+### The dossier gap was time, not a defect
+
+`subject_key_for` resolves a wake to `schedule:<id>`, so the sweep was not silently skipping the 53.
+They were queued behind `dossier_per_tick: 2`. Running the sweep once with a higher limit:
+
+    dossiers attached: 125 -> 178
+
+At 2/tick a 53-row backlog is ~27 ticks, which the BYLAWS row explicitly intends. Worth measuring
+rather than assuming.
+
+### Two things the audit did find
+
+**(a) A config doc that contradicted the code.** The BYLAWS row for `dossier_per_tick` still said
+"only dossier-less rows are touched -- an existing dossier is the Chair's to refresh", which round 90
+made false by adding `refresh_probed`. Corrected to describe both arms, and to say why the second
+exists: 0 of 125 proved, so nothing could ever be flipped.
+
+**(b) A remedy bolted to the wrong clause.** `lifecycle.coverage` appended its advice
+unconditionally to every clause, so on a fully-declared estate the readiness line ended with "declare
+them (`holon lifecycle adopt` reports, then --apply --then-testing writes)" -- for a problem that no
+longer existed. Measured: 0 undeclared, advice still printed.
+
+Now the advice rides only the `any(undeclared.values())` clause, and a guard asserts the readiness
+clause never carries the undeclared remedy.
+
+That is the wrong-cause shape in its purest form: a message that names a remedy for a condition the
+line does not describe.
