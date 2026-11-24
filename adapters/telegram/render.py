@@ -163,6 +163,13 @@ def _nav_rows() -> list[list[dict]]:
         [_button("Incidents", "nav:incidents"),
          _button("People", "nav:people"),
          _button("Health", "nav:health")],
+        # The third row, added 2026-11-24. 13 screens and 6 buttons meant the highest-value screen
+        # on the surface -- the one that says WHY the queue cannot move -- was reachable only by
+        # typing `/authority`. One row of three, and then stop: nine buttons is a menu, and the
+        # operator's complaint was that the surface had no navigation, not that it had too little.
+        [_button("Why stuck", "nav:authority"),
+         _button("Window", "nav:window"),
+         _button("Agents", "nav:agents")],
     ]
 
 
@@ -717,20 +724,6 @@ def _screen_incidents(rows: list[dict], page: int, kw: dict):
     return "\n".join(lines), _with_nav("incidents", keyboard, page, pages)
 
 
-def _screen_approvals(rows: list[dict], page: int, kw: dict):
-    approved = [r for r in rows if _kind(r) == DECISION or not _kind(r)]
-    if not approved:
-        return absence("empty", hint="No approvals are waiting for you.")
-    body, page_rows, page, pages = _list_view("approvals", "Approvals", approved, page, "item")
-    keyboard = []
-    for r in page_rows:
-        rid = _id(r) or "unnamed"
-        keyboard.append([_button("✅ Approve", f"act:approve:{rid}"),
-                         _button("✖ Reject", f"act:reject:{rid}"),
-                         _button("👁 Open", f"act:show:{rid}")])
-    return body, _with_nav("approvals", keyboard, page, pages)
-
-
 def _screen_item(rows: list[dict], page: int, kw: dict):
     row = rows[0] if rows else {}
     rid = str(kw.get("id") or _id(row) or "").strip()
@@ -898,6 +891,128 @@ def _screen_board(rows: list[dict], page: int, kw: dict):
     return "\n".join(lines), _with_nav("board", keyboard, page, pages)
 
 
+def _screen_agents(rows: list[dict], page: int, kw: dict):
+    """R4. Who can be talked to, and what talking to them opens.
+
+    THE CONVERSATIONAL HALF'S FRONT DOOR. The dashboard answers "what is happening"; this answers
+    "who can I speak to", and each row carries the button that opens a thread with that agent.
+
+    The adapter filters the roster before this (retired employees never arrive), so the screen does
+    not re-check status: a second place that knows the rule is a second place for it to drift.
+
+    A tap is `agent:<employee id>`. It does not open a conversation by itself -- creating a topic
+    is a write against Telegram, and `_new_topic` + `_bind_topic` happen in the handler, in that
+    order, so a topic that fails to be created is never bound to anyone.
+    """
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    head = f"**Agents · {len(rows)} can hold a conversation**"
+    lines = [head, ""]
+    if not rows:
+        lines.append("Nobody is available to talk to. Hire, or activate someone.")
+        return "\n".join(lines), _with_nav("agents", [_button("👥 People", "nav:people")], page, 1)
+    lines.append("Each opens its own thread in the group. One topic per agent, so "
+                 "conversations never overwrite each other.")
+    lines.append("")
+    keyboard: list[list[dict]] = []
+    for r in rows:
+        who = str(r.get("name") or r.get("id") or "")
+        title = str(r.get("title") or "").strip()
+        label = _clip(f"{who} · {title}" if title else who, 40)
+        lines.append(f"• **{who}**{' — ' + title if title else ''}")
+        keyboard.append([_button(label, f"agent:{r.get('id')}")])
+    return "\n".join(lines), _with_nav("agents", keyboard, page, 1)
+
+
+def _screen_authority(rows: list[dict], page: int, kw: dict):
+    """T-1. The one screen that says why the queue does not move.
+
+    `holon doctor` has reported `approvals.unreachable` and `slots.vacant` for days. Both are
+    correct, both are errors, and neither was on the phone: the eight screens carried counts, and a
+    count without its cause reads as "the org is slow" when the truth is "the org is structurally
+    blocked". Measured live 2026-11-24: 392 approvals of which 390 sit at G2/G3 against a highest
+    active authority of G1, plus 3 departments whose declared role slots nobody fills.
+
+    THE SHAPE IS THE ARGUMENT. The number, then the ceiling that causes it, then the split, then
+    the departments that cannot do their own work -- and the verbs that change it. A reader who
+    stops after the first line has still learned the only actionable fact.
+
+    Every rate would carry its `(n=...)`; this screen reports counts, so it reports no rates. The
+    renderer's guard (`TheAuthorityGapIsOnTheSurface`) fails if a percentage ever appears here.
+    """
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    ceiling = str(kw.get("ceiling") or "").strip()
+    digits = "".join(c for c in ceiling if c.isdigit())
+    # A ceiling with no number in it is still a label the reader must see; treat it as "nobody is
+    # below it" rather than silently dropping the line.
+    ceiling_grade = int(digits) if digits else (0 if ceiling else -1)
+
+    def _grade(r) -> int:
+        try:
+            return int(r.get("grade") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    above = [r for r in rows if _grade(r) > ceiling_grade] if ceiling_grade >= 0 else []
+    split: dict[int, int] = {}
+    for r in rows:
+        split[_grade(r)] = split.get(_grade(r), 0) + 1
+
+    payload = kw.get("payload") or {}
+    staffing = [s for s in (payload.get("staffing") or []) if isinstance(s, dict)]
+
+    def _vacant(s) -> list[dict]:
+        return [x for x in (s.get("slots") or [])
+                if isinstance(x, dict) and not x.get("ok")]
+
+    vacant = [s for s in staffing if not s.get("complete") and _vacant(s)]
+
+    head = (f"**Approvals · {len(above)} of {len(rows)} can only reach you**"
+            if rows else "**Approvals · nobody is waiting**")
+    if rows and ceiling:
+        head += f"\nThe ceiling is {ceiling}: no active employee can sign above it."
+    lines = [head, ""]
+
+    if not rows:
+        lines.append("Nothing is waiting for a decision.\n"
+                     "When something is, this screen shows how many of them only you can sign, "
+                     "and why.")
+    else:
+        if above:
+            lines.append(f"**{len(above)}** at or above the ceiling -- every one of them routes "
+                         f"to you, so the queue grows whether or not you are reading it.")
+        if split:
+            parts = [f"G{g} · {n}" for g, n in sorted(split.items(), reverse=True)]
+            lines.append("The split: " + " · ".join(parts))
+        if ceiling and above:
+            lines.append("Clearing them is `hr authority` (widen an employee) or a lower grading "
+                         "floor. Both are yours.")
+
+    if vacant:
+        lines.append("")
+        # "1 department cannot" / "2 departments cannot" -- the verb follows the noun, and the
+        # first draft printed "2 departments cannot do its own work", which reads as a typo on the
+        # one screen whose credibility rests on being precise.
+        _n = len(vacant)
+        lines.append(f"**{_n} department{'' if _n == 1 else 's'} "
+                     f"{'cannot' if _n == 1 else 'cannot'} do "
+                     f"{'its' if _n == 1 else 'their'} own work:**")
+        for s in vacant[:4]:
+            # One bullet per slot, not one per department: "nobody fills lead (head+steward),
+            # maker (planner+executor), checker (...)" is a paragraph the thumb cannot scan, and
+            # the actionable unit is the slot -- that is what `hr reassign --roles` takes.
+            who = s.get("name") or s.get("dept")
+            for x in _vacant(s)[:3]:
+                lines.append(f"• {who} -- nobody fills **{x.get('slot')}** "
+                             f"({'+'.join(x.get('roles') or [])})")
+
+    keyboard: list[list[dict]] = []
+    if vacant:
+        keyboard.append([_button("👥 Hire", "act:hr:hire"),
+                         _button("🎖 Widen authority", "act:hr:authority")])
+    keyboard.append([_button("✅ Approvals", "nav:approvals")])
+    return "\n".join(lines), _with_nav("authority", keyboard, page, 1)
+
+
 def _screen_approvals(rows: list[dict], page: int, kw: dict):
     """Whose queue this is, and the one row of buttons that changes the answer.
 
@@ -1059,8 +1174,23 @@ def _screen_route(rows, page: int, kw: dict):
     return text, keyboard + _nav_rows()
 
 
+# SCREEN NAMES THAT ALIAS. `status` and `digest` are what the slash commands ask for; neither is a
+# `_SCREENS` key, because the summary is registered as `home` and the digest as `inbox`. They are
+# here rather than in `_SCREENS` so the duplicate renderer stays deleted: one function, two names.
+_ALIASES = {"status": "home", "digest": "inbox"}
+
+
 def _screen_home_name(name: str) -> str:
-    return str(name or "home").strip().lower() or "home"
+    """The registered screen a name refers to, or the name unchanged when it is its own.
+
+    THIS USED TO BE A NO-OP THAT READ AS A TABLE. It was named as an alias resolver and mapped
+    nothing -- every input returned itself, so a caller who trusted the name believed `status`
+    resolved to the summary. It did not: it fell through to the unknown path. A function named
+    `_…_name` that maps nothing is the defect, whichever way it is fixed, so it now maps the two
+    names the slash commands actually use.
+    """
+    key = str(name or "").strip().lower()
+    return _ALIASES.get(key, key)
 
 
 _SCREENS = {
@@ -1068,6 +1198,8 @@ _SCREENS = {
     "inbox": _screen_inbox,
     "incidents": _screen_incidents,
     "approvals": _screen_approvals,
+    "authority": _screen_authority,
+    "agents": _screen_agents,
     "board": _screen_board,
     "item": _screen_item,
     "people": _screen_people,
@@ -1089,8 +1221,14 @@ def screen(name: str, rows=None, page: int = 0, **kw):
     key = _screen_home_name(name)
     renderer = _SCREENS.get(key)
     if renderer is None:
-        renderer = _screen_home
-        key = "home"
+        # AN UNKNOWN NAME IS AN ERROR, NOT A DEFAULT. This substituted home for ANY unrecognised
+        # name, which is the silent-empty shape: a typo in a callback or a renamed screen rendered
+        # a plausible summary, so the defect was invisible and read as a working surface. The
+        # adapter's own dispatcher already refuses at its tail ("I don't know a screen called X.
+        # This is a bug") -- two policies for one question, and the quiet one was the one a caller
+        # reached by accident. Now both refuse, and the message names what was asked for.
+        return (f"I don't know a screen called {name!r}. That is a bug in the adapter or a typo "
+                f"in a callback -- /help lists what I do know.", [])
     if key in ("window", "thread"):
         return renderer(kw.get("payload"), page, kw)
     return renderer(list(rows or []), page, kw)
