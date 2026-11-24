@@ -34,6 +34,9 @@ is live — with no code change.
 | `/status` | `holon status` | how the organisation is: work, stages, what awaits you |
 | `/board` | `holon task list --stages --status ready` | the ready stages, grouped, with a button each |
 | `/approvals` | `holon plan queue` | every plan awaiting your yes/no, with **Approve** and **Reject** buttons |
+| `/authority` | `holon plan queue` + `dept roles` + `charter authority` | **why the queue does not move**: how many only you can sign, the grade ceiling that causes it, and the departments whose slots nobody fills |
+| `/window` | `holon window --hours N` | what happened in the last N hours: runs, refusals and why |
+| `/agents` | `holon emp list` | who can hold a conversation; each opens its own thread |
 | `/digest` | `holon --json notify`-shaped rows | what needs you now, with a button per row |
 | `/msg <id> <text>` | `holon msg reply <id> <text>` | an answer to a body that asked |
 | `/board`, then a row's **Show** | `holon task show <id>` | that one row in full |
@@ -91,6 +94,38 @@ def _load_renderer():
 
 
 _render = _load_renderer()
+
+# The conversation primitives are a sibling module, loaded by PATH for the same reason the
+# renderer is: this file is imported as a module by the tests, and `import threads` would only
+# work in the script case. T-3's three mechanisms live there -- the key, the AD-007 binding book,
+# the per-conversation turn lease.
+def _load_threads():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "holon_telegram_threads", Path(__file__).resolve().parent / "threads.py")
+    module = importlib.util.module_from_spec(spec)
+    # `sys.modules` must hold it BEFORE exec: a `@dataclass` resolves its annotations through
+    # `cls.__module__`, and an unregistered module reads back as None. The renderer needs no
+    # registration because it declares no dataclass; `threads.py` declares two.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_threads = _load_threads()
+
+
+def _load_answers():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "holon_telegram_answers", Path(__file__).resolve().parent / "answers.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_answers = _load_answers()
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -383,12 +418,37 @@ class Bot:
         # A press is either CONFIRM (tap the same button again) or INPUT (type the answer).
         # They are different modes because they ask different things of the same person, and
         # a telegram message carries either a button press or typed text, never both.
-        self.pending: dict[int, dict] = self._load_pending()
+        self.pending: dict[tuple, dict] = self._load_pending()
         # A nav stack per chat: every screen you visit is remembered, so `back` means the
         # screen you came from rather than a second Home button. One list of names, one entry
         # per visit, no persistence across restart -- a chat that loses its stack re-enters at
         # home, which is where a first message goes anyway.
-        self._nav_stack: dict[int, list[str]] = {}
+        self._nav_stack: dict = {}
+        # T-3. The topic -> employee mapping the kernel minted, and the per-conversation turn
+        # lease. Two different things that share one idea: state is per CONVERSATION, not per
+        # chat, so N topics of one supergroup do not write over one another's.
+        self.book = _threads.BindingBook()
+        # Loaded ON FIRST USE, not at construction. The kernel call would otherwise be the first
+        # thing every test's call recorder saw, so a screen test asserting "the window screen
+        # asked for a window" read `('topic',)` instead -- the load drowning the call it was
+        # measuring. A boolean is enough: the book is read-only after load, so one attempt per
+        # process is the whole requirement.
+        # THE BOOK IS REFRESHED, NOT FROZEN. It used to load once per process, so `holon topic
+        # bind` from a terminal -- the way a Chair binds an agent while looking at the phone --
+        # wrote the kernel and never reached the running serve. The operator would tap the topic and
+        # get "nobody" until they restarted the service they were told not to restart.
+        #
+        # A staleness window rather than a re-read per lookup: the book is consulted on every
+        # inbound message, and one indexed query per poll is cheap, but one per message in a busy
+        # group is not. The window is the trade: a binding minted at a terminal is visible within a
+        # minute, and a lookup inside the window is free.
+        self._bindings_at = 0.0
+        _BINDING_TTL = 60.0
+        self.lease = _threads.TurnLease()
+        # Set per inbound message by `_handle_text`: the employee the kernel bound to this topic,
+        # or None. A write path reads it and refuses when it is None rather than deciding for
+        # itself who is speaking (AD-007 consequence 1).
+        self.topic_employee: str | None = None
 
     # ── the pending state, across a restart ─────────────────────────────────
     #
@@ -401,14 +461,189 @@ class Bot:
     # construction because the offset's own directory is private) and is written on every
     # change to `pending`. A corrupt or unreadable file means "nothing is armed", which is
     # the same state as a fresh start and therefore safe to fall back to.
+    @staticmethod
+    def _key(chat: int, topic: int | None) -> tuple[int, int | None]:
+        """The pending/nav key: a CONVERSATION, not a chat.
+
+        AD-007 consequence 3. In a supergroup with one topic per agent every topic shares one chat
+        id, so a chat-keyed confirmation is a Chair-privileged write that a message in a DIFFERENT
+        topic can trigger. A private chat has no topic, so its key is `(chat, None)` -- the same
+        shape, no special case, and `message_thread_id` is never sent for it.
+        """
+        return (chat, topic)
+
+    def _load_bindings(self, force: bool = False) -> None:
+        """Refresh this process's copy of the kernel's bindings. The kernel is the source of truth.
+
+        Once per process unless `force`, because a bind must re-read immediately while a read path
+        need not pay a kernel call at all.
+
+        Read through `holon topic list`, so a binding minted by another process -- or by the
+        Chair at a terminal -- reaches this poller on its next refresh instead of being invisible
+        until a restart. A kernel that cannot answer leaves the book empty, which is AD-007's safe
+        direction: an unbound topic refuses rather than answering as somebody.
+        """
+        import time as _time
+        now = _time.time()
+        if not force and (now - self._bindings_at) < self._BINDING_TTL:
+            return
+        try:
+            rows = self.k.json("topic", "list")
+        except Exception:
+            # No kernel, no instance, or a pre-0041 database: nothing is bound. Refusing is the
+            # correct behaviour, so this is a state rather than a failure. The clock is NOT
+            # advanced, so the next lookup retries instead of trusting a failed read for a minute.
+            return
+        self._bindings_at = now
+        if not isinstance(rows, list):
+            return
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            try:
+                self.book.bind(r["chat_id"], r["topic_id"], r["employee_id"],
+                               title=str(r.get("title") or ""),
+                               minted_by=str(r.get("minted_by") or "kernel"))
+            except (KeyError, ValueError, TypeError):
+                # One bad row must not lose the rest of the book.
+                continue
+
+    def _bind_topic(self, chat_id: int, topic_id: int, employee: str, title: str = "") -> tuple[bool, str]:
+        """Mint a binding THROUGH THE KERNEL, then refresh the local copy.
+
+        The kernel call is the whole operation: it resolves the employee, refuses a re-bind, and
+        records `minted_by='kernel'`. This method exists so the adapter never authors an identity
+        -- it asks, then re-reads. A refusal comes back as text for the reader, not as an
+        exception that would take the poll loop down.
+        """
+        try:
+            self.k.run("topic", "bind", str(chat_id), str(topic_id), employee, "--title", title)
+        except Exception as exc:
+            return False, str(exc)[:200]
+        self._load_bindings(force=True)
+        return True, f"{employee} holds topic {topic_id}"
+
+    def _unbind_topic(self, chat_id: int, topic_id: int) -> tuple[bool, str]:
+        try:
+            self.k.run("topic", "unbind", str(chat_id), str(topic_id))
+        except Exception as exc:
+            return False, str(exc)[:200]
+        self._load_bindings(force=True)
+        return True, f"topic {topic_id} is unbound"
+
+    def _who_is_speaking(self, chat: int, topic: int | None) -> str | None:
+        """AD-007's lookup, and the only answer to "who is this conversation with".
+
+        Returns the employee the KERNEL bound, or None. **None means the caller must refuse** --
+        never default to the Chair, never fall back to a name from the topic title. A topic that
+        answered as the Chair because nobody bound it would put the Chair's authority behind an
+        unbound conversation, which is the exact falsifier AD-007 names.
+
+        A private chat has no topic and therefore no binding: it is the Chair's own conversation,
+        and `chair-check` already answered that.
+        """
+        if not topic:
+            return None
+        return self.book.employee_of(chat, topic)
+
+    @property
+    def conversational_agents(self) -> set[str]:
+        """The `[conversational] agents` allowlist, or an empty set when it is unset.
+
+        THE PLAN'S LOAD-BEARING KEY, AND IT HAD NO READER. The record said *"an employee added
+        tomorrow is unreachable until someone adds them here"* while `/agents` listed every active
+        employee -- the claim was false in the shipped code, which is worse than the key being
+        absent, because the next reader would trust it.
+
+        An EMPTY SET MEANS NOBODY, the same shape as `[chair] channels`: a surface that offers the
+        whole roster when the operator configured none is a surface that ignores its own
+        configuration.
+        """
+        raw = getattr(self, "_conversational_agents", None)
+        if raw is None:
+            try:
+                cfg = self.k.config.get("conversational") or {}
+            except Exception:
+                cfg = {}
+            raw = {str(a) for a in (cfg.get("agents") or []) if a}
+            self._conversational_agents = raw
+        return raw
+
+    @conversational_agents.setter
+    def conversational_agents(self, value) -> None:
+        # The seam the tests use, the same as `_answerer(worker=)`: a caller states the allowlist
+        # it wants without inventing a config file per test.
+        self._conversational_agents = {str(a) for a in (value or [])}
+
+    def _agent_name(self, employee: str) -> str:
+        """An employee's name for a topic title. Empty when unknown, never a guess."""
+        try:
+            rows = self.k.json("emp", "list")
+        except Exception:
+            return ""
+        for r in (rows if isinstance(rows, list) else []):
+            if isinstance(r, dict) and r.get("id") == employee:
+                return str(r.get("name") or "")
+        return ""
+
+    def _turn(self, chat: int, topic: int | None, wait: float | None = None):
+        """A turn lease for one conversation. Two turns in one topic serialise; two topics do not.
+
+        The caller census found `lease.acquire` with **zero** callers: the lease existed, was
+        tested, and nothing took it. This is the caller. `with bot._turn(...)` around a turn's
+        work is the whole usage, and a timeout fails CLOSED -- the turn is dropped rather than
+        barging into one already running.
+        """
+        return self.lease.acquire(self._key(chat, topic), wait=wait)
+
+    def _new_topic(self, chat: int, name: str) -> tuple[int | None, str]:
+        """Create a forum topic and return its id.
+
+        `createForumTopic` had **zero** occurrences before this row, so no topic could ever exist
+        to bind, address or lease. A supergroup must already exist (its `is_forum` flag is the
+        operator's to set); this adds one topic to it.
+        """
+        name = (name or "").strip()[:128]
+        if not name:
+            return None, "a topic needs a name"
+        try:
+            res = self.api.send("createForumTopic", {"chat_id": int(chat), "name": name})
+        except Exception as exc:
+            return None, str(exc)[:200]
+        if not isinstance(res, dict) or not res.get("ok"):
+            why = (res or {}).get("description") or "Telegram refused the topic"
+            return None, str(why)[:200]
+        thread = ((res.get("result") or {}).get("message_thread_id"))
+        return (int(thread) if thread else None), ""
+
+    def _answerer(self, worker=None):
+        """The read-only answer worker (T-4), or the one a caller injected.
+
+        Built fresh per call rather than held, because it carries `asked` state for one question
+        and the adapter's own `Holon` is per-process: a worker held on the Bot would accumulate
+        every question the channel ever asked. `worker` is the seam the tests use -- a worker that
+        answers from a fixture instead of a live kernel, which is the only way to assert what the
+        channel does with an answer rather than what a kernel happens to hold.
+
+        The gates are in `answers.AnswerWorker`: the schema's `mutates: false` and the CLI's own
+        `--mode ro` behind `mcp.call`.
+        """
+        return worker if worker is not None else _answers.AnswerWorker()
+
     def _pending_file(self) -> Path:
         return self.offset_file.with_name(self.offset_file.name + "-pending")
 
     def _load_pending(self) -> dict:
+        """Load the armings. A legacy file keyed by bare chat id loads as `(chat, None)`."""
         try:
             raw = json.loads(self._pending_file().read_text())
             if isinstance(raw, dict):
-                return {int(k): v for k, v in raw.items() if isinstance(v, dict)}
+                out = {}
+                for k, v in raw.items():
+                    key = self._key_from_str(k)
+                    if key is not None and isinstance(v, dict):
+                        out[key] = v
+                return out
         except (OSError, ValueError, TypeError):
             pass
         return {}
@@ -416,11 +651,39 @@ class Bot:
     def _save_pending(self) -> None:
         try:
             self._pending_file().write_text(json.dumps(
-                {str(k): v for k, v in self.pending.items()}))
+                {self._key_str(k): v for k, v in self.pending.items()}))
         except OSError:
             # Losing the arming is recoverable (the Chair taps again); raising here would
             # take the whole poll loop down for a cache write.
             pass
+
+    @staticmethod
+    def _key_str(key) -> str:
+        """A conversation key as a JSON object key: `4242` or `4242:11`.
+
+        JSON has no tuple keys, so the pair is joined -- and a bare int still round-trips as
+        itself, so a file written before the topic model loads unchanged instead of silently
+        disarming every confirmation the Chair had pending across a restart.
+        """
+        if isinstance(key, tuple):
+            chat, topic = (key + (None, None))[:2]
+            return f"{chat}:{topic}" if topic else str(chat)
+        return str(key)
+
+    @staticmethod
+    def _key_from_str(raw: str):
+        """The inverse of `_key_str`. A legacy bare-chat file loads as `(chat, None)`."""
+        s = str(raw)
+        if ":" in s:
+            chat, _, topic = s.partition(":")
+            try:
+                return (int(chat), int(topic) if topic else None)
+            except ValueError:
+                return None
+        try:
+            return (int(s), None)
+        except ValueError:
+            return None
 
     # ── the kernel seam, with an answer or a stated failure ──
     def _k(self, *argv):
@@ -462,7 +725,7 @@ class Bot:
     _last_send_code = 0
 
     def _send(self, chat: int, text: str, keys: list[list[dict]] | None = None,
-              escape: bool = True) -> bool:
+              escape: bool = True, topic: int | None = None) -> bool:
         """One message, escaped for the mode it is sent under, budgeted by the renderer.
 
         `escape=False` is for text the RENDERER composed: its screens are already MarkdownV2
@@ -476,8 +739,11 @@ class Bot:
         ok = True
         for chunk, chunk_keys in _render.fit(_escape_markdown(text) if escape else text,
                                        keys or []):
+            # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
+            # (Telegram answers 400), so the key is added rather than set to None.
             res = self.api.send("sendMessage", {
                 "chat_id": chat, "text": chunk, "parse_mode": "MarkdownV2",
+                **({"message_thread_id": topic} if topic else {}),
                 **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
             self._last_send_permanent = bool((res or {}).get("ok") is False
                                              and int((res or {}).get("error_code") or 0) in (400, 403))
@@ -486,7 +752,7 @@ class Bot:
         return ok
 
     def _edit(self, chat: int, message_id, text: str,
-              keys: list[list[dict]], escape: bool = True) -> bool:
+              keys: list[list[dict]], escape: bool = True, topic: int | None = None) -> bool:
         """Rewrite a message in place, and SAY what happens to its keyboard.
 
         TELEGRAM HAS NO "LEAVE IT ALONE". `editMessageText` without `reply_markup` REMOVES the
@@ -516,7 +782,9 @@ class Bot:
                    "parse_mode": "MarkdownV2",
                    # an explicit [] clears: an empty inline_keyboard is how Telegram is told to
                    # drop the buttons. Every caller states which it means.
-                   "reply_markup": {"inline_keyboard": keys}}
+                   "reply_markup": {"inline_keyboard": keys},
+                   # Same rule as `_send`: a topic is addressed, a private chat is not.
+                   **({"message_thread_id": topic} if topic else {})}
         res = self.api.send("editMessageText", payload)
         if not (res or {}).get("ok", True):
             # a message too old to edit, or already edited: say it as a new message rather than
@@ -648,27 +916,83 @@ class Bot:
                 self._send(chat, "This channel is not the Chair's.")
                 continue
             text = (msg.get("text") or "").strip()
-            # /cancel is the ONE slash command that must reach the pending handler first.
-            # Routing it through _command made it answer "I don't know that one" AND leave
-            # the confirmation armed, so the next unrelated message was eaten as a cancel.
-            if text.lower() == "/cancel" and chat in self.pending:
-                self._second_tap(chat, text)
-            elif cb:
-                self._callback(chat, cb)
-            elif text.startswith("/"):
-                self._command(chat, text)
-            elif chat in self.pending:
-                self._second_tap(chat, text)
-            else:
-                # A message with nothing pending used to get NO reply at all, and then got
-                # "Send /help to see what I can do." -- instructions for escaping a dead end,
-                # which is not an answer. Offer the four things the kernel can do with a sentence.
-                body, keys = _render.screen("route")
-                self._send(chat, body, keys, escape=False)
+            # WHICH TOPIC SPOKE. A callback carries it on the message it was pressed on; a
+            # message carries it directly. Absent in a private chat, which is the common case.
+            topic = msg.get("message_thread_id") or (cb.get("message") or {}).get("message_thread_id")
+            topic = int(topic) if topic else None
+            self._handle_text(chat, topic, text, cb=cb)
             # handled: only now is the update consumed
             self._offset(u["update_id"] + 1)
 
-    def _command(self, chat: int, text: str) -> None:
+    def _handle_text(self, chat: int, topic: int | None, text: str, cb: dict | None = None) -> None:
+        """One inbound message, routed against the CONVERSATION it arrived in.
+
+        Extracted from `poll_once` so the routing can be tested without a wire, and so the
+        `(chat, topic)` key has exactly one place that computes it. The order matters and is
+        unchanged: /cancel first, then callbacks, then commands, then a pending prompt, then the
+        routing card.
+        """
+        key = self._key(chat, topic)
+        text = (text or "").strip()
+        # WHO IS THIS CONVERSATION WITH, AND MAY IT ACT? AD-007's lookup, consulted here because
+        # this is the one place every inbound message passes through. A topic with no kernel-made
+        # binding is not refused outright -- reading is safe, and the Chair's own private chat has
+        # no topic at all -- but `self.topic_employee` records the answer so a write path can see
+        # that nobody is bound and refuse rather than default. The census found this lookup with
+        # zero callers; this is the caller.
+        self.topic_employee = self._who_is_speaking(chat, topic)
+        # /cancel is the ONE slash command that must reach the pending handler first.
+        # Routing it through _command made it answer "I don't know that one" AND leave
+        # the confirmation armed, so the next unrelated message was eaten as a cancel.
+        if text.lower() == "/cancel" and key in self.pending:
+            self._second_tap(chat, text, topic=topic)
+        elif cb:
+            self._callback(chat, cb, topic=topic)
+        elif text.startswith("/"):
+            self._command(chat, text, topic=topic)
+        elif key in self.pending:
+            self._second_tap(chat, text, topic=topic)
+        else:
+            # T-4. A sentence first gets an ANSWER -- the kernel's own, from a read. The operator
+            # rejected the menu: "I want direct responses if I want to know about something."
+            # The worker cannot write, so this needs no confirm; and when it cannot answer, it
+            # says so and the card still offers a way forward.
+            self._answer_sentence(chat, text, topic=topic)
+
+    def _answer_sentence(self, chat: int, text: str, topic: int | None = None) -> None:
+        """Answer a sentence from kernel reads, or fall back to the routing card.
+
+        A worker failure is caught here rather than at the call site: the answer is a CONVENIENCE,
+        and a kernel that is down must still leave the reader a way forward -- silence would be
+        the old dead end wearing a new name.
+        """
+        # A topic bound to an employee is a TURN in that agent's conversation, so it takes the
+        # lease: two sentences arriving together in one topic must not both be answered at once.
+        # A private chat is the Chair's own and is not leased -- there is no agent turn to
+        # serialise. A timeout fails CLOSED, so a busy agent says so rather than interleaving.
+        if topic and getattr(self, "topic_employee", None):
+            try:
+                with self._turn(chat, topic):
+                    self._answer_locked(chat, text, topic)
+            except _threads.TurnLeaseTimeout:
+                self._send(chat, "That agent is still answering the last message. "
+                                  "Send it again in a moment.",
+                           _render._nav_rows(), topic=topic)
+            return
+        self._answer_locked(chat, text, topic)
+
+    def _answer_locked(self, chat: int, text: str, topic: int | None = None) -> None:
+        """One answer, from kernel reads, or the routing card. Called under the lease for a topic."""
+        try:
+            answer = self._answerer().ask(text)
+        except Exception:
+            body, keys = _render.screen("route")
+            self._send(chat, body, keys, escape=False, topic=topic)
+            return
+        body = f"{answer}\n\n_{answer.basis}_" if answer.basis else str(answer)
+        self._send(chat, body, _render._nav_rows(), escape=False, topic=topic)
+
+    def _command(self, chat: int, text: str, topic: int | None = None) -> None:
         parts = text.split()
         cmd, args = parts[0].lower(), parts[1:]
         if cmd in ("/start", "/help"):
@@ -684,6 +1008,29 @@ class Bot:
             body, keys = self._screen("board")
         elif cmd == "/approvals":
             body, keys = self._screen("approvals")
+        elif cmd == "/window":
+            # R5. The screen existed, was registered, and was reachable from nowhere -- no slash
+            # command, no nav button. `holon window --hours N` already computes it, and "what
+            # happened while I was away" is the closest thing on the surface to the trajectory the
+            # operator asked for, so it gets a caller rather than a deletion.
+            arg = args[0] if args else ""
+            body, keys = self._screen("window", chat_key=self._key(chat, topic),
+                                      **({"hours": arg} if arg else {}))
+        elif cmd == "/agents":
+            # R4. The conversational half's front door: who can be talked to. Retired employees
+            # are filtered by the adapter rather than offered and then refused -- a button that
+            # leads to a refusal is worse than an absent button.
+            rows = self.k.json("emp", "list")
+            allowed = self.conversational_agents
+            people = [r for r in (rows if isinstance(rows, list) else [])
+                      if isinstance(r, dict) and r.get("status") in ("active", "probation")
+                      and r.get("id") in allowed]
+            body, keys = _render.screen("agents", rows=people)
+        elif cmd == "/authority":
+            # T-1. The screen that says why the queue does not move. It is its own command
+            # because it answers a different question from `/approvals`: that one says WHAT is
+            # waiting, this one says why it can only ever be you.
+            body, keys = self._screen("authority")
         elif cmd == "/digest":
             # `--all`, because the notify cursor moves when a digest is SENT -- and a Chair
             # who asks "what needs me" wants what is still unanswered, not what has not been
@@ -702,7 +1049,7 @@ class Bot:
         # long /status could split a `\X` pair into a 400.
         self._send(chat, body, keys, escape=False)
 
-    def _callback(self, chat: int, cb: dict) -> None:
+    def _callback(self, chat: int, cb: dict, topic: int | None = None) -> None:
         data, msg_id = cb.get("data", ""), (cb.get("message") or {}).get("message_id")
         # callback data is `namespace:action:id` -- THREE parts, and splitting it into two
         # silently turns "act:reply:msg_01M…" into the action "reply" with the id "msg_01M…"
@@ -711,6 +1058,50 @@ class Bot:
         ns = parts[0]
         action = parts[1] if len(parts) > 1 else ""
         rid = parts[2] if len(parts) > 2 else ""
+        if ns == "agent" and action == "release":
+            # The close button. `_unbind_topic` existed with no caller: a topic that is bound and
+            # then abandoned would hold its agent forever, and the only exit was a terminal.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            ok, msg = self._unbind_topic(chat, int(rid) if rid.isdigit() else 0)
+            self._send(chat, msg, _render._nav_rows(), topic=topic)
+            return
+        if ns == "agent":
+            # R4. THE CALLER THE CENSUS WAS MISSING. `_new_topic` and `_bind_topic` existed and
+            # nothing called them -- the same defect this row exists to fix, one row later. A tap
+            # on an agent opens a topic and binds it, in that order: a topic that failed to be
+            # created is never bound to anyone.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            # `agent:<employee>` splits into two parts, so the id is `action`, not `rid` -- and
+            # `agent:release:<topic>` splits into three, where the topic is. Reading `rid` for
+            # both is how the first draft answered "that button carried no agent" to a correct tap.
+            emp = (action if action != "release" else "").strip() or (rid or "").strip()
+            # THE ALLOWLIST IS CHECKED BEFORE THE TOPIC IS CREATED. A tap on an id that is not in
+            # `[conversational] agents` must not produce a topic at all -- an unbound topic is
+            # AD-007's "refuse, never default", and a topic that exists with no employee in it is
+            # a conversation that answers as nobody.
+            if emp and emp not in self.conversational_agents:
+                self._send(chat, f"{emp} is not reachable from the phone. "
+                                  f"The allowlist is in `[conversational] agents`.",
+                           _render._nav_rows(), topic=topic)
+                return
+            if not emp:
+                self._send(chat, "That button carried no agent.", _render._nav_rows(), topic=topic)
+                return
+            thread, why = self._new_topic(chat, self._agent_name(emp) or emp)
+            if thread is None:
+                self._send(chat, f"I could not open a thread with {emp}: {why}",
+                           _render._nav_rows(), topic=topic)
+                return
+            ok, msg = self._bind_topic(chat, thread, emp, title=self._agent_name(emp) or "")
+            if not ok:
+                # The topic exists but is unbound: say so, and do not leave a topic that answers
+                # as nobody. AD-007's refuse-don't-default applies to the adapter's own mistakes.
+                self._send(chat, f"Opened the thread but could not bind it: {msg}",
+                           _render._nav_rows(), topic=thread)
+                return
+            self._send(chat, f"{msg}.\nSpeak here and it reaches them.",
+                       _render._nav_rows(), topic=thread)
+            return
         if ns == "nav":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
             # THE TAP'S OWN ARGUMENT HAS TO REACH THE SCREEN. The renderer emits
@@ -729,15 +1120,15 @@ class Bot:
             elif rid == "all":
                 # The approvals toggle: whose queue you are reading is the first fact about it.
                 kw["mine"] = "all"
-            body, keys = self._screen(action, page=page, chat_key=chat, **kw)
+            body, keys = self._screen(action, page=page, chat_key=self._key(chat, topic), **kw)
             self._edit(chat, msg_id, body, keys, escape=False)
             return
         # EVERY mutating action takes two taps. The first one asks; the second one does.
         # (finding R4: a single mis-tap on a phone destroys work and there is no undo)
-        wait = self.pending.get(chat)
+        wait = self.pending.get(self._key(chat, topic))
         if wait and wait.get("mode") == "confirm" and wait.get("data") == data:
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "done"})
-            self.pending.pop(chat, None)
+            self.pending.pop(self._key(chat, topic), None)
             self._save_pending()
             body, keys = self._act(data)
             self._edit(chat, msg_id, body, keys or _render._nav_rows(), escape=False)
@@ -760,12 +1151,12 @@ class Bot:
                 return
             if kind == "thread":
                 # T-15. A thread is reachable only by typing its id, which the phone never shows.
-                body, keys = self._screen("thread", chat_key=chat, id=key)
+                body, keys = self._screen("thread", chat_key=self._key(chat, topic), id=key)
                 self._edit(chat, msg_id, body, keys, escape=False)
                 return
             if kind == "board":
                 # T-12. One door per stage on the board.
-                body, keys = self._screen("board", chat_key=chat, stage=key)
+                body, keys = self._screen("board", chat_key=self._key(chat, topic), stage=key)
                 self._edit(chat, msg_id, body, keys, escape=False)
                 return
             self._send(chat, f"I don't know how to open {kind}.")
@@ -773,7 +1164,7 @@ class Bot:
         # /cancel and the ✖ button land here: drop the arming and say so.
         if ns == "act" and action == "cancel":
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            had = self.pending.pop(chat, None)
+            had = self.pending.pop(self._key(chat, topic), None)
             self._save_pending()
             body, keys = "Cancelled." , _render._nav_rows()
             if had and had.get("mode") == "confirm":
@@ -788,7 +1179,7 @@ class Bot:
             # like every other mutation.
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                                   "text": "Press Confirm to acknowledge."})
-            self.pending[chat] = {"mode": "confirm", "data": data, "verb": "acknowledge",
+            self.pending[self._key(chat, topic)] = {"mode": "confirm", "data": data, "verb": "acknowledge",
                                   "id": rid, "message_id": msg_id}
             self._save_pending()
             self._edit(chat, msg_id,
@@ -808,7 +1199,7 @@ class Bot:
         # rename while the handler still read the old name; that is exactly the kind of
         # cross-seam drift the button contract test now catches.
         if ns == "act" and action in ("answer", "reply"):
-            self.pending[chat] = {"mode": "input", "verb": action, "id": rid}
+            self.pending[self._key(chat, topic)] = {"mode": "input", "verb": action, "id": rid}
             self._save_pending()
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
                                                   "text": "Send your answer."})
@@ -817,7 +1208,7 @@ class Bot:
             self._send(chat, "What is your answer? Type it here, or press Cancel.",
                        [[_render._button("✖ Cancel", "act:cancel")]] + _render._nav_rows())
             return
-        self.pending[chat] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
+        self.pending[self._key(chat, topic)] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
                               "message_id": msg_id}
         self._save_pending()
         self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"],
@@ -834,13 +1225,13 @@ class Bot:
         confirm_text = f"Confirm: {action} {rid}. Press Confirm, or type /cancel."
         self._edit(chat, msg_id, confirm_text, self._confirm_rows(data))
 
-    def _second_tap(self, chat: int, text: str) -> None:
+    def _second_tap(self, chat: int, text: str, topic: int | None = None) -> None:
         """A typed message either ANSWERS a pending question or CANCELS a pending tap.
 
         It never guesses: an answer is sent only where an answer was asked for, and
         anything else typed while a confirmation is pending cancels it.
         """
-        wait = self.pending.pop(chat, None)
+        wait = self.pending.pop(self._key(chat, topic), None)
         self._save_pending()
         if not wait:
             self._send(chat, "Nothing is waiting for an answer.")
@@ -865,14 +1256,48 @@ class Bot:
         both land in the renderer's item screen, with the body from `task show --json`'s
         fields rather than a `[:3900]` slice of a JSON blob.
         """
-        parts = data.split(":", 2)
+        parts = data.split(":")
         action = parts[1] if len(parts) > 1 else ""
-        rid = parts[2] if len(parts) > 2 else ""
+        # `act:hr:<verb>:<target>:<arg>` is a FOUR-segment callback, so `parts[1]` is the GROUP
+        # ("hr") and the verb is one level deeper. Reading `action == "hire"` here would never
+        # match, which is exactly what the first draft did: every hr button fell through to
+        # "I don't know how to hr that".
+        group = parts[2] if (action == "hr" and len(parts) > 2) else ""
+        if group:
+            action = group
+            rest = parts[3:]
+        else:
+            rest = parts[2:]
+        rid = rest[0] if rest else ""
+        slot = rest[1] if len(rest) > 1 else ""
         if action == "ack":
             out = self.k.run("msg", "ack", rid)
             if not getattr(self.k, "ok", True):
                 return _render.absence("error", reason=out[:200])
             return _render.human(out, fallback="Acknowledged.")
+        if action == "hire":
+            # T-1. `hr hire` takes a department and a slot; the phone passes them through the
+            # callback's third field, because a button that opens a form it cannot fill is a dead
+            # end. The default slot is the one the screen reported as vacant.
+            out = self.k.run("hr", "hire", rid, slot or "charter")
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return _render.human(out, fallback="Hired.")
+        if action == "authority":
+            # T-1. Widening is a WRITE with a blast radius -- it changes who may sign what -- so
+            # it takes the two-tap gate like every other mutation, and it refuses without a target
+            # and a grade rather than guessing either.
+            if not rid or not slot:
+                # The renderer appends its own full stop, so the reason must not end with one.
+                return _render.absence(
+                    "error",
+                    reason="a widen needs a person and a grade. Nothing was changed. "
+                           "Use `holon hr authority <emp> <class> <grade> <reason>`")
+            out = self.k.run("hr", "authority", rid, "*", slot,
+                             "widened from the phone after the authority screen")
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return _render.human(out, fallback="Authority widened.")
         if action == "approve":
             out = self.k.run("plan", "approve", rid)
             # `getattr` for the same reason `_k` uses it: a test double need not carry a
@@ -971,8 +1396,12 @@ class Bot:
         return _render.screen("item", rows, id=rid, fields=fields, body=body,
                               subject=work.get("title") or "")
 
-    def _screen(self, name: str, page: int = 0, chat_key: int | None = None,
+    def _screen(self, name: str, page: int = 0, chat_key=None,
                 **kw) -> tuple[str, list[list[dict]]]:
+        """`chat_key` is a CONVERSATION -- `(chat, topic)` -- or a bare chat id from a caller that
+        has no topic. Both are accepted so the thirty-odd call sites that pass a chat id keep
+        working while the ones that know the topic pass the pair. The nav stack is keyed by it, so
+        two topics of one group keep two histories instead of overwriting each other's Back."""
         """One screen, or the one absence that says the kernel did not answer."""
         try:
             return self._screen_inner(name, page=page, chat_key=chat_key, **kw)
@@ -1076,6 +1505,62 @@ class Bot:
                 if not rows:
                     return _render.absence("gone", detail=f"no one is in {want}")
             return _render.screen("people", rows, page=int(page or 0))
+        if name == "agents":
+            # The conversational half's front door. The adapter filters the roster (a retired
+            # employee is not offered a conversation), so the renderer never re-checks status --
+            # one place that knows the rule, not two that can drift.
+            rows = self._k("emp", "list")
+            # THE ALLOWLIST, applied here as well as in `/agents`: a screen reached by a nav tap
+            # never passes through the command, so a filter only there is a filter a button skips.
+            allowed = self.conversational_agents
+            people = [r for r in (rows if isinstance(rows, list) else [])
+                      if isinstance(r, dict) and r.get("status") in ("active", "probation")
+                      and r.get("id") in allowed]
+            return _render.screen("agents", rows=people, page=int(page or 0))
+        if name == "authority":
+            # T-1, the first row of the 2026-11-24 plan. THREE kernel reads, all `ro`-safe, all
+            # already computed: the queue with its grades, every department's slot coverage, and
+            # the highest authority an active employee actually holds.
+            #
+            # The ceiling is MEASURED, not assumed. `doctor` reports it in prose
+            # (`approvals.unreachable`), and a renderer that hardcoded "G1" would go on printing
+            # the old ceiling after the Chair widens someone -- which is the one change this screen
+            # exists to enable, so it is the one change that must not stale it.
+            q = self._k("plan", "queue", "--approver", "all")
+            queue = []
+            for a in (q if isinstance(q, list) else []):
+                if isinstance(a, dict):
+                    queue.append({"id": a.get("id"), "grade": a.get("grade"),
+                                  "work_title": a.get("work_title") or a.get("title"),
+                                  "approver": a.get("approver")})
+            depts = self._k("dept", "list")
+            staffing = []
+            for d in (depts if isinstance(depts, list) else []):
+                if not isinstance(d, dict) or not d.get("slug"):
+                    continue
+                st = self._k("dept", "roles", str(d["slug"]))
+                if not isinstance(st, dict):
+                    continue
+                staffing.append({"dept": st.get("dept"), "name": d.get("name"),
+                                 "complete": not any(not s.get("ok") for s in (st.get("slots") or [])),
+                                 "slots": st.get("slots") or []})
+            # `charter authority` is the read-only table: one row per approver with a
+            # `max_grade`. The ceiling the queue is stuck under is the highest grade any NON-Chair
+            # approver may sign -- derived, never typed, so widening someone moves this screen on
+            # the next render instead of leaving a stale "G1" on the one screen whose whole purpose
+            # is to make that widening visible.
+            auth = self._k("charter", "authority")
+            best = 0
+            for r in (auth if isinstance(auth, list) else []):
+                if not isinstance(r, dict) or str(r.get("approver") or "").startswith(vocab.CHAIR):
+                    continue
+                try:
+                    best = max(best, int(r.get("max_grade") or 0))
+                except (TypeError, ValueError):
+                    continue
+            ceiling = f"G{best}" if best else ""
+            return _render.screen("authority", rows=queue,
+                                  payload={"staffing": staffing}, ceiling=ceiling)
         if name == "window":
             # T-14. The kernel already answers this: `holon window --hours N` computes the run
             # census and the refusals that explain themselves. The phone could not ask.

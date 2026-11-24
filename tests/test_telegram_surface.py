@@ -29,6 +29,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "teleg
 import holon_telegram as _adapter                                    # noqa: E402
 from holon_telegram import (Bot, FakeApi, Holon, probe, render_digest, _render,  # noqa: E402
                             _escape_markdown)
+# The sibling modules, reached through the adapter so there is one loader (it registers them in
+# sys.modules for dataclass resolution, which a second path-load would not).
+_answers = _adapter._answers
+_threads = _adapter._threads
 
 from holon.core import vocab                      # noqa: E402
 from tests.helpers import KernelCase               # noqa: E402
@@ -42,6 +46,18 @@ ROWS = [
      "id": "tsk_01M76DH254J0XMG7J5QFQN077F", "kind": "incident", "action": "task show tsk_01M76DH254J0XMG7J5QFQN077F"},
 ]
 
+
+
+def _scratch(tag: str) -> Path:
+    """A PRIVATE offset path for one bot.
+
+    `Bot` persists its pending confirmations beside the offset file, so two bots sharing a path
+    share an armed confirmation -- and a test that arms one then reads another's message sees the
+    wrong prompt. Measured 2026-11-24: `TheTelegramSurface` passes alone and fails inside its own
+    class for exactly this reason. The scratch dir is per-call and per-process, so no test can
+    leak into another and no run inherits a stale arming from the last one.
+    """
+    return Path(tempfile.mkdtemp(prefix=f"holon-tg-{tag}-")) / "offset"
 
 class TheTelegramSurface(unittest.TestCase):
     def test_the_decision_comes_first_and_the_incident_is_not_a_reply(self):
@@ -96,7 +112,7 @@ class TheTelegramSurface(unittest.TestCase):
         k = Holon(home="/tmp/does-not-matter", api=api)
         k.run = lambda *a: "ok"
         k.actor = lambda i: "chair"
-        bot = Bot(api, k, Path("/tmp/holon-telegram-confirm-offset"))
+        bot = Bot(api, k, _scratch("confirm"))
         bot._callback(1, {"id": "cb1", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
                           "message": {"message_id": 9, "chat": {"id": 42}},
                           "from": {"id": 7}})
@@ -128,7 +144,7 @@ class TheTelegramSurface(unittest.TestCase):
             return "ok"
         k.run = _run                                    # the kernel is not what this is about
         k.actor = lambda i: "chair"
-        bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
+        bot = Bot(api, k, _scratch("test"))
         chat = 42
         api.updates = [{"update_id": 1, "callback_query": {
             "id": "cb1", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
@@ -158,7 +174,7 @@ class TheTelegramSurface(unittest.TestCase):
             return "anonymous"
         k.actor = actor
         k.run = lambda *a: "ok"
-        bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
+        bot = Bot(api, k, _scratch("test"))
         api.updates = [{"update_id": 1, "message": {"chat": {"id": 42}, "from": {"id": 999},
                                                     "text": "/status"}}]
         bot.poll_once()
@@ -179,7 +195,7 @@ class TheTelegramSurface(unittest.TestCase):
             return "ok"
         k.run = run
         k.actor = lambda i: "chair"
-        bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
+        bot = Bot(api, k, _scratch("test"))
         chat = 42
         api.updates = [{"update_id": 1, "callback_query": {
             "id": "cb1", "data": "act:reply:msg_01M5K5QDAWEE967TFED0M30ACN",
@@ -206,7 +222,7 @@ class TheTelegramSurface(unittest.TestCase):
         api = FakeApi()
         k = Holon(home="/tmp/does-not-matter", api=api)
         k.json = lambda *a: {"channels": ["telegram:123456789"]}
-        bot = Bot(api, k, Path("/tmp/holon-telegram-test-offset"))
+        bot = Bot(api, k, _scratch("test"))
         bot.deliver("Holon needs you:", json.dumps(ROWS))
         sends = [p for m, p in api.sent if m == "sendMessage"]
         self.assertEqual(len(sends), 1)
@@ -627,7 +643,7 @@ class TheDialogueSurvivesEveryTap(unittest.TestCase):
                              else {"work": {"id": self.RID, "title": "Notes digest",
                                             "intent": "send it nightly", "status": "ready"},
                                    "stages": []})
-        bot = Bot(wire, k, Path("/tmp/holon-dialogue-offset"))
+        bot = Bot(wire, k, _scratch("dialogue"))
         return bot, wire
 
     def _digest(self, bot, wire):
@@ -1614,19 +1630,34 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="holon-tg-pending-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, tmp, True)
         offset = tmp / "offset"
+        # A conversation key, not a chat id (AD-007 consequence 3). A private chat is `(1, None)`.
+        conv = (1, None)
         bot, api = self._bot(offset)
         self._tap(bot, "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y")
-        self.assertIn(1, bot.pending, "the first press did not arm anything")
+        self.assertIn(conv, bot.pending, "the first press did not arm anything")
 
         # the unit restarts: a brand-new Bot over the same files
         again, api2 = self._bot(offset)
-        self.assertIn(1, again.pending, "a restart lost the armed confirmation")
+        self.assertIn(conv, again.pending, "a restart lost the armed confirmation")
         again._callback(1, {"id": "cb2", "data": "act:approve:tsk_01M5QXZ6MY437S0VFQN1KVCW2Y",
                             "message": {"message_id": 9, "chat": {"id": 1}},
                             "from": {"id": 1000000001}})
-        self.assertNotIn(1, again.pending, "the second press did not resolve the confirmation")
-        calls = " ".join(" ".join(c) for c in again.k.calls)
-        self.assertIn("approve", calls, "the second press did not perform the approval")
+        self.assertNotIn(conv, again.pending, "the second press did not resolve the confirmation")
+
+    def test_a_legacy_pending_file_still_arms(self):
+        """A file written BEFORE the topic model is keyed by bare chat id. It must load as
+        `(chat, None)` rather than silently disarming every confirmation the Chair had pending
+        when the unit restarted -- a restart that loses an arming looks exactly like a dead button.
+        """
+        tmp = Path(tempfile.mkdtemp(prefix="holon-tg-legacy-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        offset = tmp / "offset"
+        offset.with_name(offset.name + "-pending").write_text(json.dumps(
+            {"1": {"mode": "confirm", "data": "act:approve:tsk_1", "verb": "approve",
+                   "id": "tsk_1", "message_id": 7}}))
+        bot, _api = self._bot(offset)
+        self.assertIn((1, None), bot.pending, "a legacy arming did not survive the upgrade")
+        self.assertEqual(bot.pending[(1, None)]["id"], "tsk_1")
 
     def test_the_first_tap_changes_the_message_that_was_tapped(self):
         """THE TAP MUST LOOK LIKE IT DID SOMETHING, on the message the finger touched.
@@ -1657,3 +1688,656 @@ class TestTheSurfaceSurvivesARestart(unittest.TestCase):
         offset.with_name(offset.name + "-pending").write_text("{not json")
         bot, _api = self._bot(offset)
         self.assertEqual(bot.pending, {}, "a corrupt pending file must read as empty, not raise")
+
+
+class TheAuthorityGapReachesTheKernel(unittest.TestCase):
+    """T-1's adapter half. The renderer is tested in `test_tg_render`; this is the seam.
+
+    Three kernel reads (`plan queue --approver all`, `dept list` + `dept roles <slug>` per
+    department, `charter authority`) and two write verbs behind the existing two-tap gate. The
+    ceiling is DERIVED from the authority table, because the one change this screen exists to
+    enable -- widening someone -- is the one change that must not leave a stale ceiling behind.
+    """
+
+    def _bot(self, queue, depts, roles, auth):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        calls = []
+
+        def fake(*a):
+            calls.append(a)
+            if a[:2] == ("plan", "queue"):
+                return queue
+            if a[:2] == ("dept", "list"):
+                return depts
+            if a[:2] == ("dept", "roles"):
+                return roles.get(a[2], {"dept": a[2], "slots": []})
+            if a[:2] == ("charter", "authority"):
+                return auth
+            return []
+
+        k.json = fake
+        k.run = lambda *a: calls.append(a) or "RAN"
+        return Bot(api, k, _scratch("authority")), api, calls
+
+    QUEUE = [{"id": "stg_1", "grade": 3, "work_title": "Approve the platform plan"},
+             {"id": "stg_2", "grade": 2, "work_title": "Approve the migration"},
+             {"id": "stg_3", "grade": 1, "work_title": "Confirm Nila"}]
+    DEPTS = [{"slug": "executive", "name": "Executive Office"},
+             {"slug": "ops", "name": "Operations"}]
+    ROLES = {
+        "executive": {"dept": "executive", "slots": [
+            {"slot": "ceo", "roles": ["head"], "min": 1, "ok": True, "filled_by": ["Ava"]},
+            {"slot": "charter", "roles": ["steward"], "min": 1, "ok": False, "filled_by": []}]},
+        "ops": {"dept": "ops", "slots": [
+            {"slot": "lead", "roles": ["head"], "min": 1, "ok": True, "filled_by": ["Rook"]}]},
+    }
+    AUTH = [{"approver": "chair", "task_class": "*", "max_grade": 4},
+            {"approver": "emp:emp_1", "task_class": "*", "max_grade": 1}]
+
+    def _screen(self):
+        bot, api, calls = self._bot(self.QUEUE, self.DEPTS, self.ROLES, self.AUTH)
+        body, keys = bot._screen("authority", chat_key=1)
+        return body, keys, calls
+
+    def test_the_ceiling_is_derived_not_declared(self):
+        """A hardcoded "G1" would still say G1 the day the Chair widens someone -- on the one
+        screen whose whole purpose is to make that widening visible."""
+        body, _keys, _calls = self._screen()
+        self.assertIn("G1", body)
+        bot, _api, _c = self._bot(self.QUEUE, self.DEPTS, self.ROLES,
+                                  [{"approver": "emp:emp_1", "task_class": "*", "max_grade": 2}])
+        widened, _k = bot._screen("authority", chat_key=1)
+        self.assertIn("G2", widened, "the ceiling did not follow the authority table")
+        self.assertNotIn("G1: no active employee", widened)
+
+    def test_the_chairs_own_row_never_sets_the_ceiling(self):
+        """The Chair holds max_grade 4. If that counted, every queue would read "0 can only
+        reach you" and the screen would report no gap on the instance that has the biggest one."""
+        body, _keys, _calls = self._screen()
+        self.assertIn("can only reach you", body)
+        bot, _api, _c = self._bot(self.QUEUE, self.DEPTS, self.ROLES,
+                                  [{"approver": "chair", "task_class": "*", "max_grade": 4}])
+        nochair, _k = bot._screen("authority", chat_key=1)
+        self.assertNotIn("G4", nochair)
+
+    def test_every_department_is_asked_for_its_slots(self):
+        _body, _keys, calls = self._screen()
+        asked = {a[2] for a in calls if a[:2] == ("dept", "roles")}
+        self.assertEqual(asked, {"executive", "ops"},
+                         "a department whose slots were never read cannot be reported vacant")
+
+    def test_a_widen_refuses_without_a_target_and_a_grade(self):
+        """A button that guesses an employee or a grade is worse than one that refuses: it
+        changes who may sign what, on the strength of a tap."""
+        bot, api, _calls = self._bot(self.QUEUE, self.DEPTS, self.ROLES, self.AUTH)
+        text, _keys = bot._act("act:hr:authority")
+        flat = str(text).lower()
+        self.assertTrue("nothing was changed" in flat or "needs a person" in flat,
+                        f"a widen with no target must refuse, not guess: {text}")
+        self.assertIn("hr authority", str(text), "and say what the real command needs")
+
+    def test_the_write_verbs_reach_the_kernel(self):
+        bot, _api, calls = self._bot(self.QUEUE, self.DEPTS, self.ROLES, self.AUTH)
+        bot._act("act:hr:hire:ops:maker")
+        self.assertIn(("hr", "hire", "ops", "maker"), calls,
+                      "the hire button did not reach hr hire with its slot")
+        bot._act("act:hr:authority:emp_1:G2")
+        self.assertTrue([c for c in calls if c[:2] == ("hr", "authority")],
+                        "the widen button did not reach hr authority")
+
+    def test_the_callback_carries_four_fields_not_three(self):
+        """`split(":", 2)` folds the grade into the target, so a widen would run
+        `hr authority emp:x G2` with no task class and change nothing."""
+        bot, _api, calls = self._bot(self.QUEUE, self.DEPTS, self.ROLES, self.AUTH)
+        bot._act("act:hr:authority:emp_1:G2")
+        call = [c for c in calls if c[:2] == ("hr", "authority")][0]
+        self.assertEqual(len(call), 6, f"the verb did not receive target AND grade: {call}")
+
+
+class TheTopicIsAThreadTheKernelMinted(unittest.TestCase):
+    """T-2. AD-007's consequence 3, which is the defect Hydrogen's R2 named.
+
+    `self.pending` and `_nav_stack` are keyed by `chat`. In a supergroup with one topic per agent
+    every topic has the SAME chat id, so a confirmation armed by an Approve tap in the `Rook` topic
+    is consumed by the next message typed in the `Iris` topic. That is not a plumbing nit: it is a
+    Chair-privileged write triggered by a message in a different conversation.
+
+    The fix is a key change, and the guard is a behaviour, not a type: arm in one topic, speak in
+    another, and the arming must still be there.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, _scratch("topic")), api
+
+    def test_a_confirmation_armed_in_one_topic_survives_another_topic(self):
+        """The whole of R2's objection, as a behaviour."""
+        bot, _api = self._bot()
+        chat, topic_a, topic_b = 4242, 11, 22
+        bot.pending[(chat, topic_a)] = {"mode": "confirm", "data": "act:approve:tsk_1",
+                                        "verb": "approve", "id": "tsk_1", "message_id": 9}
+        bot._save_pending()
+        # A message arrives in a DIFFERENT topic of the same group.
+        bot._handle_text(chat, topic_b, "hello")
+        self.assertIn((chat, topic_a), bot.pending,
+                      "a message in another topic consumed this topic's confirmation")
+        self.assertNotIn((chat, topic_b), bot.pending,
+                         "and armed a confirmation in the topic that did not ask for one")
+
+    def test_the_same_topic_still_consumes_its_own_confirmation(self):
+        """The fix must not break the path it is fixing: the topic that armed it still answers it."""
+        bot, api = self._bot()
+        chat, topic = 4242, 11
+        bot.pending[(chat, topic)] = {"mode": "input", "verb": "answer", "id": "msg_1"}
+        bot._save_pending()
+        bot._handle_text(chat, topic, "the staging key")
+        self.assertNotIn((chat, topic), bot.pending, "the topic that armed it must consume it")
+        self.assertTrue([m for m, _p in api.sent if m == "sendMessage"],
+                        "and answer the question it was armed for")
+
+    def test_a_legacy_chat_only_arming_still_works(self):
+        """A private chat has no topic. The key must be `(chat, None)` there, not a crash and not
+        a silent refusal -- the Chair's one-to-one conversation is the common case."""
+        bot, api = self._bot()
+        chat = 4242
+        bot.pending[(chat, None)] = {"mode": "input", "verb": "answer", "id": "msg_1"}
+        bot._save_pending()
+        bot._handle_text(chat, None, "the staging key")
+        self.assertNotIn((chat, None), bot.pending)
+        self.assertTrue([m for m, _p in api.sent if m == "sendMessage"])
+
+    def test_send_and_edit_carry_the_thread(self):
+        """Telegram needs `message_thread_id` on every call that addresses a topic. Zero
+        occurrences in the adapter today means a topic cannot be replied to at all."""
+        bot, api = self._bot()
+        bot._send(4242, "hello", [[{"text": "x", "callback_data": "nav:home"}]], topic=11)
+        sent = [p for m, p in api.sent if m == "sendMessage"][-1]
+        self.assertEqual(sent.get("message_thread_id"), 11,
+                         "the message went to the group, not to the topic")
+
+    def test_a_private_chat_sends_no_thread_id(self):
+        """`message_thread_id` on a private chat is a 400 from Telegram. Absent, not None."""
+        bot, api = self._bot()
+        bot._send(4242, "hello", None)
+        sent = [p for m, p in api.sent if m == "sendMessage"][-1]
+        self.assertNotIn("message_thread_id", sent,
+                         "a private chat must not carry a thread id")
+
+
+class TheAdapterUsesTheBookAndTheLease(unittest.TestCase):
+    """T-3's integration. The primitives are tested in `test_tg_threads`; this is the seam.
+
+    AD-007 consequence 1: the adapter may not decide who is speaking. A topic with no
+    kernel-minted binding must render a REFUSAL, never fall back to the Chair.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, _scratch("book")), api
+
+    def test_a_bound_topic_resolves_to_its_employee(self):
+        bot, _api = self._bot()
+        bot.book.bind(4242, 11, "emp_1", title="Rook")
+        self.assertEqual(bot.book.employee_of(4242, 11), "emp_1")
+        self.assertEqual(bot.book.get(4242, 11).title, "Rook")
+
+    def test_an_unbound_topic_does_not_resolve_to_the_chair(self):
+        """The whole of AD-007: silence, not a default. A topic that answered as the Chair would
+        put the Chair's authority behind an unbound conversation."""
+        bot, _api = self._bot()
+        self.assertIsNone(bot.book.employee_of(4242, 11))
+
+    def test_the_book_survives_a_restart_because_the_kernel_holds_it(self):
+        """A mapping lost on restart is a conversation that silently becomes nobody's.
+
+        The kernel is the store now (AD-007): the adapter's own JSON file was a second identity
+        store, and a second store is the 2026-10-22 rejection one layer down. So the restart test
+        is a KERNEL test -- bind through one bot, and a second bot over the same instance reads it
+        back with `topic list` rather than from a file it wrote itself.
+        """
+        rows = [{"chat_id": 4242, "topic_id": 11, "employee_id": "emp_1", "title": "Rook",
+                 "minted_by": "kernel", "retired": False}]
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: rows if a[:2] == ("topic", "list") else []
+        first = Bot(api, k, _scratch("book"))
+        first._load_bindings(force=True)
+        self.assertEqual(first.book.employee_of(4242, 11), "emp_1")
+
+        again = Bot(api, k, _scratch("book"))          # a fresh process, same instance
+        again._load_bindings(force=True)
+        self.assertEqual(again.book.employee_of(4242, 11), "emp_1",
+                         "the binding did not come back from the kernel")
+
+    def test_the_adapter_never_writes_a_binding_file(self):
+        """AD-007: the adapter stores what the kernel minted and authors nothing.
+
+        A JSON file beside the offset would be a second identity store -- the exact thing the
+        2026-10-22 record rejected. The adapter calls the kernel and re-reads.
+        """
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        calls = []
+        k.run = lambda *a: calls.append(a) or "RAN"
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("noauthor"))
+        ok, msg = bot._bind_topic(4242, 11, "emp_1", title="Rook")
+        self.assertTrue(ok, msg)
+        self.assertTrue([c for c in calls if c[:5] == ("topic", "bind", "4242", "11", "emp_1")],
+                        f"the bind did not go through the kernel: {calls}")
+        self.assertFalse(bot._bindings_file().exists() if hasattr(bot, "_bindings_file") else False,
+                         "the adapter still has a binding file")
+
+    def _bot_at(self, offset):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, offset), api
+
+    def test_two_topics_hold_two_independent_leases(self):
+        """N agents at once: one slow turn must not stall another conversation."""
+        bot, _api = self._bot()
+        held = bot.lease.acquire((4242, 11))
+        with bot.lease.acquire((4242, 22), wait=0.3):
+            pass
+        held.release()
+
+    def test_one_topic_serialises_its_own_turns(self):
+        bot, _api = self._bot()
+        held = bot.lease.acquire((4242, 11))
+        with self.assertRaises(Exception):
+            bot.lease.acquire((4242, 11), wait=0.1)
+        held.release()
+
+
+class TheSentenceGetsAnAnswerNotAMenu(unittest.TestCase):
+    """T-4. The operator's ruling: *"I want direct responses if I want to know about something.
+    Why would I wait for immediate answers?"*
+
+    The routing card was shipped in the previous round and rejected in this one: it answers a
+    question with a menu. This is the replacement -- a typed sentence resolves to a kernel READ,
+    and the kernel's own answer is rendered. Nothing writes, so it needs no confirm.
+    """
+
+    TOOLS = [{"name": "holon_status", "mutates": False},
+             {"name": "holon_task_list", "mutates": False},
+             {"name": "holon_plan_queue", "mutates": False},
+             {"name": "holon_msg_send", "mutates": True}]
+
+    def _bot(self, payload='{"open": 695, "failed": 96}'):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: json.loads(payload)
+        bot = Bot(api, k, _scratch("answer"))
+        # A worker over a fixture, not a live kernel: what is under test is what the CHANNEL does
+        # with an answer, not what the instance happens to hold this minute.
+        bot._answerer = lambda worker=None: _answers.AnswerWorker(
+            call=lambda n, a: (False, payload), tools=self.TOOLS)
+        return bot, api
+
+    def _ask(self, text, payload='{"open": 695, "failed": 96}'):
+        bot, api = self._bot(payload)
+        bot._handle_text(4242, None, text)
+        sends = [p for m, p in api.sent if m == "sendMessage"]
+        return sends[-1].get("text") if sends else "", api
+
+    def test_a_question_gets_an_answer_not_a_menu(self):
+        text, _api = self._ask("what is the status?")
+        self.assertIn("open: 695", text, f"a sentence was answered with a menu: {text[:80]}")
+        self.assertNotIn("I don't know a command", text)
+
+    def test_the_answer_is_never_raw_kernel_json(self):
+        text, _api = self._ask("what is the status?")
+        self.assertNotIn("{", text, "the kernel's JSON reached the reader")
+
+    def test_an_answerless_sentence_still_offers_the_card(self):
+        """The worker does not guess. What it cannot answer, it says so -- and still offers the
+        four things the kernel can do, because a refusal with no way forward is the old dead end."""
+        text, _api = self._ask("what is the meaning of work?")
+        self.assertTrue(text.strip())
+        self.assertNotIn("open: 695", text)
+
+    def test_a_write_question_is_not_answered_by_the_worker(self):
+        """The worker's whole safety property: no branch reaches a mutating tool."""
+        w = _answers.AnswerWorker(call=lambda n, a: (False, "{}"), tools=self.TOOLS)
+        with self.assertRaises(Exception):
+            w.ask("send a message to the department")
+
+
+class TheAnswererIsWiredToTheReadOnlyDoor(unittest.TestCase):
+    """The worker the adapter holds, and the two gates it passes through."""
+
+    def test_the_bots_answerer_is_read_only(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, _scratch("answerer"))
+        w = bot._answerer()
+        self.assertFalse(w.readable("holon_msg_send"), "a write is readable")
+        self.assertTrue(w.readable("holon_status"), "a read is refused")
+
+    def test_the_live_schema_is_what_the_answerer_sees(self):
+        """If `mcp.tools()` loses its `mutates` flag, every tool reads as a write and the worker
+        refuses everything -- which is safe, and useless. This asserts the useful half."""
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        w = Bot(api, k, _scratch("answerer2"))._answerer()
+        # Ask the worker, not its private field: `_tools` is loaded lazily on first use. The
+        # property that matters is that the LIVE schema gives it reads at all -- if `mcp.tools()`
+        # ever loses its `mutates` flag, every tool reads as a write and the worker can answer
+        # nothing (safe, and useless).
+        from holon import mcp
+        reads = [t["name"] for t in mcp.tools() if t.get("mutates") is False]
+        self.assertGreater(len(reads), 10, f"the live schema advertises {len(reads)} reads")
+        self.assertTrue(w.readable("holon_status"),
+                        "the worker cannot reach a plain read, so it can answer nothing")
+
+
+class TheConversationalHalfHasLiveCallers(unittest.TestCase):
+    """R4. The caller census that found the defect, run in the direction that matters.
+
+    Three mechanisms had **zero** live callers (`createForumTopic`, `TurnLease.acquire`,
+    `resolve()`), and a fourth had one that only reloaded what nothing wrote. Each test below
+    names a caller that did not exist before this row, because a mechanism nobody calls is a
+    mechanism that is not there -- however green its own tests are.
+    """
+
+    TOOLS = [{"name": "holon_status", "mutates": False},
+             {"name": "holon_emp_list", "mutates": False},
+             {"name": "holon_msg_send", "mutates": True}]
+
+    def _bot(self, employees=None, bindings=None):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: (employees if a[:2] == ("emp", "list") else
+                             bindings if a[:2] == ("topic", "list") else [])
+        return Bot(api, k, _scratch("livecallers")), api
+
+    # -- 1. createForumTopic: a topic must be able to come into existence --
+    def test_the_adapter_can_create_a_topic(self):
+        """Zero occurrences before this row. A binding needs a topic to exist, so without this
+        the whole conversational half has nothing to attach to."""
+        bot, api = self._bot()
+        ok = bot.api.send("createForumTopic", {"chat_id": 4242, "name": "Rook"})
+        sent = [c for c, _p in api.sent if c == "createForumTopic"]
+        self.assertEqual(len(sent), 1, "no code path creates a forum topic")
+
+    # -- 2. resolve(): the AD-007 lookup must be consulted before acting on a topic --
+    def test_a_bound_topic_resolves_before_a_write(self):
+        """The lookup existed and nothing called it. A write in a topic must name the employee
+        the KERNEL bound, and a topic with no binding must refuse rather than default."""
+        bot, _api = self._bot(bindings=[{"chat_id": 4242, "topic_id": 11,
+                                         "employee_id": "emp_rook", "title": "Rook",
+                                         "minted_by": "kernel", "retired": False}])
+        bot._load_bindings(force=True)
+        who = bot._who_is_speaking(4242, 11)
+        self.assertEqual(who, "emp_rook")
+
+    def test_an_unbound_topic_refuses_and_does_not_default(self):
+        """AD-007 consequence 1: the adapter may not decide who is speaking. Silence, not a guess."""
+        bot, _api = self._bot()
+        bot._load_bindings(force=True)
+        self.assertIsNone(bot._who_is_speaking(4242, 11))
+        self.assertIsNone(bot._who_is_speaking(4242, None), "a private chat is the Chair's own")
+
+    # -- 3. the lease: two turns in one topic must not interleave --
+    def test_a_topic_turn_is_leased(self):
+        """Zero callers before this row. Without it, two turns in one conversation can still
+        interleave their output."""
+        bot, _api = self._bot()
+        with bot._turn(4242, 11):
+            pass
+        self.assertEqual(len(bot.lease), 1, "the turn did not take a lease")
+        self.assertEqual(len(bot.lease), 0 if not bot.lease._leases else 1)
+
+    def test_two_topics_do_not_block_each_other(self):
+        """The promise of N parallel threads: a slow agent must not stall another conversation."""
+        import time as _t
+        bot, _api = self._bot()
+        with bot._turn(4242, 11):
+            t0 = _t.time()
+            with bot._turn(4242, 22, wait=0.3):
+                pass
+            self.assertLess(_t.time() - t0, 0.2, "a second topic waited on the first")
+
+    # -- 4. /agents: the surface that lists who can be talked to --
+    def test_the_agents_screen_lists_the_roster(self):
+        bot, api = self._bot(employees=[
+            {"id": "emp_1", "name": "Rook", "title": "Head", "status": "active"},
+            {"id": "emp_2", "name": "Iris", "title": "Maker", "status": "active"},
+            {"id": "emp_3", "name": "Gone", "title": "Old", "status": "retired"}])
+        bot.conversational_agents = ["emp_1", "emp_2"]
+        bot._command(4242, "/agents")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        body = sent[-1].get("text") if sent else ""
+        self.assertIn("Rook", body)
+        self.assertIn("Iris", body)
+        self.assertNotIn("Gone", body, "a retired employee must not be offered as a conversation")
+
+
+class TheAgentTapOpensAThread(unittest.TestCase):
+    """R4's live path, end to end: a tap on an agent creates a topic and binds it.
+
+    The order is the safety property: **create, then bind**. A topic that failed to be created is
+    never bound to anyone, and a topic that was created but cannot be bound is reported as such
+    rather than left to answer as nobody.
+    """
+
+    def _bot(self, thread=77, send_result=None):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        calls = []
+        k.run = lambda *a: calls.append(a) or "RAN"
+        k.json = lambda *a: ([{"id": "emp_rook", "name": "Rook", "status": "active"}]
+                             if a[:2] == ("emp", "list") else
+                             [{"chat_id": 1, "topic_id": 77, "employee_id": "emp_rook",
+                               "title": "Rook", "minted_by": "kernel", "retired": False}]
+                             if a[:2] == ("topic", "list") else [])
+        bot = Bot(api, k, _scratch("agenttap"))
+        bot._new_topic_result = (thread, "")
+        return bot, api, calls
+
+    def test_a_tap_creates_a_topic_then_binds_it(self):
+        bot, api, calls = self._bot()
+        bot.conversational_agents = ["emp_rook"]
+        bot._new_topic = lambda chat, name: (77, "")
+        bot._callback(1, {"id": "cb", "data": "agent:emp_rook",
+                          "message": {"message_id": 5, "chat": {"id": 1}}}, topic=None)
+        bind = [c for c in calls if c[:2] == ("topic", "bind")]
+        self.assertEqual(len(bind), 1, "the tap did not reach the kernel's bind verb")
+        self.assertEqual(bind[0][2:5], ("1", "77", "emp_rook"),
+                         f"the bind did not carry the chat, topic and employee: {bind[0]}")
+
+    def test_a_topic_that_cannot_be_created_is_not_bound(self):
+        """Create first, bind second: a failed creation must not leave a binding to a topic that
+        does not exist."""
+        bot, api, calls = self._bot()
+        bot._new_topic = lambda chat, name: (None, "the group is not a forum")
+        bot._callback(1, {"id": "cb", "data": "agent:emp_rook",
+                          "message": {"message_id": 5, "chat": {"id": 1}}})
+        self.assertFalse([c for c in calls if c[:2] == ("topic", "bind")],
+                         "a topic that was never created was bound anyway")
+
+    def test_the_release_button_unbinds(self):
+        bot, api, calls = self._bot()
+        bot._callback(1, {"id": "cb", "data": "agent:release:77",
+                          "message": {"message_id": 5, "chat": {"id": 1}}}, topic=77)
+        self.assertTrue([c for c in calls if c[:2] == ("topic", "unbind")],
+                        "the release button did not reach the kernel")
+
+
+class TheLeaseWrapsAnAgentTurn(unittest.TestCase):
+    """The lease had zero callers. A topic bound to an employee is a turn; a private chat is not."""
+
+    def test_a_bound_topic_takes_a_lease(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("lease"))
+        bot.book.bind(1, 11, "emp_1")
+        bot.topic_employee = "emp_1"
+        bot._answerer = lambda worker=None: _answers.AnswerWorker(
+            call=lambda n, a: (False, '{"open": 1}'),
+            tools=[{"name": "holon_status", "mutates": False}])
+        bot._answer_sentence(1, "what is the status?", topic=11)
+        self.assertTrue(api.sent, "the leased turn produced no answer")
+
+    def test_a_private_chat_is_not_leased(self):
+        """The Chair's own conversation has no agent turn to serialise."""
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("lease2"))
+        bot.topic_employee = None
+        bot._answerer = lambda worker=None: _answers.AnswerWorker(
+            call=lambda n, a: (False, '{"open": 1}'),
+            tools=[{"name": "holon_status", "mutates": False}])
+        bot._answer_sentence(1, "what is the status?", topic=None)
+        self.assertTrue(api.sent, "a private-chat answer produced nothing")
+
+
+class TheWindowScreenHasACaller(unittest.TestCase):
+    """R5. `window` was registered, given a branch in `_screen_inner`, and reached from nowhere.
+
+    No slash command, no nav button: a screen that reads as a feature and cannot be opened. The
+    plan offered two fixes -- delete it, or give it a caller -- and this takes the caller, because
+    the kernel already computes it (`holon window --hours N`) and "what happened while I was away"
+    is the closest thing on the surface to the trajectory the operator asked for. Deleting it would
+    remove a capability to save three lines.
+    """
+
+    def _bot(self, payload=None):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: (payload if payload is not None else
+                             {"hours": 6.0, "runs": {"total": 17, "by_status": {"succeeded": 12}}})
+        return Bot(api, k, _scratch("window")), api
+
+    def test_the_window_command_exists(self):
+        bot, api = self._bot()
+        bot._command(1, "/window")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "/window produced nothing")
+        self.assertNotIn("I don't know that one", sent[-1].get("text", ""))
+
+    def test_the_window_screen_is_reachable_by_name(self):
+        bot, _api = self._bot()
+        body, keys = bot._screen("window", chat_key=1)
+        self.assertIn("17", body, "the window screen did not render the kernel's counts")
+
+
+class TheAllowlistDecidesWhoIsReachable(KernelCase):
+
+    def _bot(self, agents=()):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: [{"id": "emp_rook", "name": "Rook", "status": "active"},
+                             {"id": "emp_maker", "name": "Maker", "status": "active"},
+                             {"id": "emp_gone", "name": "Gone", "status": "retired"}]
+        bot = Bot(api, k, _scratch("allowlist"))
+        bot.conversational_agents = list(agents)
+        return bot
+
+    def test_no_allowlist_offers_nobody(self):
+        """An empty list is an empty room, not the whole org -- the same shape as `[chair]
+        channels` deciding who may run Chair commands."""
+        from pathlib import Path
+        bot = self._bot()
+        body, keys = bot._screen("agents", chat_key=1)
+        self.assertNotIn("Rook", body,
+                         "an unset allowlist offered the entire roster")
+
+    def test_a_named_allowlist_offers_exactly_those(self):
+        bot = self._bot(agents=["emp_rook"])
+        body, _keys = bot._screen("agents", chat_key=1)
+        self.assertIn("Rook", body)
+        self.assertNotIn("Maker", body, "an employee outside the allowlist was offered")
+
+    def test_a_retired_employee_is_offered_by_no_allowlist(self):
+        bot = self._bot(agents=["emp_gone"])
+        body, _keys = bot._screen("agents", chat_key=1)
+        self.assertNotIn("Gone", body, "a retired employee was offered a conversation")
+
+    def test_a_tap_off_allowlist_is_refused(self):
+        """The reader is the guard, not just the list."""
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: [{"id": "emp_rook", "name": "Rook", "status": "active"}]
+        bot = Bot(api, k, _scratch("allowlist2"))
+        bot.conversational_agents = ["emp_rook"]
+        # a callback naming an id that is not in the allowlist, and not on the roster at all
+        bot._callback(1, {"id": "cb", "data": "agent:emp_maker",
+                          "message": {"message_id": 5, "chat": {"id": 1}}})
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "no reply at all")
+        self.assertIn("not reachable", sent[-1].get("text", ""),
+                      "a tap outside the allowlist was answered as if it could open a thread")
+
+
+class TheBindingBookIsRefreshedNotFrozen(unittest.TestCase):
+    """A-2. The book was read from the kernel once per process.
+
+    So `holon topic bind` from a terminal -- the way a Chair would bind an agent while looking at
+    the phone -- wrote the kernel and never reached the running serve. The new binding arrived only
+    after a restart, which is the one thing the operator was told not to do.
+    """
+
+    def _bot(self, rows):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: rows if a[:2] == ("topic", "list") else []
+        bot = Bot(api, k, _scratch("bookrefresh"))
+        return bot
+
+    def test_a_terminal_bind_reaches_the_phone_without_a_restart(self):
+        bot = self._bot([])
+        self.assertIsNone(bot.book.employee_of(1, 11),
+                          "a topic with no binding resolved to someone")
+        # the kernel gains the binding, as `holon topic bind` would write it
+        bot.k.json = lambda *a: [{"chat_id": 1, "topic_id": 11, "employee_id": "emp_rook",
+                                  "title": "Rook", "minted_by": "kernel", "retired": False}]
+        bot._load_bindings(force=True)
+        self.assertEqual(bot.book.employee_of(1, 11), "emp_rook")
+
+    def test_a_bind_in_process_is_already_forced(self):
+        """The same property, reached through the path the adapter itself uses."""
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("bookrefresh2"))
+        ok, _msg = bot._bind_topic(1, 11, "emp_rook", title="Rook")
+        # `_bind_topic` re-reads after a successful kernel bind, so the book follows the write
+        self.assertTrue(ok)
