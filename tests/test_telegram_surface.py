@@ -2659,6 +2659,44 @@ class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
         self.assertEqual([], asked, "the dashboard answered inside a bound thread")
 
 
+class TheTokenIsPerSurface(unittest.TestCase):
+    """C-1 step 6. The dashboard moves to @ip_holon_bot, so it needs a credential of its own.
+
+    The operator's choice: a separate 0600 file in the operator's config dir, rather than
+    Stack A reading Stack B's config. `_config` gains one resolution step -- a per-surface file
+    beside the shared one -- so the two units cannot be handed the same token by accident.
+    """
+
+    def test_the_surface_file_is_read_before_the_shared_one(self):
+        """Order is the property: the per-surface file sits FIRST in the source list, so a
+        token there overrides the shared one rather than losing to it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _adapter._config(tmp, surface="dashboard")
+            self.assertEqual("dashboard", cfg["_surface"])
+            self.assertTrue(cfg["_sources"][0].endswith("telegram-dashboard.json"),
+                            f"the per-surface file is not read first: {cfg['_sources']}")
+
+    def test_an_unknown_surface_is_still_refused(self):
+        with self.assertRaises(ValueError):
+            _adapter._config("/tmp", surface="nope")
+
+    def test_the_reported_source_is_the_one_that_won(self):
+        """`probe` sends the next reader to the file the token came from. The list is built
+        highest-precedence first, and the loop that reads it ran `reversed` while the list was
+        lowest-first -- so after the per-surface file was prepended it named the SHARED file as
+        the source of a token that came from the surface one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _adapter._config(tmp, surface="dashboard")
+            self.assertEqual(cfg["_sources"][0], cfg["_token_from"],
+                             f"the reported source is not the highest-precedence one: "
+                             f"{cfg['_token_from']} vs {cfg['_sources']}")
+
+    def test_the_source_names_the_file_the_token_came_from(self):
+        """`probe` reports the source so a reader can see WHICH bot a process will talk to."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _adapter._config(tmp, surface="conversational")
+            self.assertIn("conversational", " ".join(cfg["_sources"]))
+
 class TheBookIsReplacedNotMerged(unittest.TestCase):
     """A-2's refresh is only half a fix if it can add and never remove.
 
