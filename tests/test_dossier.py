@@ -826,3 +826,49 @@ class TheListSaysHowAnAutomationWasProved(KernelCase):
         self.assertTrue(line, f"the automation must appear: {out.getvalue()[:200]}")
         self.assertIn("own runs", line[0],
                       f"a proof from history must not read as a commanded probe: {line[0]}")
+
+
+class ARegressedAutomationIsNotProvedByOldSuccesses(KernelCase):
+    """Two successes in January do not prove an automation that failed an hour ago.
+
+    `probe_from_own_runs` filters its query to `status='succeeded'` BEFORE the LIMIT, so any
+    automation with two historical successes answered `ran: True, verdict: "succeeded twice"`
+    however it ended. Its own docstring claims "a failure or a timeout in the history is reported
+    rather than hidden", and for any automation that has since failed that was false.
+
+    Found by the fresh-context reviewer of the autonomy pack (round 178) and reproduced
+    synthetically here: two succeeded runs followed by a newer failed one returned "succeeded
+    twice" with no mention of the failure. `probed=1` on that row would tell the Chair a FAILING
+    automation may be flipped, and the flip gate reads only the boolean.
+    """
+
+    def _seed(self, statuses):
+        k = self.k
+        w = self.add(dept="eng", task_class="demo")
+        sid = k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? LIMIT 1", (w["id"],)).fetchone()[0]
+        for i, (st, ts) in enumerate(statuses):
+            k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, status, started_at) VALUES (?,?,?,?,?)",
+                (f"r{i}", sid, "script", st, ts))
+        k.wconn.commit()
+        return k, "work:" + w["id"]
+
+    def test_a_newer_failure_is_reported_rather_than_hidden(self):
+        from holon.execution.dossier import probe_from_own_runs
+        k, subj = self._seed([("succeeded", "2026-01-01T00:00:01Z"),
+                              ("succeeded", "2026-01-01T00:00:02Z"),
+                              ("failed", "2026-01-01T00:00:03Z")])
+        pr = probe_from_own_runs(k, subj)
+        self.assertTrue(pr["regressed"],
+                        f"a newer failure must set regressed: {pr.get('verdict')}")
+        self.assertIn("regressed", pr["verdict"],
+                      f"and the verdict must say so, not 'succeeded twice': {pr.get('verdict')}")
+
+    def test_a_healthy_automation_is_still_proved(self):
+        """The other half: this must not refuse to prove a healthy automation."""
+        from holon.execution.dossier import probe_from_own_runs
+        k, subj = self._seed([("succeeded", "2026-01-01T00:00:01Z"),
+                              ("succeeded", "2026-01-01T00:00:02Z")])
+        pr = probe_from_own_runs(k, subj)
+        self.assertFalse(pr["regressed"], f"a healthy automation is not regressed: {pr}")
+        self.assertEqual("succeeded twice", pr["verdict"], pr["verdict"])
