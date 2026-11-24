@@ -5056,3 +5056,26 @@ class AnIncidentWarningNamesTheIncidentItMeans(KernelCase):
         self.assertTrue(
             _re.search('f"`\s*holon incident waive', src),
             "the remedy must be an f-string, so the id is interpolated")
+
+
+class TheReachWarningDerivesItsClaim(KernelCase):
+    """A claim about the present must be computed, not constant.
+
+    Round 182 made `smoke.reach` say whether the checks it names are failing. The computation
+    passed a NO-OP `add` to `_smoke_findings` and read its return value -- but `_smoke_findings`
+    returns nothing and appends through `add`, so `_failing` was always empty and the sentence
+    was the constant "every check that names one is passing today". MEASURED: the live estate
+    happens to have 0 of 32 critical checks failing, so the output was correct by accident and
+    the defect was invisible on the surface it was written for.
+
+    That is the round-182 defect (a warning asserting what it never observed) reintroduced by
+    the fix written to remove it -- one layer in, in a helper that cannot return.
+    """
+
+    def test_the_failing_set_is_collected_not_read_from_a_return(self):
+        import pathlib as _pl
+        src = _pl.Path("holon/integrity/doctor.py").read_text()
+        self.assertIn("_seen.append((sev, chk))", src,
+                      "the findings must be collected through the add callback")
+        self.assertNotIn("lambda *a, **k2: None", src,
+                         "a no-op add discards every finding the smoke loop produces")

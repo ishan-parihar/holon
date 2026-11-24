@@ -183,8 +183,14 @@ def _isolation(k, add) -> dict:
         # blocked their departments) is the case where it earns its keep; a declaration gap alone is
         # a latent risk, and a warning that overstates it is the round-146 shape -- a reader who
         # runs the named fix and sees nothing change stops trusting the finding.
-        _failing = {f.get("name") for f in (_smoke_findings(k, lambda *a, **k2: None) or [])
-                    if f.get("severity") == "error"} if callable(_smoke_findings) else set()
+        # COLLECT THE FINDINGS, BECAUSE `_smoke_findings` RETURNS NOTHING. It appends through
+        # `add`, so passing a no-op `add` and reading the return value yielded None -- and
+        # `_failing` was therefore ALWAYS empty, which made `_claim` the constant "every check
+        # that names one is passing today". That is the round-182 defect (a warning asserting
+        # what it never observed) reintroduced one layer in, by the fix written to remove it.
+        _seen: list = []
+        _smoke_findings(k, lambda sev, chk, msg: _seen.append((sev, chk)))
+        _failing = {chk for sev, chk in _seen if sev == "error"}
         _now_failing = [b for b in _reach_blocked
                         if b.split("/", 1)[1].split(":")[0] in _failing] if _failing else []
         _claim = ("a check that names one IS failing now" if _now_failing else
