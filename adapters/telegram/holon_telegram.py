@@ -2154,7 +2154,7 @@ def main(argv: list[str] | None = None) -> int:
         rest.append(argv[i])
         i += 1
     argv = rest
-    cfg = _config(home)
+    cfg = _config(home, surface=surface)
     # ONE CURSOR PER SURFACE. The stem is the bot's own id, so two units on one instance cannot
     # advance each other's offset -- and the legacy cursor is carried forward once, because a
     # rename must not replay history the operator already read.
@@ -2186,7 +2186,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 
-def _config(home: str) -> dict:
+def _config(home: str, surface: str = "dashboard") -> dict:
     """The bot token, resolved from the INSTANCE outward -- never from this checkout.
 
     WHY THE ORDER MATTERS. `adapters/telegram/telegram.json` is a TRACKED file in a public
@@ -2246,6 +2246,22 @@ def _config(home: str) -> dict:
         except ValueError:
             pass
     # 1. the environment wins
+    # SET AFTER THE PLACEHOLDER READ, WHICH REPLACES THE DICT. Assigning `_surface` before it
+    # was wiped by `cfg = json.loads(...)` and the per-surface lookup then raised KeyError.
+    cfg["_surface"] = check_surface(surface)
+    # A PER-SURFACE FILE, READ BEFORE THE SHARED ONE. The dashboard moves to its own bot, so it
+    # needs its own credential; the operator's ruling was a separate 0600 file rather than Stack A
+    # reading Stack B's config. Without this the two units would resolve the SAME token and the
+    # second poller would 409 the first -- the split would be two names for one surface.
+    #
+    # It sits BELOW the environment on purpose: `TELEGRAM_BOT_TOKEN` is the documented override
+    # for a one-off run, and a file must not beat it.
+    surface_cfg = Path.home() / ".config" / "holon" / f"telegram-{cfg['_surface']}.json"
+    if surface_cfg.exists():
+        try:
+            cfg.update(json.loads(surface_cfg.read_text() or "{}"))
+        except ValueError:
+            pass
     env_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     if env_token:
         cfg["bot_token"] = env_token
@@ -2253,14 +2269,19 @@ def _config(home: str) -> dict:
     # WHERE the token came from is part of the answer, not a detail: the live incident was two
     # surfaces resolving two different bots, with every check green on both. `probe` reports the
     # source so a reader can see which bot a process is about to talk to without the token.
-    cfg["_sources"] = [str(CFG), str(Path.home() / ".config" / "holon" / "telegram.json"),
+    cfg["_sources"] = [str(surface_cfg), str(CFG),
+                       str(Path.home() / ".config" / "holon" / "telegram.json"),
                        str(Path(home).expanduser() / "telegram.json")]
     # the source is where a token was actually FOUND, not merely a file that exists: an instance
     # may keep a tokenless placeholder, and reporting that as the source would send the next
     # reader to the wrong file.
     cfg["_token_from"] = ("environment" if os.environ.get("TELEGRAM_BOT_TOKEN") else "")
     if not cfg["_token_from"]:
-        for path in reversed(cfg["_sources"]):
+        # HIGHEST PRECEDENCE FIRST, which is the order `_sources` is built in. This loop ran
+        # `reversed` while the list was lowest-first; prepending the per-surface file inverted it,
+        # so `probe` named the SHARED file as the source of a token that came from the surface
+        # one -- a report that sends the next reader to the wrong file.
+        for path in cfg["_sources"]:
             try:
                 if json.loads(Path(path).read_text() or "{}").get("bot_token"):
                     cfg["_token_from"] = path
