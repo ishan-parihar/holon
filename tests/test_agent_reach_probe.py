@@ -56,12 +56,16 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         # asks the RUNNER, so a test double here would only prove the double.
         iso = self.tmp / "isolation"
         iso.mkdir(parents=True)
-        for f in ("agent-user", "runner-address"):
-            if LIVE is None:
-                continue        # nothing to copy; the tests that need a live root skip themselves
-            src = LIVE / "isolation" / f
+        # A synthetic agent identity, written by the test: the probe only needs A name to reach the
+        # SKIP/FAIL branches, and depending on the environment for one is what made these tests
+        # order-sensitive (one deleted it, the next inherited the deletion).
+        (iso / "agent-user").write_text("holon-agent-test\n")
+        # The runner address is different: reaching a live runner is the point of two tests, so
+        # copy the real one when the environment offers it and let those two skip when it does not.
+        if LIVE is not None:
+            src = LIVE / "isolation" / "runner-address"
             if src.exists():
-                shutil.copy2(src, iso / f)
+                shutil.copy2(src, iso / "runner-address")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -82,9 +86,13 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         self.assertIn("ok", r.stdout)
 
     def test_no_agent_user_is_a_skip_not_a_pass(self):
-        """Without a recorded agent there is no boundary to check -- SKIP, never a silent pass."""
+        """Without a recorded agent there is no boundary to check -- SKIP, never a silent pass.
+
+        The root declared here is one the test itself made: the probe refuses BEFORE it reads any
+        root, so the content proves nothing and belongs to the test, not the host.
+        """
         (self.tmp / "isolation" / "agent-user").unlink(missing_ok=True)
-        self._config([str(LIVE / "holon")])
+        self._config(["unused"])
         r = _run(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("SKIP", r.stdout)
