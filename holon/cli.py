@@ -2479,6 +2479,7 @@ def cmd_window(args, k):
          "whether its quality dossier is proved -- a TESTING row with a proved dossier is one the "
          "Chair may flip")
 def cmd_lifecycle_list(args, k):
+    _k = k
     rows = _lifecycle(k).all()
     # PROVED IS THE COLUMN THAT DECIDES A FLIP, AND IT WAS INVISIBLE HERE. `state` alone reads
     # "testing" for all 125 automations, which is true and useless: the flip gate refuses a dossier
@@ -2490,7 +2491,26 @@ def cmd_lifecycle_list(args, k):
     # does not flip anything: the flip is `lifecycle set` and it stays the Chair's.
     def _line(r):
         proved = "proved" if r.get("probed") else "unproved"
-        mark = "  <- PROVED, may be flipped" if (r.get("probed") and r["state"] == "testing") else ""
+        # TWO WAYS TO BE PROVED, AND THE ROW STORES ONLY THE BOOLEAN. A commanded
+        # `--probe` runs a regression check twice; the heartbeat's sweep cannot command one (a
+        # digest that sends, a posting that publishes) so it reads the automation's OWN successful
+        # runs instead -- the same question answered by the real work. `probe_from_own_runs` says so
+        # in its own verdict ("observed from the automation's own successful runs, not a commanded
+        # double-run"), and the flip gate reads the boolean without knowing which produced it. The
+        # line therefore reads the dossier's own `source` rather than guessing, because
+        # `PROVED, may be flipped` on an own-runs proof and on a commanded one are different
+        # strengths of evidence and the Chair is the one deciding.
+        _src = ""
+        if r.get("probed"):
+            try:
+                from holon.execution import dossier as _d
+                from holon.execution.lifecycle import subject_key_for
+                _pr = (_d.build(_k, subject_key_for(_k.wconn, r["kind"], r["ref"])).get("probe") or {})
+                _src = " [commanded]" if _pr.get("source") == "command" else " [own runs]"
+            except Exception:
+                _src = ""
+        mark = (f"  <- PROVED{_src}, may be flipped"
+                if (r.get("probed") and r["state"] == "testing") else "")
         return (f"{r['state']:<11} {r['kind']:<10} {r['ref']}  {proved:<9} (since {r['since'][:19]}"
                 + (f", by {r['changed_by']}" if r.get("changed_by") else "") + ")" + mark)
     _out(args, rows, "\n".join(_line(r) for r in rows) or "no automations are declared")
