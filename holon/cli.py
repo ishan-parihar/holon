@@ -3729,9 +3729,16 @@ def cmd_audit_samples(args, k):
          arg("--note", required=True))
 def cmd_audit_judge(args, k):
     out = k.judge_sample(args.ref, args.verdict, args.note)
+    ch = out["authority_change"]
+    # A DEMOTION MOVES THE PLANS THAT APPROVER WAS HOLDING, and the operator has to be able to see
+    # which. Reporting only the grade change reads as "one number moved" when in fact every
+    # grade-3 plan that person was holding has just been re-addressed to someone else -- measured
+    # live 2026-11-24: 108 of them.
+    moved = (ch or {}).get("re_routed") or []
     _out(args, out, f"{out['approval']}: {args.verdict}" + (
-        f"; authority {out['authority_change']['from']}→{out['authority_change']['to']}"
-        if out["authority_change"] else ""))
+        f"; authority {ch['from']}→{ch['to']}" if ch else "")
+        + (f"; re-routed {len(moved)} approval(s): "
+           + ", ".join(f"{m['approval']} → {m['to']}" for m in moved) if moved else ""))
 
 
 @command("events", "any", "the audit trail", arg("--id"), arg("--limit", type=int, default=30), mutates=False)

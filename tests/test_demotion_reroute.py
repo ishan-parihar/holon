@@ -101,6 +101,34 @@ class ADemotionReRoutesTheApprovalsItDemoted(KernelCase):
             "AND note LIKE 're-routed after%' ORDER BY seq DESC LIMIT 1", (a["id"],)).fetchone()
         self.assertIsNotNone(ev, "a moved approval says so on its own trail")
 
+    def test_the_command_says_which_approvals_moved(self):
+        """The operator's surface must name the re-routed rows, not just the grade change.
+
+        A demotion of one approver can re-address every plan they were holding. Reporting only
+        `authority G3 -> G2` reads as one number moving, and the operator has no way to see that a
+        hundred approvals changed hands.
+        """
+        from holon import cli
+        k, a = self._g3_plan_on_a_demoted_head()
+        with k.wconn:
+            k.wconn.execute("INSERT OR REPLACE INTO audit_samples (task_id, approver, sampled_at) "
+                            "VALUES (?,?,?)", (a["id"], f"emp:{self.hod}", "2026-11-24T00:00:00Z"))
+            k.wconn.commit()
+
+        class Args:
+            ref, verdict, note, json, home, token, mode, as_ = a["id"], "disagree", "missed it", False, None, None, None, None
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                cli.cmd_audit_judge(Args(), k)
+            except SystemExit:
+                pass
+        out = buf.getvalue()
+        self.assertIn("re-routed", out,
+                      f"the command must say approvals moved: {out!r}")
+        self.assertIn(a["id"], out, "and name which ones")
+
     def test_a_widening_needs_the_explicit_reroute(self):
         """Pin the seam: `set_authority` writes the table and re-derives nothing."""
         k = self.k
