@@ -1,0 +1,3 @@
+MEASURED 2026-11-24T17:12:50.223904+00:00 [LIVE]
+automation_lifecycle rows=192 proved=95 at_production=0
+gates (gated+probing)=77

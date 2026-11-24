@@ -1,0 +1,40 @@
+[10:55:48] 7 aistudio tab(s) already open: 2, 3, 36, 118, 135, 167, 174
+[10:55:48] page 3 is on the fresh-chat URL but still holds a conversation — leaving it alone
+[10:55:51] opened fresh chat on page 175
+[10:55:54] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[10:55:54] composer ready (empty, no attachments)
+[10:55:54] model confirmed: gemini-4-hydrogen/xhigh
+[10:55:54] this surface has no file input (measured 2026-11-07) — sending the pack inline
+[10:55:54] inline mode: message body 23152 B (sentinel last)
+[10:55:54] prompt in the composer (23152 B, sentinel present)
+[10:55:55] sent; waiting for the reply (22138 chars posted)
+[10:55:56] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[11:16:00] TIMEOUT after 1200.0s (progress 0) — capturing whatever is on the page
+[11:16:00] archived RESPONSE.md (21233 chars, 21338 B) + RAW-PAGE.md
+[11:17:39] 7 aistudio tab(s) already open: 2, 3, 36, 118, 135, 167, 174
+[11:17:39] page 3 is on the fresh-chat URL but still holds a conversation — leaving it alone
+[11:17:41] opened fresh chat on page 176
+[11:17:44] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[11:17:44] composer ready (empty, no attachments)
+[11:17:44] model confirmed: gemini-4-hydrogen/xhigh
+[11:17:44] this surface has no file input (measured 2026-11-07) — sending the pack inline
+[11:17:44] inline mode: message body 23152 B (sentinel last)
+[11:17:44] prompt in the composer (23152 B, sentinel present)
+[11:17:46] sent; waiting for the reply (22143 chars posted)
+[11:17:46] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[11:51:08] TIMEOUT after 2000.0s (progress 0) — capturing whatever is on the page
+[11:51:08] archive suspiciously short (76 chars) — the capture may be truncated; restore RESPONSE.md from the page or the operator paste
+[11:51:08] archived RESPONSE.md (76 chars, 78 B) + RAW-PAGE.md
+[14:00:19] 7 aistudio tab(s) already open: 2, 3, 36, 118, 135, 167, 174
+[14:00:19] page 3 is on the fresh-chat URL but still holds a conversation — leaving it alone
+[14:00:23] opened fresh chat on page 178
+[14:00:27] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[14:00:27] composer ready (empty, no attachments)
+[14:00:27] model confirmed: gemini-4-hydrogen/xhigh
+[14:00:27] this surface has no file input (measured 2026-11-07) — sending the pack inline
+[14:00:27] inline mode: message body 23152 B (sentinel last)
+[14:00:28] prompt in the composer (23152 B, sentinel present)
+[14:00:30] sent; waiting for the reply (22137 chars posted)
+[14:00:30] account slot 0 verified: Google Account: Ishan Parihar (ishanbestdabang@gmail.com)
+[14:35:38] TIMEOUT after 2100.0s (progress 0) — capturing whatever is on the page
+[14:35:38] archived RESPONSE.md (20127 chars, 20191 B) + RAW-PAGE.md

@@ -1,0 +1,19 @@
+{
+ "round": "context-pack-2026-11-24-autonomy",
+ "page": 178,
+ "url": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+ "model": "gemini-4-hydrogen/xhigh",
+ "venue": "aistudio",
+ "max_tokens": "",
+ "pack": "PACK-AS-SENT.md",
+ "pack_bytes": 22318,
+ "inline": true,
+ "prompt_bytes": 887,
+ "response_chars": 20127,
+ "response_bytes": 20191,
+ "response_provenance": "DOM scrape",
+ "account_slot": 0,
+ "account": "Google Account: Ishan Parihar (ishanbestdabang@gmail.com)",
+ "sent_at": "2026-11-24T14:35:38",
+ "timeout": true
+}
