@@ -34,6 +34,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 PROBE = REPO / "tools" / "invariants" / "agent-reach.py"
+# The live instance, from the environment -- never a host path written here (AGENTS.md; lint
+# `scrub.home`). The two tests that read a REAL root need it and skip when it is absent.
+LIVE = Path(os.environ["HOLON_HOME"]) if os.environ.get("HOLON_HOME") else None
 
 
 def _run(home: Path) -> subprocess.CompletedProcess:
@@ -54,7 +57,9 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         iso = self.tmp / "isolation"
         iso.mkdir(parents=True)
         for f in ("agent-user", "runner-address"):
-            src = Path(os.environ.get("HOLON_HOME", "/home/ishanp/holon")) / "isolation" / f
+            if LIVE is None:
+                continue        # nothing to copy; the tests that need a live root skip themselves
+            src = LIVE / "isolation" / f
             if src.exists():
                 shutil.copy2(src, iso / f)
 
@@ -67,9 +72,11 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
 
     def test_an_intact_boundary_passes(self):
         """The live roots are readable as the agent; the probe must say so and exit 0."""
+        if LIVE is None:
+            self.skipTest("HOLON_HOME is not set; no live root to read")
         if not (self.tmp / "isolation" / "runner-address").exists():
             self.skipTest("no runner address to ask")
-        self._config(["/home/ishanp/holon", "/home/ishanp/bin"])
+        self._config([str(LIVE / "holon"), str(LIVE / "bin")])
         r = _run(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("ok", r.stdout)
@@ -77,22 +84,27 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
     def test_no_agent_user_is_a_skip_not_a_pass(self):
         """Without a recorded agent there is no boundary to check -- SKIP, never a silent pass."""
         (self.tmp / "isolation" / "agent-user").unlink(missing_ok=True)
-        self._config(["/home/ishanp/holon"])
+        self._config([str(LIVE / "holon")])
         r = _run(self.tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("SKIP", r.stdout)
         self.assertNotIn("ok", r.stdout)
 
     def test_a_missing_runner_is_a_failure_not_a_skip(self):
-        """An unreachable runner IS the permission failure -- it must not read as 'nothing to do'."""
+        """An unreachable runner IS the permission failure -- it must not read as 'nothing to do'.
+
+        Same: the runner address is what matters, and the root is inert.
+        """
         (self.tmp / "isolation" / "runner-address").unlink(missing_ok=True)
-        self._config(["/home/ishanp/holon"])
+        self._config(["unused"])
         r = _run(self.tmp)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAIL", r.stdout)
 
     def test_no_declared_roots_is_a_skip(self):
         """Nothing granted means nothing to verify; that is a SKIP, not a pass."""
+        if LIVE is None:
+            self.skipTest("HOLON_HOME is not set; no live root to read")
         if not (self.tmp / "isolation" / "runner-address").exists():
             self.skipTest("no runner address to ask")
         self._config([])
