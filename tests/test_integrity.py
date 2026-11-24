@@ -5028,3 +5028,31 @@ class ADeclaredRootIsNotAStray(KernelCase):
                              f"a path the runner was granted is not a stray: {mine}")
         finally:
             _iso.setup_plan = orig
+
+
+class AnIncidentWarningNamesTheIncidentItMeans(KernelCase):
+    """A remedy that prints a placeholder is a remedy nobody can run.
+
+    `incident.guard` read "... or `holon incident waive {t['id']}`" -- a literal brace fragment,
+    because the second half of an implicit string concatenation was a plain string rather than an
+    f-string. The reader got a command with no id in it and had to find the incident by hand.
+    MEASURED: 10 live rows, every one printing the same unusable command.
+
+    The same shape as the ledger row committed as a literal `Round %d`: a value meant to be
+    substituted and was not, in a place where a human is expected to act on the text.
+
+    THE ASSERTION IS ON THE f-PREFIX, WHICH IS THE FIX. Searching for the brace text cannot tell an
+    f-string from a plain one -- the characters are identical -- so the first version of this guard
+    failed while the fix was in place.
+    """
+
+    def test_the_remedy_is_an_interpolated_string(self):
+        import re as _re
+        src = pathlib.Path("holon/integrity/doctor.py").read_text()
+        self.assertTrue(
+            _re.search(r"holon incident waive", src),
+            "the remedy must still name the command")
+        # the literal must sit inside an f-string: an f immediately before the quote that opens it
+        self.assertTrue(
+            _re.search('f"`\s*holon incident waive', src),
+            "the remedy must be an f-string, so the id is interpolated")
