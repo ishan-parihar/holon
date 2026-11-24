@@ -2440,6 +2440,47 @@ class TheStateIsPerSurface(unittest.TestCase):
             _adapter.check_surface("")
 
 
+class TheRuntimeCommandReachesTheClient(unittest.TestCase):
+    """A-1 ONE ROW LATER, IN THE CODE THAT SHIPPED AT C-5.
+
+    `[conversational] socket` was written into the live config with the model flags the operator
+    chose, and `AcpClient()` was constructed with NO ARGUMENTS -- so `_raw_runtime` stayed `""`
+    and `start()` raised "no runtime is configured" every time. The key had a reader in the
+    client and none in the adapter: exactly the defect A-1 named, reappearing in the row that was
+    built to fix it.
+
+    The assertion is on the client's own `command()`, because that is the value the subprocess is
+    spawned with; a test that only checked "a client exists" would pass on the broken code.
+    """
+
+    def _bot(self, socket_cmd=""):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        k.config = {"conversational": {"socket": socket_cmd, "agents": [],
+                                       "enabled": True, "max_sessions": 8}}
+        return Bot(api, k, _scratch("socket"))
+
+    def test_the_configured_command_is_what_the_client_spawns(self):
+        bot = self._bot("jcode acp --provider-profile aroute -m large-stack")
+        self.assertEqual(("jcode", "acp", "--provider-profile", "aroute",
+                          "-m", "large-stack"), bot._acps().command())
+
+    def test_an_unconfigured_runtime_still_refuses_by_name(self):
+        """Empty means no runtime, and the refusal must name the key rather than spawning."""
+        bot = self._bot("")
+        with self.assertRaises(Exception) as caught:
+            bot._acps().start()
+        self.assertIn("conversational", str(caught.exception))
+
+    def test_the_client_is_built_once_and_reused(self):
+        """A client per turn would spawn a runtime per sentence."""
+        bot = self._bot("jcode acp")
+        self.assertIs(bot._acps(), bot._acps())
+
+
 class TheBookIsReplacedNotMerged(unittest.TestCase):
     """A-2's refresh is only half a fix if it can add and never remove.
 

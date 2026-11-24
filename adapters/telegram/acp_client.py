@@ -318,6 +318,12 @@ class AcpClient:
     """
 
     def __init__(self, command=None, cwd: str = "/tmp"):
+        # A STRING IS A COMMAND LINE, NOT A SEQUENCE OF CHARACTERS. `tuple("jcode acp")` is
+        # `('j','c','o','d','e',...)`, so a caller passing the config value straight through got a
+        # spawn of the single character `j`. Measured 2026-11-24: the adapter's first wiring of
+        # `[conversational] socket` produced exactly that tuple.
+        if isinstance(command, str):
+            command = tuple(p for p in command.split() if p)
         self._command = tuple(command or ())
         self._cwd = cwd
         self._rpc: _JsonRpc | None = None
@@ -335,10 +341,16 @@ class AcpClient:
     # ── lifecycle ─────────────────────────────────────────────────────────
     def command(self) -> tuple:
         """The command to spawn. `[conversational] socket` carries a string; a list is honoured so
-        a caller can name a runtime by path."""
+        a caller can name a runtime by path.
+
+        EMPTY REFUSES, RATHER THAN FALLING BACK TO A DEFAULT. The fallback meant an unconfigured
+        instance spawned `jcode acp` anyway and failed later with the daemon's error, while this
+        docstring and `start()`'s own refusal both promised "no runtime is configured". A default
+        that fires when the operator configured nothing is a claim nobody made.
+        """
         if self._command:
             return self._command
-        return self._runtime() or DEFAULT_COMMAND
+        return self._runtime() or ()
 
     def _runtime(self) -> tuple | None:
         """Where the runtime comes from. Empty means no runtime, and `start` then refuses."""
