@@ -218,8 +218,20 @@ CREATE VIRTUAL TABLE corpus_fts USING fts5(text, source_id, tokenize='porter');
         # (measured: the IntegrityError a first draft hit), and a shared area glued every row's
         # guards onto every same-area row.
         for i, r in enumerate(findings):
+            # A ROW THAT NAMES THE SAME GUARD TWICE IS A TYPO, NOT TWO CLAIMS. Round 140 carried
+            # "`A`, `B` `A`, `B`" -- a comma-less copy-paste that read as four guards -- and the
+            # PRIMARY KEY turned it into an IntegrityError that took the whole index down. Dedupe
+            # rather than crash: the claim is "this row is guarded by A and B", and hearing it
+            # twice does not make it truer. Order is kept so the index reads as written.
+            names = list(dict.fromkeys(r["guards"]))
+            # ...but the repair must not be silent. A duplicate guard is a copy-paste in the ledger,
+            # and a ledger nobody is told about is a ledger that stays wrong: the row's own
+            # Guard column reads as four tests when two exist, and a reader counting guards
+            # against the suite sees a phantom. Reported here, where the row is already in hand.
+            if len(names) != len(r["guards"]):
+                print(f"ad: a ledger row names a guard twice: {r.get('defect', '?')[:60]}")
             conn.executemany("INSERT INTO findings_guards VALUES (?,?)",
-                             [(i + 1, g) for g in r["guards"]])
+                             [(i + 1, g) for g in names])
         conn.executemany("INSERT INTO records VALUES (?,?,?,?,?,?,?)",
                          [(r["id"], r["date"], r["status"], r["title"], r["supersedes"], r["file"],
                            r["sha"]) for r in records])

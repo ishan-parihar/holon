@@ -819,9 +819,29 @@ class DoctorDisarmedBody(KernelCase):
         and the ledger is what the next agent reads to find out what stops a defect coming back.
         Measured 2026-11-14: all 385 live rows name a real test, so this closes a gap in the check
         rather than a hole in the ledger, and the mutation is what proves the check bites.
+
+        IT POISONS A COPY, NOT THE REAL LEDGER. This used to write the invented guard name into
+        `docs/REGRESSION.md` and restore it with `addCleanup`. Measured 2026-11-24: a peer session
+        ran `git reset` while this test was between the write and the cleanup, the process died, and
+        the invented name stayed in the tracked file -- so `ref.guard` failed for every subsequent
+        run and the AD index refused to build, in a tree nobody had touched. A test that mutates the
+        shared tree and promises to put it back breaks the promise on any interruption.
         """
-        text = (ROOT / "docs" / "REGRESSION.md").read_text()
-        self.addCleanup(self._restore_ledger, text)
+        import shutil
+        tmp = Path(tempfile.mkdtemp(prefix="holon-ledger-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        # `tests/` too, because `_guards` reads DIST/tests to decide whether a named guard
+        # exists -- a copy without them makes every row look unguarded, which is the opposite
+        # failure and reads as a red suite rather than as a broken fixture.
+        for rel in ("docs", "tests", "holon", "README.md", "AGENTS.md"):
+            src = ROOT / rel
+            dst = tmp / rel
+            if src.is_dir():
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                dst.write_text(src.read_text())
+        ledger = tmp / "docs" / "REGRESSION.md"
+        text = ledger.read_text()
         rows = text.splitlines()
         for i, r in enumerate(rows):
             if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
@@ -830,15 +850,18 @@ class DoctorDisarmedBody(KernelCase):
                 break
         else:
             self.fail("the fixture row is gone: this guard proves nothing")
-        (ROOT / "docs" / "REGRESSION.md").write_text("\n".join(rows) + "\n")
-        findings = lint.run(self.k)
+        ledger.write_text("\n".join(rows) + "\n")
+        with mock.patch.object(lint, "DIST", tmp):
+            findings = lint.run(self.k)
         # a lint finding names its check under `rule`; a doctor finding under `check`
         def name_of(f):
             return f.get("rule") or f.get("check")
         hit = [f for f in findings
                if name_of(f) == "ref.guard" and "names no test that exists" in f.get("message", "")]
         self.assertTrue(hit, "a row naming a test that does not exist is not a guard")
-
+        # and the real ledger was never touched
+        self.assertIn("test_a_ledger_row_naming_no_existing_test_fails_the_lint",
+                      (ROOT / "docs" / "REGRESSION.md").read_text())
     def _restore_ledger(self, text):
         (ROOT / "docs" / "REGRESSION.md").write_text(text)
 

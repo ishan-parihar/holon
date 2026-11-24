@@ -35,11 +35,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon org` | any | the org chart |
 | `holon hr activate` `--reason` <employee> | chair | activate an employee |
 | `holon hr authority` `--reason` `--force` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
-| `holon hr fire` `--reason` `--successor` <employee> | chair | retire an employee; memory passes to the successor |
-| `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` `--if-not-exists` | chair | hire an employee into a slot (or roles) of a department |
+| `holon hr fire` `--reason` `--successor` <employee> | hod | retire an employee; memory passes to the successor |
+| `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` `--if-not-exists` | hod | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
 | `holon hr pause` `--reason` <employee> | chair | pause an employee |
-| `holon hr reassign` `--slot` `--roles` `--reason` <employee> | chair | change an employee's roles: the slots it now fills, or explicit roles |
+| `holon hr reassign` `--slot` `--roles` `--reason` <employee> | hod | change an employee's roles: the slots it now fills, or explicit roles |
 | `holon hr reroute` | chair | re-derive the approver for every ready approval from the current authority table: after granting a grade, the plans already queued still name the old approver |
 | `holon hr review` <employee> | any | an employee's record, computed from evidence |
 | `holon hr set-driver` `--driver` `--reason` <employee> | chair | rebind an employee to another harness driver: they keep their record, authority and memory (see `holon drivers`) |
@@ -97,6 +97,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 
 | Command | Actor | What it does |
 |---|---|---|
+| `holon dept clear-head` `--reason` <dept> | chair | vacate a department's headship without closing the department |
 | `holon dept create` `--name` `--mission` `--parent` `--profile` <slug> | chair | create a department from a bylaws profile |
 | `holon dept entrypoints` <slug> | any | what a department RUNS, as declared in [dept.<slug>] -- the other half of a department beside its reach (`holon scope`). A department whose scripts are undeclared is invisible here, which is the point: `holon lint` fails on the gap |
 | `holon dept export` `--to` <slug> | chair | write a department's archive: its profile, its people (never their keys), its reach, its checks, its secret PATHS, its operations and its knowledge bases (G12) |
@@ -107,6 +108,10 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon dept remove` `--reason` `--force` <dept> | chair | retire a department and everything it owns. A CRITICAL deletion: it closes the department, its head and its staff, and it refuses when the department still holds live people, a head, open work or schedules -- pass --force only when the leftovers are intended. Chair-only: an agent under an autonomous workflow cannot remove a department on its own judgement, and the refusal names what would be lost |
 | `holon dept roles` <slug> | any | the department's role slots and who fills them |
 | `holon dept run` `--reason` <slug> <name> <args> | employee | run a declared entry point of a department, with the department's alignment context injected. The script still obeys its own scope: this is an address for work the department already declares, not a grant to run anything |
+| `holon dept set-head` `--reason` <dept> <employee> | chair | make an employee the head of a department (bylaws maps HOD to departments.head_id; without this verb a department that lost its head had no way back) |
+| `holon topic bind` `--title` <chat_id> <topic_id> <employee> | chair | bind a forum topic to an employee: the kernel mints the mapping (AD-007) |
+| `holon topic list` | any | every topic bound to an employee, newest first (what the adapter reads) |
+| `holon topic unbind` <chat_id> <topic_id> | chair | remove a topic binding; the topic stops resolving to that employee |
 | `holon venture import` `--dept` `--apply` <path> | chair | read a venture's four artifacts (_org.yaml, cron-jobs/, smoke.yaml, scripts/) and make them a department. A dry run unless --apply; every operation lands unapproved, because an import is not an approval |
 | `holon bylaws draft` `--charter` `--service` `--command` `--accepts` `--returns` `--note` `--args` `--health` `--pool-of` `--owner` <slug> | employee | propose a unit manifest from a capability your department keeps running ad hoc (A10): it lands in bylaws/drafts/ and changes nothing until the Chair promotes it |
 | `holon bylaws emit` | chair | derive bylaws/registry.md from the synced units (U3): the unit tree, the services each offers, and the consumption graph |
@@ -325,11 +330,3 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
-
-## unclassified: topic
-
-| Command | Actor | What it does |
-|---|---|---|
-| `holon topic bind` `--title` <chat_id> <topic_id> <employee> | chair | bind a forum topic to an employee: the kernel mints the mapping (AD-007) |
-| `holon topic unbind` <chat_id> <topic_id> | chair | remove a topic binding; the topic stops resolving to that employee |
-| `holon topic list` | any | every topic bound to an employee, newest first (what the adapter reads) |
