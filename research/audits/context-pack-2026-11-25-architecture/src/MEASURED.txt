@@ -1,0 +1,10 @@
+MEASURED 2026-11-24T23:36:12.495716+00:00 [LIVE]
+gates total=86 {'gated': 75, 'probing': 2, 'retrying': 9}
+lifecycle total=195 {'retired': 5, 'testing': 190} probed=1 95
+approve-stage tasks {'cancelled': 7, 'claimed': 1, 'done': 615, 'ready': 370}
+approve ready by approver: chair=211, emp:emp_01M76Z7B08AESSPVZW0851EPCD=57, emp:emp_01M76Z7BDPGS2R8PSNPVJDSJD0=30, emp:emp_01M76Z7BPJ1MGAJ3HNGKWNS2KQ=23, emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ=23, emp:emp_01M79F2CZ39QVKGMF9HG9D3B92=13, emp:emp_01M5DYT6K005920WY8YWRPCK93=9, emp:emp_01M779BRBFDFN867EJWSHC3NT7=4
+tasks by status {'blocked': 8, 'cancelled': 2062, 'claimed': 1, 'done': 4083, 'failed': 297, 'needs_input': 14, 'open': 788, 'ready': 864, 'waiting': 6}
+ready stages=864 without recurring parent=779
+departments=11
+employees {'active': 20, 'paused': 1, 'probation': 12}
+tree HEAD=e31733f
