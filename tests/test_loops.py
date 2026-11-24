@@ -2067,3 +2067,54 @@ class GrantingGradeWarnsAboutTheCardThatNamesItCase(KernelCase):
         self.assertEqual(rc, 0, buf.getvalue())
         self.assertNotIn("job description still says", buf.getvalue(),
                          "a card that already agrees is not stale")
+
+
+class AJobDeadForDaysIsNotFailingNowCase(KernelCase):
+    """An incident for a failure that ended six days ago is not news.
+
+    The run-failure query anchors at the job's own last success, and a job that has NEVER succeeded
+    anchors at the empty string -- which the query read as "no floor, count everything". MEASURED
+    LIVE 2026-11-24: every row the query returned was a work whose newest run was on 11-15, one
+    with eleven days of history, and incidents kept opening for them on 11-23 -- twelve of them, at
+    a body session each to investigate and find nothing.
+
+    The anchor is right: a streak is measured from the last thing that worked. What was missing is
+    the second question -- is this job still running at all? -- answered by its newest run.
+    """
+
+    def test_a_work_whose_last_run_was_days_ago_is_not_reported(self):
+        k = self.k
+        w = self.add("long dead", dept="eng", task_class="demo")
+        stage = k.work._add_stage(w, "execute", [])
+        # four failures, all old, and nothing since
+        for i in range(4):
+            k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at, failure_class) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (f"run_dead_{i}", stage["id"], "execute", "failed",
+                 f"2026-11-15T04:0{i}:00.000000Z", f"2026-11-15T04:0{i}:30.000000Z", "command_error"))
+        k.wconn.execute("UPDATE tasks SET status='failed' WHERE id=?", (w["id"],))
+        k.wconn.commit()
+        rows = k.wconn.execute(
+            "SELECT count(*) AS n FROM tasks WHERE task_class='incident' "
+            "AND title LIKE ?", (f"%{w['id']}%",)).fetchone()[0]
+        self.assertEqual(rows, 0, f"a work dead for days must not get an incident: {rows}")
+
+    def test_a_work_still_failing_now_is_reported(self):
+        """The other half: the fix must not go quiet on a live failure."""
+        k = self.k
+        w = self.add("dying now", dept="eng", task_class="demo")
+        stage = k.work._add_stage(w, "execute", [])
+        for i in range(4):
+            k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at, failure_class) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (f"run_now_{i}", stage["id"], "execute", "failed",
+                 f"2026-11-23T02:0{i}:00.000000Z", f"2026-11-23T02:0{i}:30.000000Z", "command_error"))
+        k.wconn.commit()
+        # `_incidents` runs from `triggers()`, not from `tick()` -- the heartbeat calls both.
+        k.triggers()
+        rows = k.wconn.execute(
+            "SELECT count(*) AS n FROM tasks WHERE task_class='incident' "
+            "AND title LIKE ?", (f"%{w['id']}%",)).fetchone()[0]
+        self.assertGreater(rows, 0, "a work failing right now must still be reported")
