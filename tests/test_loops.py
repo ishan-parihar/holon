@@ -2212,3 +2212,59 @@ class EveryDepartmentHeadCanApproveAtG2Case(KernelCase):
                 fallen.append((slug, head["name"], got))
         self.assertEqual([], fallen,
                          f"a G2 plan left its own department for another approver: {fallen}")
+
+
+class AStalledWakeIsVisibleToTheDoctorCase(KernelCase):
+    """A schedule refused every window must reach the one check that counts skips.
+
+    MEASURED LIVE 2026-11-24: 73 schedules were refused for circuit-breaker reasons 108 times each
+    in 24 hours -- every fifteen minutes, all day, the same gated work -- and the estate recorded 27
+    `skipped:` events in total across every schedule. `doctor`'s `schedule.skipping` counts those
+    events, so it reported 5 rows while 73 schedules were completely stalled.
+
+    A refusal row in `dispatches` is a fact about one firing. The doctor's rule needs a `skipped:`
+    event on the schedule. Without the second, a wake that has produced nothing for days reads as
+    healthy, which is the same silence clause 5 exists to end.
+    """
+
+    def _stalled_wake(self):
+        k = self.k
+        emp = k.org.hire(name="Stalled Body", title="engineer", dept="eng",
+                         job_description="x", roles=["executor"], driver="fake",
+                         reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        k.wconn.execute("UPDATE employees SET status='paused' WHERE id=?", (emp,))
+        k.wconn.execute("UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?",
+                        (sid,))
+        k.wconn.commit()
+        return sid
+
+    def test_a_refused_wake_records_a_skipped_event(self):
+        k = self.k
+        sid = self._stalled_wake()
+        before = k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        k.tick(foreground=True)
+        after = k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        self.assertGreater(after, before,
+                           "a refused wake must record a skipped event the doctor can count")
+
+    def test_the_doctor_can_now_see_a_schedule_refused_every_window(self):
+        """The end-to-end half: the doctor's rule must fire on it."""
+        k = self.k
+        sid = self._stalled_wake()
+        # re-arm before each firing: `take_due` advances `next_run_at` past the cron's next fire, so
+        # a second tick without this finds nothing due and the guard silently tests one window
+        for _ in range(3):
+            k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+            k.wconn.commit()
+            k.tick(foreground=True)
+        from holon.integrity import doctor as _d
+        rows = [f for f in _d.run(k) if f["check"] == "schedule.skipping"]
+        named = [r for r in rows if sid in (r.get("message") or "")]
+        self.assertTrue(named,
+                        f"a schedule refused three windows running must reach the doctor: {rows}")
