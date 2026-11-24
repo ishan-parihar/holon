@@ -2374,3 +2374,38 @@ class ASkipEventSaysWhySoTheMessageQuotesItCase(KernelCase):
                       f"the event's own reason must be quoted, not replaced: {msg}")
         self.assertNotIn("the firing itself is failing", msg,
                          f"a wake that fired and was refused did not fail to fire: {msg}")
+
+
+class AnUnstaffedStageNamesTheBodyWhoCouldDoItCase(KernelCase):
+    """A stage nobody can claim should say whether the role EXISTS and is stood down, or does not
+    exist at all. Those need opposite responses.
+
+    MEASURED 2026-11-24: the message read "no active employee who can claim it performs 'plan'" and
+    the reader had to go LOOK for a planner. On the live estate 22 of 23 unstaffed rows were one
+    department's plans, unclaimable because of a SINGLE paused planner (`Remy`, paused by the
+    Chair's own ruling). "No active employee" is true and useless when the employee exists and is
+    one status away from being able to work.
+    """
+
+    def test_a_paused_planner_is_named_rather_than_left_to_be_found(self):
+        from holon.integrity import doctor as _d
+        k = self.k
+        maker = k.org.hire(name="Paused Planner", title="engineer", dept="eng",
+                          job_description="x", roles=["planner"], driver="fake",
+                          reason="fixture")["id"]
+        # the department's HOD already holds `planner` in this fixture, so the stage would be
+        # staffed and the rule silent -- the first version of this guard failed that way, with the
+        # code right and the fixture wrong. Strip it so the paused planner is the only one.
+        k.wconn.execute("UPDATE employees SET roles=? "
+                        "WHERE dept_id=(SELECT id FROM departments WHERE slug='eng') AND name='Bo'",
+                        ('["head","verifier"]',))
+        k.wconn.execute("UPDATE employees SET status='paused' WHERE id=?", (maker,))
+        self.add(dept="eng", task_class="demo")     # leaves a ready plan stage
+        k.wconn.commit()
+        rows = [f for f in _d.run(k) if f["check"] == "graph.unstaffed"]
+        mine = [r for r in rows if "plan stage" in (r.get("message") or "")]
+        self.assertTrue(mine, f"an unclaimable plan stage is reported: {rows}")
+        msg = mine[0]["message"]
+        self.assertIn("Paused Planner", msg,
+                      f"the stood-down body must be named, not left to be found: {msg}")
+        self.assertIn("paused", msg, f"and their status with them: {msg}")

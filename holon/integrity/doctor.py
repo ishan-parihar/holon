@@ -1594,7 +1594,27 @@ def run(k) -> list[dict]:
             continue
         reach = staff.get(r[2], set()) | (staff.get(exec_dept, set()) if r[2] is None or r[1] == "verify" else set())
         if r[1] not in reach:
-            add("error", "graph.unstaffed", f"{r[1]} stage {r[0]}: no active employee who can claim it performs '{r[1]}'")
+            # NAME THE BODY WHO COULD DO IT, IF THERE IS ONE. "No active employee who can claim it
+            # performs 'plan'" sends the reader to LOOK FOR a planner, and on the live estate the
+            # planner exists and is `paused` -- so the sentence is true and useless. MEASURED
+            # 2026-11-24: 22 of 23 unstaffed rows were one department's plans, unclaimable because
+            # of a SINGLE paused planner (`Remy`, paused by the Chair's own ruling), and the message
+            # said nothing that distinguished "no such role exists" from "the role exists and is
+            # stood down". That is the round-146 shape -- a cause withheld -- and the pair is the
+            # round-74 shape too (a `paused` employee is not `active`, and the reader cannot see
+            # that from the count).
+            _held_by = [e for e in q("SELECT id, name, dept_id, status, roles FROM employees")
+                        if r[1] in {s2 for role in json.loads(e[4] or "[]")
+                                    for s2 in vocab.ROLE_STAGES[role]}
+                        and e[3] != "active"
+                        and (e[2] == r[2] or r[2] is None)]
+            _who = (f"; {', '.join(f'{e['name']} is {e['status']}' for e in _held_by)} could perform it"
+                    if _held_by else
+                    (f"; nobody in this department performs '{r[1]}', which is a roster gap rather than a "
+                     "stood-down body" if not q("SELECT 1 FROM employees WHERE dept_id=? AND "
+                                                "status IN ('active','probation')", r[2]) else ""))
+            add("error", "graph.unstaffed",
+                f"{r[1]} stage {r[0]}: no active employee who can claim it performs '{r[1]}'{_who}")
             continue
         if r[4]:
             # the class gate: an employee narrowed to classes may pick up only work whose class is
@@ -1687,7 +1707,17 @@ def run(k) -> list[dict]:
     # was invisible, so 34 growing gates read as 34 separate Chair decisions rather than one missing
     # binding. Measured live the same day: 5 gates at 02:00, 13 by 14:00, 34 by 20:00, and 48 total.
     try:
-        _gated = q("SELECT subject_key, stage, mode, check_id FROM automation_gates")
+        # ONLY ROWS THAT ARE ACTUALLY GATES. `automation_gates` holds two kinds of row: a GATE
+        # (`state='gated'`, or `'probing'` for one whose probe has not resolved) and a STREAK
+        # (`state='retrying'` -- failures recorded, not yet at the gate threshold). `is_gated` is
+        # true only for the first kind, and `release` accepts only `gated` and `probing`. Reading
+        # every row therefore counted 7 streak rows as gates and told the Chair that
+        # `holon lifecycle release` would clear them -- a command that answers "is not gated at
+        # plan; nothing to release" for exactly those rows. MEASURED 2026-11-24: 64 rows reported,
+        # 57 of them gates, and release refused the other 7 by design.
+        _rows = q("SELECT subject_key, stage, mode, check_id, state FROM automation_gates")
+        _gated = [g for g in _rows if (g[4] or "") in ("gated", "probing")]
+        _streaks = len(_rows) - len(_gated)
         _bound = int((k.config.get("breaker", {}) or {}).get("class_checks", {}) and
                       len(k.config["breaker"]["class_checks"]) or 0)
         _nocheck = [g for g in _gated if not (g[3] or "").strip()]
@@ -1704,7 +1734,10 @@ def run(k) -> list[dict]:
                 f"future gates, not the ones already open. Check first whether the class is bound "
                 f"({_bound and 'yes' or 'no'}); if it is, these {len(_nocheck)} predate it and need "
                 f"`holon lifecycle release`, not another binding. Otherwise bind the class (BYLAWS §6) "
-                f"and the next failure will carry it.")
+                f"and the next failure will carry it."
+                + (f" ({_streaks} further row(s) are `retrying` streaks, not gates -- they hold "
+                   f"nothing and release refuses them by design, so they are not counted here.)"
+                   if _streaks else ""))
             parts["breaker"] = parts.get("breaker", 0) + 1
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "breaker.unreadable", f"automation gates could not be read: {e}")
