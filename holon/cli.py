@@ -2768,7 +2768,12 @@ def cmd_lifecycle_dossier(args, k):
         _pr = d.get("probe") or {}
         _runs = _pr.get("runs")
         _n = _runs if isinstance(_runs, int) else len(_runs or [])
-        probed = bool(_pr.get("ran")) and _n >= 2
+        # AND NOT REGRESSED. `probe_from_own_runs` filters its query to `status='succeeded'` before
+        # the LIMIT, so two successes from January plus a failure an hour ago read `ran: True` and
+        # two runs -- which would set `probed=1` on an automation that is currently failing, and the
+        # flip gate reads only the boolean. The probe now reports `regressed`; a reader that ignores
+        # it is the same defect one layer up.
+        probed = bool(_pr.get("ran")) and _n >= 2 and not _pr.get("regressed")
         lc.set_dossier(kind, args.ref, f"dossier:{args.ref}", probed=probed)
         d["automation"]["ref"] = args.ref
         _out(args, d)

@@ -252,12 +252,32 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
                 "reason": (f"it has run {total} time(s) but only {len(rows)} succeeded, and a "
                            f"twice-run probe needs {times}: this automation is FAILING, not "
                            f"unexercised -- read its failed runs rather than its schedule")}
+    # THE TWO SUCCESSES MAY BE OLD AND THE AUTOMATION MAY HAVE REGRESSED SINCE. The query filters
+    # `status='succeeded'` BEFORE the LIMIT, so an automation with two successes from January and a
+    # failure an hour ago answered `ran: True, "succeeded twice"` -- reading identically to a healthy
+    # one. The docstring above claims "a failure or a timeout in the history is reported rather than
+    # hidden", and for any automation that has since failed that was false.
+    #
+    # MEASURED 2026-11-24 by a fresh-context reviewer of the autonomy pack, then reproduced
+    # synthetically: two succeeded runs followed by a newer failed one returned "succeeded twice"
+    # with no mention of the failure. The newest run is the one that answers "does it STILL work",
+    # which is the question the flip gate asks, so it is read and reported.
+    _newest = conn.execute(
+        f"SELECT r.id AS id, r.status AS status, r.started_at AS started_at {join} "
+        f"WHERE {where} ORDER BY r.started_at DESC LIMIT 1", (*arg,)).fetchone()
+    _regressed = _newest is not None and _newest["status"] != "succeeded"
     return {
         "ran": True,
         "source": "own_runs",
         "times": len(rows),
         "runs": [{"run": r["id"], "at": r["started_at"]} for r in rows],
-        "verdict": "succeeded twice",
+        # A Regressed subject is NOT proved: the twice-run evidence is real but stale, and a
+        # boolean `probed=1` on it would tell the Chair a failing automation may be flipped.
+        "verdict": ("regressed since: the newest run did not succeed" if _regressed
+                    else "succeeded twice"),
+        "regressed": _regressed,
+        "newest": ({"run": _newest["id"], "at": _newest["started_at"],
+                    "status": _newest["status"]} if _newest else None),
         "note": ("observed from the automation's own successful runs, not a commanded double-run: "
                  "the real input, the real side effects, and the kernel's own verdict on each"),
         # WHAT THIS DOES NOT ESTABLISH, stated rather than left to the reader. A commanded probe
