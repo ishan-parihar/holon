@@ -5105,3 +5105,13 @@ class AMisTieredUnitRunsAHolonCommand(KernelCase):
                         "an actual holon invocation is")
         self.assertTrue(_runs_a_holon_command("ExecStart=/usr/bin/holon dispatch\n"),
                         "an absolute holon invocation is")
+        # AND THE CALL SITE MUST USE IT. Testing the predicate alone left the old inline test in
+        # place undetected -- the mutation that restored `"/holon/" in body` passed this guard,
+        # because the guard never looked at the caller.
+        import pathlib as _pl
+        src = _pl.Path("holon/integrity/doctor.py").read_text()
+        self.assertIn("if _runs_a_holon_command(body):", src,
+                      "the check must call the predicate")
+        # NOT a source search for the old text: it appears in the predicate's own docstring, so
+        # the absence assertion matched the explanation of the fix rather than the fix's absence.
+        # The call-site assertion above is what catches the mutation.
