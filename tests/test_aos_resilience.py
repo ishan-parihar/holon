@@ -1354,3 +1354,82 @@ class AnIncidentAboutRunsThatCannotFailAgainIsClosedCase(KernelCase):
         self.assertEqual(ev[0]["actor"], "kernel",
                          "a kernel close recorded as the Chair's is the 2026-11-04 defect")
         self.assertIn("no run is left to fail", ev[0]["note"])
+
+
+class ARefusalInTheChildWritesTheSkipCase(KernelCase):
+    """The broker does not dispatch: it SPAWNS. A `skipped:` event written only in the tick's
+    foreground branch is never written in production, because `foreground=False` means the tick
+    hands the dispatch to `holon dispatch`, and THIS child decides and records the refusal.
+
+    MEASURED 2026-11-24: 118 refused wakes after the broker restarted with the foreground branch
+    in place, and 0 `skipped:` events. The doctor's `schedule.skipping` counts those events, so
+    the stall it exists to report stayed invisible on the one path that runs unattended -- the
+    round-165 defect, fixed in the wrong half.
+
+    The guard runs the real `main()`, because calling the handler directly is what let the first
+    fix pass its own tests while the estate stayed blind.
+    """
+
+    def _cli(self, *argv):
+        import io, json
+        from contextlib import redirect_stderr, redirect_stdout
+        from holon import cli
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            cli.main(["--home", str(self.home.root), "dispatch", *argv])
+        try:
+            return json.loads(out.getvalue())
+        except json.JSONDecodeError:
+            return {}
+
+    def _stalled_wake(self):
+        """An ACTIVE employee with nothing to claim, because that is the only refusal the child can
+        reach. A `paused` employee is caught by the TICK's own status check before it ever spawns
+        this child, and raises TransactionError inside it -- so the first fixture tested a path the
+        broker does not take, and the guard failed as `TransitionError: employee ... is paused`."""
+        k = self.k
+        emp = k.org.hire(name="Child Body", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        k.wconn.commit()
+        return emp, sid
+
+    def test_the_child_refusal_records_a_skipped_event(self):
+        emp, sid = self._stalled_wake()
+        before = self.k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        self._cli("--as", emp, "--stage", "execute", "--schedule", sid,
+                  "--dispatch-id", "dsp_child")
+        after = self.k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        self.assertGreater(after, before,
+                           "a refusal taken by the dispatch child must record the skip")
+
+    def test_a_successful_child_records_no_skip(self):
+        """The other half: a dispatch that runs is not a stall, and must not write one.
+
+        A `execute`-stage wake with no execute work on the board is REFUSED ("no claimable work"),
+        which is a stall and not a dispatch -- so proving the negative needs an employee woken for
+        a stage that HAS claimable work. `add()` leaves a ready `plan` stage, so the body woken for
+        `plan` is the one that actually claims.
+        """
+        emp = self.k.org.hire(name="Live Child", title="engineer", dept="eng",
+                              job_description="x", roles=["planner"], driver="fake",
+                              reason="fixture")["id"]
+        self.k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        self.add(dept="eng", task_class="demo")   # a ready plan stage
+        sid = self.k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="plan")["id"]
+        self.k.wconn.commit()
+        before = self.k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        self._cli("--as", emp, "--stage", "plan", "--schedule", sid,
+                  "--dispatch-id", "dsp_live")
+        after = self.k.wconn.execute(
+            "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
+            "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
+        self.assertEqual(before, after, "a dispatch that happened is not a stall")

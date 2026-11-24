@@ -1816,6 +1816,16 @@ def cmd_dispatch(args, k):
         raise
     if args.schedule:
         k.schedules.record_outcome(args.schedule, True)
+    # A REFUSAL TAKEN HERE IS A WAKE THAT FIRED AND DID NOTHING, and this is the path the BROKER
+    # takes. `holon tick` runs with `foreground=False`, so it does not call `dispatch` itself -- it
+    # calls `_spawn_dispatch`, and THIS child decides and records the refusal. A `skipped:` event
+    # written only in the tick's foreground branch is therefore never written in production:
+    # MEASURED 2026-11-24, 118 refused wakes and 0 events after the broker restarted with that
+    # branch in place. The doctor's `schedule.skipping` counts `skipped:` events, so the stall it
+    # exists to report stayed invisible on the one path that runs unattended.
+    if args.schedule and isinstance(out, dict) and out.get("dispatched") is False:
+        k.work._event("schedule", args.schedule, None, None,
+                      f"skipped: {out.get('why') or 'the dispatch was refused'}", actor="kernel")
     if out is None:
         _out(args, {"dispatched": None}, f"nothing to do for {args.as_}")
         return NOTHING
