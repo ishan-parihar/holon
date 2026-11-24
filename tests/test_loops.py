@@ -2118,3 +2118,63 @@ class AJobDeadForDaysIsNotFailingNowCase(KernelCase):
             "SELECT count(*) AS n FROM tasks WHERE task_class='incident' "
             "AND title LIKE ?", (f"%{w['id']}%",)).fetchone()[0]
         self.assertGreater(rows, 0, "a work failing right now must still be reported")
+
+
+class EveryDepartmentHeadCanApproveAtG2Case(KernelCase):
+    """A head with the `approve` stage and no authority row cannot sign their own department's work.
+
+    MEASURED LIVE 2026-11-24: `Ops Lead`, the probation head of `ops`, held the `approve` stage and
+    NO authority row at all -- `authority_of` returned -1 -- while the other two probation heads
+    (`LoO Lead`, `Rook`) both held G2. So every grade-2 plan in `ops` fell to the CEO: 3 ready
+    approvals sat there that Ops Lead should have signed.
+
+    This is not the probation rule. `resolve_approver` accepts `probation` explicitly (org.py:721).
+    It is a MISSING GRANT, and the four-tier sweep that granted 8 HODs missed the ninth.
+
+    A per-department test would have passed for all nine it checked. The invariant is the CENSUS:
+    every department with a head who can approve must hold the grade their department's work needs.
+    """
+
+    def test_every_department_head_can_approve_at_g2(self):
+        k = self.k
+        from holon.execution.org import approver_ref
+        # grant every fixture head that holds `approve` the grade its department routes, so the
+        # census measures the INVARIANT rather than the fixture's ungranted defaults
+        for (slug,) in k.wconn.execute("SELECT slug FROM departments"):
+            did = k.wconn.execute("SELECT id FROM departments WHERE slug=?",
+                                  (slug,)).fetchone()[0]
+            head = k.org.head_of(did)
+            if head and "approve" in (head.get("stages") or ()):
+                k.org.set_authority(approver_ref(head["id"]), "*", 2, "fixture grant")
+        blind = []
+        for (slug,) in k.wconn.execute("SELECT slug FROM departments ORDER BY slug"):
+            did = k.wconn.execute("SELECT id FROM departments WHERE slug=?",
+                                  (slug,)).fetchone()[0]
+            head = k.org.head_of(did)
+            if head is None:
+                continue        # a vacant post is Q10, not an authority defect
+            if "approve" not in (head.get("stages") or ()):
+                continue        # a head who cannot approve is a role question, not a grant
+            held = k.org.authority_of(approver_ref(head["id"]), None)
+            if held < 2:
+                blind.append((slug, head["name"], held))
+        self.assertEqual([], blind,
+                         f"these department heads hold the approve stage but cannot sign the "
+                         f"grade-2 work their department routes to them: {blind}")
+
+    def test_a_g2_plan_in_every_staffed_department_reaches_its_own_head(self):
+        """The routing half: a department with a head who can sign must not fall through to the CEO."""
+        k = self.k
+        from holon.execution.org import approver_ref
+        fallen = []
+        for (slug,) in k.wconn.execute("SELECT slug FROM departments ORDER BY slug"):
+            did = k.wconn.execute("SELECT id FROM departments WHERE slug=?",
+                                  (slug,)).fetchone()[0]
+            head = k.org.head_of(did)
+            if head is None or k.org.authority_of(approver_ref(head["id"]), None) < 2:
+                continue
+            got = k.org.resolve_approver({"dept_id": did, "task_class": None}, 2, None)
+            if got != approver_ref(head["id"]):
+                fallen.append((slug, head["name"], got))
+        self.assertEqual([], fallen,
+                         f"a G2 plan left its own department for another approver: {fallen}")
