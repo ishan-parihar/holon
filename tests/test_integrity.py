@@ -4972,8 +4972,12 @@ class AReachWarningSaysWhetherTheCheckIsFailing(KernelCase):
         src = pathlib.Path("holon/integrity/doctor.py").read_text()
         self.assertNotIn("so the check fails with a message that never mentions reach", src,
                          "the warning must not assert a failure it did not observe")
-        self.assertIn("passing today", src,
-                      "and must say when the checks it names are passing")
+        # AND THE CLAIM MUST BE COMPUTED. Asserting the presence of "passing today" was not
+        # enough: the CONSTANT satisfied it, so this guard went green through the defect round
+        # 191 fixed and still passes. What makes the sentence honest is that the failing set is
+        # collected from the smoke loop, so assert that instead of the wording.
+        self.assertIn("_seen.append((sev, chk))", src,
+                      "the failing set must be collected, or the claim is a constant")
 
     def test_the_warning_names_the_paths_it_means(self):
         """The other half: this must not become a warning that says nothing."""
