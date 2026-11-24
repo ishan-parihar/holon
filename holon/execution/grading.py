@@ -240,7 +240,15 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
             bump(3, f"leaves an artifact in a pooled unit ({a}: work for its owner — msg request): floor G3")
         inside = any(p.resolve().is_relative_to(r) for r in ([workdir] if workdir else []) + roots)
         if not inside:
-            bump(2 if not roots else 3, f"leaves an artifact outside the task workdir ({a}): floor G2")
+            # THE MESSAGE MUST NAME THE GRADE THE BUMP ACTUALLY SET. This read
+            # `bump(2 if not roots else 3, "...: floor G2")` -- so a department WITH a reach sent
+            # the plan to G3 while the reason printed beside it said "floor G2". R2.5 of the
+            # round-149 Hydrogen review named it; the effect is that the one sentence an approver
+            # reads to decide whether to sign contradicts the grade they are signing, and the
+            # contradiction is invisible unless the two are compared.
+            bump(2 if not roots else 3,
+                 f"leaves an artifact outside the task workdir ({a}): "
+                 f"floor G{3 if roots else 2}")
     # THE FLOOR READS "NO VERIFIED SUCCESSES", NOT "NO SUCCESSES AT ALL". A class whose pipeline
     # has no execute stage scores zero by construction, so firing here is a permanent surcharge,
     # not a judgement that the work is novel. A class that CAN execute and has a thin record

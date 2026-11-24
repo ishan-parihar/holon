@@ -931,6 +931,37 @@ class Grading(KernelCase):
         self.assertEqual(other["grade"], 2,
                          f"outside a pilot department, outreach is G2 as before: {other}")
 
+    def test_an_out_of_reach_write_names_the_grade_it_actually_set(self):
+        """The reason beside a grade must name THAT grade.
+
+        R2.5 of the round-149 Hydrogen review. The bump read
+        `bump(2 if not roots else 3, "...: floor G2")` -- so a department WITH a reach sent the
+        plan to G3 while the reason printed beside it said "floor G2". The grade is what routes the
+        work; the reason is what an approver reads to decide whether to sign. When they disagree,
+        the approver is deciding on a sentence that contradicts the number above it.
+        """
+        cfg = {"grading": {"novelty_min_verified": 0}}
+        t = self.add(dept="eng", task_class="ops", risk="low")
+        wd = "/tmp/holon-grading-workdir"
+        # `artifacts`, not `writes`: a write outside the department's scope hits the earlier
+        # "writes outside the department's scope" rule and never reaches this one. An artifact
+        # pointer has no such prior rule, which is why the `roots` branch is reachable here.
+        with_reach = grade_plan(self.k.wconn, t, {"kind": "plan", "artifacts": ["/etc/hosts"]},
+                                cfg, reach=["/srv/dept"])
+        self.assertEqual(with_reach["grade"], 3,
+                         f"outside the workdir but inside the department's reach: {with_reach}")
+        outside = [r for r in with_reach["reasons"] if "outside the task workdir" in r]
+        self.assertTrue(outside, f"the reason must name the rule that fired: {with_reach}")
+        self.assertIn("floor G3", outside[0],
+                      f"a G3 bump must not print 'floor G2': {outside[0]}")
+        # without a reach: G2, and the reason says G2
+        no_reach = grade_plan(self.k.wconn, t, {"kind": "plan", "artifacts": ["/etc/hosts"]},
+                              cfg, reach=[])
+        self.assertEqual(no_reach["grade"], 2, no_reach)
+        outside2 = [r for r in no_reach["reasons"] if "outside the task workdir" in r]
+        self.assertIn("floor G2", outside2[0],
+                      f"and a G2 bump must still say G2: {outside2}")
+
     def test_floor_signals(self):
         t = self.add(dept="eng", task_class="ops", risk="low")
         g = lambda env, w=t: grade_plan(self.k.wconn, w, env, self.k.config)  # noqa: E731
