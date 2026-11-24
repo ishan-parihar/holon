@@ -1830,9 +1830,13 @@ def run(k) -> list[dict]:
                 _n = q("SELECT count(*) FROM employees WHERE dept_id=(SELECT id FROM departments "
                        "WHERE slug=?) AND status IN ('active','probation')", _d[0])
                 if _n and _n[0][0]:
+                    # THE REMEDIATION NAMES WHO MUST ACT, not only what to run. `dept
+                    # set-head` is chair-only and the phone has no equivalent, so a message
+                    # that prints only the command sends the one reader who cannot run it
+                    # away. A person at a terminal still gets the command.
                     add("error", "dept.headless",
                         f"{_d[1]} ({_d[0]}) has {_n[0][0]} active employees and no head, so "
-                        "nobody can hire, reassign or fire in it. Set one: "
+                        "nobody can hire, reassign or fire in it. The Chair sets one: "
                         f"`holon dept set-head {_d[0]} <emp>`")
                 continue
             _st = k.org.staffing(_d[0])
@@ -2481,6 +2485,22 @@ def run(k) -> list[dict]:
             if not wakes:
                 continue
             dead = wakes[0]
+            # SAY WHETHER ANOTHER KIND OF CLOCK ALREADY FIRES FOR THIS BODY, OR THE READER IS SENT
+            # TO THE WRONG HALF. This rule counts `kind='wake'` schedules only, so a body whose
+            # Chair replaced a wake with a RECURRING schedule is reported as having a disabled wake
+            # -- naming a row the Chair deliberately retired. MEASURED 2026-11-24: `LoO
+            # Conversational`'s wake was enabled at 00:52 and disabled at 00:55, and at 01:05 the
+            # Chair created a recurring hourly schedule for the same body; the rule has reported
+            # "its wake schedule ... is disabled" ever since, while the recurring one fires hourly
+            # and dispatches nothing. The FINDING is right -- the body is idle -- and the REASON was
+            # wrong, which is the failure this file's own comment names as worse than no reason.
+            _other = q("SELECT id, kind, enabled FROM schedules WHERE employee_id=? "
+                       "AND kind <> 'wake' AND enabled=1", emp[0])
+            _other_note = (
+                f"; an enabled {', '.join(sorted({o[1] for o in _other}))} schedule "
+                f"({', '.join(o[0] for o in _other)}) fires for this body instead, so the fix is not "
+                "`schedule enable` -- read what that schedule's work does"
+                if _other else "")
             # DISABLED FIRST. Measured 2026-11-12 on the live instance: three employees' wake
             # schedules were disabled and named a stage their roles still perform, and the
             # finding told the reader the stage was wrong — so the fix it named (change the
@@ -2492,13 +2512,19 @@ def run(k) -> list[dict]:
                    f"its wake schedule {dead[0]} names the {dead[1]} stage, which its current "
                    f"roles ({', '.join(roles) or 'none'}) no longer perform" if dead[1] else
                    f"its wake schedule {dead[0]} is disabled")
+            # AND THE "FIX" MUST NOT CONTRADICT THE REASON JUST GIVEN. When another kind of
+            # clock already fires for this body, offering `schedule enable <the disabled row>`
+            # tells the reader to re-light a schedule the Chair deliberately retired -- which is
+            # how the original message read for eleven hours while the recurring one fired.
+            _fix = ("" if _other else
+                    f" (fix: `holon schedule enable {dead[0]}` -- named with `--force`, which it "
+                    f"takes only if the lane is unstaffed -- or "
+                    f"`holon schedule add --as {emp[0]} "
+                    '--kind wake --cron "*/15 * * * *" --stage <stage>`, where <stage> is '
+                    f"one it performs: {', '.join(sorted(stages)) or 'none'})")
             add("error", "schedule.nowake",
                 f"employee {emp[0]} ({emp[1]}, {', '.join(roles) or 'no roles'}) cannot be "
-                f"dispatched by its clock: {why}: the schedule cannot wake it (fix: "
-                f"`holon schedule enable {dead[0]}` -- named with `--force`, which it takes only "
-                f"if the lane is unstaffed -- or `holon schedule add --as {emp[0]} "
-                f"--kind wake --cron \"*/15 * * * *\" --stage <stage>`, where <stage> is "
-                f"one it performs: {', '.join(sorted(stages)) or 'none'})")
+                f"dispatched by its clock: {why}: the schedule cannot wake it{_other_note}{_fix}")
 
     # A3 (2026-10-22 audit): a result's `artifacts` are the permanent record of what it left
     # behind, and until now nothing re-read them — two of six live pointers had already stopped

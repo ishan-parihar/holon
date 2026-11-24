@@ -2268,3 +2268,68 @@ class AStalledWakeIsVisibleToTheDoctorCase(KernelCase):
         named = [r for r in rows if sid in (r.get("message") or "")]
         self.assertTrue(named,
                         f"a schedule refused three windows running must reach the doctor: {rows}")
+
+
+class ABodyWithAnotherKindOfClockIsNamedSoInTheFinding(KernelCase):
+    """A body whose only `wake` row is disabled is reported, but the REASON must name the clock
+    that actually fires -- and the fix it offers must not undo the Chair's own decision.
+
+    MEASURED LIVE 2026-11-24: `LoO Conversational`'s wake schedule was enabled at 00:52 and
+    disabled by the Chair at 00:55; at 01:05 the Chair created a RECURRING hourly schedule for the
+    same body. This rule counts `kind='wake'` rows only, so it reported "its wake schedule ...
+    is disabled" for eleven hours while the recurring one fired hourly -- and offered
+    `holon schedule enable <the row the Chair retired>` as the fix.
+
+    The FINDING is right: the body had 0 dispatches and 0 runs in 24 hours. The REASON was wrong,
+    which this file's own comment names as worse than no reason.
+    """
+
+    def _paused_with_recurring(self):
+        k = self.k
+        emp = k.org.hire(name="Two Clock", title="engineer", dept="eng",
+                         job_description="x", roles=["executor"], driver="fake",
+                         reason="fixture")["id"]
+        wid = k.schedules.add("wake", "0 * * * *", employee_id=emp, stage="execute")["id"]
+        k.wconn.execute("UPDATE schedules SET enabled=0 WHERE id=?", (wid,))
+        # the Chair's replacement: a second clock of another KIND for the same body. A
+        # `recurring` row needs a plan approved with --recurring, which is more plumbing than the
+        # rule cares about -- the rule counts kind='wake' only, so any enabled non-wake clock
+        # exercises the same blindness.
+        tpl = self.add(dept="eng", task_class="demo")
+        k.schedules.add("recurring", "0 * * * *", template_id=tpl["id"],
+                        event=None) if False else None
+        # the full column set: `created_at` is NOT NULL, and `INSERT OR IGNORE` drops the row
+        # silently when a constraint fails -- which is why the first version of this fixture
+        # reported no "other clock" at all and the guard failed on the message.
+        k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, enabled, employee_id, created_at) "
+            "VALUES ('sch_other', 'recurring', '0 * * * *', 1, ?, datetime('now'))", (emp,))
+        # AND A HEALTHY WOKEN BODY, so the rule takes its PER-EMPLOYEE branch. With nobody woken
+        # it takes the estate-wide branch ("no employee has a live wake schedule"), which is a
+        # different finding and would let this guard pass for the wrong reason.
+        ok = k.org.hire(name="Woken Body", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        k.schedules.add("wake", "*/15 * * * *", employee_id=ok, stage="execute")
+        k.wconn.commit()
+        return emp, wid
+
+    def _findings(self):
+        from holon.integrity import doctor as _d
+        return [f for f in _d.run(self.k) if f["check"] == "schedule.nowake"]
+
+    def test_the_reported_employee_is_named(self):
+        self._paused_with_recurring()
+        rows = self._findings()
+        self.assertTrue(rows, "a body with no live wake clock is reported")
+
+    def test_the_message_does_not_offer_to_relight_a_retired_row(self):
+        emp, wid = self._paused_with_recurring()
+        rows = self._findings()
+        mine = [r for r in rows if emp[5:] in (r.get("message") or "") or emp in (r.get("message") or "")]
+        self.assertTrue(mine, f"the body must be named: {rows}")
+        msg = mine[0]["message"]
+        self.assertNotIn(f"schedule enable {wid}", msg,
+                         f"the fix must not relight a row the Chair retired: {msg}")
+        self.assertIn("recurring", msg,
+                      f"the message must name the clock that actually fires: {msg}")
