@@ -67,7 +67,22 @@ def _ask_agent(address: str, script: str, timeout_s: int = 30) -> tuple[int, str
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from holon.execution import isolation
 
-    code, out, err = isolation.run(address, script, str(HOME), {}, timeout_s)
+    # The cwd must be a directory the AGENT can enter, or the runner's own chdir fails and EVERY
+    # call returns the same error -- which makes a revoked boundary and an unreachable cwd
+    # indistinguishable, and reports the boundary as broken when it is the question that could not
+    # be asked. Measured 2026-11-24: with `cwd=HOME` under a temp HOLON_HOME the runner answered
+    # `Permission denied: '/var/tmp/.../tmp.X'` for every root, while the same script from a
+    # reachable cwd ran fine. A per-user tmp dir is not traversable by another uid.
+    #
+    # So fall back through candidates the agent can always enter, and only report an unreachable
+    # runner when none of them work -- that IS the permission failure, and it is not a skip.
+    last = ""
+    for cwd in (str(HOME), "/tmp", str(Path.home())):
+        code, out, err = isolation.run(address, script, cwd, {}, timeout_s)
+        if code != 127:
+            return code, (out or "") + (err or "")
+        last = (out or "") + (err or "")
+    return 127, last
     return code, (out or "") + (err or "")
 
 

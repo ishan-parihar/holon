@@ -109,6 +109,20 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAIL", r.stdout)
 
+    def test_an_unreachable_home_does_not_mask_the_answer(self):
+        """A cwd the agent cannot enter must not read as 'the boundary is broken'.
+
+        Measured 2026-11-24: with `cwd=HOME` under a temp HOLON_HOME the runner answered
+        `Permission denied: '/var/tmp/.../tmp.X'` for EVERY root, while the same script from a
+        reachable cwd ran fine -- a per-user tmp dir is not traversable by another uid. So the probe
+        falls back through cwds the agent can always enter, and only an unreachable runner on all of
+        them is reported as the permission failure it is.
+        """
+        self._config(["/home/ishanp/holon"]) if LIVE is not None else self._config(["unused"])
+        r = _run(self.tmp)
+        self.assertNotIn("the runner is unreachable", r.stdout,
+                         "an unreachable cwd must not be reported as an unreachable runner")
+
     def test_no_declared_roots_is_a_skip(self):
         """Nothing granted means nothing to verify; that is a SKIP, not a pass."""
         if LIVE is None:
