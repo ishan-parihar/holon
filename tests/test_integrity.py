@@ -5083,3 +5083,25 @@ class TheReachWarningDerivesItsClaim(KernelCase):
                       "the findings must be collected through the add callback")
         self.assertNotIn("lambda *a, **k2: None", src,
                          "a no-op add discards every finding the smoke loop produces")
+
+
+class AMisTieredUnitRunsAHolonCommand(KernelCase):
+    """A script that LIVES under the instance root is not a `holon` command.
+
+    The test was `"holon " in body or "/holon/" in body`, and the second alternative matched any
+    path under the instance root. MEASURED 2026-11-24: all five adopted units reported by
+    `automation.mis-tiered` run `python .../holon/departments/<dept>/scripts/<x>.py` -- none of
+    them invokes `holon` -- so the finding and its remedy (`holon operation add`) were both wrong
+    for every one of the five.
+    """
+
+    def test_a_path_under_the_instance_root_is_not_a_holon_command(self):
+        from holon.integrity.doctor import _runs_a_holon_command
+        script = ("ExecStart=/usr/bin/flock -w 600 %h/.local/state/x.lock "
+                  "%h/organism/mcp-venv/bin/python %h/holon/departments/career-pipeline/s.py\n")
+        self.assertFalse(_runs_a_holon_command(script),
+                         "a python script under the instance root is not a holon command")
+        self.assertTrue(_runs_a_holon_command("ExecStart=%h/bin/holon tick\n"),
+                        "an actual holon invocation is")
+        self.assertTrue(_runs_a_holon_command("ExecStart=/usr/bin/holon dispatch\n"),
+                        "an absolute holon invocation is")
