@@ -51,6 +51,22 @@ _PREREQ = """
 CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, enabled INTEGER);
 CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose TEXT,
                                   last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);
+-- The lifecycle writes a hash-chained event for every transition, so the fixture needs the real
+-- events table (schema from migrations/work/0001_init.sql) or the writer raises "no such table"
+-- and the audit-chain guards pass for the wrong reason.
+CREATE TABLE events (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts          TEXT NOT NULL,
+  entity      TEXT NOT NULL,
+  entity_id   TEXT NOT NULL,
+  from_status TEXT,
+  to_status   TEXT,
+  actor       TEXT NOT NULL,
+  note        TEXT,
+  prev_hash   TEXT,
+  hash        TEXT
+);
+CREATE INDEX idx_events_entity ON events(entity, entity_id);
 """
 
 
@@ -467,6 +483,12 @@ class ABlankDossierDoesNotEraseCase(unittest.TestCase):
         self.conn.executescript(
             "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, template_id TEXT,"
             "enabled INTEGER);"
+            # The lifecycle's transitions now write hash-chained events, so every fixture that
+            # drives set_state needs the events table -- otherwise the writer raises "no such
+            # table" and the FAILURE is a fixture gap rather than a defect.
+            "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, "
+            "entity TEXT NOT NULL, entity_id TEXT NOT NULL, from_status TEXT, to_status TEXT, "
+            "actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT);"
             "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose"
             " TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
         # APPLY EVERY MIGRATION THAT TOUCHES THIS TABLE, not a hand-kept list. A list is a place
@@ -705,3 +727,62 @@ class TheCoverageLineGivesAdviceForTheProblemItHasCase(unittest.TestCase):
         clause = src[i:i + 400]
         self.assertNotIn("declare them", clause,
                          "the readiness clause must not carry the undeclared remedy")
+
+
+class EveryTransitionIsInTheAuditChainCase(unittest.TestCase):
+    """The grant of autonomy must leave a trace that a later transition cannot overwrite.
+
+    MEASURED LIVE 2026-11-24: this module wrote no event at all. `SELECT count(*) FROM events
+    WHERE entity='lifecycle'` returned 0 while `automation_lifecycle` held 187 rows, 61 of them
+    carrying `changed_by='chair'`. The row is MUTABLE -- a later `set_state` overwrites `state`,
+    `since` and `changed_by` in place -- so the only record that an automation was granted
+    autonomy, by whom and when, was the one the next transition destroyed.
+
+    Every other consequential transition in this system goes through `log_event`: work statuses,
+    authority, employees, schedules. The one that grants autonomy was the exception, and it is the
+    first thing an auditor would ask about.
+    """
+
+    def setUp(self):
+        self.conn = db()
+        self.l = lifecycle.Lifecycle(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _events(self, ref):
+        return list(self.conn.execute(
+            "SELECT from_status, to_status, actor, note FROM events "
+            "WHERE entity='lifecycle' AND entity_id=? ORDER BY seq", (f"operation:{ref}",)))
+
+    def test_a_transition_is_recorded_with_its_actor(self):
+        self.l.declare("operation", "tsk_a", actor="chair")
+        self.l.set_state("operation", "tsk_a", "testing", actor="chair")
+        ev = self._events("tsk_a")
+        self.assertTrue(ev, "a transition must reach the audit chain")
+        self.assertEqual(("proposed", "testing"), (ev[-1][0], ev[-1][1]))
+        self.assertEqual("chair", ev[-1][2], "the event must name who moved it")
+
+    def test_the_flip_is_recorded_and_survives_a_later_transition(self):
+        """The whole point: the grant outlives the row it was written to."""
+        self.l.declare("operation", "tsk_b", actor="chair")
+        self.l.set_state("operation", "tsk_b", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_b", "production", actor="chair", dossier="d", probed=True)
+        # a later transition overwrites the row in place
+        self.l.set_state("operation", "tsk_b", "retired", actor="chair")
+        self.assertEqual("retired", self.l.state_of("operation", "tsk_b"))
+        flips = [e for e in self._events("tsk_b")
+                 if (e[0], e[1]) == ("testing", "production")]
+        self.assertEqual(1, len(flips),
+                         f"the grant must still be readable after the row moved on: {self._events('tsk_b')}")
+        self.assertEqual("chair", flips[0][2])
+
+    def test_a_refused_transition_records_nothing(self):
+        """A refusal is not a transition, and must not appear as one."""
+        self.l.declare("operation", "tsk_c", actor="chair")
+        self.l.set_state("operation", "tsk_c", "testing", actor="chair")
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.l.set_state("operation", "tsk_c", "production", actor="emp:emp_1", dossier="d")
+        self.assertEqual([], [e for e in self._events("tsk_c")
+                              if e[1] == "production"],
+                         "a refused flip must not leave a production event behind")
