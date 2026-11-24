@@ -17,3 +17,6 @@ src/breaker-probe-release.py
 
 [EVIDENCE] the refusal sentence
 src/refusal-sentence.py
+
+[EVIDENCE] the tier predicate: a path is not a command
+src/mis-tiered-predicate.py

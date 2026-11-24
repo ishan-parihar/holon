@@ -41,8 +41,11 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
     # NULL and 'unknown': ONE retry, not zero. FOUND BY THE ROUND-32 REVIEW (S1): with zero, the
     # FIRST unclassified failure gates, and a NULL class has no `[breaker] class_checks` key, so
     # `check_id` is None and `enter_probing` refuses it -- the gate cannot auto-re-arm and only the
-    # Chair's release clears it. That is 615 of 758 failed runs on this estate (81.1%) frozen by a
-    # single hiccup the classifier could not name. The absence of a class is the classifier's
+    # Chair's release clears it. MEASURED 2026-11-20: 615 of 758 failed runs on this estate (81.1%)
+    # frozen by a single hiccup the classifier could not name. RE-MEASURED 2026-11-24: 19 of 912
+    # (2.1%) -- the classifier now names 97.9% of failures, so the population this guards is small
+    # and the 81.1% is history, not a live property. Dated because a review round read the
+    # undated figure as current and reported the 81.1% as an open defect. The absence of a class is the classifier's
     # SILENCE, not evidence of a broken automation, so it gets the benefit of the doubt. Not three
     # either: a pattern of unclassified failures is still a pattern, and two in a row stops.
     if cls is None or cls == "unknown":
