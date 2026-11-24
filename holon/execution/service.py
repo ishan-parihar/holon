@@ -6360,14 +6360,23 @@ class Kernel:
         for f in doctor.run(self):
             if f["severity"] == "error":
                 errors.setdefault(f["check"], []).append(f["message"])
+        # ONE TRANSACTION FOR THE WHOLE SWEEP, not just the timestamp. `_incident` is
+        # read-then-insert, and its atomicity comes from `write_txn`; this loop used to write the
+        # timestamp in one transaction and then call `_incident` OUTSIDE it, per check. So the
+        # doctor's path and the trigger sweep could both read "no open incident" for the same check
+        # and both insert. MEASURED LIVE 2026-11-24: every `isolation.broker_stale` occurrence
+        # produced EXACTLY TWO incidents, 10 ms apart, one plain and one `research: `-prefixed --
+        # same `incident_key`, same `source='kernel'`, same department. Eight pairs in six hours,
+        # twenty-four hours of pairs before that. The prefix is a routing label, so the dedupe key
+        # was right and the TRANSACTION was too narrow.
+        out = []
         with write_txn(self.wconn):
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('doctor_ts', ?)", (now(),))
-        out = []
-        for check, msgs in errors.items():
-            r = self._incident(f"Incident: doctor reports {check}",
-                               self._doctor_incident_intent(check, msgs))
-            if r:
-                out.append(r)
+            for check, msgs in errors.items():
+                r = self._incident(f"Incident: doctor reports {check}",
+                                   self._doctor_incident_intent(check, msgs))
+                if r:
+                    out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
         out.extend(self._waive_unguarded_closes())
         return out

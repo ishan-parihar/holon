@@ -109,14 +109,37 @@ def is_read_only(conn: sqlite3.Connection) -> bool:
 
 @contextmanager
 def write_txn(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """BEGIN IMMEDIATE: takes the write lock up front so claim-then-update is atomic."""
+    """BEGIN IMMEDIATE: takes the write lock up front so claim-then-update is atomic.
+
+    RE-ENTRANT, because the alternative is a lock that is narrower than the reader. A caller that
+    wraps its own sweep in `write_txn` and then calls a helper that ALSO opens one -- `_incident`
+    does -- used to raise "cannot start a transaction within a transaction", and where the caller
+    caught that (the trigger sweep contains every loop) the whole loop silently did nothing.
+    MEASURED 2026-11-24: widening `_doctor`'s transaction to cover its `_incident` calls, without
+    this, made three sibling tests fail with zero incidents opened and no error surfaced.
+
+    The inner call now joins the outer transaction and does NOT commit it: the outermost `write_txn`
+    owns the boundary. Nesting depth is per-connection, so two independent connections never share
+    a count.
+    """
+    depth = getattr(conn, "_holon_txn_depth", 0)
+    if depth:
+        conn._holon_txn_depth = depth + 1
+        try:
+            yield conn
+        finally:
+            conn._holon_txn_depth -= 1
+        return
     conn.execute("BEGIN IMMEDIATE")
+    conn._holon_txn_depth = 1
     try:
         yield conn
     except BaseException:
+        conn._holon_txn_depth = 0
         conn.execute("ROLLBACK")
         raise
     else:
+        conn._holon_txn_depth = 0
         conn.execute("COMMIT")
 
 
