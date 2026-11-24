@@ -379,6 +379,73 @@ freelance-agency, design-aesthetics, oss-growth, career-pipeline and opportunity
 these operations**. There is no kernel loop minting chores to retire. Q1's "retire at the source"
 does not apply; Q4's "approve all 71" is simply approving work the departments requested.
 
+**Round 2 execution (2026-11-24, goal round 1).** Two kernel rows landed, tests first, committed
+as `f118ddd`. A third — M4, the 390 approvals — was **completed by a concurrent session**, which
+landed `Work.reroute_approvals` / `hr reroute` after finding the approver was a snapshot taken at
+mint so granting authority never re-routed the queue. Live now measures **0 approvals above every
+employee's ceiling** (254 G2 and 106 G3 sit with heads and the CEO). That row is closed; the
+authority grants the Chair sheet specified were applied on that path, and this record does not claim
+them.
+
+| row | landed | evidence |
+|---|---|---|
+| novelty floor | **`class_can_execute`** in `grading.py`, guard `tests/test_novelty_floor.py` (7) | a class with no execute stage is no longer surcharged; a class that can execute and has a thin record still is — asserted in both directions |
+| `incident.guard` | **mechanism-scoped** in `doctor.py`, guard `tests/test_structural_incident_guard.py` (8) | live: `incident.guard` now reports the invariant rows that name a fix; `incident.structural` counts 3,332 scoped in one line instead of 1,304 warnings per heartbeat |
+| M4 | **closed by the peer** | `hr reroute` re-derived 367 of 392 approvals through the one `resolve_approver` rule; live 0 above ceiling |
+
+**A note on how that landed.** Both of my edits were overwritten once by the peer's commit cycle
+before being committed — the tree is shared and an uncommitted file is live on the next tick. The
+commit above stages **only** the two `doctor.py` hunks that are mine (out of three) plus my own
+files, so the peer's `dept.headless` hunk was left in their tree untouched and uncommitted.
+
+**Round 2 (goal round 2) — the breaker had a THIRD lock, and it is the one that mattered.**
+`doctor breaker.unreleasable` names two reasons a gate cannot re-arm: `[breaker] class_checks`
+UNSET, and an empty `guards` table. Both are true, and fixing both would still have released
+nothing.
+
+`enter_probing` has exactly one caller (`_rearm_gated`), and `_rearm_gated` is reached from exactly
+one place — the heartbeat's `guards` loop. So the chain is
+`class_checks -> [checks.class] entry -> a GUARDS ROW -> heartbeat -> _rearm_gated`. A gate opened by
+a **run failure** never has a guards row, because `_register_guard` writes only from an incident's
+verified execute output carrying a `guard` field. Measured on a live-shaped store: a gate carrying
+`check_id='reach'` with `guards` empty makes `_guard_triggers()` return **[]**.
+
+**So the Chair's `class_checks.permission = "agent-reach"` binding, even if applied, would have been
+decoration.** `_class_check_triggers` (commit `6d9ab29`) runs each bound check on the heartbeat and
+re-arms every gate bound to a passing one. Guards: `tests/test_class_check_trigger.py` (5),
+`tests/test_breaker_check_binding.py` (5) — including the assertion that a passing bound check moves
+`gated -> probing`, a failing one leaves it `gated`, and a named guards row still reopens its own
+incident, so the class check *joined* the guard mechanism rather than swallowing it.
+
+**My first attempt was wrong and the guard caught it.** I delegated to `_rearm_gated`, which opens
+with `if self.work.breaker is None: return` — and the gate TABLE is not the kernel's `Breaker`
+object, so a gate can be gated while `work.breaker` is None. The re-arm silently did nothing. Fixed
+to build a `Breaker` on the live connection and match the row's own `check_id`.
+
+**Attribution:** 2 failures in `tests/test_breaker.py::RefusalNamesItsCauseCase` are pre-existing —
+verified identical on HEAD with my `service.py` change stashed. The uncommitted remainder of
+`service.py` is another session's `[chair] channels` work, left untouched in their tree.
+
+**Round 2 continued (2026-11-24) — the scrub law caught the probe.** After the two kernel fixes
+landed, `lint --strict` reported 7 kernel-owned warnings and 5 were mine: `agent-reach.py` defaulted
+`HOLON_HOME` to a host path, used a literal for the runner cwd, and its test read a live root from a
+path written in the test. AGENTS.md's rule — *instance specifics stay out of the repo* — and the
+`scrub.home` gate are the same rule from two sides, and a probe that enforces a boundary while
+carrying one host's absolute paths is the defect it was written to detect. All three now take the
+instance home from the environment; an absent `HOLON_HOME` is a FAIL in the probe rather than a
+silent default. Kernel warnings 7 → **2**, and the remaining two are the peer's `topic` command.
+
+Then the probe's own tests turned out to depend on the environment: `setUp` copied the real
+`agent-user`, one test deleted it, and the next inherited the deletion — so 62 guards that pass alone
+failed in the suite, and only in some orders. `setUp` now writes a synthetic identity and copies only
+the runner address; the tests that never reach a root declare one they made. Verified in both orders
+and alone. Commits `f118ddd` (the two floors), `5e93269` (the de-hosting), `af57f7b` (hermetic tests).
+
+**Attribution of the remaining red.** 8 failures in `tests/test_integrity.py` are the peer's
+in-flight `dept.headless` work: `git diff` on `holon/integrity/doctor.py` and
+`tests/test_integrity.py` shows only their hunks, while my `incident.structural` hunk is committed in
+`f118ddd`. Not mine, and not touched.
+
 **Voided by measurement, struck from the sheet:** *"set `[grading] default_proposed` deliberately"*.
 All 283 G2 rows carry an explicit floor; **zero** are `default_proposed`-driven. The instruction was
 written from a reviewer's claim I adopted without checking it against the artefacts.
