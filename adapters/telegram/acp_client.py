@@ -433,6 +433,25 @@ class AcpClient:
         except Exception:
             pass
 
+    def forget_thread(self, thread) -> int:
+        """Close and forget EVERY session this thread holds. `/as` and release are its callers.
+
+        The key scheme is `f"{thread}:{employee}"`, so one thread can hold several sessions --
+        one per agent it has spoken to over its life -- and `drop` alone cannot reach them because
+        it takes a session the caller does not have. A thread that is re-pointed or released must
+        leave none behind: a cached session is the previous agent's context still resolving under
+        a thread that no longer belongs to them, so the next sentence would resume the wrong
+        conversation.
+
+        Returns how many were dropped, so a caller can say so and a test can assert it without
+        reaching into `_sessions` -- the private this exists so nobody reads.
+        """
+        prefix = f"{str(thread).strip()}:"
+        victims = [(k, v) for k, v in list(self._sessions.items()) if k.startswith(prefix)]
+        for _k, v in victims:
+            self.drop(v)
+        return len(victims)
+
     @property
     def live(self) -> int:
         return len(self._sessions)

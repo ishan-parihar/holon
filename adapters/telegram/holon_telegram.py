@@ -37,6 +37,8 @@ is live — with no code change.
 | `/authority` | `holon plan queue` + `dept roles` + `charter authority` | **why the queue does not move**: how many only you can sign, the grade ceiling that causes it, and the departments whose slots nobody fills |
 | `/window` | `holon window --hours N` | what happened in the last N hours: runs, refusals and why |
 | `/agents` | `holon emp list` | who can hold a conversation; each opens its own thread |
+| **in a thread**, `/as <employee>` | `holon topic bind` / `unbind` | point THIS thread at another agent; both sides of the mapping move |
+| **in a thread**, any sentence | the agent's ACP session | that agent answers, in the thread, with the tools its roles allow |
 | `/digest` | `holon --json notify`-shaped rows | what needs you now, with a button per row |
 | `/msg <id> <text>` | `holon msg reply <id> <text>` | an answer to a body that asked |
 | `/board`, then a row's **Show** | `holon task show <id>` | that one row in full |
@@ -482,6 +484,15 @@ class Bot:
         Chair at a terminal -- reaches this poller on its next refresh instead of being invisible
         until a restart. A kernel that cannot answer leaves the book empty, which is AD-007's safe
         direction: an unbound topic refuses rather than answering as somebody.
+
+        **THE BOOK IS REPLACED, NOT MERGED.** This used to `bind()` every row and never drop one,
+        so the kernel's answer could only ADD to the local copy: an unbind at a terminal, a
+        release tap, or a failed `/as` that unbinds-then-fails left the old employee in this
+        process's book, and `topic_employee` kept naming an agent the kernel had already removed.
+        That is a conversation answering as somebody the kernel says nobody is -- the exact
+        falsifier AD-007 exists to prevent, arriving through the refresh that was supposed to
+        close it. Found 2026-11-24 by `test_as_names_the_thread_it_could_not_bind`, whose stub
+        kernel really unbinds.
         """
         import time as _time
         now = _time.time()
@@ -497,15 +508,24 @@ class Bot:
         self._bindings_at = now
         if not isinstance(rows, list):
             return
+        wanted = {}
         for r in rows:
             if not isinstance(r, dict):
                 continue
             try:
-                self.book.bind(r["chat_id"], r["topic_id"], r["employee_id"],
+                wanted[(int(r["chat_id"]), int(r["topic_id"]))] = r
+            except (KeyError, ValueError, TypeError):
+                # One bad row must not lose the rest of the book.
+                continue
+        for b in self.book.all():
+            if b.key not in wanted:
+                self.book.unbind(*b.key)
+        for key, r in wanted.items():
+            try:
+                self.book.bind(key[0], key[1], r["employee_id"],
                                title=str(r.get("title") or ""),
                                minted_by=str(r.get("minted_by") or "kernel"))
             except (KeyError, ValueError, TypeError):
-                # One bad row must not lose the rest of the book.
                 continue
 
     def _bind_topic(self, chat_id: int, topic_id: int, employee: str, title: str = "") -> tuple[bool, str]:
@@ -530,6 +550,74 @@ class Bot:
             return False, str(exc)[:200]
         self._load_bindings(force=True)
         return True, f"topic {topic_id} is unbound"
+
+    def _repoint_thread(self, chat_id: int, topic_id: int, employee: str) -> tuple[str, list]:
+        """C-6. `/as <employee>`: move this thread to another agent, kernel and runtime both.
+
+        Three steps, and the order of the first two is the kernel's own rule rather than a
+        preference: `bind_topic` refuses a re-bind at all, so the only way to move a thread is
+        unbind-then-bind. A thread briefly bound to nobody between the two is the safe direction --
+        it answers for that instant by refusing, which is what AD-007 asks for -- whereas a
+        double-bind would silently hand one agent's conversation to another.
+
+        The third step is the one a reviewer would miss. `AcpClient.session` keys a conversation
+        on `(thread, employee)`, so re-pointing the thread leaves the OLD session cached under a
+        key that still resolves. It is not a leak: it is the previous agent's context held open
+        under the thread, and the next sentence would resume it. `drop()` exists for exactly this
+        and its own docstring says so; this is its first caller.
+
+        Every failure returns text for the reader rather than raising, because a poll loop that
+        dies on a bad `/as` stops answering every other topic too.
+        """
+        emp = (employee or "").strip()
+        if not emp:
+            return ("`/as` needs an employee: `/as nobody` switches to nobody.", None)
+        if emp not in self.conversational_agents:
+            # SAME ALLOWLIST AS THE TAP. A command that binds someone the tap would refuse is a
+            # second door into the same room, and A-1's whole point was that one closed door.
+            return (f"{emp} is not reachable from the phone. "
+                    f"The allowlist is in `[conversational] agents`.", None)
+        current = self.book.employee_of(chat_id, topic_id)
+        if current == emp:
+            return (f"This thread is already talking to {emp}.", _render._nav_rows())
+        if current:
+            ok, why = self._unbind_topic(chat_id, topic_id)
+            if not ok:
+                return (f"Could not move this thread off {current}: {why}", None)
+        ok, why = self._bind_topic(chat_id, topic_id, emp, title=self._agent_name(emp) or "")
+        if not ok:
+            # The binding may already have moved: re-read rather than trust the local copy, and
+            # say which agent the thread is actually with now.
+            self._load_bindings(force=True)
+            now = self.book.employee_of(chat_id, topic_id) or "nobody"
+            return (f"Could not bind {emp} to this thread: {why}\nIt is talking to {now}.", None)
+        self._forget_session(topic_id)
+        # `topic_employee` is what `_answer_locked` reads on the NEXT sentence, so it has to move
+        # with the binding rather than waiting for the next `_handle_text` to recompute it.
+        self.topic_employee = emp
+        return (f"This thread now talks to {self._agent_name(emp) or emp}.\n"
+                f"Speak here and it reaches them.", _render._nav_rows())
+
+    def _forget_session(self, topic_id: int) -> int:
+        """Drop the runtime's cached sessions for this thread, if the runtime ever started.
+
+        Called on release and on `/as`: both leave sessions cached under a thread that no longer
+        belongs to the agent who held them. The client owns the key scheme, so this asks it rather
+        than reaching into its dictionary -- a caller that knows another object's private
+        structure is a caller that breaks the day the key changes.
+
+        Returns the count the client reports, and 0 when no client exists. Never raises: a session
+        that will not close is a session the runtime will reap, and it must not take the re-point
+        down with it, because the binding has already moved.
+        """
+        client = getattr(self, "_acp_client", None)
+        if client is None:
+            # Building one here would spawn a runtime in order to throw it away.
+            return 0
+        try:
+            return int(client.forget_thread(topic_id))
+        except Exception:
+            return 0
 
     def _who_is_speaking(self, chat: int, topic: int | None) -> str | None:
         """AD-007's lookup, and the only answer to "who is this conversation with".
@@ -1049,6 +1137,19 @@ class Bot:
             # phone (measured: /status 5,875 B cut mid-JSON, /board 22,782 B). They take
             # the same screens the nav buttons serve: one renderer, one vocabulary.
             body, keys = self._screen("status")
+        elif cmd == "/as" and topic and args:
+            # C-6. THE OPERATOR'S OWN REQUIREMENT: *"Support multiple threads rather than one
+            # session per agent, including a slash command to switch the active agent role within
+            # an existing thread."* `bind_topic` refuses a re-bind ("unbind it first, explicitly"),
+            # so this is the two verbs in the one order that cannot leave a topic bound to two
+            # people -- and it drops the runtime's cached session for the thread, because a
+            # session keyed `(thread, agent)` that is not dropped answers as the agent who left.
+            body, keys = self._repoint_thread(chat, topic, args[0])
+        elif cmd == "/as":
+            # A private chat is the Chair's own and binds to nobody; there is no thread to switch.
+            body = ("`/as` switches which agent a thread talks to -- use it inside a thread. "
+                    "In here you are already talking to the Chair.")
+            keys = _render._nav_rows()
         elif cmd == "/board":
             body, keys = self._screen("board")
         elif cmd == "/approvals":
@@ -1107,7 +1208,13 @@ class Bot:
             # The close button. `_unbind_topic` existed with no caller: a topic that is bound and
             # then abandoned would hold its agent forever, and the only exit was a terminal.
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
-            ok, msg = self._unbind_topic(chat, int(rid) if rid.isdigit() else 0)
+            released = int(rid) if rid.isdigit() else 0
+            ok, msg = self._unbind_topic(chat, released)
+            # A RELEASED THREAD DROPS ITS RUNTIME SESSIONS TOO. Unbinding moves the binding;
+            # without this the agent's session stays cached under the thread, and a later `/as`
+            # or a stale session could resume a conversation the Chair closed. Same drop, same
+            # reason as `/as`: the binding moved, so the session must follow it.
+            self._forget_session(released)
             self._send(chat, msg, _render._nav_rows(), topic=topic)
             return
         if ns == "agent":

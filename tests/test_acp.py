@@ -137,3 +137,43 @@ class TheClientRefusesWhenTheRuntimeIsNotThere(unittest.TestCase):
         cl = AcpClient(command="holon-no-such-runtime-xyz")
         with self.assertRaises(AcpError):
             cl.start()
+
+
+class TheThreadForgetsItsSessions(unittest.TestCase):
+    """C-6's client half. `/as` and release both leave a thread's sessions behind.
+
+    The key is `f"{thread}:{employee}"`, so one thread accumulates a session per agent it has
+    ever spoken to. Cached, each is the previous agent's context still resolving under a thread
+    that no longer belongs to them -- so the next sentence resumes the wrong conversation while
+    the binding says otherwise. The drop must be by THREAD, and must not touch another thread.
+    """
+
+    def _client(self):
+        from adapters.telegram.acp_client import AcpClient
+        c = AcpClient()
+        # Stand in for live sessions without spawning a runtime: the property under test is the
+        # key arithmetic, and `_sessions` is what `session()` writes.
+        c._sessions.update({"77:emp_rook": object(), "77:emp_maker": object(),
+                            "88:emp_rook": object()})
+        return c
+
+    def test_one_thread_drops_every_agent_it_held(self):
+        c = self._client()
+        self.assertEqual(2, c.forget_thread(77))
+        self.assertEqual(["88:emp_rook"], list(c._sessions))
+
+    def test_another_threads_sessions_survive(self):
+        """The whole point of keying on the thread: one re-point must not close the others."""
+        c = self._client()
+        c.forget_thread(77)
+        self.assertIn("88:emp_rook", c._sessions)
+
+    def test_a_thread_with_no_sessions_is_not_an_error(self):
+        c = self._client()
+        self.assertEqual(0, c.forget_thread(999))
+
+    def test_the_thread_id_is_compared_as_a_string_not_a_prefix_of_a_number(self):
+        """`7` must not match `77:` -- a numeric prefix would drop a different thread."""
+        c = self._client()
+        c.forget_thread(7)
+        self.assertEqual(3, len(c._sessions), "thread 7 dropped thread 77's sessions")
