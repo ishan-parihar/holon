@@ -520,3 +520,84 @@ class TheDigestNamesTheFlagThatShowsEverythingCase(unittest.TestCase):
                       "and --all must be described as the full list, not the unseen one")
         self.assertNotIn("shows what you have not seen", src,
                          "the backwards phrasing must not come back")
+
+
+class AStalledScheduleIsASilentFailure(KernelCase):
+    """A schedule that fires, is refused, and dispatches nothing has a cause for each refusal and
+    none for the stall -- so it belongs in this number and not only in the detail line.
+
+    MEASURED LIVE 2026-11-24: 73 schedules were refused 108 times each in 24 hours with zero
+    dispatches, and the window reported `silent failures: 0` while the estate ran none of their work.
+    That is the instrument the success condition is measured with, reading healthy for an estate
+    that had stopped.
+
+    A refusal does not increment `failure_streak` -- `record_outcome(sid, True)` is deliberate -- so
+    `stuck_schedules` cannot see it, and every individual refusal DOES name the breaker, so
+    `unexplained_refusals` cannot either. The stall is a property of the schedule, not of any one
+    refusal, and it needs its own count.
+    """
+
+    def _stalled(self):
+        k = self.k
+        emp = k.org.hire(name="Stalled Two", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        k.wconn.execute("UPDATE employees SET status='paused' WHERE id=?", (emp,))
+        return sid
+
+    def _fire(self, sid):
+        k = self.k
+        k.wconn.execute(
+            "UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        k.wconn.commit()
+        k.tick(foreground=True)
+
+    def test_a_schedule_that_dispatches_nothing_is_counted(self):
+        from holon.execution import window as win
+        k = self.k
+        sid = self._stalled()
+        for _ in range(3):
+            self._fire(sid)
+        r = win.read(k, hours=24)
+        self.assertGreater(r["silent"]["stalled_schedules"], 0,
+                           "a schedule that has dispatched nothing in the window is stalled")
+        self.assertIn("stalled schedules", win.brief(r), win.brief(r))
+
+    def test_a_live_schedule_is_not_counted_as_stalled(self):
+        """The other half, and the half that can fail: a schedule that DID dispatch is not stalled.
+
+        Written as a comparison between two schedules in one instance, because a guard that only
+        asserts `>= 0` passes with the measure deleted -- the vacuous-fixture failure this repo has
+        hit repeatedly.
+        """
+        from holon.execution import window as win
+        k = self.k
+        stalled = self._stalled()
+        live = self._live_schedule()
+        for _ in range(3):
+            self._fire(stalled)
+            self._fire(live)
+        r = win.read(k, hours=24)
+        # both schedules are in the same instance, so the count is at most the stalled one
+        self.assertLessEqual(r["silent"]["stalled_schedules"], 1,
+                             f"the live schedule must not be counted: {r['silent']}")
+        self.assertGreaterEqual(r["silent"]["stalled_schedules"], 1,
+                                f"and the stalled one must be: {r['silent']}")
+
+    def _live_schedule(self):
+        k = self.k
+        emp = k.org.hire(name="Live Body", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        # AN ACTIVE EMPLOYEE AND A DISPATCH NAMED TO THIS SCHEDULE. Two fixture details made the
+        # first version of this guard report a stall for both schedules: hired employees start on
+        # `probation`, so the wake was refused and recorded a `skipped:` event of its own, and
+        # `begin_dispatch(None, ...)` left `schedule_id` NULL, so the measure's own
+        # `d.schedule_id = s.id` matched nothing. The measure was right both times; the fixture was.
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        k.wconn.commit()
+        did = k.begin_dispatch(sid, emp, "execute")
+        k.record_dispatch(did, "dispatched", "the live schedule dispatched")
+        return sid

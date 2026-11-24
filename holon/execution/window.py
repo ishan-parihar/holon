@@ -215,6 +215,32 @@ def read(k, hours: float = 24) -> dict:
                 "  g.subject_key = 'schedule:' || s.id"
                 "  OR g.subject_key = 'template:' || s.template_id))",
                 (vocab.BREAKER_THRESHOLDS["agent"],)),
+            # AWAKE, FIRING, AND PRODUCING NOTHING. `stuck_schedules` above asks about a FAILURE
+            # STREAK, and a refusal does not increment one -- `record_outcome(sid, True)` is
+            # deliberate, because a wake that ran and was refused did nothing wrong. So a schedule
+            # that fires every fifteen minutes, is refused every time, and has not dispatched once
+            # in a day reads as perfectly healthy here: streak 0, no gate on its own subject, no
+            # unexplained refusal (every one names the breaker).
+            #
+            # MEASURED 2026-11-24: 73 schedules were in exactly that state -- 108 refusals each in
+            # 24 hours, zero dispatches -- and the window reported `silent failures: 0` while the
+            # estate ran none of their work. That is the instrument the success condition is
+            # measured with, reporting healthy for an estate that had stopped.
+            #
+            # The count is the same shape as the doctor's `schedule.skipping` rule (which reads
+            # `skipped:` events) but asked at the window: how many firings produced nothing? It
+            # excludes a schedule the breaker has gated, because that one HAS been noticed.
+            "stalled_schedules": _scalar(
+                conn, "SELECT count(*) FROM ("
+                "  SELECT s.id FROM schedules s WHERE s.enabled = 1 AND s.event IS NULL "
+                "  AND NOT EXISTS (SELECT 1 FROM automation_gates g WHERE g.state='gated' "
+                "    AND (g.subject_key = 'schedule:' || s.id "
+                "      OR g.subject_key = 'template:' || s.template_id)) "
+                "  AND (SELECT count(*) FROM dispatches d WHERE d.schedule_id = s.id "
+                "       AND d.spawned_at >= ?) = 0 "
+                "  AND (SELECT count(*) FROM events e WHERE e.entity='schedule' "
+                "       AND e.entity_id = s.id AND e.note LIKE 'skipped: %' AND e.ts >= ?) >= 2"
+                ")", (since, since)),
             "samples": {"unexplained_runs": unexplained, "unexplained_refusals": unexplained_ref,
                         "stuck_schedules": stuck},
         },
@@ -286,9 +312,16 @@ def brief(reading: dict) -> str:
     unmeasured = reading.get("unmeasured")
     warn = (f" UNMEASURED: {unmeasured} read(s) FAILED, so these counts are not evidence "
             f"({str(reading.get('unmeasured_detail'))[:200]})" if unmeasured else "")
-    return (f"silent failures: {silent} (unexplained runs {s.get('unexplained_runs', 0)}, "
+    # `silent` IS THE SUM OF THE THINGS WITH NO STATED CAUSE, AND A STALLED SCHEDULE HAS NONE.
+    # A schedule that fires, is refused, and dispatches nothing has a cause for each REFUSAL (the
+    # breaker) and none for the STALL -- which is why it has to be in this number and not only in
+    # the detail line. MEASURED 2026-11-24: 73 schedules were stalled and this line read
+    # "silent failures: 0".
+    stalled_n = s.get('stalled_schedules', 0)
+    return (f"silent failures: {silent + stalled_n} (unexplained runs {s.get('unexplained_runs', 0)}, "
             f"unexplained refusals {s.get('unexplained_refusals', 0)}, "
-            f"stuck schedules {s.get('stuck_schedules', 0)}) -- "
+            f"stuck schedules {s.get('stuck_schedules', 0)}, "
+            f"stalled schedules {stalled_n}) -- "
             f"human interventions: {human} (awaiting Chair {h.get('awaiting_chair', 0)}, "
             f"gated {h.get('gated', 0)}, incidents {h.get('incidents', 0)}) -- "
             f"{runs} runs, {refused} refusals in the window" + warn)
