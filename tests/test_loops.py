@@ -1894,3 +1894,44 @@ class ARefusalNamesTheGateOnlyIfTheGateHeldThisBodyCase(KernelCase):
                          f"the gate did not hold this body's work, so it must not be named: {why}")
         self.assertNotIn("no ready", why,
                          f"and the sentence must not invent a second refusal: {why}")
+
+
+class EveryNewScheduleEntersTheLifecycleCase(KernelCase):
+    """A schedule nobody declared is an automation outside the lifecycle entirely.
+
+    Migration 0038 backfilled the schedules that existed on 2026-11-21 and nothing declared one
+    since. MEASURED LIVE 2026-11-24: 53 schedules created after the backfill all carried
+    `changed_by='chair'` from one manual sweep, and `holon lifecycle adopt` appears in NO trigger
+    list -- so coverage rested on a human remembering to run it.
+
+    No dossier, no probe, no state, and nothing that says so. This is the count shape: a
+    per-schedule check would pass for every schedule that has a row, and a schedule that never
+    got one would be invisible to it.
+    """
+
+    def _lifecycle_row(self, kind, ref):
+        return self.k.wconn.execute(
+            "SELECT state, changed_by, note FROM automation_lifecycle WHERE kind=? AND ref=?",
+            (kind, ref)).fetchone()
+
+    def test_a_new_wake_schedule_lands_in_testing(self):
+        # `add` returns the schedule ROW, not its id; `insert` returns the id.
+        sid = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.dev1, stage="execute")["id"]
+        row = self._lifecycle_row("wake", sid)
+        self.assertIsNotNone(row, f"a new wake schedule must get a lifecycle row: {sid}")
+        self.assertEqual(row["state"], "testing",
+                         "nobody has reviewed it, so it runs and is not trusted")
+        self.assertEqual(row["changed_by"], "kernel", "the kernel declared it, not a human")
+
+    def test_the_declaration_does_not_re_stamp_an_existing_row(self):
+        """The backfill's own rule: a re-run must not duplicate or re-stamp."""
+        sid = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.dev1, stage="execute")["id"]
+        self.k.wconn.execute(
+            "UPDATE automation_lifecycle SET state='production', changed_by='chair' "
+            "WHERE kind='wake' AND ref=?", (sid,))
+        self.k.wconn.commit()
+        # inserting the same schedule id again must not reset a row the Chair has already moved
+        self.k.schedules.insert("wake", "17 4 * * *", employee_id=self.dev1, stage="execute")
+        row = self._lifecycle_row("wake", sid)
+        self.assertEqual(row["state"], "production",
+                         "a re-insert must not re-stamp a row the Chair has already decided")
