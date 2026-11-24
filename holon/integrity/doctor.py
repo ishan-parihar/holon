@@ -1646,11 +1646,20 @@ def run(k) -> list[dict]:
     # A GATE NOTHING CAN RELEASE. `[breaker] class_checks` is the binding that lets a named check
     # clear a gate (BYLAWS §6), and it is UNSET here -- so every gate opens with `check_id` NULL,
     # `enter_probing` refuses a blank one, and `holon lifecycle release` is the only exit. There is
-    # a second lock on the same row: the one path that calls `_rearm_gated` reads the `guards` table,
-    # and `_register_guard` writes it only from an incident's VERIFIED execute output carrying a
-    # `guard` field -- measured 2026-11-23, **0 guards registered, 0 incident works with a verified
-    # execute output**. So no gate has a repair, no gate has a check, and the Chair's release is the
-    # only way out of all of them at once.
+    # a second lock on the same row: a gate a RUN failure opens has no guards row to run its bound
+    # check from, because `_register_guard` writes only from an incident's VERIFIED execute output
+    # carrying a `guard` field -- measured 2026-11-23, **0 guards registered, 0 incident works with a
+    # verified execute output**. So no gate has a repair, no gate has a check, and the Chair's release
+    # is the only way out of all of them at once.
+    #
+    # THE THIRD LOCK IS FIXED (2026-11-24, `6d9ab29`): `_class_check_triggers` now runs each
+    # `[breaker] class_checks` check on the heartbeat and re-arms every gate bound to it, with no
+    # guards row required -- because the binding IS the statement that this check is the repair for
+    # this class. This message used to name `_guard_triggers` as the one re-arm path and describe the
+    # empty `guards` table as a second lock; both are now wrong, and a message that still reads that
+    # way sends the Chair to bind a class when the binding is already in place and the gates simply
+    # PREDATE it. A gate carries the check name only at the moment it opens, so an existing row keeps
+    # a NULL `check_id` and only `holon lifecycle release` clears it.
     #
     # Reported here because no surface carries it. BYLAWS §6 states the consequence in one sentence;
     # no command surface mentions `class_checks`, `doctor` never did before this row, and the gate
@@ -1670,11 +1679,12 @@ def run(k) -> list[dict]:
                 f"{len(_nocheck)} automation gate(s) have no bound check, so none can re-arm "
                 f"automatically: `[breaker] class_checks` is {_bound and f'set for {_bound} class(es)' or 'UNSET'} "
                 f"and no gate carries a `check_id` (subjects {_keys}; modes {_modes}). The only exit "
-                f"is `holon lifecycle release`. The second lock on the same row: the one path that "
-                f"re-arms a gate from a passing check (`_guard_triggers`) reads the `guards` table, "
-                f"and nothing has written it ({_guards[0][0] if _guards else 0} guards registered, "
-                f"from incident works whose verified execute output carries a `guard` field). "
-                f"Bind the class (BYLAWS §6) or release the gates by hand; the binding is the Chair's")
+                f"is `holon lifecycle release`. A gate carries the check name only at the moment it "
+                f"opens, so rows that PREDATE a binding keep a NULL `check_id` -- the binding fixes "
+                f"future gates, not the ones already open. Check first whether the class is bound "
+                f"({_bound and 'yes' or 'no'}); if it is, these {len(_nocheck)} predate it and need "
+                f"`holon lifecycle release`, not another binding. Otherwise bind the class (BYLAWS §6) "
+                f"and the next failure will carry it.")
             parts["breaker"] = parts.get("breaker", 0) + 1
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "breaker.unreadable", f"automation gates could not be read: {e}")
