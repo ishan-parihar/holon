@@ -163,5 +163,52 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         self.assertIn("SKIP", r.stdout)
 
 
+class TheProbePrefersTheKernelsManifestCase(unittest.TestCase):
+    """The probe runs as the AGENT and cannot read the kernel's database, so the kernel hands it
+    the root list. MEASURED: `[isolation] reads` declares 17 roots, `isolation.reach(k)` derives
+    86, and a probe on the config list could not see a fault on the other 69 -- so a
+    `permission`-class gate opened there could never re-arm."""
+
+    def _probe(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "agent_reach", Path(__file__).resolve().parents[1]
+            / "tools" / "invariants" / "agent-reach.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_the_manifest_wins_over_the_declared_list(self):
+        import tempfile
+        mod = self._probe()
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / "isolation").mkdir()
+            (home / "isolation" / "read-roots").write_text("/from/manifest\n")
+            (home / "holon.toml").write_text('[isolation]\nreads = ["/from/config"]\n')
+            old_home, old_cfg = mod.HOME, mod.CONFIG
+            try:
+                mod.HOME, mod.CONFIG = home, home / "holon.toml"
+                self.assertEqual(mod._read_roots(), ["/from/manifest"],
+                                 "the kernel's list is the one the agent is owed; the config list "
+                                 "is a subset and must not win")
+            finally:
+                mod.HOME, mod.CONFIG = old_home, old_cfg
+
+    def test_the_declared_list_is_the_fallback(self):
+        import tempfile
+        mod = self._probe()
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / "holon.toml").write_text('[isolation]\nreads = ["/from/config"]\n')
+            old_home, old_cfg = mod.HOME, mod.CONFIG
+            try:
+                mod.HOME, mod.CONFIG = home, home / "holon.toml"
+                self.assertEqual(mod._read_roots(), ["/from/config"],
+                                 "with no manifest the declared list still answers")
+            finally:
+                mod.HOME, mod.CONFIG = old_home, old_cfg
+
+
 if __name__ == "__main__":
     unittest.main()

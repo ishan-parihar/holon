@@ -1244,6 +1244,38 @@ class Kernel:
                                (work["id"], name, g["check"], int(g.get("timeout") or 60), now()))
             self.work._event("work", work["id"], None, None, f"guard registered: {name} ({g['check']})")
 
+    def _write_reach_manifest(self) -> None:
+        """Write the roots the AGENT is owed read access to, where the agent can read them.
+
+        WHY A FILE AND NOT A DERIVATION IN THE PROBE. A `[checks.class]` command runs through the
+        runner -- as the AGENT, with `HOLON_HOME` set (measured 2026-11-24: `id -un` inside `_exec`
+        returns the agent user). The agent cannot read the kernel's database, and must not: law 3
+        gives the kernel sole write and every other capability read-only. So a probe that derived
+        its own root list would need the one file the boundary exists to withhold.
+
+        MEASURED: `[isolation] reads` declares 17 roots while `isolation.reach(k)` derives **86** --
+        it adds the distribution tree, the scope roots, each pooled unit's directory and the
+        runner's own address. A probe reading the config checked 17 of 86, so a `permission`-class
+        gate opened on a derived root could never re-arm: the check it re-arms on could not see the
+        fault. The kernel writes the list; the probe reads it.
+
+        Written on the class-check path because that is the kernel-side moment that already runs
+        every heartbeat and already has the connection. Best-effort: a home that cannot take the
+        write leaves the probe on its declared-list fallback rather than failing the check.
+        """
+        try:
+            from holon.execution import isolation
+            roots = sorted(str(r) for r in isolation.reach(self).get("reads") or [])
+            if not roots:
+                return
+            path = self.home.root / "isolation" / "read-roots"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("\n".join(roots) + "\n")
+            tmp.replace(path)
+        except Exception:
+            return
+
     def _class_check_triggers(self) -> list[dict]:
         """Run every `[breaker] class_checks` check the heartbeat is bound to.
 
@@ -1264,6 +1296,7 @@ class Kernel:
         a broken boundary is ONE defect, not one per gated subject -- and the doctor's
         `breaker.unreleasable` row already carries the estate-wide fact.
         """
+        self._write_reach_manifest()
         bound = (self.config.get("breaker", {}) or {}).get("class_checks", {}) or {}
         classes = (self.config.get("checks", {}) or {}).get("class", {}) or {}
         if not bound:
