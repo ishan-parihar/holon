@@ -4982,3 +4982,49 @@ class AReachWarningSaysWhetherTheCheckIsFailing(KernelCase):
         src = inspect.getsource(doctor)
         self.assertIn("_reach_blocked[:4]", src,
                       "the paths must still be named, or the reader has nothing to act on")
+
+
+class ADeclaredRootIsNotAStray(KernelCase):
+    """`scope.stray` read ONE declaration surface and the instance written to it through another.
+
+    It consults `[scope].roots` -- which is EMPTY on the live instance (0 roots) -- while the
+    isolation plan grants 30+ instance subpaths. So the check reported the instance's own
+    virtualenv (`venv/`) and its own `scripts/` as "sits at the instance root named by nothing",
+    and the remedy it named was "declare it (a [scope] root, or a work's workdir) **or remove it**".
+
+    The instance's own config grants the virtualenv in `[scope].reads`, and a smoke check runs its
+    interpreter by absolute path. The fix the warning offered would have an operator DELETE a
+    working virtualenv to silence a warning about a declaration already made in the other place.
+    That is the round-146 shape -- a wrong reason with a destructive fix attached -- and the
+    recurring defect of this ledger one more time: a reader consults a different population than
+    its writer records.
+
+    Two declaration surfaces answer "is this path part of the instance and must be reachable":
+    `[scope] roots` and the isolation plan's reads+writes. Both are read now.
+    """
+
+    def test_a_directory_the_isolation_plan_grants_is_not_a_stray(self):
+        from holon.integrity import doctor as _d
+        k = self.k
+        # a directory at the instance root, granted by the isolation plan and named by no
+        # [scope] root and no work's workdir: exactly the venv/ shape.
+        (k.home.root / "granted-dir").mkdir()
+        k.wconn.commit()
+        import json as _json
+        plan = k.config.setdefault("scope", {})
+        # grant it the way the isolation plan does
+        from holon.execution import isolation as _iso
+        orig = _iso.setup_plan
+
+        def _patched(kk):
+            p = orig(kk)
+            p.setdefault("reads", []).append(str(k.home.root / "granted-dir"))
+            return p
+        _iso.setup_plan = _patched
+        try:
+            rows = [f for f in _d.run(k) if f["check"] == "scope.stray"]
+            mine = [r for r in rows if "granted-dir" in (r.get("message") or "")]
+            self.assertFalse(mine,
+                             f"a path the runner was granted is not a stray: {mine}")
+        finally:
+            _iso.setup_plan = orig

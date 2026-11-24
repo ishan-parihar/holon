@@ -2639,6 +2639,26 @@ def run(k) -> list[dict]:
     covered = [Path(x).expanduser().resolve() for group in (k.config.get("scope", {}).get("roots") or [],
                *(d.get("roots") or [] for d in (k.config.get("scope", {}).get("dept") or {}).values()))
                for x in group]
+    # AND WHAT THE RUNNER WAS ACTUALLY GRANTED, WHICH IS A SECOND AND EQUAL DECLARATION. The read
+    # above consults `[scope]` only, and on the live instance that table is EMPTY -- 0 roots -- while
+    # the isolation plan grants 30+ instance subpaths, `venv/` and `scripts/` among them. So the
+    # check reported the instance's own virtualenv and its own scripts directory as "sits at the
+    # instance root named by nothing", which is false: `holon.toml` line 503 names the venv in
+    # `[scope].reads` and a smoke check runs `/home/ishanp/holon/venv/bin/python` by absolute path.
+    #
+    # The remedy it named -- "declare it (a [scope] root, or a work's workdir) or remove it" -- would
+    # have the operator DELETE a working virtualenv to silence a warning about a declaration the
+    # operator had already made in the other place. That is the round-146 shape (a wrong reason is
+    # worse than none) with a destructive fix attached, so both declaration surfaces are read.
+    try:
+        from holon.execution import isolation as _iso
+        _plan = _iso.setup_plan(k)
+        for _k2 in ("reads", "writes"):
+            for _x in (_plan.get(_k2) or []):
+                if isinstance(_x, str):
+                    covered.append(Path(_x).expanduser().resolve())
+    except Exception:                                   # pragma: no cover - defensive
+        pass
     if k.home.root.is_dir():
         for d in sorted(k.home.root.iterdir()):
             if not d.is_dir() or d.name in _vocab or d.name in used:
