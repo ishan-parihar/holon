@@ -426,6 +426,30 @@ to build a `Breaker` on the live connection and match the row's own `check_id`.
 verified identical on HEAD with my `service.py` change stashed. The uncommitted remainder of
 `service.py` is another session's `[chair] channels` work, left untouched in their tree.
 
+**Round 3 (goal round 3) — the probe could not be asked.** Verification of my own registration
+turned up a flaw in the probe itself. `agent-reach` ran its script with `cwd=HOME`, reasoning that
+the instance home is the agent's own root and therefore always reachable. True on an instance, false
+everywhere else: under a temp `HOLON_HOME` the runner's own chdir fails and **every** root comes back
+`Permission denied: '/var/tmp/.../tmp.X'` — so the probe reported the boundary as broken without
+having asked about a single root. Measured: same script at `cwd=HOME` under a temp home → 127 for
+every root; at a reachable cwd → exit 0.
+
+Fixed (commit `d85b35f`) to fall back through cwds the agent can always enter (HOME, `/tmp`, the
+kernel user's home) and report an unreachable runner only when all of them fail — which is the
+permission failure, and is not a skip. Mutation-verified after the change: declaring `/root` as a
+read root names `/root` and exits 1, where the cwd error previously masked it.
+
+**Caller census on my own additions** (the discipline that found the third lock): `_class_check_triggers`
+1 call site → `_guard_triggers`; `_guard_triggers` → registered in the tick's trigger table at
+`service.py:5927` (`("guards", self._guard_triggers)`); `class_can_execute` 1 call site → the novelty
+floor. Verified live: `k._guard_triggers()` returns `[]` on the real instance, and
+`_class_check_triggers()` returns `[]` because `[breaker] class_checks` is unset — correctly a no-op,
+not a silent failure.
+
+**The `[checks.class.agent-reach]` registration matches the established pattern.** All five existing
+entries name an absolute path into the same checkout, so mine is consistent with the estate rather
+than an outlier; the instance-specific paths live in `$HOLON_HOME`, as the law requires.
+
 **Round 2 continued (2026-11-24) — the scrub law caught the probe.** After the two kernel fixes
 landed, `lint --strict` reported 7 kernel-owned warnings and 5 were mine: `agent-reach.py` defaulted
 `HOLON_HOME` to a host path, used a literal for the runner cwd, and its test read a live root from a
