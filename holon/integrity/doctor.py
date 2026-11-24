@@ -173,9 +173,26 @@ def _isolation(k, add) -> dict:
     # visible as `smoke.critical`. This names the CAUSE while that names the symptom.
     _reach_blocked = _smoke_paths_outside_reach(k)
     if _reach_blocked:
+        # SAY WHETHER THE CHECK IS FAILING, BECAUSE THE WARNING ASSERTED IT WITHOUT ASKING. The
+        # sentence claimed a failure it had not observed, naming paths that
+        # exist and are world-readable, which is why the checks naming them PASS. MEASURED
+        # 2026-11-24: 6 paths outside the declaration behind `(global)/model gateway`, that check
+        # `critical` and `ok`, with 0 of 32 critical checks failing -- so the warning claimed a
+        # failure that was not happening, in a sentence that sent the reader to
+        # `holon isolation apply --force`. The round-23 measurement this rule exists for (two checks
+        # blocked their departments) is the case where it earns its keep; a declaration gap alone is
+        # a latent risk, and a warning that overstates it is the round-146 shape -- a reader who
+        # runs the named fix and sees nothing change stops trusting the finding.
+        _failing = {f.get("name") for f in (_smoke_findings(k, lambda *a, **k2: None) or [])
+                    if f.get("severity") == "error"} if callable(_smoke_findings) else set()
+        _now_failing = [b for b in _reach_blocked
+                        if b.split("/", 1)[1].split(":")[0] in _failing] if _failing else []
+        _claim = ("a check that names one IS failing now" if _now_failing else
+                  "every check that names one is passing today, because the paths are readable; "
+                  "the risk is latent, and it becomes real the moment one stops being")
         add("warning", "smoke.reach",
-            f"{len(_reach_blocked)} path(s) a critical smoke check names are outside the declared reach, "
-            f"so the check fails with a message that never mentions reach: "
+            f"{len(_reach_blocked)} path(s) a critical smoke check names are outside the declared "
+            f"reach ({_claim}): "
             + "; ".join(_reach_blocked[:4])
             + (f" -- and {len(_reach_blocked) - 4} more" if len(_reach_blocked) > 4 else "")
             + ". `holon isolation apply --force` after declaring the root, or edit the check's command")
