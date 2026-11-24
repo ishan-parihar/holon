@@ -1929,6 +1929,35 @@ class ARefusalNamesTheGateOnlyIfTheGateHeldThisBodyCase(KernelCase):
         self.assertNotIn("no ready", why,
                          f"and the sentence must not invent a second refusal: {why}")
 
+    def test_an_empty_queue_does_not_blame_a_breaker_that_holds_nothing(self):
+        """The autonomy-pack reviewer's finding: the branch for "this employee's queue was empty"
+        hardcoded "once the circuit breaker's holds are subtracted" whether or not anything was
+        gated at all. With 57 gates on the live estate the phrase was usually true by accident; with
+        an empty estate it asserted a hold nobody made. An unactionable cause for an actionable
+        emptiness sends the operator to the breaker to fix something the breaker did not do."""
+        k = self.k
+        emp = k.org.employee(self.dev2)
+        why = k._refusal_sentence(emp, self.dev2, "verify", "nothing to do")
+        self.assertNotIn("breaker", why,
+                         f"a plain empty queue must not invoke the breaker: {why}")
+        self.assertIn("no ready", why,
+                      f"and must still say what is actually empty: {why}")
+
+    def test_a_gate_elsewhere_does_not_become_this_bodys_cause_when_its_queue_was_empty(self):
+        """The second half of the same finding. The sentence compared `narrowed` (the WITH-gates
+        answer) against nothing, so "not narrowed" was read as "the breaker held it" -- true
+        whenever the queue was empty AND any unrelated subject anywhere was gated. The comparison
+        that answers it is against the WITHOUT-gates answer, which is now computed."""
+        k = self.k
+        other = self.add("held elsewhere", dept="eng", task_class="demo")
+        k.work._add_stage(other, "execute", [])
+        self._gate(f"work:{other['id']}", "execute", "agent")
+        emp = k.org.employee(self.dev2)
+        why = k._refusal_sentence(emp, self.dev2, "verify", "nothing to do")
+        self.assertNotIn("circuit breaker", why,
+                         f"a gate on another body's work is not this body's cause even when its own "
+                         f"queue was empty too: {why}")
+
 
 class EveryNewScheduleEntersTheLifecycleCase(KernelCase):
     """A schedule nobody declared is an automation outside the lifecycle entirely.
