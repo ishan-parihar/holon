@@ -426,6 +426,30 @@ to build a `Breaker` on the live connection and match the row's own `check_id`.
 verified identical on HEAD with my `service.py` change stashed. The uncommitted remainder of
 `service.py` is another session's `[chair] channels` work, left untouched in their tree.
 
+**Round 4 continued — Q3 bound, and the breaker chain proved end-to-end on the live instance.**
+`[breaker] class_checks = { permission = "agent-reach" }` written to the instance config. Verified
+through the kernel, not by reading the file back:
+
+```
+breaker_check_for("permission")    -> "agent-reach"     (resolves)
+breaker_check_for("command_error") -> None              (only permission is bound)
+
+1. a permission-class failure opens a gate:  state=gated  check_id=agent-reach
+2. the heartbeat runs the bound check:       _class_check_triggers() -> []
+3. the gate re-arms:                         state=probing
+```
+
+**No Chair release, no `holon lifecycle release`, no waiting.** That is the whole point of the
+binding, and it is the first time on this estate that a gate has re-armed on a passing repair rather
+than on a person. The synthetic subject row was deleted after the run (0 left).
+
+Only `permission` is bound, per the ruling: the other 43 gated subjects are outside `class_checks`'
+reach (16 `reaped` with no failure class at all, 14 `efficacy`, 13 `agent`), and a binding there
+would resolve to nothing or re-arm on an unrelated green.
+
+**Also noted:** 332 of 355 ready approvals now sit with **employees** (225 at G2, 105 at G3, 2 at G1)
+and only 23 with the Chair. The reroute landed. `slots.vacant` is 0.
+
 **Round 4 (goal round 4) — the org rows were executable all along, and the error was mine.**
 I reported `hr reassign`, `hr hire`, `dept remove` and the widening as "Chair-gated, no agent may
 decide". That was wrong twice.
