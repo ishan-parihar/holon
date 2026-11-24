@@ -790,3 +790,39 @@ class TheProbeIsAnsweredByTheAutomationsOwnRunsCase(unittest.TestCase):
         src = inspect.getsource(Lifecycle.set_state)
         self.assertIn("probed", src,
                       "the flip gate still reads the column the fallback writes")
+
+
+class TheListSaysHowAnAutomationWasProved(KernelCase):
+    """`PROVED, may be flipped` is the Chair's cue, and there are two ways to earn it.
+
+    A commanded `--probe` runs a regression check twice. The heartbeat's sweep cannot command one --
+    re-running an operation's own command could have side effects, a digest that sends or a posting
+    that publishes -- so it reads the automation's OWN successful runs instead, the same question
+    answered by the real work. `probe_from_own_runs` says so in its own verdict: "observed from the
+    automation's own successful runs, not a commanded double-run".
+
+    But the lifecycle ROW stores only the boolean, and the flip gate reads the boolean, so
+    `holon lifecycle list` printed one line for both. MEASURED 2026-11-24: 85 proved rows on the
+    live estate and none of them commanded -- every one from the sweep or migration 0038 -- while the
+    surface said only `PROVED, may be flipped`. The two are different strengths of evidence and the
+    Chair is the one deciding, so the surface has to say which.
+    """
+
+    def test_a_row_proved_by_its_own_runs_says_so(self):
+        import io, json
+        from contextlib import redirect_stdout
+        from holon import cli
+        k = self.k
+        emp = k.org.hire(name="Proved Body", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        k.wconn.execute("UPDATE automation_lifecycle SET probed=1 WHERE ref=?", (sid,))
+        k.wconn.commit()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.main(["--home", str(self.home.root), "lifecycle", "list"])
+        line = [l for l in out.getvalue().splitlines() if sid in l]
+        self.assertTrue(line, f"the automation must appear: {out.getvalue()[:200]}")
+        self.assertIn("own runs", line[0],
+                      f"a proof from history must not read as a commanded probe: {line[0]}")
