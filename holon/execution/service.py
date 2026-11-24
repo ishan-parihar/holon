@@ -1407,7 +1407,59 @@ class Kernel:
         if change:
             change.update(self.set_authority(change["approver"], change["task_class"], change["to"], change["reason"],
                                              requested_by="kernel"))
+            # A NARROWED APPROVER MUST LOSE THE PLANS ALREADY WAITING ON THEM, for the same reason
+            # a widened one must gain them: `approver` is a snapshot written at mint, and the grant
+            # side has an explicit re-deriver (`reroute_approvals`) because a peer session measured
+            # 392 of 392 rows still naming the Chair after the widening. This call is the other half
+            # -- MEASURED LIVE 2026-11-24: an audit `disagree` demoted the CEO on `improvement`
+            # from G3 to G2, and the 108 grade-3 `improvement` approvals still named her with a
+            # ceiling of 2, so no one could give the signature the row was waiting for and nothing
+            # reported it. Re-route over the rows this change can affect, not the whole table: the
+            # demotion is one approver, and a full sweep would re-derive 350 rows on a judge step.
+            demoted = change["approver"]
+            rows = self.wconn.execute(
+                "SELECT id, parent_id, approver, grade FROM tasks "
+                "WHERE stage='approve' AND status='ready' AND approver=?", (demoted,)).fetchall()
+            if rows:
+                change["re_routed"] = self._reroute_ready(
+                    rows, "kernel",
+                    f"after {demoted} was narrowed to G{change['to']}")
         return change
+
+    def _reroute_ready(self, rows: list, actor: str, why: str) -> list[dict]:
+        """Re-derive the approver for the READY rows in `rows` from the CURRENT authority table.
+
+        ONE reader, because there is one rule: `approver` is a snapshot written at mint by
+        `resolve_approver`, and the authority table moves underneath it. A grant needs the rows
+        that should now be theirs; a demotion needs the rows that must leave theirs. Both are the
+        same question asked over a different row set, so both come through here -- the alternative
+        is two copies of the author-lookup / resolve / event / write sequence, and the second copy
+        is the one that drifts (measured in this file's own history: the grant half landed and the
+        demotion half did not exist).
+
+        `why` names the authority change in the row's own trail, so a moved approval says why.
+        """
+        moved = []
+        for row in rows:
+            work = self.work.get(row["parent_id"])
+            author = None
+            needs = self.work.needs(row["id"])
+            if needs:
+                body = self.work.output(needs[0])
+                author = ((body or {}).get("body") or {}).get("author") if body else None
+            # the ORG rule, not a second copy: `resolve_approver` walks HOD -> CEO -> Chair and
+            # already refuses a self-approval
+            new = self.org.resolve_approver(work, row["grade"], author)
+            if new and new != row["approver"]:
+                with write_txn(self.wconn):
+                    self.wconn.execute("UPDATE tasks SET approver=?, updated_at=? WHERE id=?",
+                                       (new, now(), row["id"]))
+                    self.work._event("task", row["id"], row["approver"], new,
+                                     f"re-routed {why}: G{row['grade']} now sits with {new} "
+                                     f"(was {row['approver']})", actor=actor or "kernel")
+                moved.append({"approval": row["id"], "grade": row["grade"],
+                              "from": row["approver"], "to": new})
+        return moved
 
     def reroute_approvals(self, actor: str | None = None) -> list[dict]:
         """Re-derive the approver for every READY approval from the current authority table.
@@ -1424,30 +1476,10 @@ class Kernel:
         agent already working it, and moving the approver under a live claim would leave the claim
         pointing at someone who cannot sign it.
         """
-        moved = []
-        for row in self.wconn.execute(
-                "SELECT id, parent_id, approver, grade FROM tasks "
-                "WHERE stage='approve' AND status='ready'").fetchall():
-            work = self.work.get(row["parent_id"])
-            author = None
-            needs = self.work.needs(row["id"])
-            if needs:
-                body = self.work.output(needs[0])
-                author = ((body or {}).get("body") or {}).get("author") if body else None
-            # the ORG rule, not a second copy: `resolve_approver` walks HOD -> CEO -> Chair and
-            # already refuses a self-approval
-            new = self.org.resolve_approver(work, row["grade"], author)
-            if new and new != row["approver"]:
-                with write_txn(self.wconn):
-                    self.wconn.execute("UPDATE tasks SET approver=?, updated_at=? WHERE id=?",
-                                       (new, now(), row["id"]))
-                    self.work._event("task", row["id"], row["approver"], new,
-                                     f"re-routed after an authority change: G{row['grade']} now "
-                                     f"sits with {new} (was {row['approver']})",
-                                     actor=actor or "kernel")
-                moved.append({"approval": row["id"], "grade": row["grade"],
-                              "from": row["approver"], "to": new})
-        return moved
+        rows = self.wconn.execute(
+            "SELECT id, parent_id, approver, grade FROM tasks "
+            "WHERE stage='approve' AND status='ready'").fetchall()
+        return self._reroute_ready(rows, actor, "after an authority change")
 
     def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str,
                       requested_by: str | None = None, force: bool = False) -> dict:
