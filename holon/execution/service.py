@@ -1339,6 +1339,46 @@ class Kernel:
                                              requested_by="kernel"))
         return change
 
+    def reroute_approvals(self, actor: str | None = None) -> list[dict]:
+        """Re-derive the approver for every READY approval from the current authority table.
+
+        `approver` is written once, at mint, by `resolve_approver`. That is right for the moment a
+        plan is raised and wrong forever after: when an HOD is granted G2, the plans already queued
+        still name the Chair, because the column is a snapshot and nothing re-derives it.
+
+        MEASURED LIVE 2026-11-24: the CEO was raised to G3 and eight HODs to G2, and the queue did
+        not move -- 283 G2 and 107 G3 still read `approver='chair'`, 392 of 392. The authority
+        change was real; every reader kept reading the frozen value.
+
+        Returns one entry per row it moved. Only `ready` rows move: a `claimed` approval has an
+        agent already working it, and moving the approver under a live claim would leave the claim
+        pointing at someone who cannot sign it.
+        """
+        moved = []
+        for row in self.wconn.execute(
+                "SELECT id, parent_id, approver, grade FROM tasks "
+                "WHERE stage='approve' AND status='ready'").fetchall():
+            work = self.work.get(row["parent_id"])
+            author = None
+            needs = self.work.needs(row["id"])
+            if needs:
+                body = self.work.output(needs[0])
+                author = ((body or {}).get("body") or {}).get("author") if body else None
+            # the ORG rule, not a second copy: `resolve_approver` walks HOD -> CEO -> Chair and
+            # already refuses a self-approval
+            new = self.org.resolve_approver(work, row["grade"], author)
+            if new and new != row["approver"]:
+                with write_txn(self.wconn):
+                    self.wconn.execute("UPDATE tasks SET approver=?, updated_at=? WHERE id=?",
+                                       (new, now(), row["id"]))
+                    self.work._event("task", row["id"], row["approver"], new,
+                                     f"re-routed after an authority change: G{row['grade']} now "
+                                     f"sits with {new} (was {row['approver']})",
+                                     actor=actor or "kernel")
+                moved.append({"approval": row["id"], "grade": row["grade"],
+                              "from": row["approver"], "to": new})
+        return moved
+
     def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str,
                       requested_by: str | None = None, force: bool = False) -> dict:
         """The one way authority changes. The Chair sets it directly; for anyone else (including the kernel's

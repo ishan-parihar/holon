@@ -1140,6 +1140,18 @@ def cmd_hr_set_driver(args, k):
     _out(args, e, f"{e['id']}  {e['name']} now runs on {e['driver']}")
 
 
+@command("hr reroute", "chair",
+         "re-derive the approver for every ready approval from the current authority table: after "
+         "granting a grade, the plans already queued still name the old approver",
+         mutates=True)
+def cmd_hr_reroute(args, k):
+    moved = k.reroute_approvals(actor=vocab.CHAIR)
+    _out(args, {"moved": len(moved), "rows": moved},
+         f"re-routed {len(moved)} approval(s)"
+         + (f": {', '.join(f'{m['grade']}G {m['from']} -> {m['to']}' for m in moved[:8])}"
+            if moved else " (nothing was waiting on the old approver)"))
+
+
 @command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "
          "The authority table is the approval system's only policy store — a head with no row reads as no authority, "
          "so every approval escalates past them to the CEO and the Chair.",

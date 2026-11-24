@@ -34,12 +34,13 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon org` | any | the org chart |
 | `holon hr activate` `--reason` <employee> | chair | activate an employee |
-| `holon hr authority` `--reason` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
+| `holon hr authority` `--reason` `--force` <employee> <grade> | chair | set an employee's approval ceiling: the grade of plan they may sign off. The authority table is the approval system's only policy store — a head with no row reads as no authority, so every approval escalates past them to the CEO and the Chair. |
 | `holon hr fire` `--reason` `--successor` <employee> | chair | retire an employee; memory passes to the successor |
 | `holon hr hire` `--name` `--title` `--dept` `--jd` `--slot` `--roles` `--driver` `--reason` `--head` `--reports-to` `--task-classes` `--skills` `--max-concurrency` `--status` `--if-not-exists` | chair | hire an employee into a slot (or roles) of a department |
 | `holon hr key` `--revoke` <employee> | chair | issue an employee key for pull-mode sessions (replaces any previous key) |
 | `holon hr pause` `--reason` <employee> | chair | pause an employee |
 | `holon hr reassign` `--slot` `--roles` `--reason` <employee> | chair | change an employee's roles: the slots it now fills, or explicit roles |
+| `holon hr reroute` | chair | re-derive the approver for every ready approval from the current authority table: after granting a grade, the plans already queued still name the old approver |
 | `holon hr review` <employee> | any | an employee's record, computed from evidence |
 | `holon hr set-driver` `--driver` `--reason` <employee> | chair | rebind an employee to another harness driver: they keep their record, authority and memory (see `holon drivers`) |
 | `holon emp card` <employee> | any | the identity card a harness injects into an employee's system prompt |
@@ -324,3 +325,11 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
 | `holon help` | any | this command registry (--json: the manifest agents read) |
+
+## unclassified: topic
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon topic bind` `--title` <chat_id> <topic_id> <employee> | chair | bind a forum topic to an employee: the kernel mints the mapping (AD-007) |
+| `holon topic unbind` <chat_id> <topic_id> | chair | remove a topic binding; the topic stops resolving to that employee |
+| `holon topic list` | any | every topic bound to an employee, newest first (what the adapter reads) |
