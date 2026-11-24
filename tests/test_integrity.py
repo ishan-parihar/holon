@@ -2,6 +2,7 @@ import re
 """R1: `holon lint` (artifacts) and `holon doctor` (live state) catch what they claim to catch."""
 
 import contextlib
+import pathlib
 import io
 import json
 import os
@@ -4898,3 +4899,86 @@ class TheGateWritesAScopeItDoesNotEnforceCase(unittest.TestCase):
                       "the reader holds a task whose stage differs from the gate's: that is the "
                       "behaviour this document reports, and the reader and the check must agree "
                       "that it happens")
+
+
+class AStreakIsNotAGateTheChairCanReleaseCase(KernelCase):
+    """`automation_gates` holds two kinds of row, and only one of them is a gate.
+
+    A GATE (`state='gated'`, or `'probing'` for one whose probe has not resolved) holds work.
+    A STREAK (`state='retrying'`) is failures recorded below the threshold -- `is_gated` is False
+    for it and it blocks nothing.
+
+    MEASURED 2026-11-24: `breaker.unreleasable` selected every row and filtered only on
+    `check_id`, so 7 streak rows were reported among 64 "gates" and the message told the Chair
+    that `holon lifecycle release` would clear them. It answers "is not gated at plan; nothing to
+    release" for exactly those rows. A named fix that cannot work is worse than no fix: the reader
+    runs it, gets a refusal, and stops trusting the finding.
+    """
+
+    def _gates(self):
+        from holon.integrity import doctor
+        return [f for f in doctor.run(self.k) if f["check"] == "breaker.unreleasable"]
+
+    def test_the_count_excludes_retrying_streaks(self):
+        k = self.k
+        # one real gate and one streak, both without a check_id
+        k.wconn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak, gated_at, note) "
+            "VALUES ('work:tsk_gate', 'plan', 'gated', 'agent', 4, datetime('now'), 'failed: x')")
+        k.wconn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak, gated_at, note) "
+            "VALUES ('work:tsk_streak', 'plan', 'retrying', 'agent', 1, datetime('now'), 'failed: x')")
+        k.wconn.commit()
+        rows = self._gates()
+        self.assertTrue(rows, "a gate with no check must be reported")
+        msg = rows[0]["message"]
+        self.assertIn("1 automation gate(s)", msg,
+                      f"only the gated row counts: {msg}")
+        self.assertIn("retrying", msg,
+                      f"the excluded streaks must be named, not silently dropped: {msg}")
+
+    def test_the_named_fix_is_accepted_for_every_row_counted(self):
+        """The seam the defect lives on: release must accept the states this check counts."""
+        k = self.k
+        k.wconn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak, gated_at, note) "
+            "VALUES ('work:tsk_ok', 'plan', 'gated', 'agent', 4, datetime('now'), 'failed: x')")
+        k.wconn.commit()
+        from holon.execution.breaker import Breaker
+        self.assertTrue(Breaker(k.wconn).release("work:tsk_ok", "plan"),
+                        "a row this check counts must be one release accepts")
+
+
+class AReachWarningSaysWhetherTheCheckIsFailing(KernelCase):
+    """A warning that predicts a failure must not assert one that is not happening.
+
+    `smoke.reach` read "N path(s) a critical smoke check names are outside the declared reach, so
+    the check fails with a message that never mentions reach". MEASURED 2026-11-24: 6 paths behind
+    `(global)/model gateway`, that check `critical` and `ok`, and 0 of 32 critical checks failing --
+    the paths (/bin, /usr/local/bin, /dev/null) exist and are world-readable, so the checks naming
+    them PASS. The sentence claimed a failure that was not happening and sent the reader to
+    `holon isolation apply --force`, which changes nothing.
+
+    The round-23 measurement this rule exists for -- two critical checks blocking their departments
+    -- is the case where it earns its keep. A declaration gap alone is a latent risk, and a warning
+    that overstates it is the round-146 shape: a reader who runs the named fix and sees nothing
+    change stops trusting the finding.
+    """
+
+    def test_the_warning_does_not_claim_a_failure_it_did_not_observe(self):
+        # Read the SUITE'S own file, not the whole function: `inspect.getsource(doct)` is 1,400
+        # lines and an assertNotIn failure prints all of it. What matters is the string the
+        # warning emits, which lives in doctor.py either way.
+        src = pathlib.Path("holon/integrity/doctor.py").read_text()
+        self.assertNotIn("so the check fails with a message that never mentions reach", src,
+                         "the warning must not assert a failure it did not observe")
+        self.assertIn("passing today", src,
+                      "and must say when the checks it names are passing")
+
+    def test_the_warning_names_the_paths_it_means(self):
+        """The other half: this must not become a warning that says nothing."""
+        import inspect
+        from holon.integrity import doctor
+        src = inspect.getsource(doctor)
+        self.assertIn("_reach_blocked[:4]", src,
+                      "the paths must still be named, or the reader has nothing to act on")
