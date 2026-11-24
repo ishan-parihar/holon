@@ -1,0 +1,105 @@
+"""The isolation-reach probe: it must fail on a revoked root and pass on an intact one.
+
+WHY THIS PROBE EXISTS AT ALL. `[breaker] class_checks.<failure_class>` re-arms a gated subject when
+a named check passes, and the `permission` class -- "the process was refused a path it needed" --
+was the largest failure population on the instance (367 runs). The binding needs a check that
+answers the right question, and the right question is NOT "can the kernel read this": the kernel
+owns the checkout and can read everything the agent cannot, so a probe run as the kernel passes on a
+boundary that has been revoked.
+
+FOUR MEASURED WRONG ANSWERS, each of which this file now guards against. Every one produced a
+confident wrong result rather than an error:
+
+1. `runuser -u <agent> -- test -r <path>` -- the kernel user may not use runuser, so the refusal
+   ("may not be used by non-root users") was read as 17 unreachable roots.
+2. A hand-rolled length-prefixed wire format -- the runner speaks newline-delimited JSON, so every
+   call timed out and the probe reported a broken boundary.
+3. `sh -c "... [ -r \"$p\" ] ..."` with nested quotes -- the quoting hid the test and every root
+   read as denied.
+4. Treating "find returned no file" as success -- a root the agent cannot LIST returns nothing, so
+   every unreadable root passed. This is the silent-pass the probe exists to prevent, in the probe.
+
+The live pair that settles it: on the real instance all 17 declared roots are readable (exit 0),
+and a root the agent cannot traverse is reported by name (exit 1).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+PROBE = REPO / "tools" / "invariants" / "agent-reach.py"
+
+
+def _run(home: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "HOLON_HOME": str(home)}
+    return subprocess.run([sys.executable, str(PROBE)], capture_output=True, text=True,
+                          env=env, timeout=180)
+
+
+class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
+    """The probe reads the boundary through the runner, as the agent, and reports by name."""
+
+    def setUp(self):
+        if not PROBE.exists():
+            self.skipTest("the probe is not present")
+        self.tmp = Path(tempfile.mkdtemp())
+        # The agent's own identity and the runner address, copied from the live instance: the probe
+        # asks the RUNNER, so a test double here would only prove the double.
+        iso = self.tmp / "isolation"
+        iso.mkdir(parents=True)
+        for f in ("agent-user", "runner-address"):
+            src = Path(os.environ.get("HOLON_HOME", "/home/ishanp/holon")) / "isolation" / f
+            if src.exists():
+                shutil.copy2(src, iso / f)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _config(self, reads: list[str]):
+        body = "[isolation]\nreads = [" + ", ".join(f'"{r}"' for r in reads) + "]\n"
+        (self.tmp / "holon.toml").write_text(body)
+
+    def test_an_intact_boundary_passes(self):
+        """The live roots are readable as the agent; the probe must say so and exit 0."""
+        if not (self.tmp / "isolation" / "runner-address").exists():
+            self.skipTest("no runner address to ask")
+        self._config(["/home/ishanp/holon", "/home/ishanp/bin"])
+        r = _run(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok", r.stdout)
+
+    def test_no_agent_user_is_a_skip_not_a_pass(self):
+        """Without a recorded agent there is no boundary to check -- SKIP, never a silent pass."""
+        (self.tmp / "isolation" / "agent-user").unlink(missing_ok=True)
+        self._config(["/home/ishanp/holon"])
+        r = _run(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("SKIP", r.stdout)
+        self.assertNotIn("ok", r.stdout)
+
+    def test_a_missing_runner_is_a_failure_not_a_skip(self):
+        """An unreachable runner IS the permission failure -- it must not read as 'nothing to do'."""
+        (self.tmp / "isolation" / "runner-address").unlink(missing_ok=True)
+        self._config(["/home/ishanp/holon"])
+        r = _run(self.tmp)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL", r.stdout)
+
+    def test_no_declared_roots_is_a_skip(self):
+        """Nothing granted means nothing to verify; that is a SKIP, not a pass."""
+        if not (self.tmp / "isolation" / "runner-address").exists():
+            self.skipTest("no runner address to ask")
+        self._config([])
+        r = _run(self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("SKIP", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,38 @@
+{
+  "title": "the self-healing loop, graded work, and gate re-arm (2026-11-24)",
+  "docs": [
+    {
+      "path": "research/audits/context-pack-2026-11-24-self-healing-graded-work/ASK.md",
+      "role": "ask",
+      "name": "A-ASK",
+      "purpose": "the open decision and what the reviewer is asked"
+    },
+    {
+      "path": "research/audits/context-pack-2026-11-24-self-healing-graded-work/EVIDENCE.md",
+      "role": "evidence",
+      "name": "B-EVIDENCE",
+      "purpose": "every figure, with its source and the corrections already made"
+    },
+    {
+      "path": "docs/INTENT.md",
+      "role": "law",
+      "name": "C-LAW-INTENT",
+      "purpose": "the laws a proposal must survive"
+    },
+    {
+      "path": "docs/BYLAWS.md",
+      "role": "law",
+      "name": "D-LAW-BREAKER",
+      "purpose": "the breaker/class_checks contract, verbatim",
+      "slices": [
+        "@## 6. `holon.toml` reference..@## 7"
+      ]
+    },
+    {
+      "path": "docs/design/2026-11-24-self-healing-and-graded-work-audit.md",
+      "role": "analysis",
+      "name": "E-AUDIT",
+      "purpose": "the artefact under review: four findings and their fixes"
+    }
+  ]
+}
