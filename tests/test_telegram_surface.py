@@ -2251,6 +2251,119 @@ class TheWindowScreenHasACaller(unittest.TestCase):
         self.assertIn("17", body, "the window screen did not render the kernel's counts")
 
 
+class TheTurnIsRecordedInTheKernel(unittest.TestCase):
+    """C-7. A conversation that leaves no record is a conversation the org cannot audit.
+
+    THE OPERATOR'S RULING (Q10): *"both directions, kernel-recorded."* The adapter already sends
+    `msg reply` for a typed answer, so the verb exists; what was missing is that a turn with an
+    AGENT wrote nothing at all -- the phone showed the answer and the kernel never knew it happened.
+
+    The shape is the kernel's own thread rule, not a new one: the operator's sentence is a `dm`
+    from the Chair to `emp:<id>`, and the agent's reply is an `answer` to THAT message, which
+    `Work.reply` files in the same thread and acks. `msg thread <id>` then shows both sides.
+
+    **The kind is the safety property.** `_pending_messages` re-offers every unacked `question` or
+    `request` addressed to the Chair on every heartbeat until something advances the cursor. A turn
+    recorded as either would put the whole conversation back in the digest forever -- the surface
+    would chase its own history. `dm` and `answer` are the two kinds it does not chase, and the
+    test below pins that against the real selector rather than against a comment.
+    """
+
+    def _bot(self, reply="the agent answered"):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        self.calls = []
+        k.run = lambda *a: self.calls.append(a) or '{"id": "msg_1"}'
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("record"))
+        bot._agent_turn = lambda text, topic, employee: reply
+        return bot, api
+
+    def test_a_turn_records_the_sentence_and_the_answer(self):
+        bot, _api = self._bot()
+        # `_answer_locked` reads `topic_employee` for the record, so it is set BEFORE the turn --
+        # the same order `_handle_text` produces.
+        bot.topic_employee = "emp_rook"
+        bot._answer_locked(1, "what is the status?", topic=77)
+        verbs = [c[:2] for c in self.calls]
+        self.assertIn(("msg", "send"), verbs, "the sentence was not recorded")
+        self.assertIn(("msg", "reply"), verbs, "the answer was not recorded")
+
+    def test_the_sentence_is_a_dm_and_the_answer_is_an_answer(self):
+        """The kinds the digest does not chase. A `question` here would re-offer every turn.
+
+        The sentence NAMES its kind (`--kind dm`); the answer's kind is `Work.reply`'s own default
+        and is asserted by the verb being `reply` at all -- `msg reply` cannot be told a kind, so
+        "it is an answer" is the kernel's guarantee rather than this adapter's argument.
+        """
+        bot, _api = self._bot()
+        bot.topic_employee = "emp_rook"
+        bot._answer_locked(1, "what is the status?", topic=77)
+        send = [c for c in self.calls if c[:2] == ("msg", "send")][0]
+        self.assertIn("--kind", send)
+        self.assertEqual("dm", send[send.index("--kind") + 1],
+                         "the sentence is a kind the digest re-offers forever")
+        self.assertTrue([c for c in self.calls if c[:2] == ("msg", "reply")],
+                        "the answer was not filed as a reply, which is the `answer` kind")
+
+    def test_the_answer_replies_to_the_sentence_not_to_the_chair(self):
+        """`Work.reply` files a reply in the thread of the message it answers, so the id it is
+        handed decides whether both sides are reachable through `msg thread`."""
+        bot, _api = self._bot()
+        bot.topic_employee = "emp_rook"
+        bot._answer_locked(1, "what is the status?", topic=77)
+        send = [c for c in self.calls if c[:2] == ("msg", "send")][0]
+        reply = [c for c in self.calls if c[:2] == ("msg", "reply")][0]
+        # `msg send <to> <body> ...` -> the id comes back as msg_1 and is what reply names
+        self.assertIn("msg_1", reply, f"the reply does not answer the sentence: {reply}")
+
+    def test_the_reply_passes_no_kind_flag_because_the_verb_has_none(self):
+        """A STUB CANNOT SEE THIS, AND THAT IS WHY IT IS PINNED.
+
+        `msg reply` accepts the id, the body and `--literal` only (`cli.py:2854`); the kind is
+        `Work.reply`'s own default. The first draft passed `--kind answer`, argparse refused the
+        whole call, and the `except` that keeps a locked kernel from eating the answer swallowed
+        the usage error too -- so the sentence was filed and the answer was not, with every test
+        green because every test stubbed `k.run`.
+
+        Found by driving `_record_turn` against a REAL kernel and reading `msg thread` back: one
+        message where there should have been two. The assertion is on the exact argv, because the
+        property is "the flag is absent", which a stub that accepts anything cannot express.
+        """
+        bot, _api = self._bot()
+        bot.topic_employee = "emp_rook"
+        bot._answer_locked(1, "what is the status?", topic=77)
+        reply = [c for c in self.calls if c[:2] == ("msg", "reply")][0]
+        self.assertNotIn("--kind", reply,
+                         f"the reply passes a flag msg reply does not have: {reply}")
+        # `--as emp:<id>` is what makes the record TRUE: this process holds the Chair key, so
+        # without it the answer is filed `chair -> chair` and the agent who answered is absent
+        # from the only durable copy. With it the thread reads `emp:<id> -> chair`.
+        self.assertEqual(("msg", "reply", "msg_1", "the agent answered",
+                          "--as", "emp_rook", "--literal"), reply)
+
+    def test_a_turn_with_no_agent_records_nothing(self):
+        """The read-only worker's answer is a kernel READ, already in the trajectory. Recording it
+        as a message would double every dashboard question into the org's inbox."""
+        bot, _api = self._bot(reply=None)
+        bot._answer_locked(1, "what is the status?", topic=None)
+        self.assertEqual([], [c for c in self.calls if c[:2] in (("msg", "send"), ("msg", "reply"))])
+
+    def test_a_kernel_that_cannot_record_does_not_lose_the_answer(self):
+        """The record is a CONSEQUENCE of the turn, not a precondition. A kernel that refuses the
+        write must still leave the reader holding the agent's answer."""
+        bot, api = self._bot()
+        bot.topic_employee = "emp_rook"
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        k = bot.k
+        k.run = lambda *a: (_ for _ in ()).throw(RuntimeError("the database is locked"))
+        bot._answer_locked(1, "what is the status?", topic=77)
+        self.assertTrue(any("the agent answered" in s for s in sent),
+                        "a failed record swallowed the agent's answer")
+
+
 class TheBookIsReplacedNotMerged(unittest.TestCase):
     """A-2's refresh is only half a fix if it can add and never remove.
 
