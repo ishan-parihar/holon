@@ -63,8 +63,16 @@ _PATTERNS = (
         r"permission denied|operation not permitted|EACCES|EPERM", re.I)),
     # A library the harness needs is not installed. Measured: 23 runs dying at the loader with
     # "error while loading shared libraries". The harness's own packaging, not the kernel's.
+    # A library the harness needs is not installed. Measured: 23 runs dying at the loader with
+    # "error while loading shared libraries". The harness's own packaging, not the kernel's.
+    #
+    # AND THE KERNEL'S OWN REFUSAL, which is the same shape: the command does not resolve on this
+    # machine, so nothing ran. Measured 2026-11-24: 13 failed runs whose entire 222-byte log was
+    # "REFUSED: its command does not resolve on this machine" read as unclassifiable, because the
+    # classifier did not know the kernel's own words. The kernel wrote that evidence itself.
     ("missing_dependency", re.compile(
-        r"error while loading shared libraries|cannot open shared object file", re.I)),
+        r"error while loading shared libraries|cannot open shared object file"
+        r"|REFUSED: its command does not resolve", re.I)),
     # The harness's own configuration did not parse. Measured: 2 runs refusing to start on an
     # invalid TOML file.
     ("invalid_configuration", re.compile(
