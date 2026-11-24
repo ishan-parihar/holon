@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import unittest
 
+from holon.execution.org import approver_ref
 from tests.helpers import KernelCase
 
 
@@ -99,3 +100,58 @@ class AnUnsignableGradeIsNamedAtMintTime(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheCeilingIsReadAtTheTasksOwnClass(KernelCase):
+    """The ceiling and the routing rule must consult ONE population.
+
+    `max_employee_grade()` read `authority_of(ref, None)` -- the `*` row only -- while
+    `authority_of` itself reads the per-class row FIRST and falls back to `*`. So the two disagreed
+    the moment a per-class row existed.
+
+    MEASURED LIVE 2026-11-24: three per-class rows exist, all LOWER than their `*` row (the CEO
+    holds G3 `*` but G2 on `improvement`). The ceiling reported 3, and **96 ready G3 approvals sat
+    named to the CEO at task_class=improvement** -- each unsignable by its named approver, while the
+    warning that exists to catch exactly this stayed silent because it compared against the `*` row.
+    `resolve_approver` would have sent all 96 to the Chair, and the queue reads the row, so the row
+    and the rule disagreed and only the row was consulted.
+
+    R2.3 of the round-149 Hydrogen review named the mismatch; the live rows are what made it urgent.
+    """
+
+    def test_a_per_class_row_lowers_the_ceiling_at_that_class(self):
+        k = self.k
+        head = k.org.head_of(k.org.ceo()["dept_id"]) if k.org.ceo() else None
+        ceo = k.org.ceo()
+        k.org.set_authority(approver_ref(ceo["id"]), "novel", 1, "a narrow class grant")
+        self.assertEqual(k.org.max_employee_grade("novel"), 1,
+                         "the ceiling at a class must read that class's row")
+        self.assertGreaterEqual(k.org.max_employee_grade(None), 1,
+                                "and the `*` ceiling is unaffected by a class row")
+
+    def test_a_grade_above_the_class_ceiling_is_warned_at_mint(self):
+        """The whole point: the mint-time warning must see the class ceiling, not the `*` one."""
+        k = self.k
+        ceo = k.org.ceo()
+        k.org.set_authority(approver_ref(ceo["id"]), "novel", 1, "a narrow class grant")
+        # a G2 plan at `novel` is above the class ceiling of 1 but at or below the `*` ceiling
+        before = k.wconn.execute(
+            "SELECT count(*) FROM events WHERE note LIKE '%over-grade approval%'").fetchone()[0]
+        k.work.propose(title="novel grade two", intent="x", steps="one step",
+                       apply={"kind": "employee_status"}, approver="chair", grade=2,
+                       task_class="novel")
+        after = k.wconn.execute(
+            "SELECT count(*) FROM events WHERE note LIKE '%over-grade approval%'").fetchone()[0]
+        self.assertGreater(after, before,
+                           "a plan above its CLASS ceiling must be warned even when the `*` "
+                           "ceiling would allow it")
+
+    def test_the_sql_twin_and_the_python_twin_agree(self):
+        """Two computations of one number is how a warning and a finding part company."""
+        k = self.k
+        ceo = k.org.ceo()
+        for cls, g in (("novel", 1), ("other", 2)):
+            k.org.set_authority(approver_ref(ceo["id"]), cls, g, "fixture")
+        for cls in (None, "novel", "other", "unlisted"):
+            self.assertEqual(k.org.max_employee_grade(cls),
+                             k.work.max_employee_grade(cls),
+                             f"the SQL and Python ceilings disagree at {cls!r}")

@@ -307,15 +307,15 @@ class Work:
             rows = self.conn.execute("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]
 
-    def max_employee_grade(self) -> int:
+    def max_employee_grade(self, task_class: str | None = None) -> int:
         """The highest grade any active or probation employee can sign. -1 when nobody can sign.
 
         ONE DEFINITION, shared: `Work.propose` warns against this ceiling at mint time (G1(b) and
         `doctor`'s `approvals.unreachable` reports the same number, so the finding an operator reads
         and the warning a proposal emits cannot describe different worlds. Written as one constant
         on `Work` because `Work` owns this connection and holds no reference to `Org`; the SQL is
-        `Org.authority_of(approver, None)` maxed, which is the `*` authority an approval at an
-        unlisted task class falls back to.
+        `Org.authority_of(approver, task_class)` maxed, which prefers the per-class row and
+        falls back to `*`.
 
         -1 rather than 0: a grade of 0 is signable by someone holding G0, and an empty roster holds
         nothing. 0 would make every proposal look signable by nobody in particular -- the quiet form
@@ -325,10 +325,20 @@ class Work:
         # `REPLACE`: stripping `'emp_'` leaves a leading colon and matches nobody, which reads as an
         # empty roster -- every proposal then "exceeds" a ceiling of -1 and the warning is noise.
         # Measured: that first version made all 6 guard tests wrong in the same direction at once.
+        # AND `task_class` IS PASSED THROUGH, because the ceiling and the routing rule must read one
+        # population. `Org.max_employee_grade` had the same hole: it read the `*` row only while
+        # `authority_of` reads the per-class row first, so the CEO holding G3 `*` and G2
+        # `improvement` was reported as a ceiling of 3 while 96 ready G3 approvals at that class sat
+        # named to them, unsignable. Both twins take the class now; the SQL picks the per-class row
+        # when one exists for that approver and falls back to `*` otherwise, exactly as
+        # `authority_of` does.
         rows = self.conn.execute(
             "SELECT max(a.max_grade) FROM authority a JOIN employees e ON e.id = "
-            "substr(a.approver, 5) WHERE a.approver LIKE 'emp:%' AND a.task_class = '*' "
-            "AND e.status IN ('active','probation')").fetchone()
+            "substr(a.approver, 5) WHERE a.approver LIKE 'emp:%' "
+            "AND a.task_class = COALESCE("
+            "  (SELECT a2.task_class FROM authority a2 WHERE a2.approver = a.approver "
+            "   AND a2.task_class = ? LIMIT 1), '*') "
+            "AND e.status IN ('active','probation')", (task_class or "*",)).fetchone()
         return rows[0] if rows and rows[0] is not None else -1
 
 
@@ -1414,7 +1424,7 @@ class Work:
             # it is created. A WARNING, never a refusal: the grade is correct (the floor is right) and
             # refusing would strand the work. The event rides the work row's own hash chain, so
             # nothing new is carried and no schema changes (law 6).
-            ceiling = self.max_employee_grade()
+            ceiling = self.max_employee_grade(work.get("task_class"))
             if grade > ceiling:
                 self._event("work", work["id"], None, None,
                             f"over-grade approval: G{grade} cannot be signed by any active employee "

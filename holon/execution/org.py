@@ -76,6 +76,67 @@ class Org:
                 "INSERT OR IGNORE INTO authority (approver, task_class, max_grade, updated_at, reason) VALUES (?,?,?,?,?)",
                 (CHAIR, "*", CHAIR_MAX, now(), "the Chair holds full authority"))
 
+    # ── the hod scope ─────────────────────────────────────────────────────
+    #
+    # A department head's reach is their OWN department and no other. This is the whole of the
+    # `hod` actor class (vocab.ACTOR_CLASSES): the class says "a head", this says "whose".
+    #
+    # IT LIVES HERE, NOT IN THE CLI. Law: *"a grant of authority checked at the edge is a grant
+    # the next entry point forgets"* -- every caller, script and in-process path inherits the rule
+    # instead of re-implementing it. The Telegram adapter is the second entry point that would
+    # otherwise skip a check written in `holon/cli.py`.
+    def in_department(self, actor, dept: str) -> bool:
+        """May this actor act inside `dept`? The Chair may, everywhere.
+
+        The actor arrives as `emp:<id>` (Principal.actor). A Principal object is accepted too
+        rather than silently returning False: a caller passing one would otherwise be told "you
+        head nothing", which reads as an authority refusal instead of the type error it is.
+        """
+        if actor == CHAIR:
+            return True
+        if not isinstance(actor, str):
+            actor = getattr(actor, "actor", None) or ""
+        if not actor.startswith("emp:"):
+            return False
+        try:
+            e = self.employee(actor[4:])
+        except (LookupError, KeyError):
+            return False
+        if e.get("status") not in ("active", "probation"):
+            return False
+        # THE HEADSHIP MUST BE OF *THIS* DEPARTMENT. `is_head` is "is this person a head
+        # somewhere", not "are they the head here" -- reading it alone let the head of eng act in
+        # executive, which is the cross-department escalation this class exists to prevent.
+        if e.get("is_head"):
+            return (e.get("dept") or "") == (dept or "")
+        try:
+            roles = json.loads(e.get("roles") or "[]")
+        except (ValueError, TypeError):
+            roles = []
+        # THE ROLE IS THE WHOLE RULE, DEPARTMENT-SCOPED. A fallback to "same department" would
+        # make every employee the head of their own department -- a maker could hire into their
+        # own team. No `head` role over THIS department, no reach.
+        return "head" in roles and (e.get("dept") or "") == (dept or "")
+
+    def _require_department(self, actor, dept: str) -> None:
+        """Refuse unless `actor` may act in `dept`. The one guard the write paths share.
+
+        Deliberately not a bare `in_department`: a write must fail LOUD, and a boolean that is
+        False for six different reasons produces six different wrong messages. This names the
+        department and who was refused.
+        """
+        if self.in_department(actor, dept):
+            return
+        who = getattr(actor, "actor", actor) or "(nobody)"
+        try:
+            d = self.dept(dept)
+            label = f"{d.get('name') or d['slug']} ({d['slug']})"
+        except LookupError:
+            label = str(dept)
+        raise PermissionError(
+            f"{who} may not act in {label}: a head's reach is the department they head. "
+            f"The Chair may act anywhere.")
+
     # ── departments ───────────────────────────────────────────────────────
     def create_dept(self, slug: str, name: str, mission: str | None = None, parent: str | None = None,
                     profile: dict | None = None) -> dict:
@@ -89,6 +150,55 @@ class Org:
                 " VALUES (?,?,?,?,?,?,?,?)", (did, slug, name, mission, parent_id, g["name"], json.dumps(g), now()))
             self._event("dept", did, None, "active", f"created {slug} with profile {g['name']}")
         return self.dept(slug)
+
+    def set_head(self, dept: str, employee: str, reason: str) -> dict:
+        """Make an employee the head of a department. The verb the data had no way to express.
+
+        `head_id` is written at HIRE time when the slot contains `head` (:275) and by `fire` (the
+        successor, :384) -- and by nothing else. So a department that lost its head, or was created
+        without one, had no way back: the Chair's decision could not be represented.
+
+        MEASURED 2026-11-24, AND IT IS WHY THIS EXISTS: `dept list` reported
+        `ops head=-` while Rook, Ada, Ves and Juno all sat in it. `pioneer` was closed by removing
+        its head (`status='closed', head_id=NULL`), and `ops` was left in the same state without the
+        closure. Ruled the same day: Rook heads `ops` as well as `platform-ops`.
+
+        Refuses rather than guesses, because each of these is a case where the alternative is a
+        department answering to the wrong person:
+
+        - an employee in another department -- a head is drawn from the department's own roster;
+        - a retired or probationary-free employee -- `fire()` would immediately re-vacate it;
+        - an unknown id -- a fabricated head reads as a real one to every reader downstream.
+        """
+        try:
+            emp = self.employee(employee)
+        except LookupError as exc:
+            raise ValueError(
+                f"no employee {employee!r}: a department must have a head who exists") from exc
+        d = self.dept(dept)
+        if emp["dept_id"] != d["id"]:
+            raise ValueError(
+                f"{emp['name']} is in {emp.get('dept') or 'another department'}, not {d['slug']}: "
+                f"a head is drawn from the department's own roster")
+        if emp.get("status") not in ("active", "probation"):
+            raise ValueError(f"{emp['name']} is {emp.get('status')!r}; a retired employee would "
+                             f"leave the department headless again on the next sweep")
+        with write_txn(self.conn):
+            before = d.get("head_name") or "nobody"
+            self.conn.execute("UPDATE departments SET head_id=? WHERE id=?", (emp["id"], d["id"]))
+            self._event("dept", d["id"], before, emp["name"], reason)
+        return {"dept": d["slug"], "head_id": emp["id"], "head_name": emp["name"],
+                "previous": before}
+
+    def clear_head(self, dept: str, reason: str) -> bool:
+        """Vacate a headship without closing the department. False when it was already vacant."""
+        d = self.dept(dept)
+        if not d.get("head_id"):
+            return False
+        with write_txn(self.conn):
+            self.conn.execute("UPDATE departments SET head_id=NULL WHERE id=?", (d["id"],))
+            self._event("dept", d["id"], d.get("head_name") or "?", None, reason)
+        return True
 
     def remove_dept(self, dept: str, reason: str, *, force: bool = False) -> dict:
         """Retire a department and everything that would otherwise be orphaned by it.
@@ -196,7 +306,7 @@ class Org:
              head: bool = False, reports_to: str | None = None, task_classes: list[str] | None = None,
              skills: list[str] | None = None, max_concurrency: int = 1, employee_id: str | None = None,
              status: str = "probation", restore: bool = False,
-             if_not_exists: bool = False) -> dict:
+             if_not_exists: bool = False, actor=None) -> dict:
         """Hire into a slot of the department's profile (`slot`) or into explicit `roles`. The stages an
         employee may claim follow from its roles; a slot or role list containing 'head' makes the hire the head.
 
@@ -204,6 +314,19 @@ class Org:
         same department twice, not two departments. It requires `slot` -- a roles-only hire occupies
         no slot and has no natural key to match on.
         """
+
+        # THE SCOPE CHECK. `actor` is the acting principal (`emp:<id>` or `chair`); None means the
+        # kernel itself -- a bootstrap or a migration -- which is unrestricted. A head may hire
+        # into their own department and may NOT mint another head: headship is the Chair's to
+        # give, because a head who can create heads can create a rival.
+        if actor is not None:
+            self._require_department(actor, dept)
+            if head:
+                me = self.employee(actor[4:] if str(actor).startswith("emp:") else actor)
+                if "head" in (me.get("roles") or []):
+                    raise PermissionError(
+                        "a head may not mint another head: headship is the Chair's to give")
+
         roles = sorted(set(roles or []) | set(self.slot_roles(dept, slot) if slot else []))
         try:
             bylaws.stages_for(roles)
@@ -321,10 +444,13 @@ class Org:
         r = self.conn.execute("SELECT head_id FROM departments WHERE id=?", (dept_id,)).fetchone()
         return self.employee(r["head_id"]) if r and r["head_id"] else None
 
-    def reassign(self, eid: str, reason: str, roles: list[str] | None = None, slots: list[str] | None = None) -> dict:
+    def reassign(self, eid: str, reason: str, roles: list[str] | None = None,
+                 slots: list[str] | None = None, actor=None) -> dict:
         """Change an employee's roles (explicitly, or by the slots of its department's profile it now fills).
         Headship is not changed here: a head keeps 'head', and nobody else gains it (hire or fire for that)."""
         e = self.employee(eid)
+        if actor is not None:
+            self._require_department(actor, e.get("dept") or "")
         new = set(roles or [])
         for s in slots or []:
             new |= set(self.slot_roles(e["dept"], s))
@@ -369,9 +495,16 @@ class Org:
             self._event("employee", eid, e["status"], status, reason)
         return self.employee(eid)
 
-    def fire(self, eid: str, reason: str, successor: str | None = None) -> dict:
+    def fire(self, eid: str, reason: str, successor: str | None = None, actor=None) -> dict:
         """Retire an employee. Their memory scope stays and passes to the successor."""
         e = self.employee(eid)
+        # A head may retire their own people. Retiring the department's HEAD is the Chair's: it
+        # vacates the department, and a head who could do that could rule by attrition.
+        if actor is not None:
+            self._require_department(actor, e.get("dept") or "")
+            if e.get("is_head") or "head" in (e.get("roles") or []):
+                raise PermissionError(
+                    f"{e.get('name')} is a department head: only the Chair retires a head")
         if e["status"] == "retired":
             raise OrgError(f"{eid} is already retired")
         if successor:
@@ -402,6 +535,124 @@ class Org:
                     frontier.append(r[0])
         return out
 
+    # ── topic bindings (AD-007) ───────────────────────────────────────────
+    #
+    # A forum topic may exist per employee or HOD. The mapping is MINTED HERE, not by the adapter:
+    # AD-007's invariant is that a topic's `emp:<id>` comes from the kernel, and its falsifier is
+    # "a topic whose emp:<id> was inferred from a platform-side channel id rather than minted by
+    # the kernel". An adapter that wrote this row would be asserting kernel provenance it does not
+    # have -- the falsifier wearing the invariant's clothes.
+    #
+    # What the adapter does with this: reads it (`topic list`) to learn who is speaking in a topic,
+    # and calls `bind_topic` when a topic is created. It never authors the employee id.
+
+    def bind_topic(self, chat_id: int, topic_id: int, employee: str, *, title: str = "") -> dict:
+        """Bind a forum topic to an employee. The kernel mints this mapping; nothing else does.
+
+        Refuses rather than guesses, because every refusal here is a case where the alternative is
+        a conversation that answers as the wrong agent:
+
+        - an employee who does not exist: a topic bound to nobody renders as "somebody";
+        - a non-positive topic id: a private chat has no topic, and binding one would make the
+          Chair's own conversation resolve to an employee;
+        - a re-bind: the same topic already belongs to someone, and silently moving it would hand
+          one agent's conversation to another. Unbind first, explicitly.
+        """
+        eid = (employee or "").strip()
+        if not eid:
+            raise ValueError("a topic binding needs an employee; an empty one makes the topic "
+                             "answer as nobody")
+        try:
+            emp = self.employee(eid)
+        except LookupError as exc:
+            raise ValueError(f"no employee {eid!r}: a topic must bind to someone who exists") from exc
+        if emp.get("status") not in ("active", "probation"):
+            raise ValueError(f"employee {eid} is {emp.get('status')!r}; a topic bound to a retired "
+                             f"employee would answer as someone who has left")
+        if not topic_id or int(topic_id) <= 0:
+            raise ValueError("a topic binding needs a real topic id; a private chat is the "
+                             "Chair's own conversation and binds to nobody")
+        with write_txn(self.conn):
+            row = self.conn.execute(
+                "SELECT employee_id FROM topic_bindings WHERE chat_id=? AND topic_id=?",
+                (int(chat_id), int(topic_id))).fetchone()
+            if row is not None:
+                raise ValueError(f"topic {topic_id} in chat {chat_id} is already bound to "
+                                 f"{row[0]}; unbind it first")
+            self.conn.execute(
+                "INSERT INTO topic_bindings (chat_id, topic_id, employee_id, title, minted_by, "
+                "created_at) VALUES (?,?,?,?,'kernel',?)",
+                (int(chat_id), int(topic_id), eid, title or "", now()))
+            self._event("topic", f"{chat_id}:{topic_id}", "unbound", eid,
+                        "minted by the kernel (AD-007)")
+        return {"chat_id": int(chat_id), "topic_id": int(topic_id), "employee_id": eid,
+                "title": title or "", "minted_by": "kernel"}
+
+    def unbind_topic(self, chat_id: int, topic_id: int) -> bool:
+        """Remove a binding. False when there was none, which is not an error."""
+        with write_txn(self.conn):
+            cur = self.conn.execute("DELETE FROM topic_bindings WHERE chat_id=? AND topic_id=?",
+                                    (int(chat_id), int(topic_id)))
+            if cur.rowcount:
+                self._event("topic", f"{chat_id}:{topic_id}", "bound", "unbound",
+                            "unbound by the Chair")
+        return bool(cur.rowcount)
+
+    def topic_bindings(self) -> list[dict]:
+        """Every binding, newest first, with the employee's name beside it.
+
+        The adapter reads this at start (`_load_bindings`) and after each bind. A row whose
+        employee has since been deleted disappears with them (`ON DELETE CASCADE`), so a stale
+        binding cannot outlive the person it named.
+        """
+        # AN UNMIGRATED INSTANCE READS EMPTY, NOT A CRASH. `--mode ro` skips `migrate`, so a
+        # read-only reader of an instance that predates migration 0041 hits "no such table". That
+        # must answer "no topics are bound" -- which is true -- rather than surfacing a raw
+        # `sqlite3.OperationalError` that reads as a kernel fault. Measured 2026-11-24: `topic
+        # list --mode ro` on the live instance did exactly that.
+        try:
+            out = []
+            for r in self.conn.execute(
+                    "SELECT b.chat_id, b.topic_id, b.employee_id, b.title, b.minted_by, "
+                    "b.created_at, e.name AS employee_name, e.status AS employee_status "
+                    "FROM topic_bindings b LEFT JOIN employees e ON e.id=b.employee_id "
+                    "ORDER BY b.created_at DESC"):
+                d = dict(r)
+                d["retired"] = d.pop("employee_status", None) not in ("active", "probation")
+                out.append(d)
+            return out
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return []
+            raise
+
+    def topic_binding(self, chat_id: int, topic_id: int) -> dict | None:
+        """One binding, or None. None means the caller must REFUSE, never default (AD-007)."""
+        # A RETIRED EMPLOYEE STOPS RESOLVING. `fire()` sets `status='retired'`; it does not delete
+        # the row, so `ON DELETE CASCADE` never fires and a topic bound to someone who left would
+        # go on answering as them. That is the "reaper that asks whether the row exists misses every
+        # subject the law retires by status" shape: the row is still there, the person is not.
+        #
+        # The binding itself is KEPT -- it is the record of what was minted and to whom -- but the
+        # lookup returns None, which is AD-007's "refuse, never default".
+        try:
+            r = self.conn.execute(
+                "SELECT b.chat_id, b.topic_id, b.employee_id, b.title, b.minted_by, b.created_at, "
+                "e.name AS employee_name, e.status AS employee_status "
+                "FROM topic_bindings b LEFT JOIN employees e ON e.id=b.employee_id "
+                "WHERE b.chat_id=? AND b.topic_id=?",
+                (int(chat_id), int(topic_id))).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        if r is None:
+            return None
+        out = dict(r)
+        if out.pop("employee_status", None) not in ("active", "probation"):
+            return None
+        return out
+
     # ── authority ─────────────────────────────────────────────────────────
     def authority_of(self, approver: str, task_class: str | None) -> int:
         rows = {r["task_class"]: r["max_grade"] for r in self.conn.execute(
@@ -425,7 +676,7 @@ class Org:
                           (approver, task_class, max_grade, now(), reason))
         self._event("authority", f"{approver}/{task_class}", f"G{before}", f"G{max_grade}", reason)
 
-    def max_employee_grade(self) -> int:
+    def max_employee_grade(self, task_class: str | None = None) -> int:
         """The highest grade ANY active or probation employee can sign. -1 when none can sign anything.
 
         ONE RULE, TWO CONSUMERS -- the same discipline as `automations.duplicate_groups`:
@@ -442,8 +693,21 @@ class Org:
         # The same ONE rule `Work.max_employee_grade` computes in SQL (which `propose` warns
         # against); computed here in Python so the identity can be asserted from a test rather than
         # trusted -- if the two ever disagree, the warning and the finding describe different worlds.
-        grades = [self.authority_of(approver_ref(e["id"]), None) for e in self.conn.execute(
-            "SELECT id FROM employees WHERE status IN ('active','probation')")]
+        # `task_class` IS THE WHOLE POINT AND IT WAS MISSING. This read `authority_of(ref, None)`
+        # -- the `*` row only -- while `authority_of` itself reads the per-class row FIRST and falls
+        # back to `*`. So the ceiling and the routing rule consulted different populations.
+        #
+        # MEASURED LIVE 2026-11-24: three per-class rows exist, all LOWER than their `*` row (the
+        # CEO holds G3 `*` but G2 on `improvement`). The ceiling reported 3, and **96 ready G3
+        # approvals sat named to the CEO at task_class=improvement** -- each one unsignable by its
+        # named approver, while the warning that exists to catch exactly this stayed silent because
+        # it compared the grade against the `*` row. `resolve_approver` would have sent all 96 to the
+        # Chair, and the queue reads the row, so the row and the rule disagreed and only the row was
+        # consulted. R2.3 of the round-149 Hydrogen review named the mismatch; the live rows are what
+        # made it urgent.
+        grades = [self.authority_of(approver_ref(e["id"]), task_class)
+                  for e in self.conn.execute(
+                      "SELECT id FROM employees WHERE status IN ('active','probation')")]
         return max(grades) if grades else -1
 
     def authority_table(self) -> list[dict]:
