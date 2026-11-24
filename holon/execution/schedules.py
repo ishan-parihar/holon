@@ -246,6 +246,25 @@ class Schedules:
             (sid, kind, cron, employee_id, stage, template_id,
              _iso(c.next_after(datetime.now(timezone.utc))) if c else None, event, now()))
         self.work._event("schedule", sid, None, "enabled", f"{kind} '{cron or event}'")
+        # EVERY NEW SCHEDULE ENTERS THE LIFECYCLE, AT `testing`. Migration 0038 backfilled the
+        # schedules that existed on 2026-11-21 and nothing has declared one since, so lifecycle
+        # coverage depended on a human remembering `holon lifecycle adopt` -- MEASURED 2026-11-24,
+        # 53 post-backfill schedules all carried `changed_by='chair'` from one manual sweep, and
+        # `adopt` appears in NO trigger list.
+        #
+        # `insert` is the one writer of the schedules table (`add` delegates here, and an approval
+        # that creates an operation's schedule calls this directly), so this is the one place the
+        # declaration has to happen. `testing`, not `production`: none of these has been reviewed,
+        # and R4's whole point is that autonomy is granted after review rather than assumed.
+        #
+        # OR IGNORE, because `insert` is idempotent only in the sense that a re-run must not
+        # duplicate or re-stamp a row -- the same rule migration 0038 states.
+        self.conn.execute(
+            "INSERT OR IGNORE INTO automation_lifecycle (kind, ref, state, since, changed_by, note) "
+            "VALUES (?, ?, 'testing', ?, 'kernel', ?)",
+            ("wake" if kind == "wake" else "operation", sid, now(),
+             f"declared at creation by schedules.insert: a {kind} schedule nobody has reviewed "
+             f"yet, so it runs and is not trusted"))
         return sid
 
     def get(self, sid: str) -> dict:
