@@ -495,35 +495,33 @@ class Session:
         rpc = self.client._rpc
         if rpc is None:
             raise AcpError("no runtime: start() was not called")
-        texts: list[str] = []
         # drain what arrived before this prompt (a previous turn's tail, or the opening command
         # list) so it is not attributed to this turn
         rpc.drain_notifications()
-        rpc.notify("session/prompt", {
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        })
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            for m in rpc.drain_notifications():
-                if m.get("method") != "session/update":
-                    continue
-                for ev in parse_update(m.get("params") or {}):
-                    if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
-                        texts.append(ev.text)
-            if texts:
-                # the first text chunk means the agent is answering; give it a moment to finish
-                # the sentence rather than returning a half word.
-                time.sleep(0.05)
-                more = rpc.drain_notifications()
-                for m in more:
-                    if m.get("method") != "session/update":
-                        continue
-                    for ev in parse_update(m.get("params") or {}):
-                        if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
-                            texts.append(ev.text)
-                break
-            time.sleep(0.02)
+        # A REQUEST, NOT A NOTIFICATION. `session/prompt` is answered with a result, so it must
+        # carry an id; the id-less form is silently dropped by the runtime. MEASURED 2026-11-25:
+        # a session was created and `available_commands_update` arrived, then ONE notification in
+        # 240 seconds and no text -- the prompt had never been processed. Every test passed
+        # because every test stubbed the transport, and a stub accepts either form.
+        #
+        # The reader thread queues notifications while this blocks, so draining AFTER the result
+        # yields everything the turn produced, in order, with no polling loop to race.
+        try:
+            rpc.request("session/prompt", {
+                "sessionId": self.session_id,
+                "prompt": [{"type": "text", "text": text}],
+            }, timeout=timeout)
+        except AcpError:
+            # A runtime that died mid-turn must not lose the text it already streamed; the
+            # chunks below are the honest partial answer, and the caller decides what to do.
+            pass
+        texts: list[str] = []
+        for m in rpc.drain_notifications():
+            if m.get("method") != "session/update":
+                continue
+            for ev in parse_update(m.get("params") or {}):
+                if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
+                    texts.append(ev.text)
         return "".join(texts).strip()
 
     def close(self) -> None:
