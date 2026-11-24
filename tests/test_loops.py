@@ -1765,3 +1765,52 @@ class TheAuthorityTableRecordsWhoAskedCase(unittest.TestCase):
                 offenders.append(seg)
         self.assertEqual(offenders, [],
                          f"hr authority must route through Kernel.set_authority, not {offenders}")
+
+
+class GrantingAuthorityReroutesTheQueueCase(KernelCase):
+    """Authority is a table; the approver on an approval row is a SNAPSHOT of it.
+
+    `resolve_approver` runs once, at mint, and writes `approver`. Grant an HOD G2 afterwards and
+    every plan already queued still names the Chair -- measured live, 392 of 392, after the CEO
+    reached G3 and eight HODs reached G2. The authority change was real and every reader kept
+    reading the frozen value.
+
+    Same shape as every other finding this session: a reader consulting a value its writer froze.
+    """
+
+    def _queued_at_g2(self, name):
+        """A G2 approval addressed to the Chair, planned by someone who is not its approver."""
+        k = self.k
+        planner = k.org.hire(name=name, title="Planner", dept="eng", job_description=JD,
+                             roles=["planner"], driver="fake", reason="fixture")["id"]
+        w = self.add(name.lower(), dept="eng", task_class="improvement")
+        return k, self.plan(w, planner=planner)
+
+    def test_a_widened_head_picks_up_the_plans_already_waiting(self):
+        k, a = self._queued_at_g2("Planner One")
+        self.assertEqual(a["approver"], "chair",
+                         "at grade 2 nobody but the Chair can sign, so the Chair is right at mint")
+        # now the head gets the grade the plan needs
+        k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
+        moved = k.reroute_approvals(actor="chair")
+        self.assertEqual(len(moved), 1, f"the queued plan must move: {moved}")
+        self.assertEqual(moved[0]["to"], f"emp:{self.hod}")
+        self.assertEqual(k.work.get(a["id"])["approver"], f"emp:{self.hod}")
+
+    def test_the_reroute_is_logged_on_the_row(self):
+        k, a = self._queued_at_g2("Planner Two")
+        k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
+        k.reroute_approvals(actor="chair")
+        ev = k.wconn.execute(
+            "SELECT actor, note FROM events WHERE entity='task' AND entity_id=? "
+            "AND note LIKE 're-routed after%' ORDER BY seq DESC LIMIT 1", (a["id"],)).fetchone()
+        self.assertIsNotNone(ev, "a moved approval must say so on its own trail")
+        self.assertEqual(ev["actor"], "chair")
+
+    def test_a_claimed_approval_is_left_alone(self):
+        """A live claim points at an agent; moving the approver under it would strand the claim."""
+        k, a = self._queued_at_g2("Planner Three")
+        k.wconn.execute("UPDATE tasks SET status='claimed' WHERE id=?", (a["id"],))
+        k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
+        moved = k.reroute_approvals(actor="chair")
+        self.assertEqual(moved, [], "a claimed approval is not re-routed")
