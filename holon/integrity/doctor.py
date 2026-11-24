@@ -2118,9 +2118,20 @@ def run(k) -> list[dict]:
     # parent is exactly the row that skips every firing, and dropping it here would make the
     # sensor blind to its own population -- the "no reader consumed it" defect, recreated inside
     # the reader that was written to close it.
+    # BOTH KINDS, NOT ONLY `recurring`. This loop read `WHERE s.kind='recurring'`, so the one check
+    # that consumes `skipped:` events was structurally blind to every WAKE schedule -- MEASURED
+    # 2026-11-24: 73 schedules were refused for circuit-breaker reasons 108 times each in 24 hours
+    # (every fifteen minutes, all day, the same gated work) and every one of them was `kind='wake'`,
+    # against 86 enabled wake schedules out of 116 enabled schedules in total. The refusals were
+    # recorded faithfully; no reader consumed them for that kind, which is the round-137 shape --
+    # a trace complete and a sensor absent -- recreated inside the sensor written to close it.
+    #
+    # A wake schedule has no template, so `_tpl` stays None and `_since` stays None; the count then
+    # covers the row's whole life. That is the conservative reading for a wake, which has no
+    # "recovered since" run to anchor on: its evidence of recovery is a dispatch that happened.
     for r in q("SELECT s.id, w.title FROM schedules s "
                "LEFT JOIN tasks p ON p.id=s.template_id "
-               "LEFT JOIN tasks w ON w.id=p.parent_id WHERE s.kind='recurring' AND s.enabled=1"):
+               "LEFT JOIN tasks w ON w.id=p.parent_id WHERE s.enabled=1"):
         sid = r[0]
         # ONLY SKIPS THE SCHEDULE HAS NOT SINCE RECOVERED FROM. MEASURED LIVE 2026-11-23: this
         # counted every `skipped:` event over the row's WHOLE LIFE with no window, so

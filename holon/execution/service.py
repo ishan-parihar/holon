@@ -4484,6 +4484,16 @@ class Kernel:
                             _did, "refused",
                             f"{_emp['status']}: this employee cannot claim work, so the wake "
                             f"was skipped (set them active, or disable the schedule)")
+                    # AND THE SKIP IS RECORDED WHERE `schedule.skipping` CAN SEE IT. A refusal row
+                    # in `dispatches` is a fact about one firing; the doctor's rule counts `skipped:`
+                    # EVENTS on the schedule. Without this line a wake refused every fifteen minutes
+                    # for days is invisible to the one check that exists to notice -- measured
+                    # 2026-11-24, 73 schedules refused 108 times each in 24 hours while the estate
+                    # recorded 27 skipped events in total, and the doctor reported 5 rows.
+                    self.work._event("schedule", s["id"], None, None,
+                                     f"skipped: the wake for {_emp['status']} employee "
+                                     f"{s['employee_id']} was refused",
+                                     actor="kernel")
                     self.schedules.record_outcome(s["id"], True)
                     fired.append({"schedule": s["id"],
                                   "skipped": f"employee is {_emp['status']}"})
@@ -4511,6 +4521,15 @@ class Kernel:
                     out = {"schedule": s["id"], "dispatched": bool((res or {}).get("dispatched", True))}
                     if not out["dispatched"]:
                         out["why"] = (res or {}).get("why")
+                        # Same reason as the inactive-employee branch: a refusal the doctor cannot
+                        # see is a stall the board reports as healthy. MEASURED 2026-11-24: the
+                        # breaker alone accounted for 4811 of 6960 refusals in 24 hours, spread over
+                        # 73 schedules at exactly 108 firings each -- every fifteen minutes, all day
+                        # -- and not one of them reached `schedule.skipping`, because that rule
+                        # counts `skipped:` events and only the clock-gap path wrote them.
+                        self.work._event("schedule", s["id"], None, None,
+                                         f"skipped: {(res or {}).get('why') or 'the dispatch was refused'}",
+                                         actor="kernel")
                     fired.append(out)
                 except Exception as e:  # one failing employee must not stop the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
