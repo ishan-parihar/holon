@@ -4103,17 +4103,19 @@ class Kernel:
         if emp["dept_id"] in set(self.smoke_blocked()):
             why.append(f"{emp['dept']}'s smoke checks are failing")
         backed = set(self.backed_off())
-        if backed:
-            # NAME THE RIGHT CAUSE. `backed_off()` unions the class-blind ladder WITH the breaker's
-            # gated subjects, so this arm told a body woken for a GATED subject to "wait longer"
-            # -- for a stop that waiting cannot lift. Measured live: 5,335 refusals carried that
-            # sentence while a gate held the work, which is the whole of objective 5.
-            gated = self._gated_modes(backed)
-            if gated:
-                why.append("the only work it could claim is held by the circuit breaker "
-                           f"({', '.join(sorted(gated))})")
-            else:
-                why.append("the work it could claim is backing off after repeated failures")
+        # THE BREAKER IS NOT NAMED HERE, AND THAT IS DELIBERATE. This arm used to append
+        # "the only work it could claim is held by the circuit breaker" whenever `backed_off()`
+        # -- the ESTATE's gated set -- was non-empty, so 37 subjects holding 244 tasks made every
+        # refusal in the instance read that way: MEASURED LIVE 2026-11-24, 336 in 30 minutes,
+        # while 439 tasks were claimable once the gates were subtracted.
+        #
+        # Naming it is now `_refusal_sentence`'s decision alone, because it is the only place that
+        # asks the narrow question -- does the gate hold THIS employee's work? Leaving it here as
+        # well meant the sentence was appended before the decision was made, and the helper could
+        # not retract a string it had already been handed. One place decides, or the decision is
+        # an accident of ordering.
+        if backed and not self._gated_modes(backed):
+            why.append("the work it could claim is backing off after repeated failures")
         if not why:
             running = self.wconn.execute(
                 "SELECT count(*) FROM runs WHERE employee_id=? AND status='running'",
