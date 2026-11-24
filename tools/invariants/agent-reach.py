@@ -30,13 +30,20 @@ import sys
 import tomllib
 from pathlib import Path
 
-HOME = Path(os.environ.get("HOLON_HOME", "/home/ishanp/holon"))
-CONFIG = HOME / "holon.toml"
-AGENT_USER_FILE = HOME / "isolation" / "agent-user"
-RUNNER_ADDRESS_FILE = HOME / "isolation" / "runner-address"
+# The instance home comes from the environment, never from a default written here: a host path in
+# this file is instance specifics in the distribution (AGENTS.md, and `lint scrub.home` says so).
+# The heartbeat sets HOLON_HOME for every command it runs (`_check_env`), so an absent value means
+# something is wrong with the caller, not that a guess should stand in.
+_env_home = os.environ.get("HOLON_HOME")
+HOME = Path(_env_home) if _env_home else None
+CONFIG = (HOME / "holon.toml") if HOME else None
+AGENT_USER_FILE = (HOME / "isolation" / "agent-user") if HOME else None
+RUNNER_ADDRESS_FILE = (HOME / "isolation" / "runner-address") if HOME else None
 
 
 def _read_roots() -> list[str]:
+    if CONFIG is None:
+        return []
     try:
         cfg = tomllib.load(CONFIG.open("rb"))
     except Exception:
@@ -53,12 +60,14 @@ def _ask_agent(address: str, script: str, timeout_s: int = 30) -> tuple[int, str
 
     The `cwd` must be a directory the AGENT can enter. On a directory it cannot, the runner's own
     chdir fails and every call returns the same error, which makes a broken probe and a broken
-    boundary indistinguishable -- the failure mode this whole file exists to avoid.
+    boundary indistinguishable -- the failure mode this whole file exists to avoid. The instance
+    home is the agent's own root by construction, so it is the one cwd that works, and it arrives
+    from the environment rather than from a path written here.
     """
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from holon.execution import isolation
 
-    code, out, err = isolation.run(address, script, "/home/ishanp", {}, timeout_s)
+    code, out, err = isolation.run(address, script, str(HOME), {}, timeout_s)
     return code, (out or "") + (err or "")
 
 
@@ -78,6 +87,9 @@ def main() -> int:
     read, which is what `[isolation] reads` promises and what `isolation apply` writes.
     """
     roots = [p for p in _read_roots() if Path(p).exists()]
+    if HOME is None or AGENT_USER_FILE is None:
+        print("agent-reach: FAIL HOLON_HOME is not set, so the boundary cannot be located")
+        return 1
     if not AGENT_USER_FILE.exists():
         print("agent-reach: SKIP (no agent user recorded -- no boundary to check)")
         return 0
