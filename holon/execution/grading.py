@@ -24,6 +24,24 @@ DEFAULTS = {"novelty_min_verified": 3, "default_proposed": 2, "sensitive_paths":
 SESSIONS_PER_WORK = (1, 15)
 
 
+def class_can_execute(conn: sqlite3.Connection, task_class: str | None) -> bool:
+    """Whether this class's pipeline HAS an execute stage at all.
+
+    `verified_in_class` counts verified EXECUTE outputs. For a class whose work never reaches an
+    execute stage the count is structurally 0, not low -- and a floor that reads "fewer than N
+    verified successes" then becomes a permanent surcharge on work that cannot earn its way out.
+
+    Asked per class rather than read off a list written here, because a second list is a second
+    taxonomy that drifts from `vocab`. The evidence is the work itself: any stage of this class
+    that is (or was) an execute stage means the class can execute, so novelty is a real judgement
+    about it and the floor still applies.
+    """
+    if not task_class:
+        return False
+    return conn.execute("SELECT 1 FROM tasks WHERE task_class=? AND stage='execute' LIMIT 1",
+                        (task_class,)).fetchone() is not None
+
+
 def verified_in_class(conn: sqlite3.Connection, task_class: str | None) -> int:
     if not task_class:
         return 0
@@ -223,7 +241,12 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
         inside = any(p.resolve().is_relative_to(r) for r in ([workdir] if workdir else []) + roots)
         if not inside:
             bump(2 if not roots else 3, f"leaves an artifact outside the task workdir ({a}): floor G2")
-    if task.get("task_class") and verified_in_class(conn, task["task_class"]) < int(cfg["novelty_min_verified"]):
+    # THE FLOOR READS "NO VERIFIED SUCCESSES", NOT "NO SUCCESSES AT ALL". A class whose pipeline
+    # has no execute stage scores zero by construction, so firing here is a permanent surcharge,
+    # not a judgement that the work is novel. A class that CAN execute and has a thin record
+    # still gets the floor, unchanged.
+    if task.get("task_class") and class_can_execute(conn, task["task_class"]) \
+            and verified_in_class(conn, task["task_class"]) < int(cfg["novelty_min_verified"]):
         bump(2, f"task class '{task['task_class']}' has fewer than {cfg['novelty_min_verified']} verified "
                 "successes (novel work): floor G2")
     elif not task.get("task_class"):

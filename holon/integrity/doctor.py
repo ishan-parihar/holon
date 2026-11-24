@@ -1321,7 +1321,35 @@ def run(k) -> list[dict]:
                 "reports usage, or the driver does not: see `holon metrics --dept <slug>`)")
 
     # K-2: a closed incident with neither a registered guard nor a waiver
-    for t in q("SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' AND stage IS NULL"):
+    #
+    # A STRUCTURAL incident raises no guard finding, and that is not a weakening: an incident
+    # whose subject is the loop itself -- "runs keep failing on tsk_…", "doctor reports aos.up",
+    # "the feedback loop failed", "schedule sch_… keeps failing" -- has NO FIX to guard, because
+    # the loop is the guard. Measured on the live instance 2026-11-24 by the mechanism that
+    # OPENED each closed incident: runs keep failing/dying 2,962, doctor reports 285, other
+    # mechanisms 38, schedule-keeps-failing 47 -- and 0 that were a person or agent's own work.
+    # So the check fired on ~3,332 rows that can never satisfy it, and the report carried 1,304
+    # of them every heartbeat: noise that trains the reader to skip the check.
+    #
+    # What STILL raises is where a fix was named: an invariant violation, a rubric that stopped
+    # parsing, a script work that breached its approval, and -- the case the check exists for --
+    # a work-class incident, where a missing guard means the regression comes back silently.
+    _structural_titles = ("runs keep failing", "runs keep dying", "doctor reports",
+                          "housekeeping step failed", "loop failed", "scheduled backup failed",
+                          "keeps failing")
+
+    def _is_structural_incident(title: str) -> bool:
+        low = title.lower()
+        return any(p in low for p in _structural_titles)
+
+    _closed = q("SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' AND stage IS NULL")
+    _scoped = 0
+    for t in _closed:
+        if _is_structural_incident(t["title"]):
+            # Counted, not listed: one line per scoped incident is the same 3,332-row flood this
+            # change removes, merely relabelled. The count is the audit trail.
+            _scoped += 1
+            continue
         if q("SELECT 1 FROM guards WHERE work_id=?", t["id"]):
             continue
         if k._setting(f"incident:{t['id']}:waived"):
@@ -1329,6 +1357,12 @@ def run(k) -> list[dict]:
         add("warning", "incident.guard",
                 f"{t['title']}: closed without a guard or a waiver — the fix leaves nothing that "
                 "re-checks it (a `guard` field on the fix's result, or `holon incident waive {t['id']}`)")
+    if _scoped:
+        add("info", "incident.structural",
+            f"{_scoped} closed incident(s) scoped out of incident.guard: the mechanism that opened "
+            f"them is its own guard (runs keep failing/dying, doctor reports, a failing schedule), "
+            f"so no re-check is owed. Counted rather than listed, because listing them is the flood "
+            f"this change removes")
 
     # U4 (bound invariants, 2026-11-14): the K-2 guard mechanism is the one surface that runs a
     # Chair-authored check on every heartbeat, and it is fed by [checks.class] entries. An empty
