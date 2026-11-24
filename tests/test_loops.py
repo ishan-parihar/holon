@@ -1998,3 +1998,72 @@ class AWakeForAnInactiveEmployeeIsSkippedNotCrashedCase(KernelCase):
         row = self.k.schedules.get(sid)
         self.assertEqual(row["failure_streak"], 0,
                          f"a skipped wake is not a failed wake: {row['failure_streak']}")
+
+
+class GrantingGradeWarnsAboutTheCardThatNamesItCase(KernelCase):
+    """A job description that names a grade goes stale the moment authority moves.
+
+    The card is hand-written prose with no generator. MEASURED LIVE 2026-11-24: granting the four
+    tiers left the CEO's own card reading "your initial authority is G1" while the table held G3,
+    and `doctor` reported it an hour later as `card.authority` -- the employee's own instructions
+    contradicting the mechanism that enforces them.
+
+    The doctor still catches it on its own cadence; what was missing was the fact reaching the
+    operator in the same minute as the grant. This is the same reader-vs-writer shape as the
+    approver snapshot: a reader frozen at hire, consulted forever after.
+    """
+
+    def test_the_grant_says_the_card_is_now_wrong(self):
+        import contextlib
+        import io
+        from holon import cli
+        k = self.k
+        emp = k.org.employee(self.hod)
+        k.wconn.execute("UPDATE employees SET job_description=? WHERE id=?",
+                        ("Head of engineering. Approve within authority: your authority is G1.",
+                         emp["id"]))
+        k.wconn.commit()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["--home", str(self.home.root), "hr", "authority", emp["id"], "2",
+                           "--reason", "four tiers", "--force"])
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("may approve up to grade 2", out)
+        self.assertIn("job description still says G1", out,
+                        f"the grant must warn that the card is now wrong: {out}")
+        self.assertIn("card.authority", out, "and name the check that will report it")
+
+    def test_no_warning_when_the_card_does_not_name_a_grade(self):
+        import contextlib
+        import io
+        from holon import cli
+        k = self.k
+        emp = k.org.employee(self.hod)
+        k.wconn.execute("UPDATE employees SET job_description=? WHERE id=?",
+                        ("Head of engineering. No grade named here.", emp["id"]))
+        k.wconn.commit()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["--home", str(self.home.root), "hr", "authority", emp["id"], "2",
+                           "--reason", "four tiers", "--force"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertNotIn("job description still says", buf.getvalue(),
+                         "a card that names no grade cannot be stale")
+
+    def test_no_warning_when_the_card_already_agrees(self):
+        import contextlib
+        import io
+        from holon import cli
+        k = self.k
+        emp = k.org.employee(self.hod)
+        k.wconn.execute("UPDATE employees SET job_description=? WHERE id=?",
+                        ("Head of engineering. Your authority is G2.", emp["id"]))
+        k.wconn.commit()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["--home", str(self.home.root), "hr", "authority", emp["id"], "2",
+                           "--reason", "four tiers", "--force"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertNotIn("job description still says", buf.getvalue(),
+                         "a card that already agrees is not stale")

@@ -1093,7 +1093,7 @@ def cmd_dept_run(args, k):
     return code
 
 
-@command("hr hire", "chair", "hire an employee into a slot (or roles) of a department",
+@command("hr hire", "hod", "hire an employee into a slot (or roles) of a department",
          arg("--name", required=True), arg("--title", required=True), arg("--dept", required=True),
          arg("--jd", required=True, text=True, help="job description: text, '-' for stdin, or @file"),
          arg("--slot", help="fill this slot of the department's profile (gives its roles)"),
@@ -1111,23 +1111,24 @@ def cmd_hr_hire(args, k):
                    reason=args.reason, head=args.head, reports_to=args.reports_to,
                    task_classes=args.task_classes.split(",") if args.task_classes else None,
                    skills=args.skills.split(",") if args.skills else None, max_concurrency=args.max_concurrency,
-                   status=args.status, if_not_exists=args.if_not_exists)
+                   status=args.status, if_not_exists=args.if_not_exists,
+                   actor=args.principal.actor)
     _out(args, e, f"hired {e['id']}  {e['name']}, {e['title']} in {e['dept']}" + (" (HOD)" if e["is_head"] else ""))
 
 
-@command("hr reassign", "chair", "change an employee's roles: the slots it now fills, or explicit roles",
+@command("hr reassign", "hod", "change an employee's roles: the slots it now fills, or explicit roles",
          arg("employee"), arg("--slot", action="append", help="a slot of the department's profile (repeat)"),
          arg("--roles", help="comma list of " + ",".join(vocab.ROLES)), arg("--reason", required=True))
 def cmd_hr_reassign(args, k):
     e = k.org.reassign(args.employee, args.reason, roles=args.roles.split(",") if args.roles else None,
-                       slots=args.slot)
+                       slots=args.slot, actor=args.principal.actor)
     _out(args, e, f"{e['id']}  {e['name']} now {','.join(e['roles'])}")
 
 
-@command("hr fire", "chair", "retire an employee; memory passes to the successor", arg("employee"),
+@command("hr fire", "hod", "retire an employee; memory passes to the successor", arg("employee"),
          arg("--reason", required=True), arg("--successor", help="employee who inherits the role and memory"))
 def cmd_hr_fire(args, k):
-    e = k.org.fire(args.employee, args.reason, args.successor)
+    e = k.org.fire(args.employee, args.reason, args.successor, actor=args.principal.actor)
     k.auth.revoke_employee_key(e["id"])
     _out(args, e, f"{e['id']} retired" + (f"; memory passes to {args.successor}" if args.successor else ""))
 
@@ -1182,6 +1183,20 @@ def cmd_hr_authority(args, k):
     e = k.org.employee(ref.removeprefix("emp:"))
     how = " (forced)" if args.force else ""
     _out(args, e, f"{e['id']}  {e['name']} may approve up to grade {args.grade} ({args.reason}){how}")
+    # A CARD THAT NAMES A GRADE IS NOW WRONG, AND THIS IS THE MOMENT TO SAY SO. The job
+    # description is hand-written prose with no generator, so granting the four tiers left the
+    # CEO's own card reading "your initial authority is G1" while the table held G3 -- measured
+    # live 2026-11-24, and reported by `doctor`'s `card.authority` check an hour later.
+    #
+    # The doctor catches it on its own cadence and that is enough; what was missing was the fact
+    # reaching the operator in the same minute as the grant rather than at the next heartbeat. One
+    # line here, no schema, no new mechanism.
+    _m = re.search(r"authority is G(\d)", e.get("job_description") or "")
+    if _m and int(_m.group(1)) != args.grade:
+        _out(args, {"card": e.get("job_description")},
+             f"  NOTE: {e['name']}'s job description still says G{_m.group(1)}. It is hand-written "
+             f"prose with no generator, so it drifts the moment authority moves -- update it "
+             f"(`UPDATE employees SET job_description=...`) or doctor will report card.authority")
 
 
 @command("hr pause", "chair", "pause an employee", arg("employee"), arg("--reason", required=True))
@@ -5000,6 +5015,12 @@ def _allowed(cmd: Command, principal) -> bool:
         # It is never the Chair, so it can never approve, decide or read the Chair's
         # surfaces. The Chair reaches it too, because the Chair can do anything.
         return principal.kind == "intake" and cmd.path == ("task", "add")
+    if cmd.actor == "hod":
+        # A department head acting inside the department they head. The CLASS is admitted here and
+        # the SCOPE is decided in `Org` (`_require_department`, which every mutator calls), because
+        # a CLI is one entry point and `Org` is the only one that can see every caller. Law:
+        # "a grant of authority checked at the edge is a grant the next entry point forgets".
+        return principal.kind == "employee"
     return cmd.actor == "employee" and principal.kind == "employee"
 
 
