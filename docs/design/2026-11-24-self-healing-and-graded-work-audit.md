@@ -426,6 +426,22 @@ to build a `Breaker` on the live connection and match the row's own `check_id`.
 verified identical on HEAD with my `service.py` change stashed. The uncommitted remainder of
 `service.py` is another session's `[chair] channels` work, left untouched in their tree.
 
+**Q4 executed — and a mistake I caught before it landed.** The ruling was "7 managed + manual
+≤30 days". I wrote `[retention] backup_keep = 7` **and** `backup_max_age_days = 30`, then caught
+that the second key is not a retention prune at all: it is the gc SAFETY bound — "`holon gc
+--apply` refuses without a backup newer than this". Raising it from 7 to 30 would make gc *more*
+willing to delete without a recent backup, the opposite of the ruling's intent. Reverted; the bound
+keeps its default of 7. Verified the kernel reads `backup_keep=7`, `backup_max_age_days=7`.
+
+**The manual clause has no mechanism.** Nothing in the kernel prunes a `manual-*` directory — the
+heartbeat's prune runs against the `holon-backup-*` glob only (`service.py:6227`). Eight manual
+snapshots, 5.8 G, oldest 2026-11-16: inside the 30-day bound, so nothing is due, but the policy is
+enforced by hand until a prune exists for that glob.
+
+**Measured after execution:** 4 managed × ~900 M (the next backup prunes to 7), 8 manual, 135 G
+free on the filesystem. Nothing over the cap, so Q4 reclaims nothing today — it fixes the bound, not
+the backlog.
+
 **Round 4 continued — Q3 bound, and the breaker chain proved end-to-end on the live instance.**
 `[breaker] class_checks = { permission = "agent-reach" }` written to the instance config. Verified
 through the kernel, not by reading the file back:
