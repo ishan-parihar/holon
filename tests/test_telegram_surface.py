@@ -2364,6 +2364,82 @@ class TheTurnIsRecordedInTheKernel(unittest.TestCase):
                         "a failed record swallowed the agent's answer")
 
 
+class TheStateIsPerSurface(unittest.TestCase):
+    """C-1's first half. Two surfaces on one instance, one offset each.
+
+    `OFFSET` and `HEARTBEAT` were `$HOLON_HOME/<name>` with no per-surface component, so the
+    dashboard and the conversational bot would advance ONE cursor between them: each would skip
+    the other's updates, and `probe` would report a single pulse for two processes. That is the
+    A-1/A-2 shape again -- a mechanism reporting healthy over state that is not.
+
+    The stem is the BOT's own id, taken from the token (`<bot_id>:<secret>`), so no network call
+    is needed to tell two surfaces apart and a rotated token moves the state with it.
+    """
+
+    def test_the_offset_carries_the_bot_id(self):
+        off, beat = _adapter.state_paths("/tmp/h", "8171621231")
+        self.assertIn("8171621231", off.name)
+        self.assertIn("8171621231", beat.name)
+        self.assertEqual(off.parent, Path("/tmp/h"))
+        self.assertEqual(beat.parent, Path("/tmp/h"))
+
+    def test_two_surfaces_do_not_share_an_offset(self):
+        a, _ = _adapter.state_paths("/tmp/h", "111")
+        b, _ = _adapter.state_paths("/tmp/h", "222")
+        self.assertNotEqual(a, b, "two bots on one instance would advance one cursor")
+
+    def test_the_bot_id_comes_from_the_token_without_a_network_call(self):
+        """The token is `<bot_id>:<secret>`; the prefix IS the bot's user id."""
+        self.assertEqual("8171621231",
+                         _adapter.bot_id_of("8171621231:AAGsz_whatever"))
+        self.assertEqual("", _adapter.bot_id_of("not-a-token"))
+        self.assertEqual("", _adapter.bot_id_of(""))
+
+    def test_the_legacy_offset_is_seeded_once(self):
+        """A rename must not replay history: the first run under the new name inherits the old
+        cursor, and only when there is no new one to inherit into."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "telegram-offset").write_text("4242")
+            off, _ = _adapter.state_paths(str(home), "999")
+            self.assertEqual(4242, _adapter._seed_legacy_offset(off))
+            self.assertEqual("4242", off.read_text())
+
+    def test_a_new_offset_is_never_overwritten_by_the_legacy_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "telegram-offset").write_text("4242")
+            off, _ = _adapter.state_paths(str(home), "999")
+            off.write_text("77")
+            _adapter._seed_legacy_offset(off)
+            self.assertEqual("77", off.read_text(), "a stale legacy cursor clobbered a live one")
+
+    def test_the_surface_is_stated_not_inferred(self):
+        """The operator's ruling: the dashboard must not answer sentences. That is only true if
+        the process knows which surface it is, and a default is a claim nobody made."""
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        bot = Bot(api, k, _scratch("surface"))
+        self.assertEqual("dashboard", bot.surface)
+        other = Bot(api, k, _scratch("surface2"), surface="conversational")
+        self.assertEqual("conversational", other.surface)
+
+    def test_an_unknown_surface_is_refused(self):
+        """A TYPO MUST NOT START A POLLER. The first draft of this test called `main` and hung:
+        an unrecognised `--surface` fell through every branch to `.serve()`, so `--surface
+        nonsens` would have started a second getUpdates loop on a live token -- the 409 hazard
+        arriving through a misspelling. The validator is pure so the refusal is testable without
+        a loop to hang in.
+        """
+        self.assertEqual("dashboard", _adapter.check_surface("dashboard"))
+        self.assertEqual("conversational", _adapter.check_surface("conversational"))
+        with self.assertRaises(ValueError):
+            _adapter.check_surface("nonsense")
+        with self.assertRaises(ValueError):
+            _adapter.check_surface("")
+
+
 class TheBookIsReplacedNotMerged(unittest.TestCase):
     """A-2's refresh is only half a fix if it can add and never remove.
 

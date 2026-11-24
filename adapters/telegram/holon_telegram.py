@@ -157,12 +157,77 @@ _socket.getaddrinfo = _ipv4_getaddrinfo
 # own launcher is meant to be imported from anywhere.
 HERE = Path(__file__).resolve().parent
 # Runtime state (the poll offset) lives in the INSTANCE, never in this tracked checkout.
-OFFSET = Path(os.environ.get("HOLON_HOME") or Path.home() / "holon") / "telegram-offset"
+#
+# THE NAME CARRIES THE BOT, BECAUSE TWO SURFACES SHARE ONE INSTANCE. `OFFSET` and `HEARTBEAT`
+# were `$HOLON_HOME/<name>` with no per-surface component, so the dashboard and the
+# conversational bot would advance ONE cursor between them -- each skipping the other's updates --
+# and `probe` would report one pulse for two processes. The stem is the bot's own id, read from
+# the token (`<bot_id>:<secret>`), so telling two surfaces apart needs no network call and a
+# rotated token moves the state with it. `state_paths` is the only place that builds a name.
 # A pulse written every poll, so "is anything consuming this inbox?" is answerable without
 # asking systemd. Measured 2026-11-23: both pollers had been dead 43 hours with the unit's last
 # journal line reading like a clean stop, and `systemctl is-active` could not tell a running
-# loop from a wedged one. The probe reads this file; its AGE is the finding.
-HEARTBEAT = Path(os.environ.get("HOLON_HOME") or Path.home() / "holon") / "telegram-heartbeat"
+# loop from a wedged one. The probe reads this file; its AGE is the finding. The path itself is
+# built per surface by `state_paths`, because a constant would name one surface for both.
+# The two surfaces. A surface is STATED on the command line, never inferred from the token: the
+# dashboard must not answer sentences (the operator's ruling), and that is only true if the
+# process knows which one it is. A default is a claim nobody made.
+SURFACES = ("dashboard", "conversational")
+
+
+def check_surface(value: str) -> str:
+    """The surface name, or a refusal. Pure, so a typo is testable without a poll loop."""
+    v = (value or "").strip().lower()
+    if v not in SURFACES:
+        raise ValueError(f"surface must be one of {', '.join(SURFACES)}; got {value!r}")
+    return v
+
+
+def bot_id_of(token: str) -> str:
+    """The bot's own user id, from the token's `<bot_id>:<secret>` prefix.
+
+    No `getMe` call: the id is already in the credential, and a state path that needs the
+    network to be computed is a state path that fails when the network does.
+    """
+    return (token or "").split(":", 1)[0].strip() if ":" in (token or "") else ""
+
+
+def state_paths(home: str, bot_id: str) -> tuple:
+    """The offset and heartbeat for ONE surface on ONE instance.
+
+    Empty `bot_id` falls back to the legacy names, so a tokenless placeholder still runs and
+    fails loudly rather than writing state under an empty stem.
+    """
+    root = Path(home).expanduser()
+    stem = f"telegram-{bot_id}" if bot_id else "telegram"
+    return root / f"{stem}-offset", root / f"{stem}-heartbeat"
+
+
+def _seed_legacy_offset(offset_file: Path) -> int:
+    """Carry the pre-rename cursor forward, once.
+
+    Renaming the state file must not replay history: a fresh offset of 0 would re-deliver every
+    pending update, and on a token with a live backlog that is a burst of messages the operator
+    already read. So the first run under the new name inherits the old cursor -- and only when
+    there is no new one, because a stale legacy cursor must never clobber a live one.
+
+    The legacy path is derived FROM THE NEW ONE rather than read from an import-time constant:
+    a constant binds `$HOLON_HOME` at import, so a test (or a second instance) would seed from
+    the live host's cursor instead of the one beside the file. Measured: the first draft returned
+    286936126 -- the live instance's offset -- from a temporary directory.
+    """
+    legacy = offset_file.with_name("telegram-offset")
+    if legacy == offset_file or offset_file.exists() or not legacy.exists():
+        return 0
+    try:
+        value = int(legacy.read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+    try:
+        offset_file.write_text(str(value))
+    except OSError:
+        return 0
+    return value
 DIST_ROOT = HERE.parent.parent            # <dist>/adapters/telegram → <dist>
 if str(DIST_ROOT) not in sys.path:
     sys.path.insert(0, str(DIST_ROOT))
@@ -415,8 +480,13 @@ def _escape_markdown(text: str) -> str:
 class Bot:
     """Long-poll, route, render. No state beyond the poll offset and the two-tap gate."""
 
-    def __init__(self, api, holon: Holon, offset_file: Path) -> None:
+    def __init__(self, api, holon: Holon, offset_file: Path, surface: str = "dashboard") -> None:
         self.api, self.k, self.offset_file = api, holon, offset_file
+        # WHICH SURFACE THIS IS, STATED RATHER THAN INFERRED. The dashboard must not answer
+        # sentences (the operator's ruling) and the conversational bot must, so the process has
+        # to know which one it is; a default is a claim nobody made, which is why `main` refuses
+        # an unknown value instead of falling back to one.
+        self.surface = check_surface(surface)
         # A press is either CONFIRM (tap the same button again) or INPUT (type the answer).
         # They are different modes because they ask different things of the same person, and
         # a telegram message carries either a button press or typed text, never both.
@@ -945,7 +1015,10 @@ class Bot:
         polled once would make the live poller look freshly alive -- the exact false green this
         check exists to end.
         """
-        return self.offset_file.parent / "telegram-heartbeat"
+        # Derived from the OFFSET'S NAME, not a constant: the heartbeat must move with the
+        # surface, or two pollers write one pulse and `probe` reports one for two.
+        return self.offset_file.with_name(
+            self.offset_file.name.replace("-offset", "-heartbeat"))
 
     def _beat(self, error: str = "") -> None:
         """One line of proof that this process is alive and polling.
@@ -1929,7 +2002,34 @@ class Bot:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     home = os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+    # THE SURFACE IS PARSED FIRST AND REFUSED LOUDLY. An unrecognised value used to fall through
+    # every branch below to `.serve()`, so `--surface nonsens` would have started a SECOND
+    # getUpdates loop on a live token -- the 409 hazard arriving through a misspelling, which is
+    # the worst possible way to learn about it. A refusal here costs one line and no restart.
+    surface = "dashboard"
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--surface":
+            if i + 1 >= len(argv):
+                print("holon-telegram: --surface needs a value", file=sys.stderr)
+                return 2
+            try:
+                surface = check_surface(argv[i + 1])
+            except ValueError as exc:
+                print(f"holon-telegram: {exc}", file=sys.stderr)
+                return 2
+            i += 2
+            continue
+        rest.append(argv[i])
+        i += 1
+    argv = rest
     cfg = _config(home)
+    # ONE CURSOR PER SURFACE. The stem is the bot's own id, so two units on one instance cannot
+    # advance each other's offset -- and the legacy cursor is carried forward once, because a
+    # rename must not replay history the operator already read.
+    offset_file, _beat = state_paths(home, bot_id_of(str(cfg.get("bot_token") or "")))
+    _seed_legacy_offset(offset_file)
     if argv and argv[0] == "deliver":
         # the kernel's [notify] command: {message} and {digest_json} are substituted
         text, digest = "", ""
@@ -1939,7 +2039,7 @@ def main(argv: list[str] | None = None) -> int:
                     text = argv[i + 1]
                 else:
                     digest = argv[i + 1]
-        bot = Bot(Telegram(cfg["bot_token"]), Holon(home), OFFSET)
+        bot = Bot(Telegram(cfg["bot_token"]), Holon(home), offset_file, surface=surface)
         # A non-zero exit is the only signal the kernel has that the digest did NOT land: it
         # reads `returncode == 0` as delivered and advances its cursor, so returning 0 here
         # loses those rows permanently and records the loss as a success.
@@ -1951,7 +2051,7 @@ def main(argv: list[str] | None = None) -> int:
         # declaring a poller alive on a machine where both had been dead for 43 hours.
         only_json = "--json" in argv
         return probe(cfg, only_json=only_json)
-    Bot(Telegram(cfg["bot_token"]), Holon(home), OFFSET).serve()
+    Bot(Telegram(cfg["bot_token"]), Holon(home), offset_file, surface=surface).serve()
     return 0
 
 
@@ -2040,14 +2140,24 @@ def _config(home: str) -> dict:
     return cfg
 
 
-def heartbeat() -> dict:
+def _heartbeat_file(bot_id: str = "") -> Path:
+    """The pulse file for one surface, or the legacy one when no bot is named."""
+    home = os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
+    return state_paths(home, bot_id)[1]
+
+
+def heartbeat(bot_id: str = "") -> dict:
     """The age of the poller's last pulse, in seconds. `None` when it has never beaten.
 
     A missing file and a stale file say different things -- never started versus started and
     stopped -- and a reader needs both, so `age_s` is null only in the first case.
+
+    `bot_id` selects the SURFACE's pulse. Without it a two-surface host would report the
+    dashboard's pulse as the conversational bot's, which is the single-pulse-for-two defect the
+    per-surface state exists to end.
     """
     try:
-        state = json.loads(HEARTBEAT.read_text() or "{}")
+        state = json.loads(_heartbeat_file(bot_id).read_text() or "{}")
     except (OSError, ValueError):
         return {"age_s": None, "pid": None, "errors": None, "last_error": ""}
     age = None
@@ -2084,7 +2194,7 @@ def probe(cfg: dict, only_json: bool = False) -> int:
     token = str(cfg.get("bot_token") or "").strip()
     out: dict = {"token": bool(token), "token_source": str(cfg.get("_token_from") or ""),
                  "bot": None, "poller": "unknown", "errors": [],
-                 "heartbeat": heartbeat()}
+                 "heartbeat": heartbeat(bot_id_of(token))}
     if not token:
         out["errors"].append("no bot token in: " + ", ".join(cfg.get("_sources") or []))
     else:
