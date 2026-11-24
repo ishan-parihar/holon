@@ -1373,7 +1373,8 @@ def run(k) -> list[dict]:
             continue
         add("warning", "incident.guard",
                 f"{t['title']}: closed without a guard or a waiver — the fix leaves nothing that "
-                "re-checks it (a `guard` field on the fix's result, or `holon incident waive {t['id']}`)")
+                f"re-checks it (a `guard` field on the fix's result, or "
+                f"`holon incident waive {t['id']}`)")
     if _scoped:
         add("info", "incident.structural",
             f"{_scoped} closed incident(s) scoped out of incident.guard: the mechanism that opened "
