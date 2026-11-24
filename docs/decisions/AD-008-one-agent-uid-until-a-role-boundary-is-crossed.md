@@ -4,7 +4,13 @@ Title: "one agent uid for every role, until a role boundary is crossed in practi
 Status: "Active"
 Date: "2026-11-24"
 Description: "N-2 (partition the runner into observe/act accounts and deliver the run token over an inherited FD) is deliberately deferred. The single-uid posture is accepted while isolation reports no secrets reach and no dead dispatches."
-Binding: "agent-uid"
+# `binding` names a [checks.class] entry or a test file; `agent-uid` was neither, so the record
+# read as enforced because a string was non-empty. The rule that actually enforces this
+# falsifier is the doctor's `isolation.secrets` check (it fails when the agent user can read
+# a department secret), and a [checks.class] entry cannot name it -- those run a COMMAND, not a
+# doctor check. So this is recorded as a waiver naming its real enforcer.
+Binding: ""
+Waiver: "No [checks.class] entry can name this rule: those run a command, and the enforcement is the doctor check `isolation.secrets` (holon/integrity/doctor.py), which errors when the agent user can read a department secret. Reviewed 2026-11-24: the former binding `agent-uid` named nothing in either place."
 Falsifier: "a run token or a department secret observed crossing a role boundary -- a process in an act role reading a verifier's HOLON_RUN_TOKEN from runs/<id>/brief.json or /proc/<pid>/environ, or one department reading another's [secrets.dept.<slug>] env. Any such observation reopens this immediately and N-2 becomes the next change, not a scheduled one"
 ---
 
