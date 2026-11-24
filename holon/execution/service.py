@@ -1269,9 +1269,17 @@ class Kernel:
             if not roots:
                 return
             path = self.home.root / "isolation" / "read-roots"
+            body = "\n".join(roots) + "\n"
+            # WRITE ONLY WHEN IT CHANGED. This runs every heartbeat; an unconditional rewrite is a
+            # 5 KB file replaced every two minutes for a list that moves when the org does.
+            try:
+                if path.read_text() == body:
+                    return
+            except OSError:
+                pass
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text("\n".join(roots) + "\n")
+            tmp.write_text(body)
             tmp.replace(path)
         except Exception:
             return
