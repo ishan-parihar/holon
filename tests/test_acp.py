@@ -14,6 +14,7 @@ hosting a tool's server); the ACP adapter itself is a subprocess that speaks new
 JSON-RPC on stdin/stdout. Law 1: stdlib only.
 """
 
+import time
 import unittest
 
 
@@ -177,3 +178,75 @@ class TheThreadForgetsItsSessions(unittest.TestCase):
         c = self._client()
         c.forget_thread(7)
         self.assertEqual(3, len(c._sessions), "thread 7 dropped thread 77's sessions")
+
+
+class ThePromptIsARequestNotANotification(unittest.TestCase):
+    """FOUND ON THE WIRE, NOT IN THE SUITE. `Session.turn` sent `session/prompt` with `notify`,
+    which writes a JSON-RPC message with NO id. ACP's prompt is a REQUEST: it answers with a
+    result, and the daemon simply never processed the id-less form.
+
+    MEASURED 2026-11-25 against the live runtime after the daemon restart: a session was created,
+    `available_commands_update` arrived, and then **one** notification in 240 seconds and no
+    agent text at all -- the prompt had been dropped. Every test passed because every test
+    stubbed the transport, and a stub accepts a notification as readily as a request.
+
+    The assertion is on the METHOD THE CLIENT CALLS, because that is the property: `request`
+    writes an id and waits, `notify` does neither.
+    """
+
+    class _FakeRpc:
+        def __init__(self, chunks):
+            self.calls = []
+            self._chunks = list(chunks)
+            self._asked = False
+
+        def drain_notifications(self):
+            # The real reader thread queues while `request` blocks, so nothing is available
+            # before it. A fake that yields early would let the PRE-drain eat the turn.
+            if not self._asked or not self._chunks:
+                return []
+            out, self._chunks = self._chunks, []
+            return out
+
+        def request(self, method, params=None, timeout=120.0):
+            self.calls.append(("request", method))
+            self._asked = True
+            return {"stopReason": "end_turn"}
+
+        def notify(self, method, params=None):
+            self.calls.append(("notify", method))
+
+    def _session(self, chunks=()):
+        from adapters.telegram.acp_client import AcpClient, Session
+        c = AcpClient()
+        c._rpc = self._FakeRpc(chunks)
+        return Session(client=c, session_id="s1", employee="emp_1", roles=("head",)), c._rpc
+
+    def test_the_prompt_is_sent_as_a_request(self):
+        s, rpc = self._session()
+        s.turn("hello", timeout=0.2)
+        self.assertIn(("request", "session/prompt"), rpc.calls,
+                      "the prompt was not a request, so the runtime never answered it")
+        self.assertNotIn(("notify", "session/prompt"), rpc.calls)
+
+    def test_the_reply_is_still_built_from_the_notifications(self):
+        """The result envelope is not the text; the chunks are. Both halves must hold."""
+        chunk = {"method": "session/update",
+                 "params": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                                                                              "text": "OK"}}}
+        s, _rpc = self._session([chunk])
+        self.assertEqual("OK", s.turn("hello", timeout=0.5))
+
+    def test_a_turn_with_no_chunks_is_empty_not_an_error(self):
+        s, _rpc = self._session([])
+        self.assertEqual("", s.turn("hello", timeout=0.2))
+
+    def test_the_prompt_timeout_does_not_hang_a_reader(self):
+        """A runtime that accepts the request and never answers it must fail, not stall: the
+        turn is the lease holder, so a hang here pins the whole thread."""
+        s, rpc = self._session([])
+        rpc.request = lambda method, params=None, timeout=120.0: time.sleep(0.4) or {}
+        started = time.time()
+        s.turn("hello", timeout=0.2)
+        self.assertLess(time.time() - started, 3,
+                        "a silent runtime kept the turn busy far past its timeout")
