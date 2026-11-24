@@ -95,6 +95,53 @@ session that does not exist yet.
 **Start at A-1.** It is the smallest fix and it converts the plan's central safety claim from false
 to true.
 
+## §6 Execution
+
+**C-5 is shipped (2026-11-24, commit `0cf1faa`).** `adapters/telegram/acp_client.py`, 265 lines,
+17 tests in `tests/test_acp.py`, plus `_agent_turn` wired into `Bot._answer_locked` so a bound
+topic answers as its agent rather than as the read-only worker.
+
+What the build decided, measured against the real runtime before a line was written:
+
+| question the plan left open | the answer, from the wire |
+|---|---|
+| how does the client reach the runtime? | `jcode acp` is a **stdio** subprocess speaking newline-delimited JSON-RPC. `--socket` on that command is a different thing (a tool's own one-off server), so `[conversational] socket` names a command to spawn |
+| what does the agent's output look like? | `session/update` **notifications**: `agent_message_chunk`, `tool_call_update`, `available_commands_update` -- not the prompt result |
+| how many update kinds? | **three.** `agent_thought_chunk` is not in v1.1.0 (0 hits in the binary); the plan's "text deltas, tool-call starts, results" was a guess |
+| which model does a turn run on? | the operator's credential. `session/prompt` on the default model fails with *"No tokens/providers left"* -- so the client refuses rather than inventing an answer |
+| where does scope come from? | `POSTURE` over `ROLE_STAGES`: `execute` is the only `act` stage, so `head+planner` observes like any HOD, and empty or unknown roles **observe** |
+
+**The caller, not just the mechanism.** `_agent_turn` sits in `_answer_locked` *before* the
+read-only worker. The test asserts the call site rather than the function's behaviour, because a
+function works whether or not anything calls it -- the defect class this session kept finding.
+
+**Still unbuilt:** C-6 (threads and `/as` -- the client's session-per-`(thread, employee)` already
+gives it the shape), C-7 (recording every turn), C-1 (the bot split, two restarts).
+
+## §7 A defect the plan did not name: the index, not the tree
+
+**Found while re-opening this record to start C-6 (2026-11-24, commit `efde8a9`, ledger round 182).**
+
+A-3 recorded *"an uncommitted tree in a shared checkout"* as a **process** lesson. It is also a
+**code** defect, and the code half was live: `holon_telegram.py` loads three siblings *by path*
+(`_load_render`, `_load_threads`, `_load_answers`), so `git` -- not the filesystem -- decides
+whether they exist for anyone else. `answers.py` had never been in the index. The live serve ran it
+from the working tree, 25 tests in that file passed, `holon lint --strict` reported 0 errors, and
+`git archive HEAD | tar -x` produced a tree whose adapter raised `FileNotFoundError` at import --
+reproduced in a real `git clone` before the fix. A clone, a CI checkout or a fresh deploy started a
+bot that could not boot while every local signal said green.
+
+The lesson generalises past this adapter: **every `spec_from_file_location` is a promise that git
+keeps, and a promise tracked nowhere.** The guard is `TheAdapterImportsFromACleanCheckout`
+(`tests/test_tg_answers.py`), which archives HEAD and imports the adapter from the archive in a
+**subprocess** -- no working tree, no `sys.path` from this checkout. The first draft imported
+in-process and left `holon` bound to the temp tree, breaking a pre-existing test in the same file;
+the child interpreter is both the honest shape and the fix for that. A guard that damages the suite
+it guards is not a guard.
+
+
+---
+
 **One honest note on C-5:** it is ~600 lines over a protocol I have not yet driven end to end, and
 it is the row the whole plan exists for. It is *not* the row to do last because it is unimportant —
 it is the row to do last because every row before it is either a correction or a prerequisite, and a
