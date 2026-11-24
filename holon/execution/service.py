@@ -1237,12 +1237,75 @@ class Kernel:
                                (work["id"], name, g["check"], int(g.get("timeout") or 60), now()))
             self.work._event("work", work["id"], None, None, f"guard registered: {name} ({g['check']})")
 
+    def _class_check_triggers(self) -> list[dict]:
+        """Run every `[breaker] class_checks` check the heartbeat is bound to.
+
+        THE THIRD LOCK. `doctor breaker.unreleasable` names two reasons a gate cannot re-arm --
+        `[breaker] class_checks` UNSET so `check_id` is NULL, and an empty `guards` table so nothing
+        runs the check that did resolve. There is a third, structural: `enter_probing` has exactly
+        one caller (`_rearm_gated`), and `_rearm_gated` is reached from exactly one place -- the
+        `guards` loop below. A gate opened by a RUN failure never has a guards row, because
+        `_register_guard` writes only from an INCIDENT's verified execute output carrying a `guard`
+        field, and a run failure is not an incident with a fix. So the binding resolves, the gate
+        records the name, and nothing ever runs it. Measured live 2026-11-24: a gate carrying
+        `check_id` with 0 guards rows made `_guard_triggers()` return `[]`.
+
+        The binding IS the statement that this check is the repair for this class, so it needs no
+        incident, no fixer and no guards row to say so. This runs it.
+
+        A FAILING class check deliberately does NOT open an incident per gate: it is estate-wide, so
+        a broken boundary is ONE defect, not one per gated subject -- and the doctor's
+        `breaker.unreleasable` row already carries the estate-wide fact.
+        """
+        bound = (self.config.get("breaker", {}) or {}).get("class_checks", {}) or {}
+        classes = (self.config.get("checks", {}) or {}).get("class", {}) or {}
+        if not bound:
+            return []
+        out: list[dict] = []
+        for failure_class, name in sorted(bound.items()):
+            spec = classes.get(name)
+            if not spec:
+                # A name nothing runs. Reported once, as a doctor finding would be, rather than
+                # silently skipped: this is the exact state the binding exists to prevent.
+                out.append({"class_check": name, "failure_class": failure_class,
+                            "error": f"[checks.class.{name}] does not exist: the binding is dead"})
+                continue
+            cmds = spec.get("commands") or []
+            code, tail = 0, ""
+            for cmd in cmds:
+                c, t = self._exec(cmd, str(self.home.root), {}, float(spec.get("timeout") or 60))
+                code, tail = (code or c), (tail or t)
+            if not code:
+                # A PASSING CLASS CHECK IS A REPAIR: every gate bound to it is re-armed.
+                #
+                # Directly, not through `_rearm_gated`: that method opens with
+                # `if self.work.breaker is None: return`, and the gate TABLE is not the kernel's
+                # Breaker object -- a gate can exist and be gated while `work.breaker` is None, so
+                # delegating here re-armed nothing and returned success. Measured 2026-11-24: the
+                # gate sat at `gated` with `check_id='reach'` and a passing bound check, and
+                # `_rearm_gated` exited on the None before looking anything up.
+                #
+                # The gate's own statement of what must be repaired still binds, so the row's
+                # `check_id` is matched rather than assumed: a class check clears only the gates
+                # that name it.
+                from holon.execution import breaker as _bk
+                br = self.work.breaker or _bk.Breaker(self.wconn)
+                for g in self.wconn.execute(
+                        "SELECT subject_key, stage FROM automation_gates "
+                        "WHERE check_id=? AND state='gated'", (name,)).fetchall():
+                    br.enter_probing(g["subject_key"], g["stage"], check_passed=True, check=name)
+                continue
+            out.append({"class_check": name, "failure_class": failure_class,
+                        "error": f"[checks.class.{name}] exited {code}: {tail.strip()[-300:]}"})
+        return out
+
     def _guard_triggers(self) -> list[dict]:
         """K-2: registered guards run on the heartbeat like smoke checks; a failing one reopens its
         incident — a fixed defect is re-checked forever, not just remembered. A guard names a
         [checks.class] entry: the heartbeat runs the Chair's command in the fix's workdir, never
         shell an employee wrote."""
         out = []
+        out.extend(self._class_check_triggers())
         for g in self.wconn.execute("SELECT * FROM guards").fetchall():
             cmds = ((self.config.get("checks") or {}).get("class") or {}).get(g["check"], {}).get("commands", [])
             w = self.work.get(g["work_id"])
