@@ -38,6 +38,60 @@ from holon.execution.service import Kernel
 from tests.helpers import KernelCase
 
 
+
+class TheReachManifestCarriesWhatTheConfigDoesNotCase(KernelCase):
+    """The probe runs as the AGENT, so the kernel must hand it the root list.
+
+    MEASURED 2026-11-24: `[checks.class]` commands run through the runner -- `id -un` inside
+    `Kernel._exec` returns the agent user -- and the agent cannot read the kernel's database (law 3:
+    one writer, every other capability read-only). So a probe that derived its own list would need
+    the one file the boundary withholds.
+
+    MEASURED THE SAME DAY: `[isolation] reads` declares 17 roots while `isolation.reach(k)` derives
+    **86**, adding the distribution tree, the scope roots, each pooled unit's directory and the
+    runner's own address. A probe on the config list checked 17 of 86, so a `permission`-class gate
+    opened on a derived root could never re-arm -- the check it re-arms on could not see the fault.
+    """
+
+    def test_the_manifest_carries_roots_the_config_does_not_name(self):
+        k = self.k
+        k._write_reach_manifest()
+        path = k.home.root / "isolation" / "read-roots"
+        self.assertTrue(path.exists(), "the kernel must write the list the probe reads")
+        listed = {ln.strip() for ln in path.read_text().splitlines() if ln.strip()}
+        declared = {str(__import__("pathlib").Path(r).expanduser())
+                    for r in (k.config.get("isolation") or {}).get("reads") or []}
+        extra = listed - declared
+        self.assertTrue(extra,
+                        "the manifest must carry the DERIVED roots (distribution, scope, pooled "
+                        "units, the runner address), not just the declared ones")
+        # On the live instance the derived set also carries the runner's own address; a test home
+        # has no runner, so assert the property that holds in both: the manifest is not the config.
+        self.assertNotEqual(listed, declared,
+                            "the manifest must not be a copy of the declared list -- that is the "
+                            "whole defect: 17 checked of 86 owed")
+
+    def test_the_manifest_is_written_before_the_checks_run(self):
+        """The write must happen on the class-check path, not only when someone calls it directly."""
+        import inspect
+        src = inspect.getsource(Kernel._class_check_triggers)
+        self.assertIn("_write_reach_manifest", src,
+                      "the class-check path is the kernel-side moment that runs every heartbeat; a "
+                      "writer nothing calls leaves the probe on its 17-root fallback forever")
+
+    def test_a_home_that_cannot_take_the_write_does_not_fail_the_check(self):
+        """Best-effort: an unwritable manifest must not turn a passing check into a failing one."""
+        k = self.k
+        k._write_reach_manifest()
+        target = k.home.root / "isolation" / "read-roots"
+        # a directory where the file should be: the write cannot land
+        target.unlink()
+        target.mkdir()
+        k._write_reach_manifest()          # must not raise
+        self.assertTrue(k.home.root.joinpath("isolation", "read-roots").is_dir())
+
+
+
 class AClassCheckBindingRuns(KernelCase):
     def configure(self, toml: str):
         self.home.config_file.write_text(self.pipeline + "\n" + self.config + "\n" + toml)

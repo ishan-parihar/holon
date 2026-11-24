@@ -58,6 +58,19 @@ def _read_roots() -> list[str]:
     """
     if HOME is None:
         return []
+    # THE KERNEL'S OWN LIST, where the agent can read it. `isolation.reach(k)` derives 86 roots
+    # where `[isolation] reads` declares 17 -- it adds the distribution tree, the scope roots, each
+    # pooled unit's directory and the runner's own address. A probe that derived the list itself
+    # would need the kernel's database, which the boundary exists to withhold (law 3: one writer).
+    # So the kernel writes the list to `isolation/read-roots` and this reads it.
+    manifest = HOME / "isolation" / "read-roots"
+    if manifest.exists():
+        try:
+            listed = [ln.strip() for ln in manifest.read_text().splitlines() if ln.strip()]
+        except OSError:
+            listed = []
+        if listed:
+            return listed
     try:
         cfg = tomllib.load(CONFIG.open("rb"))
     except Exception:
