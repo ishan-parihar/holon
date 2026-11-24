@@ -555,6 +555,13 @@ DEFAULT_CONFIG = {
                                                         # as a success (see Kernel.notify)
     "events": {"cooldown_s": 300},   # an event operation fires at most once per this (H7)
     "chair": {"channels": []},       # '<platform>:<user id>' refs whose channel messages are the Chair's (H8)
+    # The conversational surface (2026-11-24 plan, C-2). `agents` is the load-bearing key: it is
+    # an ALLOWLIST, so an employee added tomorrow is not reachable from the phone until someone
+    # adds them here -- the same shape as `[chair] channels` deciding who may run Chair commands.
+    # `enabled` is separate from the allowlist because a surface with an empty allowlist and
+    # `enabled: true` is a service that starts, passes its health check, and refuses everyone;
+    # one flag is what an operator flips to stop it.
+    "conversational": {"enabled": False, "agents": [], "socket": "", "max_sessions": 8},
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": []},
     # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the
@@ -7155,11 +7162,32 @@ class Kernel:
                 "SELECT w.id AS job_id, max(r.task_id) AS task_id, t.stage, count(*) AS n, max(r.employee_id) AS emp "
                 "FROM runs r JOIN tasks t ON t.id=r.task_id JOIN tasks w ON w.id=t.parent_id "
                 "WHERE r.status='failed' AND (t.status IN ('ready','claimed') OR w.status='failed') "
+                # AND A JOB THAT HAS NOT RUN IN DAYS IS NOT FAILING NOW. The anchor above is the
+                # job's own last success, and a job that has never succeeded anchors at '' -- which
+                # the query reads as "count everything". MEASURED LIVE 2026-11-24: the five rows
+                # this query returns are all works whose last run was on 11-15, nine days ago, and
+                # one has NINE days of terminal history. Incidents kept opening for them on 11-23,
+                # twelve of them, for a condition that ended when the work was closed.
+                #
+                # A bound on the anchor is not a substitute: the point of anchoring at the last
+                # success is that a failure streak is measured from the last thing that WORKED, so
+                # the also-necessary question is "is this job still running at all?" -- answered by
+                # its newest run, whatever the status.
+                "AND EXISTS (SELECT 1 FROM runs r3 JOIN tasks t3 ON t3.id=r3.task_id "
+                "              WHERE t3.parent_id=t.parent_id AND r3.started_at > ?) "
                 "AND r.started_at > (SELECT coalesce(max(r2.started_at), '') "
                 "                    FROM runs r2 JOIN tasks t2 ON t2.id=r2.task_id "
                 "                    WHERE t2.parent_id=t.parent_id AND r2.status='succeeded') "
                 "GROUP BY t.parent_id, t.stage HAVING n >= CASE WHEN w.status='failed' THEN 2 ELSE ? END",
-                (int(h["run_failures_for_incident"]),)).fetchall():
+                # ORDER MATTERS AND I GOT IT WRONG FIRST. The SQL reads EXISTS(... r3.started_at
+                # > ?) BEFORE the HAVING's `?`, so the params must be (floor, threshold) -- not
+                # (threshold, floor). With them the other way round the integer 3 was compared
+                # against a timestamp (always false) and the 3-day floor became the failure
+                # threshold (never met), so this loop opened ZERO incidents for every input: the
+                # silent version of the outage it exists to prevent. Caught because a guard
+                # asserted the live path still fires, not merely that the stale one stopped.
+                (_since_days(3),
+                 int(h["run_failures_for_incident"]))).fetchall():
             # The title names the JOB, not the stage that failed: a retry is a new stage, so a
             # stage-named title opened a new incident on every attempt and the dedupe never
             # matched (measured live: 837 incident works from 86 titles, 411 of the instance's
