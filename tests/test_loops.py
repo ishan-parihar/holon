@@ -1,5 +1,7 @@
 """R5: the feedback loops. Every loop has a sensor, a comparator, and an actuator that is work."""
 
+import pathlib
+
 import json
 import unittest
 
@@ -1635,3 +1637,131 @@ class TheApprovalRowCarriesItsOwnDerivationCase(KernelCase):
         plan_row = self.k.work.get(self.k.work.plan_for_approval(a["id"])["id"])
         self.assertTrue(json.loads(plan_row["grade_reasons"] or "[]"),
                         "the plan row must keep its reasons; the approval carries a copy")
+
+
+class TestProbationProposalsCarryTheirOwnCriterion(Loops):
+    """The probation proposal must state its own criterion, at the call site.
+
+    MEASURED LIVE 2026-11-24: I classified all 267 probation rejections on the live
+    instance. 144 read "ACCEPTANCE CRITERIA - MISSED ... the accept block is empty
+    ('applied by the kernel on approval')" -- `work.propose` defaults acceptance to
+    that placeholder, and `_probation_reviews` never passed one. The reviewer then fell
+    back to the task text and read the reason string as the criterion. That string was
+    "probation passed (approved proposal)": approval cited as the evidence for approval,
+    which would have written an unsupported 'probation passed' into the HR record that
+    later stages read as fact.
+
+    WHY A SOURCE GUARD AND NOT A BEHAVIOURAL ONE. The defect is a MISSING ARGUMENT at a
+    call site. A behavioural test cannot see it: the function works either way, and the
+    proposal is well-formed with or without the criterion -- it is merely unjudgeable.
+    Only the caller's own source shows whether the argument is passed. So assert that.
+    """
+
+    SRC = pathlib.Path(__file__).resolve().parents[1] / "holon" / "execution" / "service.py"
+
+    def _probation_propose_call(self):
+        src = self.SRC.read_text()
+        i = src.index("def _probation_reviews")
+        j = src.index("\n    def ", i + 10)
+        body = src[i:j]
+        # From the criterion's own definition, not from the call: the call passes
+        # `acceptance=_accept`, and the text a reviewer reads lives in that variable
+        # above it. Slicing from the call alone would miss the criterion entirely and
+        # pass a call that names a variable it never defines.
+        start = body.index("_accept = (")
+        end = body.index("\n", body.index('author="kernel")', start))
+        return body[start:end]
+
+    def test_the_call_passes_an_acceptance_criterion(self):
+        call = self._probation_propose_call()
+        self.assertIn(
+            "acceptance=_accept", call,
+            "the probation propose() call passes no acceptance, so the proposal falls "
+            "back to propose()'s placeholder and no reviewer can judge it")
+
+    def test_the_criterion_says_time_served_is_not_evidence(self):
+        call = self._probation_propose_call()
+        self.assertIn(
+            "not evidence", call,
+            "the criterion must say plainly that elapsed probation days prove nothing -- "
+            "every reviewer reached for them: '14+ days elapsed is not evidence'")
+
+    def test_the_reason_does_not_cite_its_own_approval(self):
+        # Strip comments first: the block above explains what the OLD string was, so a
+        # plain search finds it in the prose and reports the defect it just fixed.
+        code = "\n".join(l for l in self._probation_propose_call().split("\n")
+                         if not l.strip().startswith("#"))
+        self.assertNotIn(
+            "probation passed (approved proposal)", code,
+            "the recorded reason cites this approval as its own evidence; a later "
+            "stage reads it as an HR fact")
+        self.assertIn(
+            "record at review", code,
+            "the reason must state what the record measured, not what the approver did")
+
+
+class TheAuthorityTableRecordsWhoAskedCase(unittest.TestCase):
+    """The one writer that logged nothing, on the only policy store in the system.
+
+    `cmd_hr_authority` called `org.set_authority` directly, bypassing `Kernel.set_authority` --
+    which exists to route a widening through the autonomy policy, refuse a self-widening, and write
+    a proposal when the answer is not `auto`. The table's whole audit trail was a reason string
+    with no `requested_by` and no route.
+
+    Now every widening goes through the kernel, and `--force` records that the Chair chose the
+    direct route. These guards pin both halves: the event names the requester, and a forced
+    widening is distinguishable from a proposed one.
+
+    DEFINED LAST IN THE FILE ON PURPOSE. `unittest` loads classes in alphabetical order, so
+    inserting a class in the middle re-orders every test after it and exposes latent
+    order-dependence elsewhere -- which it did, immediately, in a probation test that reads state a
+    previous test left behind. That is a real finding about the suite and it is recorded in the
+    ledger; this class stays at the end so it does not set the trap off again.
+    """
+
+    def test_a_direct_widening_records_who_asked(self):
+        from tests.helpers import KernelCase
+        h = KernelCase()
+        self.addCleanup(h.tearDown)
+        h.setUp()
+        k = h.k
+        r = k.set_authority(f"emp:{h.hod}", "*", 2, "four tiers: a HOD signs grade-2 work", "chair")
+        self.assertTrue(r["applied"])
+        row = k.wconn.execute(
+            "SELECT actor, note FROM events WHERE entity='authority' ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(row["actor"], "chair", "the event must name who asked")
+        self.assertIn("requested by chair", row["note"],
+                      f"the route must travel with the reason: {row['note']}")
+
+    def test_a_forced_widening_says_it_was_direct(self):
+        from tests.helpers import KernelCase
+        h = KernelCase()
+        self.addCleanup(h.tearDown)
+        h.setUp()
+        k = h.k
+        r = k.set_authority(f"emp:{h.hod}", "*", 3, "ceo tier", "chair", force=True)
+        self.assertTrue(r["applied"])
+        self.assertTrue(r.get("direct"), "a forced widening must report itself as direct")
+        row = k.wconn.execute(
+            "SELECT note FROM events WHERE entity='authority' ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        self.assertIn("set directly by the Chair", row["note"],
+                      f"a forced widening must be distinguishable in the trail: {row['note']}")
+
+    def test_the_cli_goes_through_the_kernel_and_not_around_it(self):
+        """The bypass this closes: `org.set_authority` called straight from the command."""
+        import ast
+        import inspect
+        from holon import cli
+        src = inspect.getsource(cli.cmd_hr_authority)
+        tree = ast.parse(src.strip())
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            seg = ast.get_source_segment(src, node) or ""
+            if seg.startswith("k.org.set_authority") or seg.startswith("k.org.write_authority"):
+                offenders.append(seg)
+        self.assertEqual(offenders, [],
+                         f"hr authority must route through Kernel.set_authority, not {offenders}")

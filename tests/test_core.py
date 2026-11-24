@@ -908,6 +908,29 @@ class MemoryBehaviour(KernelCase):
 class Grading(KernelCase):
     config = '[grading]\nnovelty_min_verified = 0\nsensitive_paths = ["*/billing/*"]\n'
 
+    def test_external_effects_in_a_pilot_department_reach_the_chair(self):
+        """"Pilot work never sends outreach" has to hold for EVERY route to outreach.
+
+        `external_effects` bumped to G2, and the pilot escalation tested `floor >= 3`. So a pilot
+        department whose plan had external effects landed at G2 -- and once HODs hold G2, the head
+        could sign their own outreach. The two rules were each correct alone and wrong together,
+        which is the shape a per-rule test cannot see. Found by the round-149 context-pack review
+        (R2.2) reading them against each other.
+        """
+        cfg = {"pilot": {"depts": ["eng"]}, "grading": {"novelty_min_verified": 0}}
+        t = self.add(dept="eng", task_class="ops", risk="low")
+        g = lambda env: grade_plan(self.k.wconn, t, env, cfg)  # noqa: E731
+        plain = g({"kind": "plan", "external_effects": ["sends email"]})
+        self.assertEqual(plain["grade"], 4,
+                         f"a pilot department sending outreach is the Chair's call: {plain}")
+        self.assertTrue(any("pilot" in r for r in plain["reasons"]),
+                        f"and the reason must name the pilot rule: {plain['reasons']}")
+        # the same plan outside a pilot department stays at G2
+        t2 = self.add(dept="executive", task_class="ops", risk="low")
+        other = grade_plan(self.k.wconn, t2, {"kind": "plan", "external_effects": ["sends email"]}, cfg)
+        self.assertEqual(other["grade"], 2,
+                         f"outside a pilot department, outreach is G2 as before: {other}")
+
     def test_floor_signals(self):
         t = self.add(dept="eng", task_class="ops", risk="low")
         g = lambda env, w=t: grade_plan(self.k.wconn, w, env, self.k.config)  # noqa: E731

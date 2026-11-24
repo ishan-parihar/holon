@@ -1340,16 +1340,27 @@ class Kernel:
         return change
 
     def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str,
-                      requested_by: str | None = None) -> dict:
+                      requested_by: str | None = None, force: bool = False) -> dict:
         """The one way authority changes. The Chair sets it directly; for anyone else (including the kernel's
         earned-authority loop) a widening becomes a proposal for the approver the autonomy policy names,
-        unless that policy is 'auto'. Nobody approves their own widening."""
+        unless that policy is 'auto'. Nobody approves their own widening.
+
+        `force` does not unlock anything the caller could not already do -- a Chair request applies at
+        once either way. It records that the Chair chose the DIRECT route over the policy route, which is
+        the only signal a reader has that this row was set by hand rather than proposed. Found by the
+        round-148 review: `cmd_hr_authority` had been calling `org.set_authority` directly for the whole
+        history of the table, so no widening ever recorded who asked for it or which route it took.
+        """
         requested_by = requested_by or self.actor
         current = self.org.authority_of(approver, None if task_class == "*" else task_class)
         widen_approver = self.org.policy(self._approver_dept(approver))["widen_approver"]
         if requested_by == CHAIR or max_grade <= current or widen_approver == "auto":
-            self.org.set_authority(approver, task_class, max_grade, reason)
-            return {"applied": True}
+            direct = requested_by == CHAIR and force
+            note = reason + (f" (set directly by the Chair, {requested_by})" if direct
+                              else f" (requested by {requested_by})" if requested_by != CHAIR
+                              else f" (requested by {requested_by})")
+            self.org.set_authority(approver, task_class, max_grade, note)
+            return {"applied": True, "direct": direct}
         decider = CHAIR
         ceo = self.org.ceo()
         if widen_approver == "ceo" and ceo and approver_ref(ceo["id"]) not in (approver, requested_by):
@@ -7052,14 +7063,70 @@ class Kernel:
                 ceo = self.org.ceo()
                 approver = approver_ref(ceo["id"]) if ceo and ceo["id"] != e["id"] else CHAIR
             rec = self.org.review(e["id"])
+            # (a) ACCEPTANCE CRITERIA. propose() defaults to a placeholder, so until
+            #     this block existed every probation review arrived with an empty
+            #     accept block. Measured 2026-11-24: 144 of 267 rejections read
+            #     "ACCEPTANCE CRITERIA - MISSED ... the accept block is empty". The
+            #     reviewer then fell back to the task text -- and read a CIRCULAR
+            #     reason string as the criterion. A binding criterion is stated here
+            #     so the judgement is about the record, not about what the kernel
+            #     forgot to write.
+            _accept = (
+                "Approve ONLY if the measured record already justifies activation, "
+                "judged on the numbers in the intent and on nothing else:\n"
+                "  execution.results >= 1 (at least one executed work node)\n"
+                "  execution.verified_ok >= 1 (verified by someone other than the employee)\n"
+                "  planning.approved_first_try >= 1 (a plan the head accepted first time)\n"
+                "Elapsed probation days are NOT evidence. A zero on any line, or a "
+                "record that is merely partial, means reject -- and then pause or fire.\n"
+                "The reason string recorded on approval states what the record showed, "
+                "and never cites this approval as its own evidence.")
+            # (b) THE REASON MUST NOT CIRCULATE. The old string was
+            #     "probation passed (approved proposal)" -- approval cited as the
+            #     evidence for approval, which wrote an unsupported 'probation
+            #     passed' into the HR record that later stages read as fact.
+            _why = (
+                f"probation record at review: "
+                f"{rec['execution']['results']} executed results, "
+                f"{rec['execution']['verified_ok']} verified ok, "
+                f"{rec['planning']['approved_first_try']} plans approved first try"
+            )
+            # (a) ACCEPTANCE CRITERIA. propose() defaults to a placeholder, so until
+            #     this block existed every probation review arrived with an empty
+            #     accept block. Measured 2026-11-24: 144 of 267 rejections read
+            #     "ACCEPTANCE CRITERIA - MISSED ... the accept block is empty". The
+            #     reviewer then fell back to the task text and read a CIRCULAR reason
+            #     string as the criterion. A binding criterion is stated here so the
+            #     judgement is about the record, not about what the kernel omitted.
+            _accept = (
+                "Approve ONLY if the measured record already justifies activation, "
+                "judged on the numbers in the intent and on nothing else:\n"
+                "  execution.results >= 1 (at least one executed work node)\n"
+                "  execution.verified_ok >= 1 (verified by someone other than the employee)\n"
+                "  planning.approved_first_try >= 1 (a plan the head accepted first time)\n"
+                "Elapsed probation days are not evidence. A zero on any line, or a "
+                "record that is merely partial, means reject -- and then pause or fire.\n"
+                "The reason recorded on approval states what the record showed, and "
+                "never cites this approval as its own evidence.")
+            # (b) THE REASON MUST NOT CIRCULATE. The old string was
+            #     "probation passed (approved proposal)" -- approval cited as the
+            #     evidence for approval, which wrote an unsupported 'probation passed'
+            #     into the HR record that later stages read as fact.
+            _why = (
+                f"probation record at review: "
+                f"{rec['execution']['results']} executed results, "
+                f"{rec['execution']['verified_ok']} verified ok, "
+                f"{rec['planning']['approved_first_try']} plans approved first try"
+            )
             a = self.work.propose(
                 title=f"Confirm {e['name']} ({e['id']}) after probation",
                 intent=f"{e['name']}, {e['title']}, has been on probation for over {days} days. Record: "
                        f"{json.dumps({k: rec[k] for k in ('execution', 'planning')})}. Approve to make them active; "
                        "reject and then pause or fire them if the record does not justify it.",
                 steps=f"On approval the kernel sets {e['id']} to active.",
+                acceptance=_accept,
                 apply={"kind": "employee_status", "employee_id": e["id"], "status": "active",
-                       "reason": "probation passed (approved proposal)"},
+                       "reason": _why},
                 approver=approver, grade=1, task_class="staffing", dept=e["dept"], author="kernel")
             out.append({"probation_review": a["id"], "employee": e["id"]})
         return out

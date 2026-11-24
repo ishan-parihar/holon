@@ -1146,12 +1146,30 @@ def cmd_hr_set_driver(args, k):
          arg("employee"), arg("grade", type=_grade,
                                help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
                                    + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
-         arg("--reason", required=True))
+         arg("--reason", required=True),
+         arg("--force", action="store_true",
+             help="write the row directly, as an override, instead of proposing the widening"))
 def cmd_hr_authority(args, k):
     ref = args.employee if args.employee.startswith("emp:") else f"emp:{args.employee}"
-    k.org.set_authority(ref, "*", args.grade, args.reason)
+    # THROUGH THE KERNEL, NOT AROUND IT. This called `org.set_authority` directly, which skipped
+    # everything `Kernel.set_authority` exists for: the autonomy policy's `widen_approver`, the
+    # refusal of a self-widening, and the proposal that a widening becomes when the answer is not
+    # `auto`. The authority table is the only policy store in the system and this was the one
+    # writer that logged no `requested_by` and named no approver.
+    #
+    # `--force` keeps the Chair's override, because a Chair who cannot widen an employee who is
+    # blocked on a grade they should hold would be a Chair who has to wait for a proposal about
+    # themselves. What changes is that the override is now REQUESTED, and the event says who
+    # asked -- so the one consequential table in the system has a trail like every other.
+    asked = vocab.CHAIR
+    r = k.set_authority(ref, "*", args.grade, args.reason, requested_by=asked,
+                        force=args.force)
+    if not r.get("applied"):
+        _out(args, r, f"{r.get('proposal') or 'authority'}: {r.get('why') or 'not applied'}")
+        return
     e = k.org.employee(ref.removeprefix("emp:"))
-    _out(args, e, f"{e['id']}  {e['name']} may approve up to grade {args.grade} ({args.reason})")
+    how = " (forced)" if args.force else ""
+    _out(args, e, f"{e['id']}  {e['name']} may approve up to grade {args.grade} ({args.reason}){how}")
 
 
 @command("hr pause", "chair", "pause an employee", arg("employee"), arg("--reason", required=True))
@@ -2751,6 +2769,47 @@ def cmd_msg_reply(args, k):
     body = args.body if args.literal else _text_arg(args.body)
     mid = k.work.reply(args.message, _sender(args, k), body)
     _out(args, {"id": mid}, f"replied {mid} in the thread it answers")
+
+
+@command("topic bind", "chair",
+         "bind a forum topic to an employee: the kernel mints the mapping (AD-007)",
+         arg("chat_id", type=int, help="the supergroup's chat id"),
+         arg("topic_id", type=int, help="the topic's message_thread_id"),
+         arg("employee", help="the employee the topic belongs to"),
+         arg("--title", default="", help="a label for the topic"))
+def cmd_topic_bind(args, k):
+    # AD-007's minting path. The kernel resolves the employee and writes the mapping, so the
+    # adapter never authors an identity -- it stores what it is handed. Chair-only: a topic binds
+    # a conversation to an agent's authority, and an employee who could bind their own topic would
+    # be choosing which identity answers them.
+    r = k.org.bind_topic(args.chat_id, args.topic_id, args.employee, title=args.title)
+    _out(args, r, "\n".join([
+        f"topic {r['topic_id']} in chat {r['chat_id']} -> {r['employee_id']}",
+        f"minted by {r['minted_by']}" + (f" · {r['title']}" if r['title'] else ""),
+        "",
+        "The adapter reads this with `topic list`; it never derives it from the platform."]))
+
+
+@command("topic unbind", "chair",
+         "remove a topic binding; the topic stops resolving to that employee",
+         arg("chat_id", type=int, help="the supergroup's chat id"),
+         arg("topic_id", type=int, help="the topic's message_thread_id"))
+def cmd_topic_unbind(args, k):
+    removed = k.org.unbind_topic(args.chat_id, args.topic_id)
+    _out(args, {"removed": removed},
+         f"topic {args.topic_id} unbound" if removed
+         else f"topic {args.topic_id} in chat {args.chat_id} was not bound")
+
+
+@command("topic list", "any",
+         "every topic bound to an employee, newest first (what the adapter reads)",
+         mutates=False)
+def cmd_topic_list(args, k):
+    rows = k.org.topic_bindings()
+    _out(args, rows, "\n".join(
+        f"{r['chat_id']}:{r['topic_id']:<12} {r['employee_id']:<28} "
+        f"{r.get('employee_name') or '(gone)'}  {r.get('title') or ''}  [{r['minted_by']}]"
+        for r in rows) or "no topics are bound; `holon topic bind <chat> <topic> <emp>`")
 
 
 @command("msg ack", "employee",
