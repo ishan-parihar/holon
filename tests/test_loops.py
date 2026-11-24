@@ -2333,3 +2333,44 @@ class ABodyWithAnotherKindOfClockIsNamedSoInTheFinding(KernelCase):
                          f"the fix must not relight a row the Chair retired: {msg}")
         self.assertIn("recurring", msg,
                       f"the message must name the clock that actually fires: {msg}")
+
+
+class ASkipEventSaysWhySoTheMessageQuotesItCase(KernelCase):
+    """The rule counted `skipped:` events but asserted a cause of its own, and once those events
+    carried a reason the assertion became a lie.
+
+    Round 165's writer puts the refusal's own sentence in the event ("skipped: no claimable work",
+    "skipped: the only work it could claim is held by the circuit breaker"). A wake that FIRED and
+    found nothing is not "the firing itself is failing" -- the firing worked, the dispatch was
+    refused. MEASURED 2026-11-24: 25 wake schedules landed in that arm the moment the events
+    became visible, every one misdescribed, and the message sent the reader to the schedule's own
+    events when the event in front of it already said why.
+    """
+
+    def _stalled(self):
+        k = self.k
+        emp = k.org.hire(name="Quoted Skip", title="engineer", dept="eng",
+                         job_description="x", roles=["executor"], driver="fake",
+                         reason="fixture")["id"]
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        for _ in range(3):
+            did = k.begin_dispatch(sid, emp, "execute")
+            k.record_dispatch(did, "refused", "no claimable work")
+            k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+            k.wconn.commit()
+            k.tick(foreground=True)
+        return sid
+
+    def test_the_message_quotes_the_event_and_does_not_guess(self):
+        from holon.integrity import doctor as _d
+        sid = self._stalled()
+        rows = [f for f in _d.run(self.k) if f["check"] == "schedule.skipping"]
+        mine = [r for r in rows if sid in (r.get("message") or "")]
+        self.assertTrue(mine, f"a schedule skipping every window is reported: {rows}")
+        msg = mine[0]["message"]
+        self.assertIn("no claimable work",
+                      f"the event's own reason must be quoted, not replaced: {msg}")
+        self.assertNotIn("the firing itself is failing", msg,
+                         f"a wake that fired and was refused did not fail to fire: {msg}")
