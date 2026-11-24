@@ -2341,3 +2341,59 @@ class TheBindingBookIsRefreshedNotFrozen(unittest.TestCase):
         ok, _msg = bot._bind_topic(1, 11, "emp_rook", title="Rook")
         # `_bind_topic` re-reads after a successful kernel bind, so the book follows the write
         self.assertTrue(ok)
+
+
+class ThePhoneCanHoldATurn(unittest.TestCase):
+    """C-5's caller. The client exists; a thread that never calls it is still not a conversation.
+
+    The defect this class guards is the session's whole subject: mechanisms built and left with
+    no live caller. `holon topic bind` shipped with none, `/window` shipped with none, and the
+    plan's own record says so twice. So the assertion is the call site, in source, not a
+    behavioural test -- a function works whether or not anything calls it.
+    """
+
+    def _bot(self, *a, **kw):
+        from holon_telegram import Bot, FakeApi
+        return Bot(FakeApi(), kw.pop("kernel"), kw.pop("state", _scratch("turn")))
+
+    def test_the_message_handler_calls_the_client(self):
+        import inspect
+        from holon_telegram import Bot
+        src = inspect.getsource(Bot)
+        # assertTrue, not assertIn: assertIn formats `'x' not found in 'source'` and the source
+        # is 4,000 lines -- one failure would print the whole class to the console.
+        self.assertTrue("acp" in src.lower(),
+                        "the bot never references the ACP client, so no thread holds a turn")
+
+    def test_a_text_message_in_a_bound_topic_reaches_a_turn(self):
+        api = FakeApi()
+        from holon_telegram import Bot, Holon
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: "emp:emp_1"
+        k.json = lambda *a: []
+        k.run = lambda *a: "RAN"
+        bot = Bot(api, k, _scratch("turncall"))
+        # a turn that answers, and the record that proves it was called
+        seen = {}
+        class FakeAcps:
+            def __init__(self, *a, **kw): pass
+            def start(self, **kw): return None
+            def session(self, key, employee, roles):
+                seen["key"], seen["employee"] = key, employee
+                class S:
+                    scope = "act"
+                    def turn(self, text, **kw):
+                        seen["text"] = text
+                        return "The agent's reply"
+                return S()
+        bot._acps = FakeAcps
+        # the topic is bound BEFORE the message: the book is what `_who_is_speaking` reads, and
+        # stubbing `_bind_topic` without seeding it tests a topic nobody owns.
+        bot.book.bind(1, 77, "emp_1", title="Rook")
+        bot._handle_text(1, 77, "hello")
+        self.assertEqual(seen.get("text"), "hello",
+                         "a text message in a bound topic never reached a turn")
+        # the book holds an EMPLOYEE ID, not the kernel's `emp:<id>` actor string -- the
+        # distinction the whole of AD-007 rests on, and conflating them in a test is how a
+        # binding would be checked against the wrong key space.
+        self.assertEqual(seen.get("employee"), "emp_1")

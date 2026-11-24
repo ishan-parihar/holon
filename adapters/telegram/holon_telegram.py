@@ -981,8 +981,53 @@ class Bot:
             return
         self._answer_locked(chat, text, topic)
 
+    def _acps(self):
+        """The ACP client, built lazily.
+
+        LAZY BECAUSE A PRIVATE CHAT HAS NO AGENT. Building it in the constructor would spawn a
+        model for every reader of the dashboard surface, and the client is a subprocess with a
+        credential behind it. Built on the first turn that needs one -- the same shape as
+        `_answerer`, and the same reason.
+        """
+        c = getattr(self, "_acp_client", None)
+        if c is None:
+            from .acp_client import AcpClient
+            c = AcpClient()
+            self._acp_client = c
+        return c
+
+    def _agent_turn(self, text: str, topic: int, employee: str):
+        """One turn in a bound agent's conversation, or None to fall through to kernel reads.
+
+        THE CALLER THE CLIENT WAS BUILT FOR. `topic_bindings` maps a topic to an employee; this
+        turns the pair into a session and the sentence into a reply. It returns None -- never
+        raises -- when there is no runtime, because a broken runtime must leave the reader the
+        routing card rather than a dead thread.
+        """
+        try:
+            sess = self._acps().session(str(topic), employee, self._agent_roles(employee))
+            return sess.turn(text)
+        except Exception:
+            return None
+
+    def _agent_roles(self, employee: str):
+        """The employee's roles, read from the kernel. The scope is derived from these."""
+        try:
+            emp = self.k.json("emp", "show", employee)
+        except Exception:
+            return ()
+        return (emp or {}).get("roles") or ()
+
     def _answer_locked(self, chat: int, text: str, topic: int | None = None) -> None:
-        """One answer, from kernel reads, or the routing card. Called under the lease for a topic."""
+        """One answer: the agent in a bound topic, or kernel reads otherwise."""
+        # A TOPIC BOUND TO AN EMPLOYEE IS THAT AGENT'S CONVERSATION. Tried first, so a bound
+        # topic never answers as the read-only worker -- which is the whole difference between a
+        # dashboard and a conversation.
+        if topic and getattr(self, "topic_employee", None):
+            reply = self._agent_turn(text, topic, self.topic_employee)
+            if reply:
+                self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic)
+                return
         try:
             answer = self._answerer().ask(text)
         except Exception:

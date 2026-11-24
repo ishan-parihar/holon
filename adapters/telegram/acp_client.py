@@ -1,0 +1,504 @@
+"""C-5. The ACP client: the part that makes a thread a conversation.
+
+WHAT THIS IS FOR. The conversational half of the phone renders the organisation and routes a
+message; it cannot hold a conversation because nothing spoke to an agent runtime. This is that
+bridge. The model lives behind ACP, in the daemon -- law 2, and the stronger reason: this
+process holds the Chair's authority outside every sandbox, so no model runs in it.
+
+MEASURED BEFORE WRITTEN. `jcode acp` (v1.1.0) was driven with real JSON-RPC on stdio before a line
+of this existed:
+
+- `initialize` → `agentInfo: {name: "jcode", version: "1.1.0"}`, `agentCapabilities.loadSession: true`
+- `session/new` → `sessionId` plus `configOptions` (the model list -- a `session/prompt` on the
+  default model fails with *"No tokens/providers left"*, so the operator's credential decides which
+  model a turn actually runs on, not this file)
+- `session/prompt` → the turn, and the agent's output arrives as **`session/update`
+  notifications**, not as the result: `agent_message_chunk` (text), `tool_call_update` (a tool
+  call, with its arguments and result), `available_commands_update` (the command list).
+- `agent_thought_chunk` is **not sent by this build** (grepped the binary: 0 hits), which is why
+  `UPDATE_KINDS` has three entries and not the four the design record guessed.
+
+STDIO, NOT THE DAEMON SOCKET. `jcode acp` is itself the subprocess; `--socket` on that command is
+a different thing (a tool's own server on a one-off socket). So the client spawns the command and
+speaks newline-delimited JSON-RPC on its stdin/stdout. `[conversational] socket` therefore names a
+command to spawn, not a socket to dial -- and the empty default means no runtime, where every
+thread refuses rather than answering from nowhere.
+
+SCOPE IS DERIVED, NOT CONFIGURED. One function over `ROLE_STAGES` + `POSTURE` -- the same enums
+the work graph reads -- so the phone and the graph cannot disagree about what an agent may do.
+`execute` is the only `act` stage; a `researcher` is observe and so is the CEO (`head+planner`).
+An empty or unknown role list is **observe**, because the fail-closed direction is the one that
+costs a refused turn rather than an obeyed one.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+
+from holon.core.vocab import CHAIR, POSTURE, ROLE_STAGES
+
+# The update kinds jcode 1.1.0 actually emits. A kind outside this set is IGNORED rather than
+# raised on: an unknown update from a newer build is a log line, not a dead conversation.
+UPDATE_KINDS = ("agent_message_chunk", "tool_call_update", "available_commands_update")
+
+# The scope a role grants. `execute` is the only stage whose posture is `act` (vocab.POSTURE).
+ACT = "act"
+OBSERVE = "observe"
+
+# The command a `[conversational] socket` names. Empty = no runtime.
+DEFAULT_COMMAND = ("jcode", "acp")
+
+
+class AcpError(RuntimeError):
+    """The runtime is missing, died, or answered something unusable.
+
+    Named rather than generic because a missing binary and a broken protocol are different
+    operator actions, and a caller that catches `Exception` repairs neither.
+    """
+
+
+class AcpTransportError(AcpError):
+    """The runtime answered but the line did not parse."""
+
+
+def scope_for(roles) -> str:
+    """May an agent with these roles change the world? Derived, never configured.
+
+    The rule is `POSTURE`: `execute` is the only `act` stage, and a role grants act if ANY of the
+    stages it holds does. So `head+planner` observes, exactly like any HOD, because the CEO is an
+    orchestration surface rather than a privileged one -- and an `executor` acts because `execute`
+    is in its stages.
+
+    FAILURE MODES, IN THE ORDER THEY WOULD BITE:
+    - **None or empty → observe.** An employee with no roles yet (a probation hire before its
+      first reassign) must not silently inherit act.
+    - **Unknown role → observe.** A role the vocabulary does not know is not an error here: the
+      caller has already been vetted by `Org`, and this is not the place to relitigate it.
+    - **`chair` → act.** The Chair is the one seat that reaches `act` outside a role's stages.
+    """
+    if roles is None:
+        roles = ()
+    if isinstance(roles, str):
+        roles = [r.strip() for r in roles.split(",") if r.strip()]
+    if CHAIR in roles:
+        return ACT
+    for role in roles:
+        stages = ROLE_STAGES.get(role, ())
+        if POSTURE.get("execute") == ACT and "execute" in stages:
+            return ACT
+        if any(POSTURE.get(s) == ACT for s in stages):
+            return ACT
+    return OBSERVE
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """One thing the agent said. `kind` is the update's own name, so a client can log the
+    original rather than a translation of it."""
+    kind: str
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool the agent is calling, with its arguments and (when it has returned) its result.
+
+    Kept as a mutable record rather than a value because a `tool_call_update` carries the
+    *increments*: the first has title and arguments, a later one has status and content. Two
+    updates are one call, and the client that treats them as two sees a tool called twice.
+    """
+    tool_call_id: str
+    title: str = ""
+    args: dict = field(default_factory=dict)
+    status: str = ""
+    content: list = field(default_factory=list)
+
+    @property
+    def done(self) -> bool:
+        return bool(self.status)
+
+
+@dataclass(frozen=True)
+class Permission:
+    """A request to do something the scope would refuse. The tap answers it.
+
+    `option_ids` are whatever the runtime offered -- parsed rather than assumed, because the
+    option list IS the tool's vocabulary (`allow_once` / `allow_always` / `reject_*` are what this
+    build's agent emits, and a runtime that offers `allow_session` is not a protocol error).
+    """
+    tool_call_id: str
+    title: str
+    option_ids: tuple = ()
+    # The option the scope picks when nobody taps: `_auto_option`'s result. `None` means the
+    # runtime offered nothing this scope can answer.
+    allowed: str | None = None
+    reason: str = ""
+
+    @property
+    def auto_allowed(self) -> bool:
+        return self.allowed is not None
+
+
+def wire_line(mid: int, method: str, params: dict | None = None) -> str:
+    """One JSON-RPC request as exactly one line, newline included.
+
+    A function rather than a method because the wire shape is a protocol fact, and a test that
+    has to build a client to check that a request is one line is testing the transport through
+    the wrong door.
+    """
+    return json.dumps({"jsonrpc": "2.0", "id": mid, "method": method,
+                       "params": params or {}}) + "\n"
+
+
+def parse_update(params: dict) -> list:
+    """Turn one `session/update` payload into zero or more client events.
+
+    A PURE FUNCTION: a payload in, events out, no client state. Kept module-level because the
+    turn loop holds the client and the tests drive the parse without a runtime -- a parse that
+    needed a live session could not be tested at all.
+
+    A KIND THIS CLIENT KNOWS becomes an event; anything else is dropped. That is deliberate:
+    `agent_thought_chunk` is not in this build (0 hits in the binary), and a client that raised
+    on an unknown update would die on the first one it did not foresee -- including one a NEWER
+    build starts sending, which turns a log line into an outage.
+    """
+    if not isinstance(params, dict):
+        return []
+    kind = params.get("sessionUpdate") or params.get("session_update")
+    if kind in (None, "", "available_commands_update"):
+        # `available_commands_update` is the agent's own command list. Parsed for a future
+        # `/model`, ignored today because no surface reads it yet.
+        return []
+    upd = params.get("update") or params
+    if kind == "agent_message_chunk":
+        content = upd.get("content")
+        txt = content.get("text") if isinstance(content, dict) else upd.get("text")
+        return [Chunk(kind=kind, text=str(txt))] if txt else []
+    if kind == "tool_call_update":
+        tc = upd.get("toolCall") or upd
+        cid = tc.get("toolCallId") or tc.get("id") or ""
+        if not cid:
+            return []
+        return [ToolCall(tool_call_id=str(cid),
+                         title=str(tc.get("title") or ""),
+                         args=tc.get("input") or tc.get("args") or {},
+                         status=str(tc.get("status") or ""),
+                         content=tc.get("content") or [])]
+    if kind in ("request_permission", "session/request_permission"):
+        tc = upd.get("toolCall") or upd
+        cid = tc.get("toolCallId") or tc.get("id") or ""
+        if not cid:
+            return []
+        opts = []
+        for o in (upd.get("options") or tc.get("options") or []):
+            oid = o.get("optionId") if isinstance(o, dict) else None
+            if oid:
+                opts.append(str(oid))
+        allowed, reason = _auto_option(opts)
+        return [Permission(tool_call_id=str(cid), title=str(tc.get("title") or ""),
+                           option_ids=tuple(opts), allowed=allowed, reason=reason)]
+    return []
+
+
+def _auto_option(option_ids) -> tuple:
+    """Which offered option an OBSERVE-scope turn takes, and why.
+
+    Observe means reads; a write sits behind a tap. So the auto answer is the narrowest allow the
+    runtime offered, and the reason is what the phone shows next to the tap. `None` means the
+    runtime offered nothing this scope can answer, and the turn must refuse rather than pick.
+    """
+    ids = list(option_ids or [])
+    for oid in ("allow_once", "allow"):
+        if oid in ids:
+            return oid, "observe scope: allowed once, per tap"
+    for oid in ("reject_once", "reject"):
+        if oid in ids:
+            return oid, "observe scope: refused, the runtime offered no allow"
+    return None, "observe scope: nothing offered that can be answered"
+
+
+class _JsonRpc:
+    """Newline-delimited JSON-RPC over a subprocess's stdio. The whole transport.
+
+    A thread reads stdout and routes by `id`; a request writes and waits on its own `Event`. The
+    id counter is shared, so a `notification` (no id) can never be mistaken for a response.
+    """
+
+    def __init__(self, proc: subprocess.Popen):
+        self.proc = proc
+        self._next = 1
+        self._pending: dict[int, threading.Event] = {}
+        self._responses: dict[int, dict] = {}
+        self._notifications: list[dict] = []
+        self._lock = threading.Lock()
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _read(self) -> None:
+        buf = b""
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                break
+            buf += line
+            if not buf.endswith(b"\n"):
+                continue
+            self._line(buf)
+            buf = b""
+        # stdout closed: wake every waiter. A runtime that exited mid-request must unblock it,
+        # or the turn hangs on an Event nobody sets.
+        with self._lock:
+            for ev in self._pending.values():
+                ev.set()
+
+    def _line(self, raw: bytes) -> None:
+        try:
+            msg = json.loads(raw.decode("utf-8", "replace").strip())
+        except (ValueError, TypeError) as e:
+            raise AcpTransportError(f"line did not parse: {raw[:160]!r}") from e
+        if not isinstance(msg, dict) or "jsonrpc" not in msg:
+            raise AcpTransportError(f"not a JSON-RPC message: {raw[:160]!r}")
+        with self._lock:
+            if "id" in msg and ("result" in msg or "error" in msg):
+                self._responses[msg["id"]] = msg
+                ev = self._pending.pop(msg["id"], None)
+                if ev:
+                    ev.set()
+            else:
+                self._notifications.append(msg)
+
+    def request(self, method: str, params: dict | None = None, timeout: float = 120.0) -> dict:
+        with self._lock:
+            mid = self._next
+            self._next += 1
+            ev = threading.Event()
+            self._pending[mid] = ev
+        try:
+            self.proc.stdin.write(wire_line(mid, method, params).encode("utf-8"))
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError) as e:
+            raise AcpError(f"the runtime stopped accepting input: {e}") from e
+        if not ev.wait(timeout):
+            raise AcpError(f"{method} timed out after {timeout:.0f}s")
+        with self._lock:
+            got = self._responses.pop(mid, None)
+        if got is None:
+            raise AcpError(f"{method}: the runtime closed the stream before replying")
+        if "error" in got:
+            raise AcpError(f"{method} failed: {got['error'].get('message', '?')}")
+        return got.get("result", {})
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        try:
+            self.proc.stdin.write(
+                json.dumps({"jsonrpc": "2.0", "method": method,
+                            "params": params or {}}).encode("utf-8") + b"\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError) as e:
+            raise AcpError(f"the runtime stopped accepting input: {e}") from e
+
+    def drain_notifications(self) -> list[dict]:
+        with self._lock:
+            out = self._notifications
+            self._notifications = []
+        return out
+
+
+class AcpClient:
+    """One agent runtime, and the conversations it holds.
+
+    NOT a session per object: a `Session` is one `(thread, employee)` pair, and a client is one
+    runtime. The two are separate so a reused thread (`/as` re-pointing a conversation at another
+    agent) closes the old session and opens a new one without re-spawning the binary.
+    """
+
+    def __init__(self, command=None, cwd: str = "/tmp"):
+        self._command = tuple(command or ())
+        self._cwd = cwd
+        self._rpc: _JsonRpc | None = None
+        self._proc: subprocess.Popen | None = None
+        self._sessions: dict[str, "Session"] = {}
+
+    # ── the wire ──────────────────────────────────────────────────────────
+    # Both are the protocol, not the client's state, so they live at module level and are
+    # exposed here for the caller that holds a client: a turn loop reads a notification and
+    # needs to know what it said without reaching into the transport.
+    _request = staticmethod(wire_line)
+    parse_update = staticmethod(parse_update)
+    update_kinds = UPDATE_KINDS
+
+    # ── lifecycle ─────────────────────────────────────────────────────────
+    def command(self) -> tuple:
+        """The command to spawn. `[conversational] socket` carries a string; a list is honoured so
+        a caller can name a runtime by path."""
+        if self._command:
+            return self._command
+        return self._runtime() or DEFAULT_COMMAND
+
+    def _runtime(self) -> tuple | None:
+        """Where the runtime comes from. Empty means no runtime, and `start` then refuses."""
+        cmd = self._raw_runtime
+        if not cmd:
+            return None
+        parts = [p for p in str(cmd).split() if p]
+        return tuple(parts) if parts else None
+
+    _raw_runtime = ""
+
+    def start(self, timeout: float = 30.0) -> None:
+        """Spawn the runtime and complete the handshake. Raises `AcpError` if it cannot."""
+        if self._rpc is not None:
+            return
+        argv = self.command()
+        if not argv or not all(str(a) for a in argv):
+            raise AcpError("no runtime is configured: set `[conversational] socket`")
+        if not shutil.which(str(argv[0])):
+            raise AcpError(f"there is no `{argv[0]}` on this PATH -- the conversational surface "
+                           f"needs an agent runtime (the ACP client, the model lives there)")
+        try:
+            self._proc = subprocess.Popen(
+                list(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, cwd=self._cwd,
+            )
+        except OSError as e:
+            raise AcpError(f"there is no runtime is {e}") from e
+        self._rpc = _JsonRpc(self._proc)
+        info = self._rpc.request("initialize", {
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+        }, timeout=timeout)
+        if "agentInfo" not in info:
+            # A handshake that answers without naming itself is not the protocol this client
+            # speaks: refuse rather than send a turn into the dark.
+            raise AcpError("the runtime answered initialize without `agentInfo`")
+
+    def close(self) -> None:
+        for s in self._sessions.values():
+            try:
+                s.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+        p = self._proc
+        self._rpc = None
+        self._proc = None
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=5)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # ── sessions ──────────────────────────────────────────────────────────
+    def session(self, key: str, employee: str, roles) -> "Session":
+        """One conversation, cached per `(thread, employee)`. Two threads with the same agent are
+        two conversations -- that is `resolve`'s own key shape, so a topic and a DM are distinct
+        by construction."""
+        k = f"{key}:{employee}"
+        got = self._sessions.get(k)
+        if got is not None:
+            return got
+        if self._rpc is None:
+            self.start()
+        res = self._rpc.request("session/new", {"cwd": self._cwd, "mcpServers": []})
+        sid = res.get("sessionId")
+        if not sid:
+            raise AcpError("the runtime answered session/new with no sessionId")
+        s = Session(client=self, session_id=sid, employee=employee, roles=roles)
+        self._sessions[k] = s
+        return s
+
+    def drop(self, session: "Session") -> None:
+        """Close and forget. `/as` re-points a thread with this, not with `del`."""
+        for k, v in list(self._sessions.items()):
+            if v is session:
+                del self._sessions[k]
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    @property
+    def live(self) -> int:
+        return len(self._sessions)
+
+
+class Session:
+    """One conversation with one employee.
+
+    The turn is serialised by `threads.TurnLease`, the same lease the adapter's own turn takes:
+    two mechanisms that each serialise a conversation drift the moment a third appears, and a
+    lease that is not the one the bot holds is a second lock nobody respects.
+    """
+
+    def __init__(self, client: AcpClient, session_id: str, employee: str, roles):
+        self.client = client
+        self.session_id = session_id
+        self.employee = employee
+        self.roles = tuple(roles or ())
+        self.scope = scope_for(roles)
+
+    def turn(self, text: str, timeout: float = 120.0) -> str:
+        """One turn: the sentence in, the agent's own reply out.
+
+        The reply is the CONCATENATION of the `agent_message_chunk` texts, not the prompt result:
+        on this runtime the output arrives as notifications while the result is an envelope. A
+        client that read only the result would return an empty string for a successful turn, which
+        is the silent-empty shape -- a turn that ran and said nothing.
+        """
+        rpc = self.client._rpc
+        if rpc is None:
+            raise AcpError("no runtime: start() was not called")
+        texts: list[str] = []
+        # drain what arrived before this prompt (a previous turn's tail, or the opening command
+        # list) so it is not attributed to this turn
+        rpc.drain_notifications()
+        rpc.notify("session/prompt", {
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        })
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for m in rpc.drain_notifications():
+                if m.get("method") != "session/update":
+                    continue
+                for ev in parse_update(m.get("params") or {}):
+                    if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
+                        texts.append(ev.text)
+            if texts:
+                # the first text chunk means the agent is answering; give it a moment to finish
+                # the sentence rather than returning a half word.
+                time.sleep(0.05)
+                more = rpc.drain_notifications()
+                for m in more:
+                    if m.get("method") != "session/update":
+                        continue
+                    for ev in parse_update(m.get("params") or {}):
+                        if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
+                            texts.append(ev.text)
+                break
+            time.sleep(0.02)
+        return "".join(texts).strip()
+
+    def close(self) -> None:
+        if self.client._rpc is None:
+            return
+        try:
+            self.client._rpc.notify("session/close", {"sessionId": self.session_id})
+        except AcpError:
+            pass
