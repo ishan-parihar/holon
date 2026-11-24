@@ -131,8 +131,8 @@ These are the repository's own. A change that violates one is not a fix.
 
 # FILE: src/MEASURED.txt (lines 1,3)
 
-MEASURED 2026-11-24T17:12:50.223904+00:00 [LIVE]
-automation_lifecycle rows=192 proved=95 at_production=0
+MEASURED 2026-11-24T18:25:54.452805+00:00 [LIVE]
+automation_lifecycle rows=192 proved=95
 gates (gated+probing)=77
 
 # SECTION EVIDENCE
@@ -283,7 +283,7 @@ def probe_from_own_runs(k, subject: str, *, times: int = 2) -> dict | None:
 
 # SECTION EVIDENCE
 
-# FILE: src/breaker-disposition.py (lines 1,53)
+# FILE: src/breaker-disposition.py (lines 1,56)
 
 def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]:
     """What to do about a failure, and how many attempts it gets first.
@@ -328,8 +328,11 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
     # NULL and 'unknown': ONE retry, not zero. FOUND BY THE ROUND-32 REVIEW (S1): with zero, the
     # FIRST unclassified failure gates, and a NULL class has no `[breaker] class_checks` key, so
     # `check_id` is None and `enter_probing` refuses it -- the gate cannot auto-re-arm and only the
-    # Chair's release clears it. That is 615 of 758 failed runs on this estate (81.1%) frozen by a
-    # single hiccup the classifier could not name. The absence of a class is the classifier's
+    # Chair's release clears it. MEASURED 2026-11-20: 615 of 758 failed runs on this estate (81.1%)
+    # frozen by a single hiccup the classifier could not name. RE-MEASURED 2026-11-24: 19 of 912
+    # (2.1%) -- the classifier now names 97.9% of failures, so the population this guards is small
+    # and the 81.1% is history, not a live property. Dated because a review round read the
+    # undated figure as current and reported the 81.1% as an open defect. The absence of a class is the classifier's
     # SILENCE, not evidence of a broken automation, so it gets the benefit of the doubt. Not three
     # either: a pattern of unclassified failures is still a pattern, and two in a row stops.
     if cls is None or cls == "unknown":
@@ -430,3 +433,20 @@ class Breaker (excerpt: the probe and release path)
             # The empty queue is the whole finding; say only that.
             return (f"{why}; no ready {stage or 'requested'} stage is free for this employee")
         return why
+
+# SECTION EVIDENCE
+
+# FILE: src/mis-tiered-predicate.py (lines 1,12)
+
+def _runs_a_holon_command(body: str) -> bool:
+    """Does this unit's body actually INVOKE a `holon` executable?
+
+    MEASURED 2026-11-24: the test was `"holon " in body or "/holon/" in body`, and the second
+    alternative matched any path under the instance root -- so all five adopted units that run
+    `python .../holon/departments/<dept>/scripts/<x>.py` were reported as "runs a `holon`
+    command", which is false. The finding is "this WORK is in the wrong tier"; a script that
+    happens to live under the instance root is not a `holon` command, and the remedy the message
+    names (`holon operation add`) does not apply to it.
+    """
+    return re.search(r"(?:bin/holon|(?:^|[\s='\"(])holon)\s+[a-z]", body or "") is not None
+
