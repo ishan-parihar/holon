@@ -145,6 +145,20 @@ def classify_log(log_path: str | Path | None) -> tuple[str, str]:
     tail = text[-TAIL_BYTES:]
     lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
 
+    # AN EMPTY FILE IS A FINDING, NOT AN ABSENCE OF ONE. `classify_log` returned ("unknown", "") for
+    # a log with zero bytes, which is the same answer it returns for a log that exists and says
+    # something none of the patterns match. Those are different states with different repairs: a
+    # log that says nothing is a harness that wrote and then hit something unwritten; a log that is
+    # EMPTY is a driver that never produced a single line, and the reporter sits elsewhere -- the
+    # run was closed before anything was written, or the child died before its first write.
+    #
+    # MEASURED LIVE 2026-11-24: `run_01M85ZEDCJPDMZD1KEXGY99FE9` failed with `exit_code IS NULL`,
+    # a zero-byte driver.log and class `unknown`, so a run nothing wrote was classified the same as
+    # a run that wrote something unexplained. `no_output` is the honest class and it already exists
+    # in the vocabulary, so this changes which word is written, not what a reader has to know.
+    if not lines:
+        return ("no_output", "the driver log is empty: the harness wrote nothing at all")
+
     # The refusals file sits beside the log: a harness whose every call was refused writes it
     # there and says nothing about it in stdout.
     refusals = path.parent / "refusals.jsonl"
