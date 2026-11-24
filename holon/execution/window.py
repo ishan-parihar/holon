@@ -236,8 +236,15 @@ def read(k, hours: float = 24) -> dict:
                 "  AND NOT EXISTS (SELECT 1 FROM automation_gates g WHERE g.state='gated' "
                 "    AND (g.subject_key = 'schedule:' || s.id "
                 "      OR g.subject_key = 'template:' || s.template_id)) "
+                # DISPATCHED, NOT RECORDED. `count(*) FROM dispatches WHERE schedule_id=?` is zero
+                # only for a schedule that wrote no row at all -- and a REFUSAL writes a row, with
+                # `outcome='refused'` and the reason. MEASURED 2026-11-24: after round 172's child-path
+                # fix began writing `skipped:` events, one schedule had 24 dispatch rows and 0
+                # successful ones and this measure still reported it healthy. The question is "did
+                # anything good happen", which is `outcome='dispatched'`, not "was anything recorded"
+                # -- the same distinction round 172 made for the event itself, remade here on the read.
                 "  AND (SELECT count(*) FROM dispatches d WHERE d.schedule_id = s.id "
-                "       AND d.spawned_at >= ?) = 0 "
+                "       AND d.outcome = 'dispatched' AND d.spawned_at >= ?) = 0 "
                 "  AND (SELECT count(*) FROM events e WHERE e.entity='schedule' "
                 "       AND e.entity_id = s.id AND e.note LIKE 'skipped: %' AND e.ts >= ?) >= 2"
                 ")", (since, since)),
