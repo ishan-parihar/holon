@@ -2711,7 +2711,7 @@ class TheDecisionCorpusIsTheOneTheRecordsLiveIn(KernelCase):
     than on a proxy for it: an unbound record is named, a bound one is not.
     """
 
-    def _run_with_corpus(self, files: dict):
+    def _run_with_corpus(self, files: dict, classes: dict | None = None):
         """Run doctor against a temporary distribution root holding `files` under docs/decisions."""
         import tempfile as _tf
         tmp = Path(_tf.mkdtemp())
@@ -2722,8 +2722,17 @@ class TheDecisionCorpusIsTheOneTheRecordsLiveIn(KernelCase):
                 (dec / name).write_text(body)
             # `doctor` imports DIST from lint inside the function, so patching lint's attribute
             # is what the check actually reads. No repo file is written.
-            with mock.patch.object(lint, "DIST", tmp):
-                return [f for f in doctor.run(self.k) if f["check"] == "ad.unbound"]
+            # `checks.class` is what a binding is resolved against, so a case that wants a
+            # binding to resolve has to say which classes the instance runs. Default: none.
+            saved = self.k.config.get("checks")
+            if classes is not None:
+                self.k.config["checks"] = {"class": classes}
+            try:
+                with mock.patch.object(lint, "DIST", tmp):
+                    return [f for f in doctor.run(self.k) if f["check"] == "ad.unbound"]
+            finally:
+                if classes is not None:
+                    self.k.config["checks"] = saved
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -2736,11 +2745,30 @@ class TheDecisionCorpusIsTheOneTheRecordsLiveIn(KernelCase):
         self.assertIn("AD-900", found[0]["message"])
 
     def test_a_bound_record_is_not_reported(self):
+        """A record whose binding RESOLVES is not a finding.
+
+        The fixture's kernel declared NO [checks.class] entries, so this passed before only
+        because the rule asked whether the field was non-empty and never looked. Now that the
+        doctor verifies the binding resolves, the fixture has to declare the class the record
+        names -- otherwise the case silently becomes the unbound one and its name is a lie.
+        """
         found = self._run_with_corpus({
             "AD-901-a-bound-record.md":
                 "---\nstatus: active\nid: AD-901\nbinding: '[checks.class.gate-closed]'\n---\n\n"
-                "# A bound record\n\nA guard enforces it.\n"})
-        self.assertEqual([], found, "a record with a binding is not a finding")
+                "# A bound record\n\nA guard enforces it.\n"},
+            classes={"gate-closed": {"name": "gate closed"}})
+        self.assertEqual([], found, "a record with a binding that resolves is not a finding")
+
+    def test_a_record_naming_a_class_the_instance_does_not_run_is_reported(self):
+        """The other half, and the whole point: a binding nothing backs is the same silence."""
+        found = self._run_with_corpus({
+            "AD-903-a-phantom-binding.md":
+                "---\nstatus: active\nid: AD-903\nbinding: '[checks.class.gate-closed]'\n---\n\n"
+                "# A record naming a class nobody runs\n\nIt reads as enforced and is not.\n"})
+        self.assertEqual(1, len(found),
+                         f"a binding naming a class the instance does not declare must be "
+                         f"reported: {found}")
+        self.assertIn("not a [checks.class] entry", found[0]["message"])
 
     def test_a_waived_record_is_not_reported(self):
         found = self._run_with_corpus({
@@ -3397,7 +3425,8 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
          would make every other checkout red.
     """
 
-    def _run_with(self, *, main_pid: str, started_ago: float, mtime_ago: float):
+    def _run_with(self, *, main_pid: str, started_ago: float, mtime_ago: float,
+                  extra_modules: tuple = ()):
         """Run `_telegram_surface` with systemd, /proc and the adapter's mtime all stubbed.
 
         Both times are seconds BEFORE NOW, because the check compares the process start to the
@@ -3431,6 +3460,12 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
         adapter.write_text("# adapter stub\n")
         real_os = __import__("os")
         real_os.utime(adapter, (now - mtime_ago, now - mtime_ago))
+        # Sibling modules, each written AFTER the serve started (mtime_ago=1.0) so the only
+        # question is whether the check looks at them at all.
+        for _name in extra_modules:
+            _sib = adapter.parent / _name
+            _sib.write_text("# " + _name + " stub\n")
+            real_os.utime(_sib, (now - 1.0, now - 1.0))
 
         uptime_s = 1_000_000.0                     # an arbitrary large uptime
         started_ticks = int((uptime_s - started_ago) * 100)
@@ -3529,6 +3564,30 @@ class TheServeRunsTheCodeOnDisk(KernelCase):
         found = self._run_with(main_pid="42", started_ago=100.0, mtime_ago=1000.0)
         self.assertEqual(found, [],
                          "a healthy restart was reported as stale; the check would cry wolf")
+
+    def test_a_change_to_any_adapter_module_makes_the_serve_stale(self):
+        """THE GUARD'S SUBJECT LIST WAS SHORTER THAN THE SUBJECT.
+
+        The check compared the process start against a **literal two-tuple**
+        (`holon_telegram.py`, `render.py`). The adapter has **four** modules. Edit only
+        `threads.py` or `answers.py` and the serve is stale while the doctor reports **fresh** --
+        a guard blind to half the surface it exists to watch, which is worse than no guard because
+        it reports healthy over a real defect.
+
+        Measured live 2026-11-24: the serve (pid 824544, started Nov 23 13:26) predated all four
+        files (Nov 24 02:40-02:57) by 13.5-14.3 h, and `answers.py` -- one of the two the guard
+        could not see -- was one of them.
+
+        So the check must derive its file list from the directory. This test drives the case the
+        old list could not: a NEW module, written after the serve started, with the two original
+        files left untouched.
+        """
+        found = self._run_with(main_pid="42", started_ago=1000.0, mtime_ago=100.0,
+                               extra_modules=("threads.py", "answers.py"))
+        self.assertTrue(found,
+                        "a serve older than a module the guard does not name was reported as fresh")
+        self.assertIn("answers.py", found[0]["note"],
+                      "the finding must name the module that went stale: " + str(found[0]["note"]))
 
     def test_a_machine_without_the_unit_is_silent(self):
         """No serve process means the check has nothing to compare.
@@ -4381,6 +4440,29 @@ class AVacantSlotIsWorkNobodyCanMoveCase(unittest.TestCase):
                       "the doctor must report a department whose profile declares a slot nobody fills")
         self.assertIn("org.staffing", src,
                       "and read it from the kernel's own staffing report, not a second copy of it")
+
+    def test_a_closed_departments_vacancy_is_not_an_error(self):
+        """A CLOSED department cannot be staffed, so its vacant slots are not a defect.
+
+        Measured live 2026-11-24: `pioneer` is `status='closed'`, and `doctor` reported
+        `slots.vacant` for it on every run -- "cannot perform approve, execute, plan, repair,
+        research, retro, verify ... hire or reassign to fill the slot". The advice is
+        unfollowable: the department is closed. `Org.depts()` has always filtered
+        `status='active'`, so every other reader already ignored it; the doctor's own inline
+        `SELECT slug, name FROM departments` did not, and an error nobody can act on is worse
+        than silence because it trains the reader to skim the check that matters.
+        """
+        from holon.integrity import doctor
+        import inspect
+        import re
+        src = inspect.getsource(doctor)
+        # A bare `assertIn("status='active'", src)` passes on an unrelated count query elsewhere in
+        # the module (measured: line 959) -- a guard that cannot fail is not a guard. The claim is
+        # about THE SLOT-CHECK'S OWN QUERY, so the assertion is scoped to it.
+        m = re.search(r"SELECT slug, name FROM departments[^)]*", src)
+        self.assertIsNotNone(m, "the slot check's own department query was not found")
+        self.assertIn("status='active'", m.group(0),
+                      f"the slot check reads every department including the closed ones: {m.group(0)}")
 
     def test_a_vacant_slot_is_only_reported_when_work_needs_it(self):
         """A profile choice that costs nothing is not a defect. The report must name the stage some

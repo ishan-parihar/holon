@@ -109,6 +109,42 @@ class ThePackJudgesFrontmatter(unittest.TestCase):
         self.assertIn(("error", "ad.bound"), self._rules(),
                       "a key rename must not make a record invisible to the pack")
 
+    def test_a_binding_may_name_a_test_file(self):
+        """A record whose guard is a TEST is bound, not silent.
+
+        The pack used to test membership in the instance's [checks.class] names alone, so an AD
+        naming its test as a guard warned here while `doctor`'s `ad.unbound` called the same record
+        an error -- two readers disagreeing about one field. AD-007 names `tests/test_topics.py`,
+        which holds eleven cases asserting exactly its rule.
+        """
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests" / "test_topics.py").write_text("def test_x(): pass\n")
+        self._write("AD-908", 'binding: "tests/test_topics.py"\nfalsifier: "x"\n')
+        rules = self._rules()
+        self.assertNotIn(("warning", "ad.binding"), rules,
+                         "a binding that names a real test file resolves")
+
+    def test_a_binding_naming_nothing_is_still_a_warning(self):
+        """The other half: the loosening must not make every string resolve."""
+        self._write("AD-909", 'binding: "some-future-check"\nfalsifier: "x"\n')
+        self.assertIn(("warning", "ad.binding"), self._rules(),
+                      "a binding that names neither a class nor a test is a promise")
+
+    def test_the_shared_resolver_agrees_with_itself(self):
+        """One rule, two readers -- so test the rule directly, not each caller."""
+        cases = {
+            "some-class": True,             # declared in the fixture's holon.toml
+            "tests/test_topics.py": False,  # no such file in the fixture
+            "some-future-check": False,
+            "": False,
+        }
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests" / "test_topics.py").write_text("")
+        cases["tests/test_topics.py"] = True
+        for binding, want in cases.items():
+            self.assertEqual(want, lint.binding_resolves(binding, {"some-class": {}}),
+                             f"binding_resolves({binding!r})")
+
     def test_a_declared_binding_is_checked_against_the_live_instance(self):
         self._write("AD-907", 'binding: "not-a-real-class"\nfalsifier: "x"\n')
         rules = self._rules()

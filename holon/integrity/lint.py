@@ -1445,6 +1445,48 @@ def pack_reference(k, f: Findings) -> None:
                   f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
 
 
+def _class_name(binding: str) -> str:
+    """`[checks.class.gate-closed]` and `gate-closed` are the same class name."""
+    b = binding.strip().strip('"').strip("'")
+    if b.startswith("[") and b.endswith("]"):
+        b = b[1:-1].strip()
+    if b.startswith("checks.class."):
+        b = b[len("checks.class."):]
+    return b.strip()
+
+
+def binding_resolves(binding: str, declared) -> bool:
+    """Does a decision record's `binding` name something that enforces it?
+
+    One rule, two readers: `pack_ad` reports `ad.binding` at lint time and `doctor`'s `ad.unbound`
+    reports the same fact on the live instance. They disagreed before -- lint knew only
+    `[checks.class]` entries, so an AD naming a TEST as its guard was a warning there and an error
+    at the doctor, and an AD naming nothing was silent in both. MEASURED 2026-11-24: AD-007 names
+    `tests/test_topics.py` (eleven cases asserting exactly its rule) and AD-008 names
+    `agent-uid`, which is a check in neither place.
+
+    A binding resolves when it is a `[checks.class]` entry the instance declares, or a test file
+    present in this distribution (by path, by `test:` prefix, or dotted).
+    """
+    b = (binding or "").strip().strip('"').strip("'")
+    if not b:
+        return False
+    # A record may name its binding as the bare class (`gate-closed`, what AD-001..005 use) or as
+    # the TOML table path (`[checks.class.gate-closed]`, what the integrity fixtures and several
+    # records use). They name the same thing, and comparing only the bare form made a bound record
+    # read as unbound -- MEASURED: `test_a_bound_record_is_not_reported` failed on exactly that.
+    b = _class_name(b)
+    if b in (declared or {}):
+        return True
+    rel = b[5:] if b.startswith("test:") else b
+    for cand in (rel, rel if rel.endswith(".py") else rel + ".py"):
+        if (DIST / cand).is_file():
+            return True
+    if "." in rel and not rel.endswith(".py"):
+        return (DIST / (rel.replace(".", "/") + ".py")).is_file()
+    return False
+
+
 def pack_ad(k, f: Findings) -> None:
     """Every AD answers its own contract: a binding or an explicit meta-invariant (F3).
 
@@ -1509,11 +1551,16 @@ def pack_ad(k, f: Findings) -> None:
         elif is_meta and not falsifier:
             f.add("warning", "ad.falsifier", _rel(path),
                   "a meta-invariant with no falsifier is an opinion")
-        if binding and declared and binding not in declared:
+        if binding and not binding_resolves(binding, declared):
+            # ONE RULE, BOTH READERS: `binding_resolves` accepts a [checks.class] entry the
+            # instance declares OR a test file in this distribution. This arm used to test
+            # membership in `declared` alone, so an AD naming its test as a guard warned here
+            # while `doctor`'s `ad.unbound` called the same record an error -- and an AD naming
+            # NOTHING was silent in both.
             f.add("warning", "ad.binding", _rel(path),
                   f"binding '{binding}' is not a [checks.class] entry in the live instance's "
-                  f"holon.toml ({', '.join(sorted(declared)) or 'none declared'}) — this "
-                  "instance does not run the check the AD names")
+                  f"holon.toml ({', '.join(sorted(declared)) or 'none declared'}) and not a test "
+                  f"file in this distribution — nothing runs the check the AD names")
     """docs/COMMANDS.md is generated from the registry (`python3 -m holon.tools.commands`), and
     every command it holds must appear there. A command added without regenerating the reference
     is an error, not a reader's surprise: the reference is the one document a new agent reads to

@@ -1391,6 +1391,7 @@ def run(k) -> list[dict]:
     # exact silent tail the rule exists to prevent. The corpus root is the one `ad.py` already
     # reads through `_dist()`, so both sides agree about where the records live.
     from holon.integrity.lint import DIST as _DIST
+    from holon.integrity.lint import binding_resolves as _lint_binding_resolves
     decisions = _DIST / "docs" / "decisions"
     for f in sorted(decisions.glob("AD-*.md")) if decisions.is_dir() else []:
         head = f.read_text(errors="replace")[:2000]
@@ -1402,7 +1403,8 @@ def run(k) -> list[dict]:
             return (m.group(1).strip().strip('"').strip("'") if m else "")
         if _key("status") != "active":
             continue
-        if not _key("binding") and not _key("waiver"):
+        _binding = _key("binding")
+        if not _binding and not _key("waiver"):
             # `add` takes (severity, check, message) -- there is no `where` parameter, so the
             # record's name goes IN the message, as every other call site here does. This line
             # passed `f.name` as a fourth argument, which raised TypeError the moment the glob
@@ -1411,6 +1413,18 @@ def run(k) -> list[dict]:
             add("error", "ad.unbound",
                 f"{f.name} is active with no `binding` and no `waiver`: nothing enforces it. Bind it "
                 f"to a [checks.class] entry (or a test) or record why it cannot be checked")
+        elif _binding and not _lint_binding_resolves(
+                _binding, (k.config.get("checks") or {}).get("class") or {}):
+            # A BINDING THAT NAMES NOTHING IS THE SAME SILENCE WITH A BETTER FONT. The rule above
+            # only asked whether the field was non-empty, so `binding: "some-future-check"` read as
+            # enforced forever -- which is the exact failure the AD-007 comment warns about ("a
+            # binding the instance does not run reads as 'this law is enforced' when it is not").
+            # A binding resolves when it names a `[checks.class]` entry the instance runs, or a
+            # test file that exists in this distribution.
+            add("error", "ad.unbound",
+                f"{f.name} names binding `{_binding}`, which is not a [checks.class] entry this "
+                f"instance runs and not a test file in this distribution: the record reads as "
+                f"enforced and is not. Fix the binding or record a `waiver`")
 
     # H-14: collection is the Chair's manual act — say so when configured retention is overdue
     r = k.config.get("retention", {})
@@ -1800,7 +1814,21 @@ def run(k) -> list[dict]:
         # `status='closed'` and this loop reported `slots.vacant` for it on every run -- "hire or
         # reassign to fill the slot" for a department that cannot be staffed. An error nobody can
         # act on is worse than silence: it trains the reader to skim the check that matters.
-        for _d in q("SELECT slug, name FROM departments WHERE status='active'"):
+        for _d in q("SELECT slug, name, head_id FROM departments WHERE status='active'"):
+            # A DEPARTMENT WITH PEOPLE AND NO HEAD. Measured 2026-11-24: `ops` carried 4 active
+            # employees and `head_id` NULL, and NOTHING reported it. Bylaws maps HOD ->
+            # departments.head_id; with the head gone nobody can hire, reassign or fire in that
+            # department, even once the `hod` class exists. An EMPTY headless department is a
+            # profile choice, not a defect -- the same rule the slots check applies.
+            if not _d[2]:
+                _n = q("SELECT count(*) FROM employees WHERE dept_id=(SELECT id FROM departments "
+                       "WHERE slug=?) AND status IN ('active','probation')", _d[0])
+                if _n and _n[0][0]:
+                    add("error", "dept.headless",
+                        f"{_d[1]} ({_d[0]}) has {_n[0][0]} active employees and no head, so "
+                        "nobody can hire, reassign or fire in it. Set one: "
+                        f"`holon dept set-head {_d[0]} <emp>`")
+                continue
             _st = k.org.staffing(_d[0])
             if _st.get("complete"):
                 continue
