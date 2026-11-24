@@ -128,6 +128,21 @@ def _load_answers():
 
 
 _answers = _load_answers()
+
+
+def _load_acp():
+    """The ACP client module, by path like its three siblings.
+
+    A relative import needs a package context and this file has two others: run directly as the
+    unit's ExecStart, and imported top-level by the tests. The path form works in all three.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "holon_telegram_acp", Path(__file__).resolve().parent / "acp_client.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.AcpClient
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -1152,8 +1167,16 @@ class Bot:
         """
         c = getattr(self, "_acp_client", None)
         if c is None:
-            from .acp_client import AcpClient
-            c = AcpClient()
+            # THE COMMAND COMES FROM CONFIG, AND WITHOUT IT THE CLIENT IS A SHELL. `AcpClient()`
+            # with no argument leaves `_raw_runtime` empty, so `start()` refuses with "no runtime
+            # is configured" -- the `[conversational] socket` key had a reader in the client and
+            # none in the adapter, which is A-1 reappearing inside the row built to fix it.
+            #
+            # Loaded by PATH, like the three sibling modules: a relative import needs a package
+            # context, and this file is also run directly as a script (the unit's ExecStart) and
+            # imported top-level by the tests. One loader, both contexts.
+            c = _load_acp()(
+                command=str(self.k.config.get("conversational", {}).get("socket") or ""))
             self._acp_client = c
         return c
 
