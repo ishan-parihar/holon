@@ -1115,6 +1115,10 @@ class Bot:
             reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
                 self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic)
+                # C-7. The record is written AFTER the reader has the answer, and its failure is
+                # swallowed: a turn the kernel could not file is still a turn the operator saw,
+                # and the reverse order would lose the answer to a locked database.
+                self._record_turn(text, reply, self.topic_employee)
                 return
         try:
             answer = self._answerer().ask(text)
@@ -1124,6 +1128,54 @@ class Bot:
             return
         body = f"{answer}\n\n_{answer.basis}_" if answer.basis else str(answer)
         self._send(chat, body, _render._nav_rows(), escape=False, topic=topic)
+
+    def _record_turn(self, sentence: str, reply: str, employee: str) -> str | None:
+        """C-7. File one agent turn in the kernel's message log, both directions.
+
+        THE RULING (Q10): *"both directions, kernel-recorded."* A turn that writes nothing leaves
+        the organisation unable to audit its own conversations -- the phone held the only copy, and
+        a phone is not a record.
+
+        The shape is the kernel's existing thread rule rather than a new one: the sentence is a
+        `dm` from the Chair to `emp:<id>`, and the answer is an `answer` to THAT message, which
+        `Work.reply` files in the same thread and acks. `holon msg thread <id>` then shows both
+        sides, and either party's inbox reaches it.
+
+        **The kinds are the safety property, not a style choice.** `_pending_messages` re-offers
+        every unacked `question` or `request` addressed to the Chair on EVERY heartbeat until
+        something advances the cursor (`service.py:5882`). A turn filed as either would put the
+        whole conversation back into the digest forever -- the surface chasing its own history,
+        which is the failure mode the notify cursor exists to prevent. `dm` and `answer` are the
+        two kinds that selector does not chase.
+
+        Returns the sentence's message id, or None. Never raises: the record is a consequence of
+        the turn, and a kernel that refuses the write must not cost the reader their answer.
+        """
+        try:
+            raw = self.k.run("msg", "send", f"emp:{employee}", sentence,
+                             "--kind", "dm", "--literal")
+            mid = (json.loads(raw) or {}).get("id") if raw.strip().startswith("{") else None
+            if not mid:
+                return None
+            # NO `--kind` HERE, AND THAT IS THE MEASURED PART. `msg reply` takes only the id, the
+            # body and `--literal` (`cli.py:2854`); `Work.reply` hardcodes `kind="answer"` as the
+            # default, so the flag does not exist and argparse refuses the whole call. The first
+            # draft passed it, the `except` below swallowed the usage error, and the sentence was
+            # filed with no answer beside it -- a record that looks written and is half empty.
+            # Found by driving the real method against a real kernel, which no stub could show.
+            #
+            # `--as emp:<id>` IS WHAT MAKES THE RECORD TRUE. This process holds the Chair key, so
+            # without it the answer is filed `chair -> chair`: the record says the Chair answered
+            # the Chair, and the agent who actually answered is absent from the only durable copy
+            # of the conversation. With it the thread reads `emp:<id> -> chair`, which is what
+            # happened. `_me` permits the Chair to name an employee; an employee key may not name
+            # another, so this cannot be used to forge a body's voice from inside the sandbox.
+            self.k.run("msg", "reply", mid, reply, "--as", employee, "--literal")
+            return str(mid)
+        except Exception:
+            # The turn already reached the reader. A record that cannot be written is reported by
+            # the kernel's own doctor, not by breaking the conversation it was meant to record.
+            return None
 
     def _command(self, chat: int, text: str, topic: int | None = None) -> None:
         parts = text.split()
