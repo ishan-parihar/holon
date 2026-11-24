@@ -123,6 +123,34 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         self.assertNotIn("the runner is unreachable", r.stdout,
                          "an unreachable cwd must not be reported as an unreachable runner")
 
+    def test_a_file_inside_a_root_may_be_deliberately_withheld(self):
+        """A per-file denial must not read as a revoked root.
+
+        The contract is "can the agent read this root", and a file inside can be withheld on purpose:
+        the memory database is `---` for the agent because the kernel is its one writer (law 3). A
+        probe that read the first file inside each root reported that correct denial as a broken
+        boundary -- MEASURED 2026-11-24: `capabilities/memory/memory.db` has
+        `user:<agent>:---`, the probe said "not readable", and the doctor's own `isolation.probe`
+        (which asks `test -r` on the root) said clean. The probe was wrong, not the boundary.
+        """
+        if LIVE is None:
+            self.skipTest("HOLON_HOME is not set; no live boundary to ask")
+        # Copy the REAL agent identity, not a synthetic one: the probe asks the real agent through
+        # the real runner, and a name no ACL grants makes every root read unreadable -- which is a
+        # fact about the fixture, not about the boundary.
+        import shutil as _sh
+        for f in ("agent-user", "runner-address"):
+            src = LIVE / "isolation" / f
+            if src.exists():
+                _sh.copy2(src, self.tmp / "isolation" / f)
+        self._config([str(LIVE)])
+        r = _run(self.tmp)
+        if "SKIP" in r.stdout or "FAIL runner" in r.stdout or "unreachable runner" in r.stdout:
+            self.skipTest("no runner to ask in this environment")
+        self.assertIn("ok", r.stdout,
+                      "a readable root whose files are individually withheld must pass")
+        self.assertNotIn("find ", r.stdout, "the probe must not reach for a file inside the root")
+
     def test_no_declared_roots_is_a_skip(self):
         """Nothing granted means nothing to verify; that is a SKIP, not a pass."""
         if LIVE is None:

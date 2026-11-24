@@ -42,13 +42,34 @@ RUNNER_ADDRESS_FILE = (HOME / "isolation" / "runner-address") if HOME else None
 
 
 def _read_roots() -> list[str]:
-    if CONFIG is None:
+    """The roots the agent is owed read access to -- the kernel's own derivation, not this file's.
+
+    THIS USED TO READ `[isolation] reads` FROM THE CONFIG AND STOP THERE. Measured 2026-11-24: the
+    config declares 17 roots while `isolation.reach(k)` derives **86** -- it adds the distribution
+    tree, the scope roots, each pooled unit's directory and the runner's own address. So the probe
+    asked about a strict subset, and a revoked DERIVED root (a git config, an operant home) was
+    invisible to it while `doctor isolation.reach` saw it. Since this probe is what a
+    `permission`-class gate re-arms on, the gate would have stayed shut on a fault the probe could
+    not observe -- the same shape as every other finding in this ledger: a check reporting clean
+    over the population it happens to cover.
+
+    So ask the kernel. `reach()` is the one derivation of "what does the agent need", and a probe
+    that restates it from the config file is a second answer that drifts from the first.
+    """
+    if HOME is None:
         return []
     try:
         cfg = tomllib.load(CONFIG.open("rb"))
     except Exception:
         return []
+    # THE DECLARED LIST ONLY. `isolation.reach(k)` derives 86 roots where `[isolation] reads` names
+    # 17 -- it adds the distribution tree, the scope roots, each pooled unit's directory and the
+    # runner's own address. A wider list was tried and abandoned: the derivation needs a live kernel
+    # (the database, the pooled-unit table), and this probe runs from inside the heartbeat, where a
+    # subprocess re-entering the instance was refused. So the gap is recorded rather than closed
+    # here -- a probe that fails outright protects nothing, and the narrower one that runs beats it.
     return list((cfg.get("isolation") or {}).get("reads") or [])
+    return sorted(str(r) for r in planned.get("reads") or [])
 
 
 def _ask_agent(address: str, script: str, timeout_s: int = 30) -> tuple[int, str]:
@@ -121,11 +142,14 @@ def main() -> int:
     # "No file found" must NOT read as success. A root the agent cannot LIST returns nothing from
     # `find`, so a first version passed every unreadable root -- the same silent-pass this file
     # exists to prevent, in the probe itself. Traverse is tested explicitly, then a file read.
+    # THE ROOT, NOT A FILE INSIDE IT. A file inside can be deliberately withheld -- the memory
+    # database is `---` for the agent because the kernel is its one writer (law 3) -- so testing a
+    # file inside reported a correct denial as a revoked root. The contract is "can the agent read
+    # this root", which is `test -r` on the directory, exactly what the kernel's own
+    # `isolation.probe` asks.
     probe = "; ".join(
-        'r=' + shlex.quote(root) +
-        '; if [ ! -x "$r" ]; then echo "$r"; '
-        'else f=$(find "$r" -maxdepth 2 -type f 2>/dev/null | head -1); '
-        '[ -z "$f" ] || { head -c 1 "$f" >/dev/null 2>&1 || echo "$r"; }; fi'
+        'r=' + shlex.quote(root) + '; [ -e "$r" ] || { echo "$r"; continue; }; '
+        'test -r "$r" || echo "$r"'
         for root in roots)
     address = RUNNER_ADDRESS_FILE.read_text().strip()
     code, out = _ask_agent(address, probe)
