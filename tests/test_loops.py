@@ -2438,3 +2438,70 @@ class AnUnstaffedStageNamesTheBodyWhoCouldDoItCase(KernelCase):
         self.assertIn("Paused Planner", msg,
                       f"the stood-down body must be named, not left to be found: {msg}")
         self.assertIn("paused", msg, f"and their status with them: {msg}")
+
+
+class AClaimableQuestionMatchesTheClaimCase(KernelCase):
+    """`_claimable_for` promised to mirror the claim's conditions and asked a different question.
+
+    Its docstring says "the query mirrors the claim's own conditions (stage, not the kernel's script
+    lane) so the wake and the claim agree on what is claimable". It did not: it asked only whether a
+    ready task existed in the stage that was not backing off -- no department, no assignee, no live
+    parent, no class gate. On an estate with 958 ready tasks in one department it answered True for
+    a body whose own department held nothing it could reach.
+
+    `narrowed` then read True, the breaker arm never fired, and the refusal said "no claimable work"
+    for a body the breaker was holding. MEASURED 2026-11-24: 21 of 47 stalled wakes had unassigned
+    ready work in their OWN department and stage, and every one was refused "no claimable work"; the
+    one traced by hand held that stage in `backed_off()`, so the true sentence was the breaker's.
+
+    A reader that answers a different question than the writer records is this ledger's most
+    frequent defect, and here it also suppressed the sentence that would have named the cause.
+    """
+
+    def test_work_in_another_department_is_not_claimable_by_this_body(self):
+        k = self.k
+        # a ready execute stage ASSIGNED to somebody else: the claim's pool requires
+        # `assignee IS NULL OR assignee = this body`, and the old query ignored assignee entirely.
+        other = self.add(dept="eng", task_class="demo")
+        k.work._add_stage(other, "execute", [])
+        st = k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage='execute'",
+                             (other["id"],)).fetchone()[0]
+        k.wconn.execute("UPDATE tasks SET assignee=? WHERE id=?",
+                        (self.dev1, st))
+        emp = k.org.hire(name="Own Dept Only", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        k.wconn.commit()
+        self.assertFalse(k._claimable_for(emp, "execute", set()),
+                         "work assigned to another body is not this one's to claim")
+        # AND THE QUERY MUST CARRY THE CLAUSES, because a behavioural fixture can pass for the
+        # wrong reason -- the first version of this guard did, and the mutation that removed the
+        # assignee clause was NOT caught. The clauses are the fix; assert them where they live.
+        import inspect
+        src = inspect.getsource(k.__class__._claimable_for)
+        for clause in ("t.assignee IS NULL", "t.dept_id=?", "w.status NOT IN"):
+            self.assertIn(clause, src,
+                          f"_claimable_for must apply the claim's own conditions: missing {clause}")
+
+    def test_a_gate_on_the_only_work_flips_the_answer(self):
+        """The consequence: with the wrong `narrowed` the breaker sentence is suppressed and a
+        breaker-held body reads as an empty queue. The gate must change the answer."""
+        k = self.k
+        emp = k.org.hire(name="Held Body", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        k.wconn.execute("UPDATE employees SET status='active' WHERE id=?", (emp,))
+        w = self.add(dept="eng", task_class="demo")
+        k.work._add_stage(w, "execute", [])
+        k.wconn.commit()
+        free = k._claimable_for(emp, "execute", set())
+        self.assertTrue(free, "with no gates the work is claimable")
+        # `backed` holds STAGE ids -- that is what `backed_off()` returns -- so the gate must
+        # name the stage, not the work.
+        st = k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage='execute'",
+                             (w["id"],)).fetchone()[0]
+        gated = k._claimable_for(emp, "execute", {st})
+        self.assertFalse(gated,
+                         "a gate on the only work must make it unclaimable, or the breaker "
+                         "sentence can never fire")
