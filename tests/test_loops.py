@@ -1836,7 +1836,9 @@ class ARefusalNamesTheGateOnlyIfTheGateHeldThisBodyCase(KernelCase):
     # `breaker.gated_task_ids` only when `work.breaker is not None`, and `_gated_modes` returns the
     # empty set at its first line when it is not. With the fixture's default (`breaker_enabled`
     # false) both returned nothing and every assertion below passed for the wrong reason.
-    config = "[healing]\nbreaker_enabled = true\n"
+    # `KernelCase.config` is APPENDED to `self.pipeline`, which already declares `[healing]` --
+    # so only the key goes here. Redeclaring the table raised "Cannot declare ('healing',) twice".
+    config = "breaker_enabled = true\n"
 
     def _gate(self, subject, stage, mode):
         """Put one gate row in place. `_add_stage` first: `gated_task_ids` matches only READY
