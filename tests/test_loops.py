@@ -531,6 +531,40 @@ class DoctorOnTheHeartbeat(KernelCase):
                       "reaches nobody while it is a warning")
         self.assertFalse([x for x in self.k.tick()["triggered"] if "incident" in x], "doctor waits doctor_every_min")
 
+    def test_two_doctor_sweeps_open_one_incident_per_cause(self):
+        """A doctor sweep and the trigger sweep must not each open one.
+
+        MEASURED LIVE 2026-11-24: every `isolation.broker_stale` occurrence produced EXACTLY TWO
+        incidents, 10 ms apart, one plain and one `research: `-prefixed -- same `incident_key`, same
+        `source='kernel'`, same department. Eight pairs in six hours. The dedupe key was right (a
+        department prefix is a routing label, not a different cause); the TRANSACTION was too
+        narrow: the sweep wrote its timestamp in one transaction and then called `_incident` outside
+        it, per check, so a concurrent caller could read "no open incident" in between.
+        """
+        self.k.auth.init_chair_key()
+        self.k.wconn.execute("UPDATE events SET note='tampered' WHERE seq=(SELECT min(seq) FROM events)")
+        # two sweeps back to back, with the second re-forcing the doctor interval so it runs again
+        self.k.tick()
+        self.k.wconn.execute("DELETE FROM settings WHERE key='doctor_ts'")
+        self.k.tick()
+        # scoped to the DOCTOR's own incidents: a loop that raises opens "the <name> loop failed"
+        # through a different path (the trigger sweep's exception handler), and that one is a
+        # separate question with its own fix. What this asserts is the doctor sweep's half.
+        # WORK-LEVEL rows only. An incident's own `plan` stage carries the same title with a
+        # `plan: ` prefix and `parent_id` pointing at the incident -- it is a STAGE of the
+        # incident, not a second one, and counting it reported five false duplicates in the first
+        # version of this guard. The live defect was 10 ms-apart pairs at the same instant; a
+        # parentless row is what a duplicate actually looks like.
+        counts = {}
+        for row in self.k.wconn.execute(
+                "SELECT title FROM tasks WHERE task_class='incident' AND parent_id IS NULL "
+                "AND title LIKE '%doctor reports%'"):
+            key = self.k.incident_key(row["title"])
+            counts[key] = counts.get(key, 0) + 1
+        doubled = {k: n for k, n in counts.items() if n > 1}
+        self.assertEqual({}, doubled,
+                         f"one cause must have one incident, not one per sweep: {doubled}")
+
     def test_a_check_about_somewhere_else_opens_no_incident(self):
         """G14's whole point, asserted at the seam that spends the Chair's attention.
 
