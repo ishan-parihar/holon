@@ -1995,3 +1995,25 @@ class AnExpiredItemCanBeRestoredFromTheCommandLine(unittest.TestCase):
         self.assertIsNotNone(row, "memory restore is not in the registry")
         self.assertEqual(row["actor"], "chair",
                          "undoing an unattended expiry is a deliberate human act")
+
+
+class TheUsageLineMayCarryACost(KernelCase):
+    """A run's cost must be reachable from what the harness actually prints.
+
+    `metrics.unpriced` reports 10 departments whose runs carry no cost, so
+    `cost_per_verified_result` has no sample and its bound can never fire. MEASURED: 2360 runs,
+    0 with a cost. The writers are wired; the gap is that `usage_from_lines` hardcodes
+    `"cost": None`, and `drivers.run` takes cost ONLY from the JSON envelope when per-call lines
+    matched -- so a harness stopped before its summary (the documented case) yields tokens and no
+    cost, every time.
+    """
+
+    def test_the_usage_line_may_carry_a_cost(self):
+        from holon.execution import drivers
+        text = "in=100 out=50 cost=0.0123\nin=200 out=60 cost=0.0200\n"
+        got = drivers.usage_from_lines(
+            r"in=(?P<tokens_in>[0-9]+) out=(?P<tokens_out>[0-9]+) cost=(?P<cost>[0-9.]+)", text)
+        self.assertIsNotNone(got)
+        self.assertEqual(got["tokens_in"], 300)
+        self.assertEqual(got["tokens_out"], 110)
+        self.assertAlmostEqual(got["cost"], 0.0323, places=6)
