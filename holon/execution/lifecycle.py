@@ -27,6 +27,7 @@ from __future__ import annotations
 import sqlite3
 
 from holon.core import vocab
+from holon.core.db import log_event
 from holon.execution import breaker
 
 CHAIR = vocab.CHAIR
@@ -180,6 +181,19 @@ class Lifecycle:
             "UPDATE automation_lifecycle SET state=?, since=?, changed_by=?, note=COALESCE(?, note), "
             "dossier=COALESCE(?, dossier), probed=MAX(probed, ?) WHERE kind=? AND ref=?",
             (state, _now(), actor, note, (dossier or None), 1 if probed else 0, kind, ref))
+        # THE GRANT OF AUTONOMY GETS A HASH-CHAINED EVENT, NOT JUST A COLUMN. This module wrote no
+        # event at all -- MEASURED 2026-11-24: `SELECT count(*) FROM events WHERE entity='lifecycle'`
+        # returned 0 while the table held 187 rows and 61 of them carried `changed_by='chair'`. The
+        # `automation_lifecycle` row is MUTABLE: a later transition overwrites `state`, `since` and
+        # `changed_by` in place, so the only record that an automation was granted autonomy, by whom
+        # and when is the one that was just overwritten. Every other consequential transition in this
+        # system goes through `log_event` (work statuses, authority, employees, schedules); the one
+        # that grants autonomy was the exception, and it is the one an auditor would ask about first.
+        #
+        # `log_event` is the same primitive `Work._event` calls, so the chain is the same chain and
+        # `holon audit verify` covers these rows without knowing they came from here.
+        log_event(self.conn, "lifecycle", f"{kind}:{ref}", current, state, actor,
+                  note or (f"{kind}:{ref} moved to {state}"))
         return state
 
     def set_dossier(self, kind: str, ref: str, path: str, *, probed: bool = False) -> None:
