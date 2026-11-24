@@ -565,6 +565,25 @@ in-flight `dept.headless` work: `git diff` on `holon/integrity/doctor.py` and
 All 283 G2 rows carry an explicit floor; **zero** are `default_proposed`-driven. The instruction was
 written from a reviewer's claim I adopted without checking it against the artefacts.
 
+### Round 5 (red-team + ponytail-audit) — three more defects, all in the mechanisms I shipped
+
+| # | finding | fix | commit |
+|---|---|---|---|
+| 1 | **A demotion took authority from an approver and left their plans.** `approver` is a snapshot at mint; the peer fixed the grant half (`reroute_approvals`, 392 of 392 rows still naming the Chair). The demotion half had no caller. Live: the CEO's `improvement` row went G3→G2 at 04:05 and **108 grade-3 `improvement` approvals still named her with a ceiling of 2** — no one could give the signature they waited for, and nothing reported it. | `_earned_authority` now re-routes the rows the demotion touched, through the **one** shared reader `_reroute_ready` (16 of 20 statements were duplicated before; one helper now). | `b5b2cdd` |
+| 2 | **`audit judge` reported one number.** The command printed `authority G3→G2` and nothing about the hundred approvals that had just been re-addressed. | Appends `; re-routed N approval(s): tsk… → emp…`. Guarded at the command surface; the guard fails on the old bytes. | `e01e71e` |
+| 3 | **The reach probe asked the wrong question.** It read the first file INSIDE each root, so a *deliberate* per-file denial read as a revoked root: `capabilities/memory/memory.db` is `user:<agent>:---` because the kernel is its one writer (law 3). Measured: probe FAIL, `doctor isolation.reach` clean. | Asks `test -r` on the root, the kernel's own question. Guard fails on the old bytes. | `aab86ff` |
+| 4 | §6e row 3's evidence was measured wrong (wildcard `MAX`, not the per-class ceiling) | corrected in place | `7573f27` |
+
+**Recorded, not closed:** the probe checks the **17** roots `[isolation] reads` declares while
+`isolation.reach(k)` derives **86** (distribution tree, scope roots, pooled units, the runner's own
+address). A wider list was attempted and abandoned — the derivation needs a live kernel and the probe
+runs inside the heartbeat, where a subprocess re-entering the instance was refused with "unable to
+open database file". So **69 roots are checked by the doctor and not by the probe**, and a
+`permission`-class gate opened on one of those would not re-arm. That is the remaining gap.
+
+**Verified after:** 35 guards green, 0 lint errors, heartbeat fresh at 13:10, the class check
+returns `[]` (passing) through the tick's own environment.
+
 ## 6e. Per-row verdict — every row in the objective, against its own acceptance
 
 | # | row | verdict | evidence |
