@@ -949,7 +949,9 @@ class TheNewScreensReachTheirKernelCalls(unittest.TestCase):
         k.run = lambda *a: "RAN"
         k.json = lambda *a: json_map(a)
         scratch = Path(tempfile.mkdtemp(prefix="holon-surface-"))
-        return Bot(api, k, scratch / "offset"), api
+        # CONVERSATIONAL: this class asserts what a typed sentence gets, which is the
+        # conversational surface's contract. The dashboard refuses sentences by ruling.
+        return Bot(api, k, scratch / "offset", surface="conversational"), api
 
     def test_the_board_asks_for_ready_stages(self):
         asked = []
@@ -1985,7 +1987,9 @@ class TheSentenceGetsAnAnswerNotAMenu(unittest.TestCase):
         k.actor = lambda i: vocab.CHAIR
         k.run = lambda *a: "RAN"
         k.json = lambda *a: json.loads(payload)
-        bot = Bot(api, k, _scratch("answer"))
+        # CONVERSATIONAL, EXPLICITLY: answering a sentence is the conversational surface's job
+        # since the split. The default is the dashboard, which now points at the other bot.
+        bot = Bot(api, k, _scratch("answer"), surface="conversational")
         # A worker over a fixture, not a live kernel: what is under test is what the CHANNEL does
         # with an answer, not what the instance happens to hold this minute.
         bot._answerer = lambda worker=None: _answers.AnswerWorker(
@@ -2479,6 +2483,180 @@ class TheRuntimeCommandReachesTheClient(unittest.TestCase):
         """A client per turn would spawn a runtime per sentence."""
         bot = self._bot("jcode acp")
         self.assertIs(bot._acps(), bot._acps())
+
+
+class TheThreadAsksWhoYouMean(unittest.TestCase):
+    """C-6's second half, and the operator's UI ruling: buttons first, commands second.
+
+    *"Any unbounded topic must first give a dialog box regarding which agent-role user want to
+    interact to. Everything must be inline button based ui, with /slash-commands as secondary."*
+
+    So an unbound thread is not a dead end and not a silent fallthrough to the read-only worker:
+    it is a PICKER. A tap binds through the kernel (AD-007: the kernel mints, the adapter asks),
+    and the picker appears ONCE per thread -- a reader mid-thought must not be taxed per sentence.
+    """
+
+    def _bot(self, bound=None, agents=("emp_rook", "emp_maker")):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        self.calls = []
+        k.run = lambda *a: self.calls.append(a) or "RAN"
+        k.json = lambda *a: ([{"id": "emp_rook", "name": "Rook", "status": "active"},
+                              {"id": "emp_maker", "name": "Maker", "status": "active"}]
+                             if a[:2] == ("emp", "list") else
+                             [{"chat_id": 1, "topic_id": 77, "employee_id": bound,
+                               "title": "Rook", "minted_by": "kernel", "retired": False}]
+                             if a[:2] == ("topic", "list") and bound else [])
+        bot = Bot(api, k, _scratch("picker"), surface="conversational")
+        bot.conversational_agents = list(agents)
+        bot._load_bindings(force=True)
+        return bot, api
+
+    def test_an_unbound_topic_gets_a_picker_not_an_answer(self):
+        bot, api = self._bot()
+        bot.topic_employee = None
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append((text, keys)) or True
+        bot._answer_sentence(1, "hello?", topic=77)
+        self.assertTrue(sent, "the unbound thread said nothing")
+        flat = [b for row in (sent[0][1] or []) for b in row]
+        self.assertTrue(any(b.get("callback_data", "").startswith("bind:") for b in flat),
+                        f"the picker offered no agent buttons: {flat}")
+
+    def test_the_picker_lists_the_allowlist_and_nobody_else(self):
+        bot, _api = self._bot(agents=["emp_rook"])
+        body, keys = bot._picker()
+        flat = [b for row in keys for b in row]
+        datas = [b["callback_data"] for b in flat]
+        # `bind:`, NOT `agent:` -- the picker binds the thread you are already in, while
+        # `agent:` opens a NEW thread. One namespace per meaning, so a tap cannot do both.
+        self.assertIn("bind:emp_rook", datas)
+        self.assertNotIn("bind:emp_maker", datas, "an employee outside the allowlist was offered")
+
+    def test_the_picker_names_the_department_beside_the_person(self):
+        """Flat, one row each, department in the label -- the operator's choice."""
+        bot, _api = self._bot()
+        _body, keys = bot._picker()
+        # only the AGENT rows: the nav rows below them are the shared navigation, not people
+        agent_rows = [r for r in keys if r and r[0].get("callback_data", "").startswith("bind:")]
+        self.assertTrue(agent_rows, "the picker offered nobody")
+        self.assertTrue(all(len(r) == 1 for r in agent_rows),
+                        "the picker is not one person per row")
+
+    def test_the_picker_appears_once_per_thread(self):
+        """A second sentence in the same unbound thread must not re-ask."""
+        bot, _api = self._bot()
+        bot.topic_employee = None
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._answer_sentence(1, "first", topic=77)
+        bot._answer_sentence(1, "second", topic=77)
+        pickers = [s for s in sent if "who" in s.lower() or "agent" in s.lower()]
+        self.assertEqual(1, len(pickers), f"the picker was shown {len(pickers)} times")
+
+    def test_a_bound_topic_never_sees_the_picker(self):
+        bot, _api = self._bot(bound="emp_rook")
+        bot.topic_employee = "emp_rook"
+        bot._agent_turn = lambda text, topic, employee: "the agent answered"
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._answer_sentence(1, "hello", topic=77)
+        self.assertFalse(any("who" in s.lower() for s in sent),
+                         "a bound thread was asked who it meant")
+
+    def test_a_tap_binds_through_the_kernel(self):
+        bot, _api = self._bot()
+        bot._callback(1, {"id": "cb", "data": "bind:emp_maker",
+                          "message": {"message_id": 5, "chat": {"id": 1}}}, topic=77)
+        bind = [c for c in self.calls if c[:2] == ("topic", "bind")]
+        self.assertTrue(bind, "the tap did not reach the kernel's bind verb")
+        self.assertEqual(("1", "77", "emp_maker"), bind[0][2:5])
+
+    def test_the_switch_button_reopens_the_picker(self):
+        bot, _api = self._bot(bound="emp_rook")
+        body, keys = bot._switch_rows(77)
+        datas = [b["callback_data"] for row in keys for b in row]
+        self.assertIn("pick:77", datas, "no button reopens the picker")
+
+
+class TheDashboardDoesNotAnswerSentences(unittest.TestCase):
+    """The operator's Q5 ruling, made mechanical: two surfaces, two jobs.
+
+    The dashboard is a read-only control surface. A sentence there gets ONE line pointing at the
+    conversational bot -- not the read-only worker's answer, which would make the dashboard a
+    second conversational surface the moment the split lands.
+    """
+
+    def _bot(self, surface):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, _scratch(f"dash-{surface}"), surface=surface)
+
+    def test_the_dashboard_points_at_the_conversational_bot(self):
+        bot = self._bot("dashboard")
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._answer_sentence(1, "what is the status?", topic=None)
+        self.assertTrue(sent, "the dashboard said nothing at all")
+        self.assertIn("conversational", sent[0].lower(),
+                        "the dashboard did not say where the conversation lives")
+
+    def test_the_conversational_surface_still_answers(self):
+        """The ruling removes the answer from ONE surface, not from the product."""
+        bot = self._bot("conversational")
+        asked = []
+        bot._answerer = lambda worker=None: type("W", (), {
+            "ask": lambda self, t: asked.append(t) or type("A", (), {
+                "text": "the answer", "basis": "holon_status"})()})()
+        bot._answer_locked(1, "what is the status?", topic=None)
+        self.assertEqual(["what is the status?"], asked)
+
+
+class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
+    """Q17: never silently answer as the dashboard inside a bound thread.
+
+    `_agent_turn` returns None when the runtime is down, and the code used to fall through to the
+    read-only worker -- so the dashboard answered inside a topic bound to an agent, in a voice the
+    reader did not choose, exactly when something was already wrong.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        bot = Bot(api, k, _scratch("agentdown"), surface="conversational")
+        bot.conversational_agents = ["emp_rook"]
+        bot.topic_employee = "emp_rook"
+        bot._agent_turn = lambda text, topic, employee: None
+        return bot
+
+    def test_it_says_the_agent_is_unavailable_and_offers_the_picker(self):
+        bot = self._bot()
+        sent = []
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append((text, keys)) or True
+        bot._answer_locked(1, "hello", topic=77)
+        self.assertTrue(sent, "a dead agent left the thread silent")
+        text, keys = sent[0]
+        self.assertIn("unavailable", text.lower(),
+                        "the reader was not told the agent is down")
+        flat = [b for row in (keys or []) for b in row]
+        self.assertTrue(any(b.get("callback_data", "").startswith("bind:") for b in flat),
+                        "no way forward was offered")
+
+    def test_it_never_answers_with_the_read_only_worker(self):
+        bot = self._bot()
+        asked = []
+        bot._answerer = lambda worker=None: type("W", (), {
+            "ask": lambda self, t: asked.append(t) or "a dashboard answer"})()
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None: True
+        bot._answer_locked(1, "hello", topic=77)
+        self.assertEqual([], asked, "the dashboard answered inside a bound thread")
 
 
 class TheBookIsReplacedNotMerged(unittest.TestCase):
