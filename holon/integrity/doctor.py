@@ -2197,8 +2197,21 @@ def run(k) -> list[dict]:
                 # live 2026-11-23, `company-kb-regrade` had no open instance and the message still
                 # said the previous one was still open. It is skipping for a cause this rule does not
                 # know, so say that instead of naming one.
-                _why = ("no instance of this schedule is open, so the skip is not `schedule.nowake` "
-                        "-- the firing itself is failing; read the schedule's own last events")
+                #
+                # BUT THIS RULE NO LONGER HAS TO GUESS, AND FOR A WAKE IT NOW WOULD. Round 165's
+                # writer puts the refusal's own sentence in the event ("skipped: no claimable work",
+                # "skipped: the only work it could claim is held by the circuit breaker"), so a wake
+                # that FIRED and found nothing is not "the firing itself is failing" -- the firing
+                # worked and the dispatch was refused. MEASURED 2026-11-24: 25 wake schedules landed
+                # in this arm the moment those events became visible, all misdescribed.
+                _last_skip = (q("SELECT note FROM events WHERE entity='schedule' AND entity_id=? "
+                                "AND note LIKE 'skipped: %' ORDER BY seq DESC LIMIT 1", sid)
+                              or [[None]])[0][0] or ""
+                _reason = _last_skip.removeprefix("skipped: ").strip()
+                _why = (f"its most recent firing was REFUSED rather than failing: {_reason}"
+                        if _reason else
+                        "no instance of this schedule is open and no `skipped:` event says why "
+                        "-- read the schedule's own last events")
             elif _stage == "approve":
                 _why = ("its previous instance is open on an APPROVE stage routed to the Chair, "
                         "which no autonomous path claims -- it will finish when the Chair signs it")
