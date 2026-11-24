@@ -565,6 +565,30 @@ in-flight `dept.headless` work: `git diff` on `holon/integrity/doctor.py` and
 All 283 G2 rows carry an explicit floor; **zero** are `default_proposed`-driven. The instruction was
 written from a reviewer's claim I adopted without checking it against the artefacts.
 
+## 6e. Per-row verdict — every row in the objective, against its own acceptance
+
+| # | row | verdict | evidence |
+|---|---|---|---|
+| 1 | measure the 50 gates' real failure classes and modes | **done** | live: 51 gates — `agent` 18, `operational` 17, `efficacy` 16; the 7 `permission` gates that motivated M3 are a subset of `operational` |
+| 2 | fix the novelty counter so it measures a real signal | **done** | `grading.class_can_execute`; `tests/test_novelty_floor.py` (7). Yields 9 rows, not the 125 I first claimed — `improvement` gained execute stages mid-session, so novelty is a legitimate judgement about it |
+| 3 | re-grade the stuck approvals | **done** (by a concurrent session) | `hr reroute` re-derived 367 of 392; live **0 approvals above every employee's ceiling** |
+| 4 | widen authority selectively per the Chair's rulings | **done** (by a concurrent session) | 8 heads at G2, the CEO at G3; "narrow" needed no change — `resolve_approver` routes to `head_of(dept_id)` first |
+| 5 | give executive a steward | **done** | `hr reassign … --roles head,planner,steward`; then added the `repair` and `retro` wakes the grant exposed as missing |
+| 6 | remove pioneer | **done** | `dept remove pioneer` → `status='closed'`, 6 terminal tasks left by design, **0 findings** |
+| 7 | staff ops to its full charter | **done** | `holon dept roles ops` → **"profile light — complete"** (lead/maker/checker) + 8 wakes per `ROLE_STAGES` |
+| 8 | add the permission breaker probe | **done** | `tools/invariants/agent-reach.py` + `tests/test_agent_reach_probe.py` (5) + registered + **bound**; the chain proved live: `gated` → `probing` on a passing probe |
+| 9 | prune backups to the ruled retention | **done** | `[retention] backup_keep = 7`; measured 4 managed (next backup prunes to 7), 8 manual, 135 G free — nothing over the cap, so it fixes the bound, not a backlog. The `manual-*` glob has **no** prune mechanism |
+| 10 | retire unenforceable scrub rules | **withdrawn — no gap** | this checkout IS an overlay; `lint.strict_fails` already exempts `scrub.*` (8 rules), and strict lint reports 0 errors from them |
+| 11 | write the N-2 deferral record | **done** | `docs/decisions/AD-008-one-agent-uid-until-a-role-boundary-is-crossed.md` |
+| 12 | incident routing (exit criterion 3) | **done** | `[healing] incident_dept = "ops"`; proved live — a fresh incident landed in `ops` with a `ready` research stage the Ops Checker is woken for |
+| 13 | verify each row against its stated acceptance | **done** | this table; each row names the command or file that produced the evidence |
+| 14 | surface the rows that remain Chair-gated | **done** | §6c rewritten from live state |
+
+**Three rows landed that the objective did not name**, because verification exposed them as the
+mechanism the named rows depended on: `_class_check_triggers` (without it the Q3 binding is
+decoration), the `repair`/`retro` wakes (without them the steward grant dispatched nothing), and the
+doctor message correction (it told the Chair to bind a class that was already bound).
+
 ## 7. Exit criteria
 
 Every must-fix row closed with a guard test and live evidence (`doctor` clean for its check), every
