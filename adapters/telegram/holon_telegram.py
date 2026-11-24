@@ -748,6 +748,48 @@ class Bot:
         # it wants without inventing a config file per test.
         self._conversational_agents = {str(a) for a in (value or [])}
 
+    def _agent_label(self, employee: str) -> str:
+        """`Rook · Operations` -- the person, and the department that answers for them.
+
+        The operator's choice: flat, one row each, department in the label. A flat list of bare
+        names makes the reader remember which head belongs to which department; the label carries
+        it so no extra tap is needed.
+        """
+        name = self._agent_name(employee) or employee
+        try:
+            depts = self.k.json("dept", "list")
+        except Exception:
+            depts = []
+        for d in (depts if isinstance(depts, list) else []):
+            if isinstance(d, dict) and d.get("head_id") == employee:
+                return f"{name} · {d.get('name') or d.get('slug') or ''}".strip(" ·")
+        return name
+
+    def _picker(self) -> tuple:
+        """The unbound-thread dialog: who do you want to talk to?
+
+        THE OPERATOR'S RULING, VERBATIM: *"Any unbounded topic must first give a dialog box
+        regarding which agent-role user want to interact to. Everything must be inline button
+        based ui, with /slash-commands as secondary command execution surface."*
+
+        `bind:<employee>`, not `agent:<employee>`: the picker binds the thread you are ALREADY in,
+        while `agent:` opens a new one. One namespace per meaning, so a tap cannot do both -- the
+        same reasoning as the three-part callback split above.
+        """
+        rows = []
+        for emp in sorted(self.conversational_agents):
+            rows.append([_render._button(self._agent_label(emp), f"bind:{emp}")])
+        if not rows:
+            return ("Nobody is reachable from the phone yet. The allowlist is "
+                    "`[conversational] agents`.", _render._nav_rows())
+        return ("Who do you want to talk to? Pick one and this thread is theirs.",
+                rows + _render._nav_rows())
+
+    def _switch_rows(self, topic: int) -> tuple:
+        """The bound thread's way back to the picker. `/as` is the typed equivalent."""
+        return (f"This thread talks to {self._agent_name(self.topic_employee) or 'an agent'}.",
+                [[_render._button("Switch agent", f"pick:{topic}")]] + _render._nav_rows())
+
     def _agent_name(self, employee: str) -> str:
         """An employee's name for a topic title. Empty when unknown, never a guess."""
         try:
@@ -1155,7 +1197,38 @@ class Bot:
                                   "Send it again in a moment.",
                            _render._nav_rows(), topic=topic)
             return
+        # AN UNBOUND THREAD ASKS WHO YOU MEAN -- ONCE. The operator's ruling: a dialog box, not a
+        # dead end and not a silent answer from the read-only worker (which would make the
+        # conversational surface behave like the dashboard). Once per thread, because a reader
+        # mid-thought must not be taxed for every sentence; after a release the thread asks again.
+        # THE DASHBOARD DOES NOT ANSWER SENTENCES. The operator's ruling: two surfaces, two jobs.
+        # Without this the read-only worker answered here, and the dashboard became a second
+        # conversational surface the moment the split landed -- the same capability in two places,
+        # with two allowlists to keep in step.
+        if self.surface == "dashboard":
+            self._send(chat, "This is the control surface: screens and buttons. To talk to an "
+                             "agent, use the conversational bot.",
+                       _render._nav_rows(), topic=topic)
+            return
+        if topic and self.surface == "conversational" and not getattr(self, "topic_employee", None):
+            if not self._asked_who(topic):
+                body, keys = self._picker()
+                self._send(chat, body, keys, topic=topic)
+                self._mark_asked_who(topic)
+            return
         self._answer_locked(chat, text, topic)
+
+    def _asked_who(self, topic: int) -> bool:
+        """Has this thread already been asked? A set, not a flag: one thread asking must not
+        silence another, and a restart legitimately asks again."""
+        asked = getattr(self, "_asked_who_set", None)
+        if asked is None:
+            asked = self._asked_who_set = set()
+        return int(topic) in asked
+
+    def _mark_asked_who(self, topic: int) -> None:
+        self._asked_who(topic)
+        self._asked_who_set.add(int(topic))
 
     def _acps(self):
         """The ACP client, built lazily.
@@ -1216,6 +1289,15 @@ class Bot:
                 # and the reverse order would lose the answer to a locked database.
                 self._record_turn(text, reply, self.topic_employee)
                 return
+            # THE AGENT IS DOWN, AND THE READER IS TOLD. This used to fall through to the
+            # read-only worker, so the dashboard answered inside a topic bound to an agent -- in a
+            # voice the reader did not choose, exactly when something was already wrong. The
+            # picker is offered because a thread that cannot reach its agent is a thread that
+            # needs a different one.
+            who = self._agent_name(self.topic_employee) or self.topic_employee
+            body, keys = self._picker()
+            self._send(chat, f"{who} is unavailable right now.\n\n{body}", keys, topic=topic)
+            return
         try:
             answer = self._answerer().ask(text)
         except Exception:
@@ -1352,6 +1434,31 @@ class Bot:
         ns = parts[0]
         action = parts[1] if len(parts) > 1 else ""
         rid = parts[2] if len(parts) > 2 else ""
+        if ns == "bind":
+            # THE PICKER'S TAP. `bind:<employee>` binds the thread you are ALREADY in; `agent:`
+            # opens a new one. Two namespaces, two meanings -- a tap cannot do both.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            emp = (rid or action or "").strip()
+            if not emp or emp not in self.conversational_agents:
+                self._send(chat, "That agent is not reachable from the phone.",
+                           _render._nav_rows(), topic=topic)
+                return
+            ok, msg = self._bind_topic(chat, int(topic or 0), emp,
+                                       title=self._agent_name(emp) or "")
+            if not ok:
+                self._send(chat, f"Could not bind this thread: {msg}",
+                           _render._nav_rows(), topic=topic)
+                return
+            self.topic_employee = emp
+            body, keys = self._switch_rows(int(topic or 0))
+            self._send(chat, f"{msg}.\n{body}", keys, topic=topic)
+            return
+        if ns == "pick":
+            # the Switch agent button: back to the picker, in the same thread.
+            self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            body, keys = self._picker()
+            self._send(chat, body, keys, topic=int(rid or topic or 0))
+            return
         if ns == "agent" and action == "release":
             # The close button. `_unbind_topic` existed with no caller: a topic that is bound and
             # then abandoned would hold its agent forever, and the only exit was a terminal.
