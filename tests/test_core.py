@@ -2056,3 +2056,24 @@ class TheKernelsOwnRefusalIsClassifiable(KernelCase):
         cls, evidence = failure.classify_log(path)
         self.assertEqual(cls, "missing_dependency")
         self.assertTrue(evidence)
+
+
+class AnAdoptedUnitStatesWhyItHasNoWrites(KernelCase):
+    """The adopted-unit branch says it states the reason, then returns no reason.
+
+    MEASURED 2026-11-24 (review round 3, CONFIRMED against the tree): `measured_writes` has an
+    adopted-unit branch whose own comment reads "the reason is stated rather than a zero being
+    reported", and the dict it returns has no `reason` key -- only outputs/by_kind/has_run/
+    runs_seen/tokens. A reader cannot tell "an adopted unit has no runs to count" from "a subject
+    that ran and wrote nothing", which is the distinction the function exists to preserve.
+    """
+
+    def test_an_adopted_unit_states_why_it_has_no_writes(self):
+        import tempfile
+        from holon.core.paths import Home
+        from holon.execution import dossier
+        k = Kernel(Home(Path(tempfile.mkdtemp()) / "home"))
+        got = dossier.measured_writes(k, "sys:some-adopted-unit.timer")
+        self.assertFalse(got["has_run"])
+        self.assertIn("reason", got, "the branch's own comment says the reason is stated")
+        self.assertIn("adopted", got["reason"].lower())
