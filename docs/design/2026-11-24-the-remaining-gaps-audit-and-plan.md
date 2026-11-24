@@ -115,8 +115,28 @@ What the build decided, measured against the real runtime before a line was writ
 read-only worker. The test asserts the call site rather than the function's behaviour, because a
 function works whether or not anything calls it -- the defect class this session kept finding.
 
-**Still unbuilt:** C-6 (threads and `/as` -- the client's session-per-`(thread, employee)` already
-gives it the shape), C-7 (recording every turn), C-1 (the bot split, two restarts).
+**C-6 is shipped (2026-11-24, commit `9173b50`).** `/as <employee>` inside a thread: unbind then
+bind (the kernel refuses a re-bind at all, so that order is its rule, not a preference), and drop
+the runtime's cached sessions for the thread through a new public `AcpClient.forget_thread`. The
+key is `f"{thread}:{employee}"`, so a thread accumulates a session per agent it has spoken to, and
+a cached one is the previous agent's context still resolving under a thread that no longer belongs
+to them. The release button had the same hole and now drops too. **Two defects fell out of the
+tests:** `_load_bindings` was add-only, so an unbind at a terminal or a partial `/as` left the old
+employee in the book and `topic_employee` named an agent the kernel had removed -- it now replaces
+(three guards, `TheBookIsReplacedNotMerged`); and my first session-drop test stubbed the client and
+asserted on what the adapter called, which would have passed whatever I wrote.
+
+**C-7 is shipped (2026-11-24, commit `fe3db74`).** `_record_turn` files the sentence as a `dm`
+from the Chair to `emp:<id>` and the answer as a `reply` to that message, so `Work.reply` puts both
+in one thread and acks the sentence. **Three defects, all invisible to a stub:** `msg reply` has no
+`--kind` (the verb hardcodes `answer`), so the first draft's flag made argparse refuse the whole
+call and the protective `except` swallowed it -- the sentence was filed with nothing beside it;
+without `--as emp:<id>` the answer is filed `chair -> chair`, which puts the Chair's name on the
+agent's words; and the kind is a safety property, because `_pending_messages` re-offers every
+unacked `question`/`request` to the Chair on every heartbeat, so a turn filed as either would put
+the conversation back in the digest forever (verified: `digest --all` returns 0 rows).
+
+**Still unbuilt:** C-1 (the bot split, two restarts).
 
 ## §7 A defect the plan did not name: the index, not the tree
 
