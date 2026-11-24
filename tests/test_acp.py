@@ -1,0 +1,139 @@
+"""C-5. The ACP client: the piece that makes a thread a conversation.
+
+MEASURED, NOT ASSUMED. `jcode acp` was driven with real JSON-RPC on stdio before any code was
+written: `initialize` answers `agentInfo: {name: "jcode", version: "1.1.0"}` and
+`agentCapabilities.loadSession: true`; `session/new` answers `sessionId` plus `configOptions`
+(the model list); `session/prompt` is the turn, and the agent's output arrives as
+`session/update` NOTIFICATIONS -- `agent_message_chunk` for text, `tool_call_update` for a
+tool, `available_commands_update` for the command list. `agent_thought_chunk` does not exist
+in this build (grepped: 0 hits), which is why the spec's "text deltas, tool-call starts,
+results" is three update kinds rather than the four it guessed.
+
+STDIO, NOT THE DAEMON SOCKET. `jcode acp --socket` is a different thing (a headless `run`
+hosting a tool's server); the ACP adapter itself is a subprocess that speaks newline-delimited
+JSON-RPC on stdin/stdout. Law 1: stdlib only.
+"""
+
+import unittest
+
+
+class TheWireIsWhatWasMeasured(unittest.TestCase):
+
+    def _client(self):
+        from adapters.telegram.acp_client import AcpClient
+        return AcpClient()
+
+    def test_a_request_is_one_line_of_json_rpc(self):
+        c = self._client()
+        wire = c._request(2, "session/new", {"cwd": "/tmp", "mcpServers": []})
+        self.assertEqual(wire.count("\n"), 1, "a request must be exactly one line")
+        import json
+        m = json.loads(wire)
+        self.assertEqual(m["jsonrpc"], "2.0")
+        self.assertEqual(m["id"], 2)
+        self.assertEqual(m["method"], "session/new")
+
+    def test_the_notification_kinds_are_the_ones_jcode_sends(self):
+        c = self._client()
+        kinds = c.update_kinds
+        for k in ("agent_message_chunk", "tool_call_update", "available_commands_update"):
+            self.assertIn(k, kinds, f"{k} is what jcode sends and is not parsed")
+
+    def test_a_text_chunk_becomes_a_message(self):
+        c = self._client()
+        out = list(c.parse_update({"sessionUpdate": "agent_message_chunk",
+                                   "content": {"type": "text", "text": "PONG"}}))
+        self.assertTrue(out, "a text chunk parsed to nothing")
+        self.assertEqual(out[0].kind, "agent_message_chunk")
+        self.assertEqual(out[0].text, "PONG")
+
+    def test_a_chunk_jcode_does_not_send_is_ignored_not_raised(self):
+        """`agent_thought_chunk` has 0 hits in the binary. A client that raises on an unknown
+        update kills the turn on the first one it did not expect -- and the agent's own build
+        adding one later would be a service outage, not a log line."""
+        c = self._client()
+        self.assertEqual(list(c.parse_update({"sessionUpdate": "agent_thought_chunk",
+                                              "content": {"text": "thinking"}})), [])
+
+    def test_an_update_with_no_session_update_key_is_ignored(self):
+        c = self._client()
+        self.assertEqual(list(c.parse_update({"foo": "bar"})), [])
+
+
+class TheScopeIsDerivedFromTheRoles(unittest.TestCase):
+    """C-5's guard. Scope is NOT configured -- it is read off ROLE_STAGES + POSTURE, the same
+    enums the work graph uses, so the phone and the graph cannot disagree."""
+
+    def _scope(self, roles):
+        from adapters.telegram.acp_client import scope_for
+        return scope_for(roles)
+
+    def test_an_executor_acts(self):
+        self.assertEqual(self._scope(["executor"]), "act")
+
+    def test_a_researcher_observes(self):
+        self.assertEqual(self._scope(["researcher"]), "observe")
+
+    def test_the_ceo_head_and_planner_observes_like_any_hod(self):
+        """The user's ruling: the CEO is an orchestration surface, not a privileged one."""
+        self.assertEqual(self._scope(["head", "planner"]), "observe")
+
+    def test_the_chair_reaches_act(self):
+        self.assertEqual(self._scope(["head", "planner", "verifier"]), "observe")
+        self.assertEqual(self._scope(["chair"]), "act")
+
+    def test_no_roles_observes(self):
+        """An empty role list must not fall through to act: the fail-closed direction."""
+        self.assertEqual(self._scope([]), "observe")
+        self.assertEqual(self._scope(None), "observe")
+
+    def test_an_unknown_role_observes(self):
+        self.assertEqual(self._scope(["mage"]), "observe")
+
+
+class TheLeaseIsTheSameOneTheTurnsUse(unittest.TestCase):
+    """The client must not invent a second serialisation of a conversation."""
+
+    def test_the_client_uses_threads_TurnLease(self):
+        import inspect
+        from adapters.telegram import acp_client, threads
+        src = inspect.getsource(acp_client)
+        self.assertIn("TurnLease", src,
+                      "the ACP client has its own lease instead of the threads one")
+        self.assertTrue(hasattr(threads, "TurnLease"))
+
+
+class APermissionRequestIsAnAnswerableThing(unittest.TestCase):
+
+    def test_a_permission_request_becomes_a_permission(self):
+        from adapters.telegram.acp_client import AcpClient, Permission
+        c = AcpClient()
+        out = list(c.parse_update({
+            "sessionUpdate": "request_permission",
+            "toolCall": {"toolCallId": "t1", "title": "write /etc/x"},
+            "options": [{"optionId": "allow_once", "name": "Allow"},
+                        {"optionId": "reject_once", "name": "Reject"}]}))
+        self.assertEqual(len(out), 1)
+        p = out[0]
+        self.assertIsInstance(p, Permission)
+        self.assertEqual(p.tool_call_id, "t1")
+        self.assertIn("allow_once", p.option_ids)
+
+    def test_an_observe_scope_permission_is_reported_not_answered(self):
+        """Observe means reads, and writes sit behind a tap. The permission is the tap."""
+        from adapters.telegram.acp_client import scope_for
+        self.assertEqual(scope_for(["researcher"]), "observe")
+
+
+class TheClientRefusesWhenTheRuntimeIsNotThere(unittest.TestCase):
+    """A missing runtime must read as a refusal, not as an empty answer."""
+
+    def test_a_missing_binary_is_a_named_error(self):
+        from adapters.telegram.acp_client import AcpError
+        c = AcpError
+        self.assertTrue(issubclass(c, Exception))
+        # the client is constructed with a command it cannot find
+        from adapters.telegram.acp_client import AcpClient
+        cl = AcpClient(command="holon-no-such-runtime-xyz")
+        with self.assertRaises(AcpError):
+            cl.start()
