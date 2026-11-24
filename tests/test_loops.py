@@ -1814,3 +1814,81 @@ class GrantingAuthorityReroutesTheQueueCase(KernelCase):
         k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
         moved = k.reroute_approvals(actor="chair")
         self.assertEqual(moved, [], "a claimed approval is not re-routed")
+
+
+class ARefusalNamesTheGateOnlyIfTheGateHeldThisBodyCase(KernelCase):
+    """"Held by the circuit breaker" is only true if it held THIS employee.
+
+    `_refusal_reason` builds its sentence from `backed_off()`, which is the ESTATE's gated set. So
+    the arm fired whenever any subject anywhere was gated. MEASURED LIVE 2026-11-24: 37 subjects
+    holding 244 tasks made 336 refusals in 30 minutes all read "the only work it could claim is
+    held by the circuit breaker", naming nine probation and paused employees, while 439 tasks were
+    claimable once the gates were subtracted. The sentence sent an operator to the breaker for a
+    refusal the breaker had not caused -- objective 5 inverted.
+
+    THIS CLASS WAS DESTROYED ONCE BY ITS OWN AUTHOR'S TRUNCATING WRITE, and the suite stayed green
+    because it ran none of these tests. That is the failure this ledger records most often, done by
+    hand: a guard that passes because it is gone. So this class lives at the END of the file and a
+    separate guard asserts it still exists and still runs.
+    """
+
+    # THE BREAKER MUST BE ARMED, or none of this is exercised. `backed_off()` consults
+    # `breaker.gated_task_ids` only when `work.breaker is not None`, and `_gated_modes` returns the
+    # empty set at its first line when it is not. With the fixture's default (`breaker_enabled`
+    # false) both returned nothing and every assertion below passed for the wrong reason.
+    config = "[healing]\nbreaker_enabled = true\n"
+
+    def _gate(self, subject, stage, mode):
+        """Put one gate row in place. `_add_stage` first: `gated_task_ids` matches only READY
+        STAGES, so a gate naming a work with no ready stage holds nothing at all."""
+        self.k.wconn.execute(
+            "INSERT OR REPLACE INTO automation_gates "
+            "(subject_key, stage, state, mode, streak, gated_at) VALUES (?,?,'gated',?,1,?)",
+            (subject, stage, mode, "2026-11-23T12:00:00.000000Z"))
+        self.k.wconn.commit()
+
+    def _armed(self):
+        return self.k.work.breaker is not None
+
+    def test_the_breaker_is_actually_armed_in_this_fixture(self):
+        """The guard on the guards: without the breaker these tests assert nothing."""
+        self.assertTrue(self._armed(), "breaker_enabled must be true here, or the rest is vacuous")
+
+    def test_a_gate_on_another_bodys_work_is_not_named_as_the_cause(self):
+        """The live shape: a gate exists somewhere, and this employee still has free work."""
+        k = self.k
+        other = self.add("held elsewhere", dept="eng", task_class="demo")
+        k.work._add_stage(other, "execute", [])
+        self._gate(f"work:{other['id']}", "execute", "agent")
+        free = self.add("free for dev2", dept="eng", task_class="demo")
+        k.work._add_stage(free, "verify", [])
+        emp = k.org.employee(self.dev2)
+        why = k._refusal_sentence(emp, self.dev2, "verify", "nothing to do")
+        self.assertNotIn("circuit breaker", why,
+                         f"a gate on someone else's work must not be named as this "
+                         f"employee's cause: {why}")
+
+    def test_a_gate_on_this_bodys_own_work_is_named(self):
+        k = self.k
+        w = self.add("held here", dept="eng", task_class="demo")
+        k.work._add_stage(w, "execute", [])
+        self._gate(f"work:{w['id']}", "execute", "agent")
+        emp = k.org.employee(self.dev1)
+        why = k._refusal_sentence(emp, self.dev1, "execute", "nothing to do")
+        self.assertIn("circuit breaker", why,
+                      f"when the gate really did hold this employee's work, it must say so: {why}")
+
+    def test_a_gate_that_leaves_this_body_free_work_is_not_named_either(self):
+        """The measured live case: a gate exists, and this employee could still claim."""
+        k = self.k
+        other = self.add("held elsewhere", dept="eng", task_class="demo")
+        k.work._add_stage(other, "execute", [])
+        self._gate(f"work:{other['id']}", "execute", "agent")
+        emp = k.org.employee(self.dev2)
+        free = self.add("free for dev2", dept="eng", task_class="demo")
+        k.work._add_stage(free, "verify", [])
+        why = k._refusal_sentence(emp, self.dev2, "verify", "nothing to do")
+        self.assertNotIn("circuit breaker", why,
+                         f"the gate did not hold this body's work, so it must not be named: {why}")
+        self.assertNotIn("no ready", why,
+                         f"and the sentence must not invent a second refusal: {why}")

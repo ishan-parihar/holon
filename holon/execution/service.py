@@ -7107,34 +7107,6 @@ class Kernel:
             #     this block existed every probation review arrived with an empty
             #     accept block. Measured 2026-11-24: 144 of 267 rejections read
             #     "ACCEPTANCE CRITERIA - MISSED ... the accept block is empty". The
-            #     reviewer then fell back to the task text -- and read a CIRCULAR
-            #     reason string as the criterion. A binding criterion is stated here
-            #     so the judgement is about the record, not about what the kernel
-            #     forgot to write.
-            _accept = (
-                "Approve ONLY if the measured record already justifies activation, "
-                "judged on the numbers in the intent and on nothing else:\n"
-                "  execution.results >= 1 (at least one executed work node)\n"
-                "  execution.verified_ok >= 1 (verified by someone other than the employee)\n"
-                "  planning.approved_first_try >= 1 (a plan the head accepted first time)\n"
-                "Elapsed probation days are NOT evidence. A zero on any line, or a "
-                "record that is merely partial, means reject -- and then pause or fire.\n"
-                "The reason string recorded on approval states what the record showed, "
-                "and never cites this approval as its own evidence.")
-            # (b) THE REASON MUST NOT CIRCULATE. The old string was
-            #     "probation passed (approved proposal)" -- approval cited as the
-            #     evidence for approval, which wrote an unsupported 'probation
-            #     passed' into the HR record that later stages read as fact.
-            _why = (
-                f"probation record at review: "
-                f"{rec['execution']['results']} executed results, "
-                f"{rec['execution']['verified_ok']} verified ok, "
-                f"{rec['planning']['approved_first_try']} plans approved first try"
-            )
-            # (a) ACCEPTANCE CRITERIA. propose() defaults to a placeholder, so until
-            #     this block existed every probation review arrived with an empty
-            #     accept block. Measured 2026-11-24: 144 of 267 rejections read
-            #     "ACCEPTANCE CRITERIA - MISSED ... the accept block is empty". The
             #     reviewer then fell back to the task text and read a CIRCULAR reason
             #     string as the criterion. A binding criterion is stated here so the
             #     judgement is about the record, not about what the kernel omitted.
