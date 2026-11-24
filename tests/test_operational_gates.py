@@ -742,3 +742,59 @@ class TheWakeHole(OperationalGates):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheWorkAddPathConsultsStaffing(unittest.TestCase):
+    """The staffing rule has five callers and the work-add path is not one of them.
+
+    MEASURED LIVE 2026-11-24. `unstaffed_stages()` is the estate's one answer to "can
+    anyone in this department perform this stage?". Its callers:
+
+        schedules.py:172, 325, 338   -- refuse to light an unstaffed schedule
+        service.py:3174, 3224        -- the enable gate, with an escape hatch
+        doctor.py:2065               -- report it
+
+    `Work._add_work` is absent from that list. It validates that an ASSIGNEE exists and
+    is not retired, and never asks whether anyone in the department can perform the
+    stage the work starts at. So work lands `open` in a department that has no one to
+    claim it, and nothing says so at the moment it is created.
+
+    The live consequence: 158 open/blocked work nodes in ONE department with no planner,
+    every one of them created after the fact and none refused. 22 of them are `plan`
+    stages that will never be claimed.
+
+    WHY A SOURCE GUARD. The defect is a MISSING CALL, not a wrong result: `_add_work`
+    works correctly whether or not it consults the rule, and every test that adds work
+    to a staffed department passes either way. Only the caller's own source shows
+    whether the rule is consulted. A behavioural test cannot ask this question.
+    """
+
+    KERNEL = Path(__file__).resolve().parents[1] / "holon" / "execution"
+
+    def _function_source(self, relpath, name):
+        src = (self.KERNEL / relpath).read_text()
+        i = src.index(f"def {name}(")
+        j = src.index("\n    def ", i + 1)
+        return src[i:j]
+
+    def test_add_work_does_not_consult_the_staffing_rule(self):
+        """This test DOCUMENTS the gap. It is written to fail when the gap is closed.
+
+        When `_add_work` gains a staffing arm, this assertion inverts -- and that is the
+        signal to delete this test and write the behavioural one instead: add work to an
+        unstaffed department and require the refusal, with its escape hatch named.
+        """
+        body = self._function_source("work.py", "_add_work")
+        self.assertNotIn(
+            "unstaffed_stages", body,
+            "_add_work now consults the staffing rule. Delete this test and replace it "
+            "with a behavioural one: add work to a department with no planner and "
+            "require the refusal to name the missing stage and the escape hatch.")
+
+    def test_the_schedule_gate_still_consults_it(self):
+        """The arm that IS wired must stay wired -- the census cuts both ways."""
+        body = self._function_source("schedules.py", "set_enabled")
+        self.assertIn(
+            "unstaffed_stages", body,
+            "the schedule enable gate stopped consulting the staffing rule; the one "
+            "populated arm is now uncalled too")

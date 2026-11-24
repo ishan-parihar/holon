@@ -1,7 +1,13 @@
-# RED TEAM + PONYTAIL-AUDIT — 2026-11-24
+---
+status: executed
+date: 2026-11-24
+description: "Red team of the 2026-11-24 execution plus a ponytail-audit. Three of my own claims did not survive: pausing Remy stranded freelance-agency's plan capacity; doctor's PER_CHECK_CAP made every quoted count 4x too small; an untracked migration was already applied to the live schema. Plus 4 must-fix and 4 audit findings."
+tags: [audit, red-team, ponytail, staffing, per-check-cap, law-11, scrub, regression]
+---
 
-**Target:** the kernel checkout (`/home/ishanp/Documents/github/my-projects/holon`) and the
-writable instance (`/home/ishanp/holon`). One-shot report. Changes no code.
+
+**Target:** the kernel checkout (this repository) and the writable instance (`$HOLON_HOME`).
+One-shot report. Changes no code.
 
 **What this repo does:** it is the Holon kernel — the org runtime that holds departments,
 employees, work, memory and scheduling for one operator — plus the instance that runs the
@@ -99,10 +105,9 @@ minutes; ~30 employees across 11 departments; a ranked queue of 96 postings. Not
 
 - **What this is:** Law 11 and AGENTS.md: nothing personal lands in this repo — no hosts,
   paths, chat ids or deployment notes.
-- **Problem:** `tests/test_integrity.py` names `/home/ishan/` twice, flagged `scrub.home`.
+- **Problem:** `tests/test_integrity.py` carries two host-home paths, flagged `scrub.home`. Both are inside docstrings quoting a measurement taken on the operator's host -- prose recording what was seen, not an operative path any code reads. The rule matches by line and cannot tell a quoted path from a live one.
   The universal repo is supposed to be publishable by anyone.
-- **Fix:** replace with a placeholder path (`/home/someone/`, which the same file already
-  uses once).
+- **Fix:** reword the two lines so the path shape is not reproduced. Do not add a carve-out to the lint rule: it is line-based by design (a cached pure function, `lint.py:2415`), and a prose exception is how the next real leak gets waved through.
 - **If we skip it:** the sync-public gate blocks the publish it exists to protect.
 
 ### 7. `schedule.skipping` reports correct behaviour as an ERROR — 5 × on the recon lanes
