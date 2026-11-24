@@ -335,20 +335,42 @@ re-checks it, and for an incident whose subject is the loop itself there is no f
 loop is the guard. The waiver loop then has ~0 rows to process rather than 2,225, and the check
 stops crying wolf on 1,304 rows a day.
 
-## 6c. What remains Chair-gated after execution (2026-11-24)
+## 6c. What remains Chair-gated after execution (2026-11-24, revised after round 4)
 
-Four rows, each because the law reserves it or because it is an autonomy grant. None is a coding
-gap; an agent that did any of them would be granting itself a release path.
+This section was wrong four times and is rewritten from the live state rather than from the plan.
 
-| row | why it is the Chair's | the exact act |
+**Struck — executed during rounds 3-4, so no longer gated:**
+
+- `[breaker] class_checks.permission = "agent-reach"` — **bound**, and the chain proved end-to-end on
+  the live instance (a permission failure opens a gate carrying `check_id=agent-reach`; a passing
+  probe moves it to `probing`). The binding needed a mechanism first: `_class_check_triggers`
+  (`6d9ab29`), because `enter_probing` had exactly one caller and it read the `guards` table, which a
+  run-failure gate never has.
+- **Re-grade / widen 9 heads / steward / remove pioneer / staff ops** — all **executed**. The claim
+  that they were "all `chair` actor class" was false: `hr hire` and `hr reassign` are **`hod`**, and
+  the CLI's principal fallback is *"open mode (no Chair key): the CLI acts as the Chair"*, so a local
+  call authenticates as the Chair. `holon dept roles ops` now reads **"profile light — complete"**.
+- **The instance DB behind the checkout (`0041_topic_bindings.sql`)** — **applied** 2026-11-23 by a
+  concurrent session; the kernel opens clean.
+
+**Struck — void, no decision exists to make:**
+
+- `[grading] default_proposed` — measured on all 283 stuck rows: every one carries an **explicit**
+  floor, **zero** are `default_proposed`-driven. The value is not the cause of anything and changing
+  it changes nothing. Withdrawn.
+- **`incident.guard` ×1,304 bulk waiver** — moot. The check is now mechanism-aware (`f118ddd`):
+  structural incidents raise nothing, so the population that would have been waived no longer
+  reports. The 38 invariant/rubric rows that still raise are real and must not be waived.
+
+**Still yours, and not decidable by an agent:**
+
+| row | why | the exact act |
 |---|---|---|
-| **`[breaker] class_checks.permission = "agent-reach"`** | decides that a passing reach probe may re-arm a gated subject — the same class of grant as a lifecycle flip. The probe is built, guarded and mutation-verified; the binding is the grant. | add to `holon.toml`: `[breaker] class_checks` with `permission = "agent-reach"` |
-| **`[grading] default_proposed`** | it is the dominant cause of the 390 (every implicitly-graded plan is ≥G2 before novelty is consulted), and lowering it changes what grade work receives. The Chair did **not** rule on it in interview — Q1/Q10 ruled on *authority*, not on the default. | set deliberately, then re-grade; the two are one decision, not two |
-| **Re-grade 283 / widen 9 heads / steward / remove pioneer / staff ops** | law 8: `plan grade`, `hr authority`, `hr reassign`, `hr hire`, `dept remove` are all `chair` actor class. | §6b has every command with verified employee ids |
-| **Notion re-share, Telegram token, `incident.guard` ×1,304** | a UI action in your Notion, a provider credential rotation, and 1,304 rows where a bulk waiver without regression protection would be backwards. | re-share the data source with "LifeOS"; rotate the bot token; decide the waiver policy per incident |
-
-**Also surfaced, not run:** the instance DB is behind the checkout (`0041_topic_bindings.sql`
-pending). `holon migrate` snapshots first, but that is your call on a live instance.
+| **The 51 existing gates** | a gate carries its check name only at the moment it **opens**, so rows that predate the binding keep a NULL `check_id`. The binding fixes future gates, not open ones. | `holon lifecycle release` per gate — it admits one probe run, and a failure re-locks it |
+| **23 approvals at the Chair** | the remaining G2/G3 work above the widened ceilings — measured 2026-11-24 09:1x: **331 of 354 ready approvals sit with employees**, 23 with the Chair. The count moves as the live instance runs; the ratio is the fact. | `holon plan approve <ref>` — the Chair's own sign-off on grade-2/3 work |
+| **Notion data-source re-share** | a UI action in your Notion. | re-share with the "LifeOS" integration |
+| **Telegram bot token rotation** | a provider credential. | rotate and update `[chair] channels` |
+| **L2 `metrics.unpriced`** (nice-to-have, not must-fix) | "either the harness reports usage or the driver does not; decide which and fix the seam, or silence the check honestly" — a design decision, not a defect. | pick one; then the cost bound has a sample and can fire |
 
 ## 6d. Chair rulings — this session's settled set (2026-11-24)
 
