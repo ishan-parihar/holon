@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import subprocess
+import pathlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +98,33 @@ class TheClassifier(KernelCase):
         cls, evidence = failure.classify_log(self.home.run_dir("run_gone") / "driver.log")
         self.assertEqual(cls, "unknown")
         self.assertIn("not there", evidence)
+
+    def test_an_empty_log_is_not_a_log_that_says_nothing_either(self):
+        """THREE DISTINCT STATES, and this rule used to collapse two of them.
+
+        `classify_log` returned ("unknown", "") for a ZERO-BYTE log -- the same answer it gives for
+        a log that exists, was read, and matched no pattern. Different repairs: a log that says
+        nothing is a harness that wrote and hit something unwritten; an EMPTY log is a driver that
+        produced no line at all, so the reporter is elsewhere (the run was closed before anything
+        was written, or the child died first).
+
+        MEASURED LIVE 2026-11-24: `run_01M85ZEDCJPDMZD1KEXGY99FE9` failed with `exit_code IS NULL`,
+        a zero-byte driver.log and class `unknown`, so a run nothing wrote was classified the same
+        as a run that wrote something unexplained. `no_output` already exists in the vocabulary, so
+        this changes which word is written, not what a reader must know.
+        """
+        d = tempfile.mkdtemp()
+        empty = pathlib.Path(d) / "driver.log"
+        empty.write_text("")
+        cls, evidence = failure.classify_log(empty)
+        self.assertEqual("no_output", cls,
+                         "a driver that wrote nothing must not read as a driver that said nothing")
+        self.assertIn("empty", evidence)
+
+        # and a log that DOES have content but matches nothing is still `unknown`
+        other = pathlib.Path(d) / "other.log"
+        other.write_text("some output\nwith no signature the patterns know\n")
+        self.assertEqual(("unknown", ""), failure.classify_log(other))
 
 
 class TheRunCarriesItsCause(KernelCase):
