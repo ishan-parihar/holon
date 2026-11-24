@@ -838,6 +838,34 @@ def cmd_org(args, k):
     _out(args, out, "\n".join(lines) or "no departments")
 
 
+@command("dept set-head", "chair", "make an employee the head of a department (bylaws maps HOD to "
+         "departments.head_id; without this verb a department that lost its head had no way back)",
+         arg("dept", help="the department slug"),
+         arg("employee", help="the employee to make head"),
+         arg("--reason", default="set by the Chair"))
+def cmd_dept_set_head(args, k):
+    # 2026-11-24 plan C-8. `head_id` is written at hire time when the slot contains `head` and by
+    # `fire`'s successor -- and by nothing else, so a department that lost its head had no way
+    # back. The Chair's decision could not be represented.
+    r = k.org.set_head(args.dept, args.employee, args.reason)
+    _out(args, r, "\n".join([
+        f"{r['head_name']} is now the head of {r['dept']} (was: {r['previous']})",
+        "",
+        "A head can hire, reassign and fire inside that department -- the `hod` authority class, "
+        "scoped to the department they head."]))
+
+
+@command("dept clear-head", "chair", "vacate a department's headship without closing the department",
+         arg("dept", help="the department slug"),
+         arg("--reason", default="vacated by the Chair"))
+def cmd_dept_clear_head(args, k):
+    before = k.org.dept(args.dept).get("head_id")
+    cleared = k.org.clear_head(args.dept, args.reason)
+    _out(args, {"cleared": cleared, "previous": bool(before)},
+         f"{args.dept} is headless" if cleared
+         else f"{args.dept} was already headless")
+
+
 @command("dept create", "chair", "create a department from a bylaws profile",
          arg("slug"), arg("--name", required=True), arg("--mission", text=True, help="text, '-' for stdin, or @file"),
          arg("--parent", help="parent department slug (default: executive)"),

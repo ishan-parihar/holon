@@ -232,7 +232,12 @@ EMPLOYEE_STATUSES = ("probation", "active", "paused", "retired")
 CHAIR = "chair"
 EXECUTIVE = "executive"
 # who may run a command (the command registry declares one per command; R3 enforces it)
-ACTOR_CLASSES = ("chair", "employee", "intake", "any", "kernel")
+# `hod` is a department head acting INSIDE the department they head. A class rather than a flag
+# on `employee` because the scope is the rule: a head's reach is their own department, and a
+# caller that forgets to check gets a head who can touch every department. Measured 2026-11-24:
+# `hr hire`/`reassign`/`fire` were all `actor=chair`, so "HODs orchestrate their department" was
+# not a screen to add but an authority that did not exist.
+ACTOR_CLASSES = ("chair", "hod", "employee", "intake", "any", "kernel")
 
 # ── memory ───────────────────────────────────────────────────────────────
 MEMORY_KINDS = ("fact", "decision", "constraint", "preference", "lesson", "open_question", "glossary", "artifact")

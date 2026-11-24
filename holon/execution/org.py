@@ -95,7 +95,8 @@ class Org:
         if actor == CHAIR:
             return True
         if not isinstance(actor, str):
-            actor = getattr(actor, "actor", None) or ""
+            raise TypeError(f"the actor is `emp:<id>` or 'chair', not {type(actor).__name__}: "
+                            f"a Principal carries it as `.actor`")
         if not actor.startswith("emp:"):
             return False
         try:
