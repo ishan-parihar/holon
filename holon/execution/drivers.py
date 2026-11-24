@@ -428,8 +428,16 @@ def usage_from_lines(pattern: str, text: str) -> dict | None:
     hits = list(re.finditer(pattern, text)) if pattern else []
     if not hits:
         return None
+    # A COST GROUP IS OPTIONAL, AND WHEN THE HARNESS PRINTS ONE IT IS THE ONLY COST THERE IS.
+    # Measured 2026-11-24: 2360 runs, 0 with a cost, and `metrics.unpriced` on 10 departments --
+    # because this returned a hardcoded None and `run` takes cost from the JSON envelope only when
+    # per-call lines matched. A harness stopped before its summary (the documented case: the agent
+    # already submitted) therefore yielded tokens and never a cost, so
+    # `cost_per_verified_result` had no sample and its bound could not fire.
+    costs = [float(m["cost"]) for m in hits if m.re.groupindex.get("cost") and m["cost"]]
     return {"tokens_in": sum(int(m["tokens_in"]) for m in hits),
-            "tokens_out": sum(int(m["tokens_out"]) for m in hits), "cost": None}
+            "tokens_out": sum(int(m["tokens_out"]) for m in hits),
+            "cost": sum(costs) if costs else None}
 
 
 def extract_last_json(text: str) -> dict | None:
