@@ -136,7 +136,28 @@ agent's words; and the kind is a safety property, because `_pending_messages` re
 unacked `question`/`request` to the Chair on every heartbeat, so a turn filed as either would put
 the conversation back in the digest forever (verified: `digest --all` returns 0 rows).
 
-**Still unbuilt:** C-1 (the bot split, two restarts).
+**C-1 is BLOCKED on a decision, and the blocker is not the restart the plan expected.**
+Measured 2026-11-24 before touching anything:
+
+| fact | measurement |
+|---|---|
+| the instance token | `8171621231` = `@ip_holonc_bot`, the **conversational** bot |
+| the dashboard unit | reads that same `$HOLON_HOME/telegram.json`, so today the **dashboard** serves the conversational bot -- the operator's original complaint, still live |
+| the other token | `8332461139` = `@ip_holon_bot`, configured at `~/.operant/operant.toml:117` for **Stack B**, and `getUpdates` on it returns `ok` (no 409), so nothing polls it |
+| the state paths | `OFFSET`, `HEARTBEAT` and the pending file are all `$HOLON_HOME/<name>` with **no per-surface component** |
+
+So the split as written would put two pollers on one offset file and one heartbeat: each would
+advance the other's cursor, and `probe` would report one pulse for two processes. That is a
+second "a mechanism reporting healthy over state that is not", and it is the same shape as A-1/A-2.
+
+It also crosses law 10: `@ip_holon_bot` is Stack B's configured token, and the dashboard is Stack A.
+Two stacks share vocabulary and nothing else, so Stack A's dashboard cannot be moved onto Stack B's
+bot without the operator saying which stack owns that bot.
+
+**The decision, and it is the operator's:** does the dashboard move to `@ip_holon_bot` (Stack B's
+bot, one restart, and Stack A's surface then depends on Stack B's credential), or does the
+conversational surface take `@ip_holonc_bot` and the dashboard keep a token of its own? Either way
+the state paths need a per-surface component first, which is a small code change and is not blocked.
 
 ## §7 A defect the plan did not name: the index, not the tree
 
