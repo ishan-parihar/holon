@@ -87,6 +87,22 @@ def _complexity_floor(env: dict, floor: int, bump) -> int:
     return complexity_floor([s for s in steps if isinstance(s, dict)], floor, bump)
 
 
+def in_pilot_dept(conn: sqlite3.Connection, task: dict, cfg: dict | None) -> str | None:
+    """The slug of the task's department when it is a `[pilot]` department, else None.
+
+    Extracted because two rules need the answer and they are 70 lines apart: the outside-reach
+    escalation and the external-effects escalation. Both must agree, or a pilot department can be
+    caught by one and missed by the other -- which is exactly what happened: external effects
+    bumped to G2 while the pilot rule tested `floor >= 3`.
+    """
+    full = cfg or {}
+    pilot = (full.get("pilot") or {}).get("depts") or []
+    if not pilot or not task.get("dept_id"):
+        return None
+    r = conn.execute("SELECT slug FROM departments WHERE id=?", (task["dept_id"],)).fetchone()
+    return r["slug"] if r and r["slug"] in pilot else None
+
+
 def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None = None,
                  reach: list[str] | None = None, read_only_reach: list[str] | None = None) -> dict:
     """`reach`: the department's writable scope roots ([scope] in holon.toml). Writes there count as
@@ -131,7 +147,16 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
                            f"({bodies * lo} to {bodies * hi} sessions, measured {lo}-{hi} per full-lane "
                            f"work on the live instance) -- the multiplier this approval buys")
     if env.get("external_effects"):
+        # G2 -- AND G4 IN A PILOT DEPARTMENT. This bumped to G2 alone, and the pilot rule below
+        # tests `floor >= 3`, so a pilot department whose plan had external effects landed at G2.
+        # Once HODs hold G2 (the four-tier hierarchy) the head could sign their own outreach, which
+        # is what the standing rule above forbids: "pilot work never sends outreach", as a grade
+        # floor rather than a hope. Found by the round-149 context-pack review (R2.2), which read
+        # the two rules against each other rather than one at a time.
         bump(2, f"external effects {env['external_effects'][:3]}: floor G2")
+        _pilot = in_pilot_dept(conn, task, full)
+        if _pilot:
+            bump(4, f"external effects in pilot department '{_pilot}': the Chair's call (G4)")
     workdir = Path(task["workdir"]).expanduser().resolve() if task.get("workdir") else None
     roots = [Path(r).expanduser().resolve() for r in reach or []]
     read_roots = [Path(r).expanduser().resolve() for r in read_only_reach or []]
@@ -203,11 +228,9 @@ def grade_plan(conn: sqlite3.Connection, task: dict, env: dict, cfg: dict | None
                 "successes (novel work): floor G2")
     elif not task.get("task_class"):
         bump(2, "unclassified task (no track record to trust): floor G2")
-    pilot = (full.get("pilot") or {}).get("depts") or []
-    if pilot and floor >= 3 and task.get("dept_id"):
-        r = conn.execute("SELECT slug FROM departments WHERE id=?", (task["dept_id"],)).fetchone()
-        if r and r["slug"] in pilot:
-            bump(4, f"pilot department '{r['slug']}': outside-reach (G3) is the Chair's call (G4)")
+    _pilot = in_pilot_dept(conn, task, full)
+    if _pilot and floor >= 3:
+        bump(4, f"pilot department '{_pilot}': outside-reach (G3) is the Chair's call (G4)")
     floor = _complexity_floor(env, floor, bump)
     proposed = parse_grade(env.get("grade"))
     effective = max(floor, proposed if proposed is not None else int(cfg["default_proposed"]))
