@@ -131,7 +131,12 @@ def classify_log(log_path: str | Path | None) -> tuple[str, str]:
     still has the log to read.
     """
     if not log_path:
-        return ("unknown", "")
+        # NO PATH IS NOT THE SAME AS NO ANSWER. A run that died before `set_run_paths` has no log
+        # and -- measured 2026-11-24, 13 such runs on the live estate -- no `stdout_tail` column to
+        # fall back on, so this returned ("unknown", "") and was indistinguishable from a log that
+        # exists and matches no pattern. The branch below already separates a missing FILE from a
+        # log that says nothing; the absent PATH now says so too.
+        return ("unknown", "no log was recorded for this run")
     path = Path(log_path)
     try:
         text = _read_tail(path)

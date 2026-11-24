@@ -2017,3 +2017,21 @@ class TheUsageLineMayCarryACost(KernelCase):
         self.assertEqual(got["tokens_in"], 300)
         self.assertEqual(got["tokens_out"], 110)
         self.assertAlmostEqual(got["cost"], 0.0323, places=6)
+
+
+class AnAbsentLogSaysSo(KernelCase):
+    """A run with no log must read differently from a log that says nothing.
+
+    `classify_log(None)` returned `("unknown", "")` -- the same answer as a log that exists and
+    matches no pattern. MEASURED 2026-11-24: 13 failed runs on the live estate have `log_path`
+    NULL (they died before `set_run_paths`) and no `stdout_tail` column exists to fall back on, so
+    the operator could not tell "the harness never wrote a log" from "the log says nothing".
+    The other branch already makes this distinction for a missing FILE; the absent PATH did not.
+    """
+
+    def test_an_absent_log_says_so(self):
+        from holon.execution import failure
+        cls, evidence = failure.classify_log(None)
+        self.assertEqual(cls, "unknown")
+        self.assertTrue(evidence, "an absent log must say why it has no answer")
+        self.assertIn("no log", evidence.lower())
