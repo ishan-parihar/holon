@@ -2035,3 +2035,24 @@ class AnAbsentLogSaysSo(KernelCase):
         self.assertEqual(cls, "unknown")
         self.assertTrue(evidence, "an absent log must say why it has no answer")
         self.assertIn("no log", evidence.lower())
+
+
+class TheKernelsOwnRefusalIsClassifiable(KernelCase):
+    """A refusal the kernel wrote must classify, not read as an unknown failure.
+
+    MEASURED 2026-11-24: 13 failed runs carry a 222-byte `driver.log` whose entire content is the
+    kernel's own refusal -- "REFUSED: its command does not resolve on this machine" -- and no
+    pattern matched it, so `classify_log` returned ("unknown", "") and the runs counted as
+    unclassifiable. The kernel wrote the evidence itself; the classifier just did not know its own
+    words.
+    """
+
+    def test_the_kernels_own_refusal_is_classifiable(self):
+        import tempfile
+        from holon.execution import failure
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as fh:
+            fh.write("$ some cmd\nREFUSED: its command does not resolve on this machine: for\n")
+            path = fh.name
+        cls, evidence = failure.classify_log(path)
+        self.assertEqual(cls, "missing_dependency")
+        self.assertTrue(evidence)
