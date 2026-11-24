@@ -601,3 +601,46 @@ class AStalledScheduleIsASilentFailure(KernelCase):
         did = k.begin_dispatch(sid, emp, "execute")
         k.record_dispatch(did, "dispatched", "the live schedule dispatched")
         return sid
+
+
+class ARefusedWakeIsNotAStalledOneByDefaultCase(KernelCase):
+    """A refusal WRITES A DISPATCH ROW. A measure that asks "were any rows written" cannot see a
+    stall, because a refused wake writes one every fifteen minutes.
+
+    MEASURED 2026-11-24: after round 172's child-path fix began writing `skipped:` events, a
+    schedule that fires every fifteen minutes, is refused every time and never dispatches anything
+    had 24 dispatch rows and 0 successful ones -- and the round-167 `stalled_schedules` read it as
+    healthy, because it counted rows rather than outcomes. That is the same distinction round 172
+    made for the event itself, remade on the read.
+    """
+
+    def test_a_schedule_that_refuses_every_window_is_stalled(self):
+        from holon.execution import window as win
+        k = self.k
+        emp = k.org.hire(name="Always Refused", title="engineer", dept="eng",
+                        job_description="x", roles=["executor"], driver="fake",
+                        reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")["id"]
+        # THE ROWS ARE WRITTEN THE WAY THE CHILD WRITES THEM: `begin_dispatch` then
+        # `record_dispatch(..., 'refused', why)`. A foreground tick calls `dispatch()` directly and
+        # writes NO row -- it is the spawned `holon dispatch` child that opens the row and then
+        # records the refusal -- so driving the tick here produced an empty ledger and a fixture
+        # that proved nothing. This is the shape the production path produces: many rows, all
+        # refused, none dispatched.
+        for _ in range(3):
+            did = k.begin_dispatch(sid, emp, "execute")
+            k.record_dispatch(did, "refused", "no claimable work")
+            k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+            k.wconn.commit()
+            k.tick(foreground=True)
+        refused = k.wconn.execute(
+            "SELECT count(*) FROM dispatches WHERE schedule_id=? AND outcome='refused'", (sid,)
+        ).fetchone()[0]
+        self.assertGreater(refused, 0, "the fixture must actually be refused")
+        done = k.wconn.execute(
+            "SELECT count(*) FROM dispatches WHERE schedule_id=? AND outcome='dispatched'", (sid,)
+        ).fetchone()[0]
+        self.assertEqual(0, done, "and it must never have dispatched anything")
+        self.assertGreater(win.read(k, hours=24)["silent"]["stalled_schedules"], 0,
+                           "a schedule that refuses every window is stalled however many rows it wrote")
