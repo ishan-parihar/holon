@@ -1935,3 +1935,66 @@ class EveryNewScheduleEntersTheLifecycleCase(KernelCase):
         row = self._lifecycle_row("wake", sid)
         self.assertEqual(row["state"], "production",
                          "a re-insert must not re-stamp a row the Chair has already decided")
+
+
+class AWakeForAnInactiveEmployeeIsSkippedNotCrashedCase(KernelCase):
+    """A wake for someone who cannot claim used to end as a CRASHED dispatch.
+
+    The wake path called `dispatch` with no check on the employee's status, and `claim` raises
+    `TransitionError` for anyone who is not active. MEASURED LIVE 2026-11-24: **27 enabled
+    schedules** pointed at employees who cannot claim (25 probation, 2 paused), two of them on a
+    15-minute cron, so the estate manufactured a crash every fifteen minutes and `dispatch.crashed`
+    sat on the doctor's board as an error.
+
+    A crash and a refusal are different facts with different repairs: a crash says the harness is
+    broken, a refusal says this body could not take the work and why. Objective 5 is the second.
+    """
+
+    def _paused_schedule(self):
+        """A due wake whose employee is paused."""
+        k = self.k
+        emp = k.org.hire(name="Paused Body", title="engineer", dept="eng",
+                         job_description="x", roles=["executor"], driver="fake",
+                         reason="fixture")["id"]
+        sid = k.schedules.add("wake", "*/5 * * * *", employee_id=emp, stage="execute")
+        k.wconn.execute("UPDATE employees SET status='paused' WHERE id=?", (emp,))
+        # make it due now
+        k.wconn.execute("UPDATE schedules SET next_run_at='2020-01-01T00:00:00.000000Z' WHERE id=?",
+                        (sid["id"],))
+        k.wconn.commit()
+        return emp, sid["id"]
+
+    def test_the_tick_skips_it_rather_than_crashing(self):
+        emp, sid = self._paused_schedule()
+        out = self.k.tick(foreground=True)
+        fired = out.get("fired") or []
+        row = [f for f in fired if f.get("schedule") == sid]
+        self.assertTrue(row, f"the schedule must appear in the tick's report: {fired}")
+        self.assertIn("skipped", row[0],
+                      f"a paused employee's wake must be skipped, not dispatched: {row[0]}")
+        self.assertNotIn("error", row[0], f"and it must not read as a failure: {row[0]}")
+        crashed = self.k.wconn.execute(
+            "SELECT count(*) FROM dispatches WHERE outcome='crashed' AND employee_id=?",
+            (emp,)).fetchone()[0]
+        self.assertEqual(crashed, 0, "a paused employee's wake must not produce a crash row")
+
+    def test_the_skip_is_recorded_as_a_refusal_with_the_reason(self):
+        emp, sid = self._paused_schedule()
+        self.k.tick(foreground=True)
+        row = self.k.wconn.execute(
+            "SELECT why FROM dispatches WHERE outcome='refused' AND employee_id=? "
+            "ORDER BY spawned_at DESC LIMIT 1", (emp,)).fetchone()
+        self.assertIsNotNone(row, "the skip must be recorded, not silent")
+        self.assertIn("paused", row["why"],
+                      f"the refusal must name the status that caused it: {row['why']}")
+        self.assertIn("cannot claim", row["why"],
+                      f"and say what follows from it: {row['why']}")
+
+    def test_the_schedule_outcome_stays_a_success(self):
+        """Charging a paused body's wake to `failure_streak` would open an incident against a
+        schedule that did nothing wrong -- the same rule the refusal arm already follows."""
+        emp, sid = self._paused_schedule()
+        self.k.tick(foreground=True)
+        row = self.k.schedules.get(sid)
+        self.assertEqual(row["failure_streak"], 0,
+                         f"a skipped wake is not a failed wake: {row['failure_streak']}")
