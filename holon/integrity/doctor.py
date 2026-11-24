@@ -1631,7 +1631,13 @@ def run(k) -> list[dict]:
         # loop recomputed it here; two computations of one number is how a warning and a finding come
         # to describe different worlds. It still names the person holding it -- the finding's whole
         # value is that it says WHO -- but the number comes from `org.max_employee_grade()`.
-        _emp_max = k.org.max_employee_grade()
+        # THE ESTATE-WIDE CEILING IS THE MAX OVER TASK CLASSES, and it is computed that way on
+        # purpose. An approval's own class is not in this query, so a per-class ceiling here would
+        # be an arbitrary pick; what this check asks is "is any grade above what ANYONE can sign",
+        # which is the max over every class row. The per-class truth is enforced where the class is
+        # known: `Work.propose` passes the work's class at mint.
+        _emp_max = max(k.org.max_employee_grade(c) for c in
+                       (r[0] for r in q("SELECT DISTINCT task_class FROM authority")) or [None])
         _who = None
         for _e in q("SELECT id, name FROM employees WHERE status IN ('active','probation')"):
             if k.org.authority_of(approver_ref(_e[0]), None) == _emp_max:
