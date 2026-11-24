@@ -87,7 +87,11 @@ def measured_writes(k, subject: str) -> dict:
     conn = k.wconn
     if pop is None:
         # An adopted unit: no runs, and the reason is stated rather than a zero being reported.
+        # The reason AT THE TOP LEVEL, not only inside `tokens.note`. The note has always been
+        # there; a reader had to know to look for it, and the branch's own comment says "the
+        # reason is stated" -- which was true and undiscoverable at once (review round 3).
         return {"outputs": 0, "by_kind": {}, "has_run": False, "runs_seen": 0,
+                "reason": "adopted unit: no kernel runs to read",
                 "tokens": _token_summary(k, subject)}
     join, where, arg = pop
     # The outputs of the same population, counted through the same join. Two queries per reader
