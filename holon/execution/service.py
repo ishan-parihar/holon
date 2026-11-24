@@ -4042,6 +4042,36 @@ class Kernel:
                             modes.add(mode)
         return {m for m in modes if m in vocab.FAILURE_MODES} or modes
 
+    def _refusal_sentence(self, emp: dict, employee_id: str, stage: str | None,
+                          why: str) -> str:
+        """Finish a refusal sentence, naming the circuit breaker ONLY IF IT HELD THIS BODY.
+
+        `backed_off()` is the ESTATE's gated set, not this employee's, so the arm that used to
+        live here fired whenever ANY subject anywhere was gated: MEASURED LIVE 2026-11-24, 37
+        subjects holding 244 tasks made 336 refusals in 30 minutes all read "the only work it
+        could claim is held by the circuit breaker", naming nine probation and paused employees,
+        while 439 tasks were claimable once the gates were subtracted. The sentence sent an
+        operator to the breaker for a refusal the breaker had not caused.
+
+        The narrow question is the one `_claimable_for` already answers for the wake arm: is
+        there a ready task in this employee's stages that is NOT held? If there is, the gate did
+        not refuse this dispatch and must not be named as though it had.
+        """
+        backed_now = set(self.backed_off())
+        gated_now = self._gated_modes(backed_now)
+        narrowed = self._claimable_for(employee_id, stage, backed_now)
+        if gated_now and not narrowed:
+            if "circuit breaker" not in why:
+                return ("the only work it could claim is held by the circuit breaker "
+                        f"({', '.join(sorted(gated_now))})")
+            return why
+        if not narrowed:
+            # The gate held something, but not this employee's way: say which way is shut, and
+            # keep whatever the earlier arms already established.
+            return (f"{why}; no ready {stage or 'requested'} stage is free for this employee "
+                    f"once the circuit breaker's holds are subtracted")
+        return why
+
     def _refusal_reason(self, emp: dict, employee_id: str) -> str:
         """WHY a dispatch found nothing -- in words, naming the cause.
 
@@ -4146,14 +4176,9 @@ class Kernel:
             # happen", which is the same as "the dispatch found nothing" -- and neither of
             # them is what happened.
             why = self._refusal_reason(emp, employee_id)
-            # NAME THE RIGHT CAUSE. `_refusal_reason` builds its sentence from `backed_off()`,
-            # which unions the ladder WITH the breaker's gated subjects -- so a refusal caused by a
-            # gate was reported as a wait. `_gated_modes` is how the two are told apart.
-            backed_now = set(self.backed_off())
-            gated_now = self._gated_modes(backed_now)
-            if gated_now and "circuit breaker" not in why:
-                why = ("the only work it could claim is held by the circuit breaker "
-                       f"({', '.join(sorted(gated_now))})")
+            # NAME THE RIGHT CAUSE -- in one helper, so the rule is testable without arranging a
+            # whole tick. See `_refusal_sentence`.
+            why = self._refusal_sentence(emp, employee_id, stage, why)
             self.record_dispatch(dispatch_id, "refused", why)
             return {"stage": stage, "dispatched": False, "why": why}
         # The outcome is recorded BEFORE the body runs: a dispatch that dies inside the harness
