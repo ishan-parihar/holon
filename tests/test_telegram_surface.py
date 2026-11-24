@@ -2251,6 +2251,63 @@ class TheWindowScreenHasACaller(unittest.TestCase):
         self.assertIn("17", body, "the window screen did not render the kernel's counts")
 
 
+class TheBookIsReplacedNotMerged(unittest.TestCase):
+    """A-2's refresh is only half a fix if it can add and never remove.
+
+    `_load_bindings` used to `bind()` every row and drop none, so the kernel's answer could only
+    ADD to the local copy. The consequences are not hypothetical:
+
+      - `holon topic unbind` from a terminal: the serve kept the topic bound to that employee,
+        so it kept answering as them -- `topic_employee` named an agent the kernel had removed;
+      - the release button and a failed `/as` both unbind, and both left the stale row.
+
+    A merge is the same defect class as `_bindings_loaded` (a once-per-process read that made a
+    terminal's mint invisible): one that hides removals is the mirror image that hides releases.
+    AD-007's falsifier is "a topic whose emp:<id> was inferred from a platform-side channel id" --
+    and a row the kernel deleted that this process still answers from is that, at one remove.
+
+    Found 2026-11-24 by `test_as_names_the_thread_it_could_not_bind`, whose stub kernel really
+    unbinds; the stub's faithfulness is what made the defect visible.
+    """
+
+    def _bot(self, rows):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: rows
+        bot = Bot(api, k, _scratch("replace"))
+        return bot
+
+    def test_an_unbound_topic_leaves_the_book(self):
+        bot = self._bot([{"chat_id": 1, "topic_id": 77, "employee_id": "emp_1"}])
+        bot._load_bindings(force=True)
+        self.assertEqual("emp_1", bot.book.employee_of(1, 77))
+        # the kernel drops the row -- a terminal `topic unbind`, a release tap, a partial /as
+        bot.k.json = lambda *a: []
+        bot._load_bindings(force=True)
+        self.assertIsNone(bot.book.employee_of(1, 77),
+                          "a row the kernel dropped is still in this process's book")
+
+    def test_a_repointed_topic_keeps_the_new_employee(self):
+        """The merge bug's other face: adding without removing leaves BOTH directions stale."""
+        bot = self._bot([{"chat_id": 1, "topic_id": 77, "employee_id": "emp_1"}])
+        bot._load_bindings(force=True)
+        bot.k.json = lambda *a: [{"chat_id": 1, "topic_id": 77, "employee_id": "emp_2"}]
+        bot._load_bindings(force=True)
+        self.assertEqual("emp_2", bot.book.employee_of(1, 77))
+
+    def test_the_book_still_keeps_the_rows_the_kernel_still_lists(self):
+        """Replace, not clear: the rows that are still true must survive the refresh."""
+        bot = self._bot([{"chat_id": 1, "topic_id": 77, "employee_id": "emp_1"},
+                         {"chat_id": 1, "topic_id": 88, "employee_id": "emp_2"}])
+        bot._load_bindings(force=True)
+        bot.k.json = lambda *a: [{"chat_id": 1, "topic_id": 77, "employee_id": "emp_1"}]
+        bot._load_bindings(force=True)
+        self.assertEqual("emp_1", bot.book.employee_of(1, 77))
+        self.assertIsNone(bot.book.employee_of(1, 88))
+
+
 class TheAllowlistDecidesWhoIsReachable(KernelCase):
 
     def _bot(self, agents=()):
@@ -2397,3 +2454,151 @@ class ThePhoneCanHoldATurn(unittest.TestCase):
         # distinction the whole of AD-007 rests on, and conflating them in a test is how a
         # binding would be checked against the wrong key space.
         self.assertEqual(seen.get("employee"), "emp_1")
+
+
+class TheThreadCanBeRepointedAtAnotherAgent(unittest.TestCase):
+    """C-6. `/as <employee>` inside a thread, and the ACP session that must follow it.
+
+    THE OPERATOR'S REQUIREMENT, verbatim: *"Support multiple threads rather than one session per
+    agent, including a slash command to switch the active agent role within an existing thread."*
+
+    Two halves, and the second is the one that would silently rot:
+
+    1. **The kernel binding moves.** `bind_topic` refuses a re-bind by design ("unbind first,
+       explicitly"), so `/as` is unbind-then-bind -- the same two verbs the release button uses,
+       in the order that cannot leave a topic bound to two people.
+    2. **The runtime's session moves with it.** `AcpClient.session` keys on `(thread, employee)`,
+       so re-pointing the thread leaves the OLD session cached under the same thread key. Its
+       `drop()` docstring already says *"`/as` re-points a thread with this, not with `del"* --
+       and until this row nothing called it. A stale session is not a leak: it is the previous
+       agent's context answering as the new one, which is the wrong conversation wearing the
+       right name.
+
+    The tests assert the CALLS, not the prose: a `/as` that prints a confirmation and moves
+    nothing is the exact defect class this session kept finding.
+    """
+
+    def _bot(self, bound="emp_rook", agents=("emp_rook", "emp_maker")):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        self.calls = []
+        k.run = lambda *a: self.calls.append(a) or "RAN"
+        state = {"bound": bound}
+
+        def _json(*a):
+            if a[:2] == ("emp", "list"):
+                return [{"id": "emp_rook", "name": "Rook", "status": "active"},
+                        {"id": "emp_maker", "name": "Maker", "status": "active"}]
+            if a[:2] == ("topic", "list"):
+                # A STATEFUL STUB: the kernel's own view of the binding, which `_unbind_topic`
+                # and `_bind_topic` move. Without this the re-read after a partial `/as` answers
+                # with the agent who already left.
+                if not state["bound"]:
+                    return []
+                return [{"chat_id": 1, "topic_id": 77, "employee_id": state["bound"],
+                         "title": state["bound"], "minted_by": "kernel", "retired": False}]
+            return []
+
+        def _run(*a):
+            self.calls.append(a)
+            if a[:2] == ("topic", "unbind"):
+                state["bound"] = ""
+            elif a[:2] == ("topic", "bind"):
+                state["bound"] = a[4]
+            return "RAN"
+
+        k.json = _json
+        k.run = _run
+        bot = Bot(api, k, _scratch("repoint"))
+        bot.conversational_agents = list(agents)
+        bot._load_bindings(force=True)
+        return bot, api
+
+    def test_as_unbinds_then_binds_the_new_agent(self):
+        """The order is the safety property, and it is the kernel's own: unbind, then bind."""
+        bot, _api = self._bot()
+        bot._command(1, "/as emp_maker", topic=77)
+        verbs = [c[:2] for c in self.calls if c[:2] in (("topic", "unbind"), ("topic", "bind"))]
+        self.assertEqual([("topic", "unbind"), ("topic", "bind")], verbs,
+                         f"/as did not move the binding in the safe order: {self.calls}")
+        bind = [c for c in self.calls if c[:2] == ("topic", "bind")][0]
+        self.assertEqual(("1", "77", "emp_maker"), bind[2:5])
+
+    def test_a_released_thread_drops_its_sessions(self):
+        """The same hole, the other button: release moved the binding and left the session.
+
+        Both leave a thread nobody speaks to with a runtime conversation cached under it, so both
+        drop. The guarded claim is the CALL, not the prose: a release that says "unbound" while
+        the agent's context survives is the wrong conversation waiting for the next sentence.
+        """
+        from acp_client import AcpClient
+        bot, _api = self._bot()
+        client = AcpClient()
+        client._sessions["77:emp_rook"] = object()
+        bot._acp_client = client
+        bot._callback(1, {"id": "cb", "data": "agent:release:77",
+                          "message": {"message_id": 5, "chat": {"id": 1}}}, topic=77)
+        self.assertEqual([], [k for k in client._sessions if k.startswith("77:")],
+                         "a released thread kept the agent's session cached")
+
+    def test_as_refuses_an_employee_the_allowlist_excludes(self):
+        """A SECOND DOOR INTO THE SAME ROOM. The tap checks `[conversational] agents`; a command
+        that ignored it would be the A-1 defect one row later, with a different name."""
+        bot, _api = self._bot(agents=["emp_rook"])
+        body, _keys = bot._repoint_thread(1, 77, "emp_ghost")
+        self.assertIn("not reachable", body)
+        self.assertFalse([c for c in self.calls if c[:2] == ("topic", "unbind")],
+                         "an off-allowlist agent reached the kernel anyway")
+
+    def test_as_on_a_thread_already_holding_that_agent_moves_nothing(self):
+        """A re-point to the agent who already holds it is a no-op, not an unbind-rebind that
+        briefly drops the mapping and leaves every downstream reader recomputing."""
+        bot, _api = self._bot(bound="emp_rook")
+        body, _keys = bot._repoint_thread(1, 77, "emp_rook")
+        self.assertIn("already", body)
+        self.assertEqual([], [c for c in self.calls if c[:2] in (("topic", "unbind"),
+                                                                 ("topic", "bind"))])
+
+    def test_as_names_the_thread_it_could_not_bind(self):
+        """A failed bind must say which agent the thread is actually with now, not leave the reader
+        looking at a binding that moved and came back.
+
+        The stub kernel is STATEFUL here on purpose: `_bind_topic` really writes through it, so the
+        unbind that precedes the failed bind has to be visible to the re-read that follows. A stub
+        that answers the same list before and after would report the agent who already left.
+        """
+        bot, _api = self._bot(bound="emp_rook")
+        real = bot._bind_topic
+
+        def refusing(c, t, e, title=""):
+            return False, "the kernel refused"
+
+        bot._bind_topic = refusing
+        body, _keys = bot._repoint_thread(1, 77, "emp_maker")
+        self.assertIn("kernel refused", body)
+        # the unbind succeeded before the bind failed, so the thread now has NOBODY -- and the
+        # reader must be told that rather than shown the agent who just left it.
+        self.assertIn("nobody", body, "the reader was not told the thread is with nobody now")
+        bot._bind_topic = real
+
+    def test_as_drops_the_previous_agents_session(self):
+        """A session keyed on the thread alone would answer as the agent who left.
+
+        Driven through the REAL `AcpClient`, because a stub would pass whatever the adapter
+        happened to call: the property under test is that the client's own key scheme
+        (`f"{thread}:{employee}"`) is what the re-point clears, and only the real object has it.
+        """
+        from acp_client import AcpClient
+        bot, _api = self._bot()
+        client = AcpClient()
+        # Two sessions for one thread, as a thread that has spoken to two agents would hold.
+        client._sessions["77:emp_rook"] = object()
+        client._sessions["77:emp_maker"] = object()
+        client._sessions["88:emp_rook"] = object()      # another thread: must survive
+        bot._acp_client = client
+        bot._command(1, "/as emp_maker", topic=77)
+        self.assertEqual([], [k for k in client._sessions if k.startswith("77:")],
+                         "/as left a session cached under the thread it moved")
+        self.assertIn("88:emp_rook", client._sessions,
+                      "/as dropped another thread's session")
