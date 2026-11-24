@@ -584,6 +584,32 @@ open database file". So **69 roots are checked by the doctor and not by the prob
 **Verified after:** 35 guards green, 0 lint errors, heartbeat fresh at 13:10, the class check
 returns `[]` (passing) through the tick's own environment.
 
+### Round 6 — the 69-root gap closed, and the reason it could not be closed from the probe
+
+The gap left open in round 5 was that the reach probe checked the **17** roots `[isolation] reads`
+declares while `isolation.reach(k)` derives **86**, so a `permission`-class gate opened on a derived
+root could never re-arm.
+
+**Why the probe cannot close it itself.** A `[checks.class]` command runs through the runner, and
+`id -un` inside `Kernel._exec` returns the **agent user** -- measured 2026-11-24. The agent cannot
+read the kernel's database and must not (law 3: one writer, every other capability read-only). So a
+probe that derived its own list would need the one file the boundary exists to withhold. Two
+attempts failed for exactly this reason: a shim standing in for the kernel died on `reach`'s third
+dependency, and a subprocess re-entering the instance was refused.
+
+**The fix is a manifest, not a derivation.** `_write_reach_manifest` writes
+`isolation/read-roots` -- atomic, best-effort, written only when the content changes -- on the
+class-check path, which is the kernel-side moment that already runs every heartbeat and already has
+the connection. The probe prefers the manifest and falls back to the declared list, so an instance
+that has never run the class check still answers rather than fails.
+
+**Live: 86 roots, all readable, exit 0.** Five guards (3 kernel-side, 2 probe-side), all verified
+red on the unfixed bytes; the call-site guard is a source assertion because a missing call is
+invisible to a behavioural test.
+
+**Also noted, not a defect:** 2 of 86 gates now carry a `check_id` -- the binding works for gates
+opened after it. The other 84 predate it and need `holon lifecycle release`.
+
 ## 6e. Per-row verdict — every row in the objective, against its own acceptance
 
 | # | row | verdict | evidence |
