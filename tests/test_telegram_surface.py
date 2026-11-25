@@ -17,6 +17,7 @@ statement about what the adapter WOULD send.
 
 import contextlib
 import json
+import time
 import shutil
 import sys
 import tempfile
@@ -485,6 +486,92 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertLessEqual(params["limit"], 1,
                              "the probe asks for one update, not the whole inbox")
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
+
+
+class TheReaderSeesTheAgentWorking(unittest.TestCase):
+    """G-2/G-3. A turn could take 120 s with nothing on the screen, and Telegram meters
+    `sendChatAction` per peer at 20 calls per 5 s and 40 per 30 s -- so the indicator and the
+    budget are one row: a keep-alive with no budget turns a silent surface into a rate-limited
+    one.
+
+    The keep-alive is a separate thread and is never awaited: a typing call that blocks or fails
+    must not delay or fail the turn it is describing.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self, turn_s=0.05):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("typing"), surface="conversational")
+
+        class _S:
+            def turn(self, text, **kw):
+                time.sleep(turn_s)
+                return "done"
+
+        class _A:
+            def __init__(self, *a, **kw):
+                pass
+
+            def session(self, *a, **kw):
+                return _S()
+
+        bot._acps = lambda: _A()
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def _typing(self, api):
+        return [p for m, p in api.sent
+                if m == "sendChatAction" and p.get("action") == "typing"]
+
+    def test_a_turn_tells_the_reader_the_agent_is_working(self):
+        bot, api = self._bot(turn_s=0.12)
+        with mock.patch.object(_adapter._TypingKeepAlive, "INTERVAL", 0.02):
+            bot._answer_locked(42, "what is ready?", 11)
+        self.assertTrue(self._typing(api), "a two-minute turn showed nothing at all")
+
+    def test_the_indicator_stops_when_the_turn_ends(self):
+        bot, api = self._bot(turn_s=0.05)
+        with mock.patch.object(_adapter._TypingKeepAlive, "INTERVAL", 0.02):
+            bot._answer_locked(42, "hi", 11)
+        sent = len(self._typing(api))
+        time.sleep(0.12)
+        self.assertEqual(sent, len(self._typing(api)),
+                         "the keep-alive outlived the turn it was describing")
+
+    def test_the_budget_caps_calls_per_chat(self):
+        """50 claims inside the first 5 seconds: exactly 20 may go out, the rest are skipped."""
+        budget = _adapter._ChatActionBudget()
+        with mock.patch.object(_adapter.time, "monotonic",
+                               side_effect=[i * 0.1 for i in range(60)]):
+            allowed = sum(1 for _ in range(50) if budget.claim(42))
+        self.assertEqual(20, allowed, "the 20-in-5-seconds window was not enforced")
+
+    def test_a_chat_with_no_budget_left_still_gets_the_answer(self):
+        """The indicator is a hint; the reply is the product. A spent budget must not eat it."""
+        bot, api = self._bot(turn_s=0.02)
+        for _ in range(40):
+            bot._action_budget.claim(42)
+        with mock.patch.object(_adapter._TypingKeepAlive, "INTERVAL", 0.01):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual([], self._typing(api), "the budget did not hold")
+        self.assertTrue([p for m, p in api.sent if m == "sendMessage"],
+                        "the reply was lost with the indicator")
+
+    def test_two_chats_have_separate_budgets(self):
+        budget = _adapter._ChatActionBudget()
+        for _ in range(20):
+            budget.claim(42)
+        self.assertFalse(budget.claim(42), "the 20-call window did not close")
+        self.assertTrue(budget.claim(43), "one chat spent another's allowance")
 
 
 class TheDeadNamesStayDead(unittest.TestCase):

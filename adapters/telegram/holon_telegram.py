@@ -63,6 +63,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -527,6 +528,76 @@ def _escape_markdown(text: str) -> str:
 
 # ── the session: what a press does ────────────────────────────────────────────
 
+class _ChatActionBudget:
+    """Telegram's per-peer allowance for `sendChatAction` (and drafts): 20 calls in 5 s, 40 in 30.
+
+    Telegram answers 429 with a `retry_after` when a bot exceeds it, and a keep-alive that ignores
+    the limit turns a silent surface into a rate-limited one (G-3). The claim is made BEFORE the
+    request and is never given back: a skipped typing tick is superseded by the next one, so a
+    dropped tick costs nothing.
+    """
+
+    WINDOWS = ((5.0, 20), (30.0, 40))
+    _LONGEST = max(seconds for seconds, _ in WINDOWS)
+
+    def __init__(self) -> None:
+        self._calls: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def claim(self, chat) -> bool:
+        key = str(chat)
+        now = time.monotonic()
+        with self._lock:
+            calls = [t for t in self._calls.get(key, []) if now - t < self._LONGEST]
+            for seconds, limit in self.WINDOWS:
+                if len([t for t in calls if now - t < seconds]) >= limit:
+                    self._calls[key] = calls
+                    return False
+            calls.append(now)
+            self._calls[key] = calls
+            for stale in [k for k, v in self._calls.items() if not v or now - v[-1] >= self._LONGEST]:
+                del self._calls[stale]          # bounded: one entry per chat that spoke recently
+            return True
+
+
+class _TypingKeepAlive:
+    """`sendChatAction` every INTERVAL while a turn runs, budgeted per chat, never awaited.
+
+    Telegram shows the typing indicator for about five seconds, so two seconds is the smallest
+    interval that does not flicker. The call is fire-and-forget on its own daemon thread: a
+    typing request that blocks, fails or is refused must not delay the turn it describes, and the
+    turn must not wait for it (G-2).
+    """
+
+    INTERVAL = 2.0
+
+    def __init__(self, bot, chat: int, topic: int | None = None) -> None:
+        self._bot, self._chat, self._topic = bot, chat, topic
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            if self._bot._action_budget.claim(self._chat):
+                payload = {"chat_id": self._chat, "action": "typing"}
+                if self._topic:
+                    payload["message_thread_id"] = self._topic
+                try:
+                    self._bot.api.send("sendChatAction", payload)
+                except Exception:
+                    pass            # a hint that cannot be sent is not a failed turn
+            self._stop.wait(self.INTERVAL)
+
+    def __exit__(self, *exc) -> bool:
+        self._stop.set()
+        return False
+
+
 class Bot:
     """Long-poll, route, render. No state beyond the poll offset and the two-tap gate."""
 
@@ -578,6 +649,9 @@ class Bot:
         # or None. A write path reads it and refuses when it is None rather than deciding for
         # itself who is speaking (AD-007 consequence 1).
         self.topic_employee: str | None = None
+        # One budget per process, shared by every chat: Telegram meters per PEER, so two threads
+        # in one chat draw on the same allowance (G-3).
+        self._action_budget = _ChatActionBudget()
 
     # ── the pending state, across a restart ─────────────────────────────────
     #
@@ -1403,7 +1477,11 @@ class Bot:
         # topic never answers as the read-only worker -- which is the whole difference between a
         # dashboard and a conversation.
         if topic and getattr(self, "topic_employee", None):
-            reply = self._agent_turn(text, topic, self.topic_employee)
+            # THE READER KNOWS THE AGENT IS WORKING. A turn can take 120 s; without this the chat
+            # is silent for all of it, which is the complaint that started this work (G-2). The
+            # keep-alive is a daemon thread and is never awaited.
+            with _TypingKeepAlive(self, chat, topic):
+                reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
                 self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic,
                            mode=None)
