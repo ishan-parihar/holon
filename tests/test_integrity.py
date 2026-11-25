@@ -5322,3 +5322,95 @@ class AnInvariantIsBoundToARealScript(KernelCase):
     def test_a_class_bound_to_a_deleted_script_stops_resolving(self):
         from holon.integrity import lint
         self.assertFalse(lint.binding_resolves("no-such-invariant", {}))
+
+
+class GcReapsEveryTerminalWork(KernelCase):
+    """A6: the reaper's status filter must agree with the law's terminal set.
+
+    THE DEFECT. `gc.plan` filters `w.status IN ('done','cancelled')` while
+    `vocab.TERMINAL = ("done", "failed", "cancelled")`. A work that ends `failed` -- the estate's
+    most common terminal state, and the one the failure classifier exists to explain -- keeps every
+    run directory forever, and `[retention] runs_days` reports 0 candidates for it on every run.
+
+    MEASURED LIVE 2026-11-25: 314 run dirs belong to works ending `failed`, and 0 of them fall
+    inside any retention window (`[retention]` carries only `backup_keep`, so `runs_days` is unset
+    and the whole branch is off). So the disagreement is real and leaks nothing TODAY -- it bites
+    the moment someone sets `runs_days`, which is exactly when an operator is looking at the disk.
+
+    B2 IS FIXED IN THE SAME PASS, because it is the same loop: the pinned-artifact query and the
+    `pointed` path list were re-executed and re-resolved once per candidate run, making the pass
+    O(run_dirs x artifact_items). Measured: 0.033 s at 0 artifacts, 1.43 s at 100, 6.69 s at 500,
+    47.3 s at 2000 -- on the command an operator runs when the disk is filling.
+    """
+
+    def _closed_work(self, final_status: str):
+        """A closed work whose run ended long ago, through the kernel's own writers."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        c = self.k.claim("execute", self.dev1)
+        rd = self.home.run_dir(c.run["id"])
+        (rd / "result.json").write_text(json.dumps(self.exec_env()))
+        self.k.submit(c.run["id"], self.exec_env())
+        # close the work through the kernel's own writer (law 4: status changes go through _set)
+        self.k.work._set(t["id"], final_status)
+        self.k.wconn.execute("UPDATE runs SET ended_at='2020-01-01T00:00:00.000000Z'")
+        self.k.wconn.commit()
+        return t
+
+    def _configure(self):
+        text = self.home.config_file.read_text()
+        text += "\n[retention]\nruns_days = 7\nmessages_days = 0\n"
+        self.home.config_file.write_text(text)
+        self.k.close()
+        self.k = Kernel(self.home)
+
+    def _run_dirs(self):
+        from holon.integrity import gc
+        return [r["run"] for r in gc.plan(self.k)["run_dirs"]]
+
+    def test_a_failed_works_run_directory_is_planned_for_collection(self):
+        self._closed_work("failed")
+        self._configure()
+        self.assertTrue(self._run_dirs(),
+                        "a failed work's run dirs are closed work and must be collectable")
+
+    def test_a_done_works_run_directory_is_still_planned(self):
+        self._closed_work("done")
+        self._configure()
+        self.assertTrue(self._run_dirs(), "the population that already worked still works")
+
+    def test_an_open_work_is_never_planned(self):
+        """The other direction: only TERMINAL work is collectable."""
+        t = self.add(dept="eng", task_class="demo")
+        self.k.wconn.execute("UPDATE runs SET ended_at='2020-01-01T00:00:00.000000Z'")
+        self.k.wconn.commit()
+        self._configure()
+        self.assertEqual([], self._run_dirs(), "open work is not closed work")
+
+    def test_the_filter_names_the_laws_terminal_set(self):
+        """A source-level guard: the filter and `vocab.TERMINAL` must not disagree.
+
+        The defect is one status word, and a behavioural test cannot see it once every fixture
+        happens to end `done` -- which is why it survived. The two lists are compared directly.
+        """
+        import inspect
+        from holon.core import vocab
+        from holon.integrity import gc
+        src = inspect.getsource(gc.plan)
+        for status in vocab.TERMINAL:
+            self.assertIn(f"'{status}'", src,
+                          f"the reaper's filter must name {status!r}, which the law calls terminal")
+
+    def test_the_pinned_artifact_query_is_not_inside_the_run_loop(self):
+        """B2: the artifact scan is per-run today, so the pass is O(runs x artifacts).
+
+        Measured 0.033 s -> 47.3 s from 0 -> 2000 artifacts. The query and the path resolution
+        belong above the loop; the loop only needs the resulting list.
+        """
+        import inspect
+        from holon.integrity import gc
+        src = inspect.getsource(gc.plan)
+        loop = src.index("for run in k.wconn.execute(")
+        pinned = src.index("SELECT content FROM items WHERE kind='artifact'")
+        self.assertLess(pinned, loop,
+                        "the pinned-artifact query is inside the per-run loop")

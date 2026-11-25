@@ -50,11 +50,27 @@ def plan(k) -> dict:
     out["backup_dir"] = str(backup_to)
     if runs_days > 0:
         cutoff = _iso(now - timedelta(days=runs_days))
+        # THE PINNED-ARTIFACT LIST IS HOISTED OUT OF THE LOOP. It was queried and re-resolved once
+        # per candidate run, making the pass O(run_dirs x artifact_items): measured 0.033 s at 0
+        # artifacts, 1.43 s at 100, 6.69 s at 500, 47.3 s at 2000 -- on the command an operator
+        # runs when the disk is filling, which is the worst possible moment for it to be slow.
+        # memory.db is read through the kernel's own connection (the one writer's API, law 3).
+        pinned = k.mconn.execute(
+            "SELECT content FROM items WHERE kind='artifact' AND superseded_by IS NULL").fetchall()
+        pointed = [Path(row[0][10:]).expanduser().resolve() for row in pinned
+                   if row[0].startswith("artifact: ")]
+        # THE FILTER NAMES THE LAW'S TERMINAL SET, NOT A SUBSET OF IT. It read
+        # `w.status IN ('done','cancelled')` while `vocab.TERMINAL` is
+        # ("done", "failed", "cancelled"), so a work that ended `failed` -- the estate's most
+        # common terminal state, and the one the failure classifier exists to explain -- kept every
+        # run directory forever. MEASURED LIVE 2026-11-25: 314 such run dirs, 0 of them inside any
+        # retention window because `[retention] runs_days` was unset; the disagreement bites the
+        # moment someone sets it, which is exactly when an operator is looking at the disk.
         for run in k.wconn.execute(
                 "SELECT r.id AS run_id, r.task_id, t.stage AS stage, w.id AS work_id, w.status AS work_status"
                 " FROM runs r JOIN tasks t ON t.id = r.task_id"
                 " JOIN tasks w ON w.id = t.parent_id"
-                " WHERE r.ended_at IS NOT NULL AND r.ended_at < ? AND w.status IN ('done','cancelled')",
+                " WHERE r.ended_at IS NOT NULL AND r.ended_at < ? AND w.status IN ('done','failed','cancelled')",
                 (cutoff,)).fetchall():
             d = k.home.run_dir(run["run_id"])
             if not d.is_dir():
@@ -68,15 +84,9 @@ def plan(k) -> dict:
             # A7 (2026-10-22 audit): a pinned artifact may point into this run's directory
             # (a body that leaves its evidence there), and the pin is the organization's
             # promise that the pointer still resolves — doctor reports a dangling one. A
-            # collected dir would break that promise silently, so memory's artifact items
-            # are consulted before any dir is collected: a run whose memory holds a pointer
-            # into it keeps the pointed-at files. memory.db is read through the kernel's own
-            # connection (the one writer's API, law 3).
-            pinned = k.mconn.execute(
-                "SELECT content FROM items WHERE kind='artifact' AND superseded_by IS NULL").fetchall()
+            # collected dir would break that promise silently, so a run whose memory holds a
+            # pointer into it keeps the pointed-at files.
             d_resolved = d.resolve()
-            pointed = [Path(row[0][10:]).expanduser().resolve() for row in pinned
-                       if row[0].startswith("artifact: ")]
             into = [str(p.relative_to(d_resolved)) for p in pointed
                     if p.is_absolute() and p.is_relative_to(d_resolved)]
             if into:
