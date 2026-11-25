@@ -39,6 +39,7 @@ is live — with no code change.
 | `/agents` | `holon emp list` | who can hold a conversation; each opens its own thread |
 | **in a thread**, `/as <employee>` | `holon topic bind` / `unbind` | point THIS thread at another agent; both sides of the mapping move |
 | **in a thread**, any sentence | the agent's ACP session | that agent answers, in the thread, with the tools its roles allow |
+| **in a thread**, `/stop` | the thread's sessions are dropped | the next sentence starts a new session; a turn already running is not interrupted |
 | `/digest` | `holon --json notify`-shaped rows | what needs you now, with a button per row |
 | `/msg <id> <text>` | `holon msg reply <id> <text>` | an answer to a body that asked |
 | `/board`, then a row's **Show** | `holon task show <id>` | that one row in full |
@@ -1666,6 +1667,26 @@ class Bot:
             arg = args[0] if args else ""
             body, keys = self._screen("window", chat_key=self._key(chat, topic),
                                       **({"hours": arg} if arg else {}))
+        elif cmd == "/stop":
+            # G-8. A true mid-turn interrupt needs the poll loop to read updates while a turn
+            # blocks, which it does not; this is the honest reset -- drop the thread's sessions
+            # so the next sentence starts clean, and say which of the two happened.
+            if not topic:
+                body, keys = ("/stop works inside a thread: it ends the session that thread is "
+                              "talking to.", _render._nav_rows())
+                self._send(chat, body, keys, topic=topic)
+                return
+            try:
+                dropped = int(self._acps().forget_thread(topic) or 0)
+            except Exception as e:
+                body, keys = (f"The runtime would not let go: {type(e).__name__}.",
+                              _render._nav_rows())
+                self._send(chat, body, keys, topic=topic)
+                return
+            body = ("Nothing to stop." if not dropped
+                    else "Stopped. The next sentence starts a new session.")
+            self._send(chat, body, _render._nav_rows(), topic=topic)
+            return
         elif cmd == "/agents":
             # R4. The conversational half's front door: who can be talked to. Retired employees
             # are filtered by the adapter rather than offered and then refused -- a button that
