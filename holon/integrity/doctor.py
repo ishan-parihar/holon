@@ -863,9 +863,15 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
                         f"Telegram rejected the {surface} surface's token ({source}): "
                         f"{str(line).split(':', 1)[-1].strip()[:160]}")
                 elif str(line).startswith("getUpdates"):
+                    # A 409 MEANS ANOTHER PROCESS HOLDS THIS TOKEN'S ONE LONG-POLL (B-4).
+                    # Ours is `beat.pid`, so the reader is told which process is NOT the
+                    # consumer and where to look for the one that is.
                     add("warning", "telegram.unreachable",
                         f"the {surface} surface's inbox could not be read: "
-                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
+                        f"{str(line).split(':', 1)[-1].strip()[:160]}"
+                        + (f" (this surface's own pid is {beat.get('pid') or 'unknown'}, so "
+                           f"another process holds the token's one allowed long-poll)"
+                           if "Conflict" in str(line) or "409" in str(line) else ""))
         beat = probe.get("heartbeat") or {}
         age = beat.get("age_s")
         if probe.get("token") and age is not None and age > 180:

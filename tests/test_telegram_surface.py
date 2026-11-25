@@ -489,6 +489,37 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheManifestNamesWhatItProbes(unittest.TestCase):
+    """U-1. The claim manifest: what a surface says about itself, and the probe that settles it.
+    A claim with no probe is a hope, so the guard asserts every entry is callable.
+    """
+
+    def test_every_claim_has_a_callable_probe(self):
+        from tools import tg_claims
+        self.assertTrue(tg_claims.CLAIMS, "the manifest is empty")
+        for name, probe in tg_claims.CLAIMS:
+            self.assertTrue(callable(probe), f"{name} has no probe")
+            self.assertTrue(name.strip(), "a claim has no name")
+
+    def test_the_manifest_covers_the_three_decided_claims(self):
+        from tools import tg_claims
+        names = {n for n, _ in tg_claims.CLAIMS}
+        self.assertEqual({"buttons", "binding", "config"}, names,
+                         "the manifest drifted from the three claims the operator settled")
+
+    def test_a_claim_that_raises_is_a_finding_not_a_crash(self):
+        from tools import tg_claims
+        def boom(bot):
+            raise RuntimeError("probe is broken")
+        saved = tg_claims.CLAIMS
+        try:
+            tg_claims.CLAIMS = [("boom", boom)]
+            out = dict(tg_claims.run_claims(None))
+            self.assertTrue(out["boom"], "a raising probe took the run down")
+        finally:
+            tg_claims.CLAIMS = saved
+
+
 class TheUptimeAndTheStaleUnitAreVisible(unittest.TestCase):
     """R-2 / B-2. `started` was written on every beat and read by nothing; and a unit whose
     process predates the adapter file runs old bytes, which is what the operator saw.
