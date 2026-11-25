@@ -20,7 +20,6 @@ import os
 # credential, never the raw name -- so a rename is a one-line change here, not a five-site hunt.
 RUN_TOKEN = "HOLON_RUN_TOKEN"
 EMPLOYEE_KEY = "HOLON_KEY"
-BROKER_ADDRESS = "HOLON_BROKER"
 
 
 def _clean(value: str | None) -> str | None:
@@ -48,8 +47,3 @@ def env_employee_key(explicit: str | None = None) -> str | None:
     if explicit is not None and explicit.strip():
         return explicit.strip()
     return _clean(os.environ.get(EMPLOYEE_KEY))
-
-
-def env_broker_address() -> str | None:
-    """The broker's socket address, when this process is an agent under isolation."""
-    return _clean(os.environ.get(BROKER_ADDRESS))

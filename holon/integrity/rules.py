@@ -79,9 +79,6 @@ class Rule:
     source: str
 
 
-class DriftError(ValueError):
-    """A rule's docstring does not match the record's `Falsified-by`."""
-
 
 def rule(rid: str, falsifies: str = ""):
     """Register `fn` as the check for rule id `rid`.
@@ -116,9 +113,6 @@ def register(rid: str, fn: Callable, falsifies: str = "", source: str = "") -> R
 def get(rid: str) -> Rule | None:
     return _REGISTRY.get(rid)
 
-
-def all_rules() -> dict[str, Rule]:
-    return dict(_REGISTRY)
 
 
 def load_unit_rules(path: str | Path) -> list[str]:

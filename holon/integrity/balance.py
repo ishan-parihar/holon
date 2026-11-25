@@ -61,11 +61,6 @@ LIVE_WORK_STATUSES = tuple(s for s in vocab.WORK_STATUSES if s not in vocab.TERM
 INVARIANT_INCIDENT_PREFIX = "Incident: invariant "
 INVARIANT_INCIDENT_SUFFIX = " violated"
 
-# `_playbook_refinements` files one work per refinement and per first playbook, with this class.
-# It is the only loop the kernel runs that VARIES something, so it is the only variation the
-# kernel can count (2026-11-18 F2: Branch E is one loop that varies existing playbooks).
-VARIATION_CLASS = "playbook-refinement"
-
 # A promotion is an item `Memory.promote_recurring` lifted to a wider scope: its provenance names
 # the sources it was derived from. Nothing records the promotion as an event, so the provenance
 # prefix is the only ledger there is.

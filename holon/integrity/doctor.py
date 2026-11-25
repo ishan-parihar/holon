@@ -286,7 +286,14 @@ def _dispatch_liveness(k, add) -> dict:
     # A dispatch's outcome is written when it CLAIMS, which takes seconds. A dispatch that has
     # not reported after a quarter of an hour never reached the claim: it died on the way.
     dead_after = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    crash_window = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # THE WINDOW IS THE CONSTANT `gc` DECLARES, NOT A SECOND COPY OF IT. `gc` takes a floor of
+    # that many hours precisely because this check reads the dispatch ledger's last window; the
+    # two were the same number written twice, and the constant's own comment said so while
+    # nothing read it.
+    from holon.integrity import gc as _gc
+    crash_window = (datetime.now(timezone.utc)
+                    - timedelta(hours=_gc.DISPATCH_LIVENESS_HOURS)).strftime(
+                        "%Y-%m-%dT%H:%M:%S.%fZ")
     # The two questions are asked of DIFFERENT populations, and that matters. A crash is a recent
     # event -- an old crash is history, and the incident it opened has already been dealt with. A
     # dead dispatcher is an OLD row with nothing in it: it is found by age, so the window that
