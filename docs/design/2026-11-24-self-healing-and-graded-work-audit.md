@@ -170,8 +170,14 @@ you. The queue is a *flow*, not a backlog — 327 of today's 390 are less than s
 Root cause in the journal: `NotionError 404: Could not find data_source with ID
 8a626a66-… Make sure the relevant pages and databases are shared with your integration "LifeOS"`.
 The mirror crashes every pass, hits the restart limit, and stops. **Fix:** re-share the data source
-with the integration, then restart. Until then `doctor`/`status` are the only surface — which is
-precisely why a 390-row queue accumulated unseen.
+with the integration, then restart.
+
+**CORRECTION (2026-11-25, the grilling round).** This row used to end "until then `doctor`/`status`
+are the only surface — which is precisely why a 390-row queue accumulated unseen." That was
+wrong, and it mattered: the DSH `holon-native` plugin's operator mode (`holon_status`,
+`holon_tasks`, `holon_recall`, `holon_run`) and the CLI both showed the queue the whole time.
+The queue accumulated because nothing re-derived the approver after authority moved, not because
+the mirror was dark. A dark MIRROR is a reporting gap; it is not why the work was invisible.
 
 ### S2 — `incident.guard` ×**1,304**: incidents closed with nothing that re-checks them
 Each names a work closed without a `guard` field or a waiver. A closed incident with no guard is a
