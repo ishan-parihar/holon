@@ -1526,6 +1526,7 @@ class ProbeWindowIsTheLanes(unittest.TestCase):
           streak INT, gated_at TEXT, probe_at TEXT, check_id TEXT, note TEXT,
           PRIMARY KEY(subject_key,stage));
         CREATE TABLE tasks (id TEXT, parent_id TEXT, lane TEXT);
+        CREATE TABLE runs (id TEXT, task_id TEXT, log_path TEXT, started_at TEXT);
         """)
         self.b = breaker.Breaker(self.conn)
         self.old = "2020-01-01T00:00:00.000000Z"
@@ -1581,6 +1582,79 @@ class ProbeWindowIsTheLanes(unittest.TestCase):
         """A schedule-keyed gate is about a FIRING; one that does not happen is not coming."""
         self.assertEqual(self.b._probe_lane("schedule:sch_1", "plan"), "script")
         self.assertEqual(self.b._probe_lane("template:t1", "plan"), "script")
+
+
+class AWriteIsNotSilence(unittest.TestCase):
+    """A body that has written is alive; only a silent one is reverted.
+
+    Measured live 2026-11-25: three body probes ran the full 1800s and were reverted as
+    inconclusive while their logs held 8KB, 129KB and 94KB.
+    """
+
+    def setUp(self):
+        import sqlite3, tempfile, os
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript("""
+        CREATE TABLE automation_gates (subject_key TEXT, stage TEXT, "state" TEXT, mode TEXT,
+          streak INT, gated_at TEXT, probe_at TEXT, check_id TEXT, note TEXT,
+          PRIMARY KEY(subject_key,stage));
+        CREATE TABLE tasks (id TEXT, parent_id TEXT, lane TEXT);
+        CREATE TABLE runs (id TEXT, task_id TEXT, log_path TEXT, started_at TEXT);
+        """)
+        self.b = breaker.Breaker(self.conn)
+        self.d = tempfile.mkdtemp()
+        self.old = "2020-01-01T00:00:00.000000Z"
+
+    def _gate(self, subject, lane, log_bytes):
+        import os
+        self.conn.execute("INSERT INTO tasks VALUES (?,?,?)", (subject.split(":")[1], None, lane))
+        for _ in range(breaker.vocab.BREAKER_THRESHOLDS["agent"]):
+            self.b.record_failure(subject, "plan", "agent", note="exit 1")
+        self.b.release(subject, "plan", by="chair")
+        self.conn.execute("UPDATE automation_gates SET probe_at=? WHERE subject_key=?", (self.old, subject))
+        path = os.path.join(self.d, subject.replace(":", "_") + ".log")
+        with open(path, "wb") as fh:
+            fh.write(b"x" * log_bytes)
+        self.conn.execute("INSERT INTO runs VALUES (?,?,?,?)",
+                          ("r1", subject.split(":")[1], path, "2020-01-01T00:00:00Z"))
+
+    def test_a_body_that_wrote_is_left_alone(self):
+        self._gate("work:w1", "full", 129104)
+        self.assertEqual(self.b.revert_stale_probes(), 0,
+                         "129KB of log is a body working, not a hang")
+        self.assertEqual(self.b.gate("work:w1", "plan")["state"], "probing")
+
+    def test_a_silent_body_reverts(self):
+        self._gate("work:w2", "full", 0)
+        self.assertEqual(self.b.revert_stale_probes(), 1)
+        self.assertIn("probe inconclusive", self.b.gate("work:w2", "plan")["note"])
+
+
+class OneStampPerRelease(unittest.TestCase):
+    """Three releases read 'released by chair released by chair released by chair'."""
+
+    def setUp(self):
+        import sqlite3
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript("""
+        CREATE TABLE automation_gates (subject_key TEXT, stage TEXT, "state" TEXT, mode TEXT,
+          streak INT, gated_at TEXT, probe_at TEXT, check_id TEXT, note TEXT,
+          PRIMARY KEY(subject_key,stage));
+        """)
+        self.b = breaker.Breaker(self.conn)
+
+    def test_the_stamp_does_not_accumulate(self):
+        for _ in range(breaker.vocab.BREAKER_THRESHOLDS["agent"]):
+            self.b.record_failure("work:w1", "plan", "agent", note="exit 1")
+        # `release` accepts a `probing` row too, so three calls is the real shape: an
+        # operator releasing again while a probe is already open.
+        for _ in range(3):
+            self.assertTrue(self.b.release("work:w1", "plan", by="chair"))
+        note = self.b.gate("work:w1", "plan")["note"]
+        self.assertEqual(note.count("released by"), 1, note)
+        self.assertIn("exit 1", note, "the original class is kept")
 
 
 class SweepWiringCase(unittest.TestCase):

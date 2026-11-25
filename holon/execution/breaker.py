@@ -28,6 +28,7 @@ THE DESIGN (docs/design/2026-11-21-automation-rearchitecture.md §3):
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -282,7 +283,14 @@ class Breaker:
             window = self.body_window_s if self._probe_lane(subject, stage) == "body" \
                 else older_than_s
             cut = (now - timedelta(seconds=int(window))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            if probe_at < cut:
+            if probe_at >= cut:
+                continue
+            # A BODY THAT IS WRITING IS ALIVE. Measured live 2026-11-25: three body probes
+            # ran the full 1800s and were reverted as inconclusive while their logs held
+            # 8KB, 129KB and 94KB. A longer leash is not the answer -- a body that has
+            # written NOTHING in the whole window is indistinguishable from a hang, and one
+            # that has written is not. So the log size decides, not the clock alone.
+            if self._probe_is_silent(subject, stage):
                 stale.append((subject, stage))
         if not stale:
             return 0
@@ -315,6 +323,31 @@ class Breaker:
             return "script"          # a fixture without `tasks` keeps the old behaviour
         lane = (row[0] if row else None) or "script"
         return "script" if lane == "script" else "body"
+
+    def _probe_is_silent(self, subject: str, stage: str) -> bool:
+        """True when the probe's run has written NOTHING. A body that writes is alive.
+
+        A missing log, an unreadable path, or a zero-byte file all count as silent: the
+        question is whether the run has produced evidence, and none of those is evidence.
+        A `schedule:`/`template:` subject has no run of its own, so it answers True and
+        keeps the old behaviour.
+        """
+        wid = subject.split(":", 1)[1] if ":" in subject else ""
+        if not wid:
+            return True
+        try:
+            row = self.conn.execute(
+                "SELECT r.log_path FROM runs r JOIN tasks t ON t.id = r.task_id "
+                "WHERE (t.id=? OR t.parent_id=?) AND r.log_path IS NOT NULL "
+                "ORDER BY r.started_at DESC LIMIT 1", (wid, wid)).fetchone()
+        except sqlite3.OperationalError:
+            return True          # a fixture without `runs` keeps the old behaviour
+        if not row or not row[0]:
+            return True
+        try:
+            return os.path.getsize(row[0]) == 0
+        except OSError:
+            return True
 
     def sweep_orphans(self) -> int:
         """Drop gates whose subject has no work left to gate. Returns the count dropped.
@@ -446,9 +479,16 @@ class Breaker:
         row = self.gate(subject, stage)
         if row is None or row["state"] not in ("gated", "probing"):
             return False
+        # ONE STAMP PER RELEASE, NOT PER CALL. The note used to append unconditionally, so
+        # three releases of the same gate read 'released by chair released by chair released
+        # by chair' -- measured live 2026-11-25, the note became unreadable exactly when it
+        # mattered. The stamp is replaced, and the original failure class in front of it is kept.
+        note = row["note"] or ""
+        head = note.split(" | released by ")[0]
         self.conn.execute(
-            "UPDATE automation_gates SET state='probing', probe_at=?, note=coalesce(note,'')||' released by '||? "
-            "WHERE subject_key=? AND stage=?", (_now(), by, subject, stage))
+            "UPDATE automation_gates SET state='probing', probe_at=?, note=? "
+            "WHERE subject_key=? AND stage=?",
+            (_now(), f"{head} | released by {by}", subject, stage))
         return True
 
     def record_probe_failure(self, subject: str, stage: str) -> None:
