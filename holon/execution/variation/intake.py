@@ -228,7 +228,7 @@ def record(k, shortfall: dict) -> dict:
                          f"{vocab.SHORTFALL_SOURCES}")
     ts = now()
     with write_txn(k.wconn):
-        existing = k.wconn.execute("SELECT key, occurrences FROM shortfalls WHERE key=?",
+        existing = k.wconn.execute("SELECT key, occurrences, state FROM shortfalls WHERE key=?",
                                    (key,)).fetchone()
         if existing is None:
             k.wconn.execute(
@@ -237,6 +237,12 @@ def record(k, shortfall: dict) -> dict:
                 (key, source, _text(shortfall.get("subject")) or None, shortfall.get("dept_id"),
                  statement, 1, ts, ts, vocab.SHORTFALL_OPEN))
             log_event(k.wconn, ENTITY, key, None, None, k.actor, f"shortfall stated: {source}")
+        elif existing["state"] == vocab.SHORTFALL_RETIRED:
+            # A RETIRED SHORTFALL STAYS RETIRED. The breach came back, which is a new fact, but
+            # resurrecting the row on every restatement makes the retirement mean nothing -- and
+            # the retirement is the only state that takes a shortfall out of the exploration debt.
+            # `retire` is the deliberate inverse; this is not.
+            pass
         else:
             k.wconn.execute(
                 "UPDATE shortfalls SET occurrences=occurrences+1, last_seen=?, statement=? WHERE key=?",
@@ -258,6 +264,33 @@ def link_experiment(k, key: str, work_id: str) -> dict:
     with write_txn(k.wconn):
         k.wconn.execute("UPDATE shortfalls SET state=?, work_id=?, last_seen=? WHERE key=?",
                         (vocab.SHORTFALL_EXPERIMENTED, work_id, ts, key))
+    return get_shortfall(k, key)
+
+
+def retire(k, key: str, why: str = "") -> dict:
+    """Retire a shortfall: its breach is fixed, so it is no longer exploration debt.
+
+    THE WRITER THE `retired` STATE NEVER HAD. `_experiment_due` has always opened with
+    `if row["state"] == vocab.SHORTFALL_RETIRED or ...`, and nothing wrote that state --
+    `record` writes OPEN, `link_experiment` and `open_trial` write EXPERIMENTED, and no command
+    retired one. So a shortfall whose metric breach had since been fixed stayed open forever:
+    `record` bumped its `occurrences` every cadence tick and `unexperimented` counted it as
+    permanent debt. MEASURED LIVE 2026-11-25: 582 stated shortfalls, 0 experiments, and no state
+    any of them could leave.
+
+    Retirement is the one transition that does NOT reopen. A source that states the same shortfall
+    again after retirement is a NEW fact -- the breach came back -- and `record` leaves a retired
+    row retired rather than resurrecting it, because a row that un-retires on every restatement is
+    a row whose retirement means nothing.
+    """
+    if get_shortfall(k, key) is None:
+        raise KeyError(f"no stated shortfall {key!r}")
+    ts = now()
+    with write_txn(k.wconn):
+        k.wconn.execute("UPDATE shortfalls SET state=?, last_seen=? WHERE key=?",
+                        (vocab.SHORTFALL_RETIRED, ts, key))
+        log_event(k.wconn, ENTITY, key, None, None, k.actor,
+                  f"shortfall retired: {why}" if why else "shortfall retired")
     return get_shortfall(k, key)
 
 
