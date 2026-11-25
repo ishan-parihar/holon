@@ -489,6 +489,131 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class ATransientFailureIsNotRememberedAsNobody(unittest.TestCase):
+    """THE ROOT CAUSE OF THE OPERATOR'S REPORT. `conversational_agents` read the config through a
+    subprocess; when that read failed it cached the EMPTY set, and the book did the same for a
+    failed `topic list`. So one slow or dropped kernel call made the surface answer "Ops Lead is
+    unavailable right now" and offer an empty picker for the life of the process -- while a second
+    process read ten agents and the binding correctly.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        self.k = k
+        bot = Bot(api, k, _scratch("cache"), surface="conversational")
+        return bot, api
+
+    def test_a_failed_config_read_is_retried(self):
+        bot, _api = self._bot()
+        calls = {"n": 0}
+        real = type(self.k).config
+        prop = real.fget if hasattr(real, "fget") else real
+
+        def flaky(kobj):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("the config subprocess was slow")
+            return {"conversational": {"agents": ["emp_ops"]}}
+
+        with mock.patch.object(type(self.k), "config", property(flaky)):
+            self.assertEqual(set(), bot.conversational_agents,
+                             "a failed read is honestly empty -- for now")
+            self.assertEqual({"emp_ops"}, bot.conversational_agents,
+                             "the failure was cached as 'nobody' for the process lifetime")
+
+    def test_a_failed_binding_read_is_retried(self):
+        bot, _api = self._bot()
+        calls = {"n": 0}
+
+        def flaky(*a, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("topic list was slow")
+            return [dict(self.ROW)]
+
+        self.k.json = flaky
+        self.assertIsNone(bot._who_is_speaking(42, 11), "a failed read resolves to nobody")
+        self.assertEqual("emp_ops", bot._who_is_speaking(42, 11),
+                         "the failed read was cached and the thread stayed unbound")
+
+    def test_a_real_empty_config_is_still_cached(self):
+        """The other direction: an instance that genuinely has no allowlist must not re-read the
+        kernel on every message, or every tap pays a subprocess."""
+        bot, _api = self._bot()
+        calls = {"n": 0}
+
+        def empty(kobj):
+            calls["n"] += 1
+            return {"conversational": {"agents": []}}
+
+        with mock.patch.object(type(self.k), "config", property(empty)):
+            bot.conversational_agents
+            bot.conversational_agents
+            self.assertEqual(1, calls["n"], "a real empty was re-read on every call")
+
+
+class TheButtonClaimIsProbeable(unittest.TestCase):
+    """The oracle that was missing. Twelve green rounds coexisted with a non-functional dashboard
+    because no test drove the surface. This drives the REAL Bot over the REAL HTTP path against a
+    stub that enforces Telegram's own rules, and asserts the first claim: every inline button has a
+    handler and changes something.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("drive"), surface="conversational")
+        bot.topic_employee = "emp_ops"
+        bot.conversational_agents = {"emp_ops"}
+        return bot, api
+
+    def _tap(self, bot, data):
+        from tools.tg_drive import _tap
+        return _tap(bot, data)
+
+    def test_every_button_on_the_screen_changes_something(self):
+        from tools.tg_drive import drive
+        bot, api = self._bot()
+        screen, keys = bot._screen("home", chat_key="42")
+        self.assertTrue(keys, "the screen has no buttons to drive")
+        findings = drive(bot, [self._tap(bot, b["callback_data"])
+                               for row in keys for b in row if b.get("callback_data")])
+        self.assertEqual([], findings, f"dead buttons: {findings}")
+        self.assertTrue([p for m, p in api.sent if m in ("editMessageText", "sendMessage")],
+                        "no button produced a message")
+
+    def test_a_button_with_no_handler_is_a_finding(self):
+        from tools.tg_drive import drive
+        bot, api = self._bot()
+        findings = drive(bot, [self._tap(bot, "nav:nowhere")])
+        self.assertTrue(findings, "an unknown callback action passed the driver")
+        self.assertIn("nav:nowhere", findings[0])
+
+    def test_a_button_that_changes_nothing_is_a_finding(self):
+        from tools.tg_drive import drive
+        bot, api = self._bot()
+        before = len(api.sent)
+        findings = drive(bot, [self._tap(bot, "nav:home")], require_change=True)
+        after = [p for m, p in api.sent[before:] if m == "editMessageText"]
+        if not after:
+            self.assertTrue(findings, "a tap that changed nothing passed")
+
+
 class TheAllowlistHasOneName(unittest.TestCase):
     """F-8. The config key's name was written out three times -- the `/as` refusal, the empty
     picker and the tap refusal. Three copies of a name that must change together is the merge
