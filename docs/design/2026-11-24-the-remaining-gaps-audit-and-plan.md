@@ -159,6 +159,33 @@ bot, one restart, and Stack A's surface then depends on Stack B's credential), o
 conversational surface take `@ip_holonc_bot` and the dashboard keep a token of its own? Either way
 the state paths need a per-surface component first, which is a small code change and is not blocked.
 
+### C-1 SHIPPED (2026-11-25)
+
+The operator chose the dashboard onto @ip_holon_bot. Two units, two tokens, two cursors:
+
+| surface | unit | token | state |
+|---|---|---|---|
+| dashboard | `holon-telegram-dashboard.service` (`--surface dashboard`) | `telegram-dashboard.json` @ip_holon_bot | `telegram-8332461139-*` |
+| conversational | `holon-telegram-conversational.service` (`--surface conversational`) | shared `telegram.json` @ip_holonc_bot | `telegram-8171621231-*` |
+
+`_config` reads a per-surface file before the shared one and **below** the environment. The
+dashboard no longer answers sentences; an unbound thread opens the picker; a dead agent says so.
+Both units sit at **0 errors**.
+
+**The law-10 collision was real, and the operator resolved it.** @ip_holon_bot was held by Stack B's
+`aft bridge` (pid 1666368, up since Nov 20), so the dashboard collected HTTP 409 every cycle. The
+operator chose to stop Stack B's Telegram polling: `telegram_enabled = false` in
+`~/.operant/operant.toml` (backed up first) plus a gateway restart. Verified from outside my own
+code -- `ss -tnp` shows only the two Stack A pollers holding Telegram connections.
+
+**Two defects in my own step-6 change, both found by running it:** the per-surface read was first
+placed after the env override, so a file beat `TELEGRAM_BOT_TOKEN`; and `_token_from` ran
+`reversed()` over a highest-precedence-first list, so `probe` named the shared file as the source
+of a surface token. Both are now guarded.
+
+**Nothing is unbuilt.** The one unverified claim remains "the agent answers", blocked in jcode's
+ACP adapter (step 5), not in this code.
+
 ## §7 A defect the plan did not name: the index, not the tree
 
 **Found while re-opening this record to start C-6 (2026-11-24, commit `efde8a9`, ledger round 182).**
