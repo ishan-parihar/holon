@@ -192,23 +192,26 @@ These are worse than missing tests: the ledger claims a guard exists, and it can
 
 ## 4. Tier B — should fix
 
+**Landed so far (11):** B1, B2, B3, B5, B9, B10, B11, B12, B13, B14, B15 (see the rows below).
+**Remaining (8):** B4, B6, B7, B8, B16, B17, B18, B19.
+
 | # | Row | Where |
 |---|---|---|
-| B1 | `_carrier_path` (instance-aware) has no caller; `_row` uses the repo-only resolver, so an instance-resident class is measured against the distribution and `--check` cries wolf | `holon/integrity/census.py:55-70,119` |
-| B2 | `gc.plan` re-scans every pinned memory artifact once per expired run — O(runs × artifacts); measured 0.03 s → 47.3 s from 0 → 2000 artifacts | `holon/integrity/gc.py:62-85` |
-| B3 | The evolution intake stamps `intake_ts` before `record`, so one malformed source costs a whole cadence; and it opens one transaction per shortfall (~600) | `service.py:7066-7077` |
+| B1 | **LANDED in `cd8cd59`** — `_carrier_path` (instance-aware) has no caller; `_row` uses the repo-only resolver, so an instance-resident class is measured against the distribution and `--check` cries wolf | `holon/integrity/census.py:55-70,119` |
+| B2 | **LANDED in `38ecd40` (folded into A6, same loop)** — `gc.plan` re-scans every pinned memory artifact once per expired run — O(runs × artifacts); measured 0.03 s → 47.3 s from 0 → 2000 artifacts | `holon/integrity/gc.py:62-85` |
+| B3 | **LANDED in `510be28`** — The evolution intake stamps `intake_ts` before `record`, so one malformed source costs a whole cadence; and it opens one transaction per shortfall (~600) | `service.py:7066-7077` |
 | B4 | `fire_routine`'s cooldown is a check-then-write with no transaction and is not under `.tick.lock`, so two overlapping fires open two works | `service.py:4776-4784` |
-| B5 | `_record_capabilities` runs outside the claim transaction, ~7.5 autocommit writes per claim; a crash leaves a partial closure the comment says cannot happen | `service.py:1720-1728` |
+| B5 | **LANDED in `4f298d2`** — `_record_capabilities` runs outside the claim transaction, ~7.5 autocommit writes per claim; a crash leaves a partial closure the comment says cannot happen | `service.py:1720-1728` |
 | B6 | The heartbeat runs the whole distribution lint (~9.17 s measured) every `lint_every_min`, grading a tree that only changes when someone edits the checkout | `service.py:7215-7222` |
 | B7 | `SHORTFALL_RETIRED` has no writer, so the gate reading it is unreachable and exploration debt is monotonically non-decreasing | `vocab.py:404`, `service.py:7111` |
 | B8 | Two `_arg_schema` implementations disagree: mcp has no float branch, so `holon window --hours` (agent-reachable) is typed `string`. The `--intake-key` half is **latent** — `task add` is actor `intake`, outside `AGENT_ACTORS` | `mcp.py:83-103`, `cli.py:202-241` |
-| B9 | Five dead symbols; two document a live invariant nothing reads (`DISPATCH_LIVENESS_HOURS` vs the hardcoded `timedelta(hours=2)` at `doctor.py:289`; `VARIATION_CLASS` vs three literals) | `env.py:23,53`; `rules.py:82,120`; `gc.py:26`; `balance.py:67` |
-| B10 | Three test methods defined twice — the first, editable-looking copy never runs | `tests/test_audit_remediation.py:165-178` |
-| B11 | A `venture_import` wrapper only tests call, with a different argument order from the real function | `cli.py:2118-2121` |
-| B12 | Scratch trees inside the distribution: `.audit/` is back after Round 272 deleted it, plus a full archive copy in `.base-*/`; neither is gitignored | repo root |
-| B13 | `units.audit`'s docstring promises "stages refused for want of a route", which the body never counts | `bylaws/units.py:286` |
-| B14 | The disarmed Eros intake is invisible: `holon status` shows the debt and never says the loop is off | `service.py:7065` |
-| B15 | `holon status` got 0.7 s slower (measured 0.71 s cold / 0.68 s warm) with no note; the heartbeat pays it too | `variation/readers.py:35` |
+| B9 | **LANDED in `43c3941`** — Five dead symbols; two document a live invariant nothing reads (`DISPATCH_LIVENESS_HOURS` vs the hardcoded `timedelta(hours=2)` at `doctor.py:289`; `VARIATION_CLASS` vs three literals) | `env.py:23,53`; `rules.py:82,120`; `gc.py:26`; `balance.py:67` |
+| B10 | **LANDED in `c1de7f2`** — Three test methods defined twice — the first, editable-looking copy never runs | `tests/test_audit_remediation.py:165-178` |
+| B11 | **LANDED in `43c3941`** — A `venture_import` wrapper only tests call, with a different argument order from the real function | `cli.py:2118-2121` |
+| B12 | **LANDED in `43c3941`** — Scratch trees inside the distribution: `.audit/` is back after Round 272 deleted it, plus a full archive copy in `.base-*/`; neither is gitignored | repo root |
+| B13 | **LANDED in `c1de7f2`** — `units.audit`'s docstring promises "stages refused for want of a route", which the body never counts | `bylaws/units.py:286` |
+| B14 | **LANDED in `2b98468`** — The disarmed Eros intake is invisible: `holon status` shows the debt and never says the loop is off | `service.py:7065` |
+| B15 | **LANDED in `2b98468` (0.71 s -> 0.01 s measured)** — `holon status` got 0.7 s slower (measured 0.71 s cold / 0.68 s warm) with no note; the heartbeat pays it too | `variation/readers.py:35` |
 | B16 | The A5 slope rule cannot fire: the test injects a `previous` the pipeline never produces, and no axis file carries `current`/`prior_current`, so A5 returns `[]` forever | `tests/test_axis_reading.py:89-109`, `lint.py:2136-2189` |
 | B17 | The MCP read-count guard asserts `<=` where equality is available (measured expected 85, got 72), so advertising a read tool as a write cannot fail it | `tests/test_mcp.py:768-777` |
 | B18 | The breaker check-binding is tested off the config-gated path (`breaker_enabled` false), so dropping `check_id=` at `service.py:4993` leaves every test green and every gate at NULL | `tests/test_breaker_check_binding.py:65-85` |
