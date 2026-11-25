@@ -7,7 +7,7 @@ tags: [red-team, audit, ponytail, telegram, conversational]
 
 # Red team: the eight rows, audited against their own code
 
-**Status:** proposed · **Date:** 2026-11-25
+**Status:** shipped · **Date:** 2026-11-25
 **Target:** [`2026-11-25-the-conversational-surface-against-hermes.md`](2026-11-25-the-conversational-surface-against-hermes.md)
 and the eight commits it records.
 **Load assumed:** one operator, two long-poll processes, one turn per thread at a time.
@@ -105,3 +105,21 @@ does not mention the typing indicator or `🔧`. The README is the install path'
 - R-2: a 500 then ok must produce ONE sendMessage; a 429 then ok must produce two.
 - R-3: a 429 with `retry_after: 30` must not sleep 30 (measure the call, not the clock).
 - R-4: a test that the README names `/stop`.
+
+---
+
+## §6 Execution record
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| R-1 | `7c47053` | 282 | the original body is kept and cut the same way without the mode, so the plain fallback delivers the reply and not the escapes |
+| R-2 | `7c47053` | 282 | only a 429 is retried — the one answer that means nothing was posted; a 5xx or a timeout is named and stops |
+| R-3 | `7c47053` | 283 | the flood sleep is capped at 5 s and every 429 is counted on the heartbeat as `flood_waits` |
+| R-4 | `f3d4124` | 284 | the README's command table and surfaces row, each with its limit stated |
+
+**The row that mattered was a test asserting the defect.** G-5's `test_a_retryable_loss_is_retried_once`
+required a 500 to be retried; R-2 forbids it. The test was rewritten to the new contract rather than
+the code being bent back to the old one.
+
+**Verified after the last commit:** 419 tests green, `tests-first: ok`, the conversational unit restarted
+on the new code (process 10:07:02, code 10:03:49) with a fresh pulse, zero errors and `flood_waits: 0`.
