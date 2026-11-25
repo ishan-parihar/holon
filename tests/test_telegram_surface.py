@@ -487,6 +487,74 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheAgentSaysWhyItCannotAnswer(unittest.TestCase):
+    """D-11. A refusal that cannot say why is the shape this ledger keeps closing.
+
+    `Session.turn` caught `AcpError` and passed, `_agent_turn` returned None, and the reader saw
+    "Rook is unavailable right now" while the cause -- on the live host, a model the plan does not
+    carry -- was in the error string and was discarded. The subprocess's stderr was `DEVNULL` too.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self, boom):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}]
+                             if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("why"), surface="conversational")
+
+        class _S:
+            def turn(self, text, **kw):
+                raise boom
+
+        class _A:
+            def __init__(self, *a, **kw):
+                pass
+
+            def session(self, *a, **kw):
+                return _S()
+
+        bot._acps = lambda: _A()
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_the_reason_reaches_the_phone(self):
+        bot, api = self._bot(RuntimeError("model 'deepseek-v4-flash' is not available on your plan"))
+        bot._answer_locked(42, "what is ready?", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent)
+        text = sent[0]["text"]
+        self.assertIn("unavailable", text)
+        self.assertIn("not available on your plan", text,
+                      "the reader is told the agent is down and not why")
+        self.assertNotIn("parse_mode", sent[0], "the reason is prose, not markdown")
+
+    def test_the_full_reason_reaches_the_journal(self):
+        bot, _api = self._bot(RuntimeError("the daemon closed the stream"))
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            bot._answer_locked(42, "hi", 11)
+        self.assertIn("the daemon closed the stream", err.getvalue(),
+                      "the journal keeps the full text the phone only clips")
+
+    def test_a_healthy_turn_carries_no_reason(self):
+        bot, api = self._bot(RuntimeError("unused"))
+        bot._acps = lambda: type("A", (), {
+            "session": lambda self, *a, **kw: type("S", (), {
+                "turn": lambda self, text, **kw: "All good."})()})()
+        bot._answer_locked(42, "hi", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertNotIn("unavailable", sent[0]["text"])
+
+
 class TheDashboardDoesNotOfferAnAgent(unittest.TestCase):
     """D-7. The dashboard rendered `agent:` buttons and then refused to talk in the thread.
 

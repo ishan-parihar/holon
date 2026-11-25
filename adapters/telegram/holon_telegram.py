@@ -1379,7 +1379,14 @@ class Bot:
         try:
             sess = self._acps().session(str(topic), employee, self._agent_roles(employee))
             return sess.turn(text)
-        except Exception:
+        except Exception as e:
+            # THE REASON IS THE OPERATOR'S NEXT ACTION, SO IT IS KEPT (D-11). This swallowed
+            # every failure, and the reader was told only "Rook is unavailable right now" while
+            # the cause -- today, a model the plan does not carry -- existed in the error string
+            # and was discarded. The full text goes to the journal; a clipped form goes to the
+            # phone, because a refusal that cannot say why is the shape this ledger keeps closing.
+            self._agent_error = f"{type(e).__name__}: {e}"
+            print(f"holon-telegram: agent turn failed: {self._agent_error}", file=sys.stderr)
             return None
 
     def _agent_roles(self, employee: str):
@@ -1412,7 +1419,10 @@ class Bot:
             # needs a different one.
             who = self._agent_name(self.topic_employee) or self.topic_employee
             body, keys = self._picker()
-            self._send(chat, f"{who} is unavailable right now.\n\n{body}", keys, topic=topic)
+            why = str(getattr(self, "_agent_error", "") or "")[:200]
+            self._send(chat, f"{who} is unavailable right now."
+                             + (f"\n_{why}_" if why else "")
+                             + f"\n\n{body}", keys, topic=topic, mode=None)
             return
         try:
             answer = self._answerer().ask(text)
