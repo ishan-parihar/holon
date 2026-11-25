@@ -24,25 +24,54 @@ toasts "press again to confirm", the second does it. That is also the fix for th
 
 ## The commands
 
-`/status` · `/board` · `/approvals` · `/digest` · `/msg <id> <text>` · `/help`
+`/status` · `/board` · `/approvals` · `/window` · `/authority` · `/digest` · `/agents` ·
+`/msg <id> <text>` · `/help`
+
+In a thread, `/as <employee>` moves that thread to another agent (the same job as the
+**Switch agent** button), and any sentence reaches the agent the kernel bound to the thread. A
+thread with no binding asks who you mean, once, with one inline button per person.
 
 The rows: a **decision** (a yes/no owed) gets ✅ Approve and ✖ Reject; a **question** gets
 💬 Reply; an **incident** (the AOS needs a fix) gets 🔎 Open. The label carries no id — 27
 characters of Crockford-base32 on a phone is a thing to read, not a thing to press — and
 the id rides in the callback data, where it cannot be mistyped.
 
+## The two surfaces
+
+| surface | unit | token file (first match wins) | what it does |
+|---|---|---|---|
+| `dashboard` | `holon-telegram-dashboard.service` | `~/.config/holon/telegram-dashboard.json` | screens and buttons; the digest arrives here. A sentence gets one line pointing at the other bot |
+| `conversational` | `holon-telegram-conversational.service` | `~/.config/holon/telegram-conversational.json` | threads; `/agents` opens one, a sentence reaches the agent, `/as <employee>` switches |
+
+The surface is **stated on the command line** (`--surface dashboard|conversational`), never
+inferred from the token: an unknown value is refused rather than defaulted, because a typo
+that started a second `getUpdates` loop on a live token is the worst way to learn about the
+one-consumer rule.
+
+**One token per surface, and this is not a preference.** Telegram permits a single `getUpdates`
+consumer per token; a second one does not merely fail, it terminates the first. Both units
+resolve their own file first and the shared `telegram.json` second, so a copy-paste cannot hand
+both the same credential.
+
+State is per surface too — `telegram-<bot-id>-offset`, `-heartbeat` and `-pending` — so the two
+pollers cannot advance one cursor or share one armed confirmation.
+
 ## Install
 
 ```sh
-cp adapters/telegram/holon-telegram.service /etc/systemd/system/
-# edit <dist> and <home>, then:
-systemctl enable --now holon-telegram
+cp adapters/telegram/holon-telegram-{dashboard,conversational}.service ~/.config/systemd/user/
+# edit <dist> and <home> in each, then:
+systemctl --user enable --now holon-telegram-dashboard holon-telegram-conversational
 ```
 
-Then **the one thing only you can do**: create a bot with [@BotFather](https://t.me/BotFather),
-put its token in `telegram.json` (0600), and send it `/start` once — *a Telegram bot cannot
-start a conversation*, so until you do, `getUpdates` returns nothing and the adapter has
-no chat to reply in. No code change is needed for that step.
+Then **the one thing only you can do**: create a bot with [@BotFather](https://t.me/BotFather)
+for each surface, put each token in its own file (0600), and send each bot `/start` once —
+*a Telegram bot cannot start a conversation*, so until you do, `getUpdates` returns nothing and
+the adapter has no chat to reply in. No code change is needed for that step.
+
+`holon doctor` checks both surfaces: the token, the poller's own pulse, the unit, and whether the
+running process predates the code on disk. The conversational rows appear only when
+`[conversational] enabled = true` in the instance's `holon.toml`.
 
 Finally, point the kernel's notify at it:
 
