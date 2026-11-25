@@ -4193,6 +4193,32 @@ class Kernel:
                             modes.add(mode)
         return {m for m in modes if m in vocab.FAILURE_MODES} or modes
 
+    def _gate_holding_this_body(self, employee_id: str, stage: str | None,
+                                backed: set | None = None) -> set[str]:
+        """The failure MODES of the gate that actually refused THIS body's dispatch, or empty.
+
+        ONE QUESTION, ONE ANSWER, TWO CALLERS. `backed_off()` is the ESTATE's gated set, so "a gate
+        exists somewhere" is almost always true and is nobody's cause: MEASURED LIVE 2026-11-24, 37
+        subjects holding 244 tasks made 336 refusals in 30 minutes all read "held by the circuit
+        breaker" while 439 tasks were claimable once the gates were subtracted.
+
+        The question is a COMPARISON, and it needs a stage: with the gates subtracted this body has
+        claimable work, and without them it has none. Only then did the gate refuse THIS dispatch --
+        and only then may a sentence name it, WITH its mode, because the mode is the repair.
+
+        `stage=None` means the caller does not know which stage it dispatched for, and an
+        undecidable question returns the empty set rather than an estate-wide guess. That is why
+        `_refusal_reason` takes the stage: it used to answer this without one, and the answer was
+        "no claimable work" for a body a gate was holding.
+        """
+        backed = set(self.backed_off()) if backed is None else set(backed)
+        modes = self._gated_modes(backed)
+        if not modes:
+            return set()
+        if self._claimable_for(employee_id, stage, backed):
+            return set()          # the gate left this body free work: it is not the cause
+        return modes if self._claimable_for(employee_id, stage, set()) else set()
+
     def _refusal_sentence(self, emp: dict, employee_id: str, stage: str | None,
                           why: str) -> str:
         """Finish a refusal sentence, naming the circuit breaker ONLY IF IT HELD THIS BODY.
@@ -4209,21 +4235,13 @@ class Kernel:
         not refuse this dispatch and must not be named as though it had.
         """
         backed_now = set(self.backed_off())
-        gated_now = self._gated_modes(backed_now)
+        # THE NARROW QUESTION IS `_gate_holding_this_body`'s, NOT THIS FUNCTION'S. It compares the
+        # with-gates answer against the without-gates one and returns the modes only when the gate
+        # is what removed this body's work; `_refusal_reason` asks it the same question with the
+        # same stage, so the two arms cannot disagree about whether a gate was the cause.
+        gated_now = self._gate_holding_this_body(employee_id, stage, backed_now)
         narrowed = self._claimable_for(employee_id, stage, backed_now)
-        # WAS THE BREAKER ACTUALLY WHAT REFUSED THIS DISPATCH? `narrowed` is the with-gates answer
-        # and nothing read the without-gates one, so "not narrowed" was treated as "the breaker held
-        # it" -- true whenever the queue was empty AND any unrelated subject anywhere was gated,
-        # which is nearly always (57 gates on the live estate). The comparison is the whole question:
-        # if the employee could claim the same nothing without the gates, the gate did not refuse
-        # this dispatch and must not be named as though it had. MEASURED 2026-11-24 by the
-        # autonomy-pack reviewer; reproduced synthetically with an empty queue and zero gates.
-        _without = (self._claimable_for(employee_id, stage, set())
-                    if (gated_now and not narrowed) else None)
-        # The breaker is the cause ONLY IF the work existed and the gates are what removed it:
-        # `_without` true and `narrowed` false. A queue that was empty either way is not a gate's
-        # doing, and naming one there is the defect this whole function exists to prevent.
-        if gated_now and not narrowed and _without:
+        if gated_now:
             if "circuit breaker" not in why:
                 return ("the only work it could claim is held by the circuit breaker "
                         f"({', '.join(sorted(gated_now))})")
@@ -4244,7 +4262,7 @@ class Kernel:
             return (f"{why}; no ready {stage or 'requested'} stage is free for this employee")
         return why
 
-    def _refusal_reason(self, emp: dict, employee_id: str) -> str:
+    def _refusal_reason(self, emp: dict, employee_id: str, stage: str | None = None) -> str:
         """WHY a dispatch found nothing -- in words, naming the cause.
 
         Four different refusals used to print one line, and the reader could not tell a
@@ -4255,6 +4273,16 @@ class Kernel:
 
         The causes are already computed a few lines above every claim, so naming them costs
         one function and one line per cause.
+
+        `stage` IS WHAT MAKES THE BREAKER QUESTION DECIDABLE. Without it this arm asked
+        `_gated_modes` -- "does a gate exist anywhere" -- and inverted the answer: `if backed and
+        not modes` appended the LADDER sentence only when NO gate existed, and appended NOTHING
+        when one did, so a body a gate was holding was told "no claimable work". MEASURED
+        2026-11-25: three guards that predate `c82f2c2` were red on the pristine tree for exactly
+        this -- `test_a_breaker_gate_is_named_in_the_refusal`, `test_the_mode_is_named_not_just_the_word`,
+        `test_unlimited_leaves_the_refusal_naming_the_mode` -- each got "no claimable work" where a
+        gate with a mode was holding the work. `c82f2c2` moved the naming into `_refusal_sentence`
+        and left the guards of the old contract red.
         """
         why = []
         if emp["dept_id"] in set(self.over_budget()):
@@ -4275,18 +4303,23 @@ class Kernel:
         if emp["dept_id"] in set(self.smoke_blocked()):
             why.append(f"{emp['dept']}'s smoke checks are failing")
         backed = set(self.backed_off())
-        # THE BREAKER IS NOT NAMED HERE, AND THAT IS DELIBERATE. This arm used to append
-        # "the only work it could claim is held by the circuit breaker" whenever `backed_off()`
-        # -- the ESTATE's gated set -- was non-empty, so 37 subjects holding 244 tasks made every
-        # refusal in the instance read that way: MEASURED LIVE 2026-11-24, 336 in 30 minutes,
-        # while 439 tasks were claimable once the gates were subtracted.
-        #
-        # Naming it is now `_refusal_sentence`'s decision alone, because it is the only place that
-        # asks the narrow question -- does the gate hold THIS employee's work? Leaving it here as
-        # well meant the sentence was appended before the decision was made, and the helper could
-        # not retract a string it had already been handed. One place decides, or the decision is
-        # an accident of ordering.
-        if backed and not self._gated_modes(backed):
+        # THE GATE IS NAMED HERE, WITH ITS MODE, AND ONLY WHEN IT HELD THIS BODY. The arm used to
+        # read `if backed and not self._gated_modes(backed)`, which is the LADDER's condition: it
+        # fired only when no gate existed at all, so the commonest refusal on a gated estate --
+        # a body whose only work is gated -- got the fallback sentence and named no cause. The
+        # decision is `_gate_holding_this_body`'s, the same one `_refusal_sentence` uses, so the
+        # two arms cannot disagree; this one needs the stage to ask it, which is why the parameter
+        # exists. MEASURED 2026-11-25: 'no claimable work' where the gate held `template:tpl_x` at
+        # `execute` with mode `efficacy`.
+        held = self._gate_holding_this_body(employee_id, stage, backed)
+        if held:
+            why.append("the only work it could claim is held by the circuit breaker "
+                       f"({', '.join(sorted(held))})")
+        elif backed and self.work.breaker is None:
+            # AND ONLY WHEN THE LADDER IS THE SOURCE. With the breaker armed `backed_off()` returns
+            # `gated_task_ids` and the ladder is never consulted, so a non-empty `backed` whose
+            # gates are not this body's cause means "the gates hold work, none of it yours" --
+            # calling that "backing off after repeated failures" names a mechanism that did not run.
             why.append("the work it could claim is backing off after repeated failures")
         if not why:
             running = self.wconn.execute(
@@ -4349,7 +4382,7 @@ class Kernel:
             # A REFUSAL IS A REFUSAL, not a silence. `None` reads as "the dispatch did not
             # happen", which is the same as "the dispatch found nothing" -- and neither of
             # them is what happened.
-            why = self._refusal_reason(emp, employee_id)
+            why = self._refusal_reason(emp, employee_id, stage)
             # NAME THE RIGHT CAUSE -- in one helper, so the rule is testable without arranging a
             # whole tick. See `_refusal_sentence`.
             why = self._refusal_sentence(emp, employee_id, stage, why)
