@@ -890,6 +890,15 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
         # agent was invisible here while the ledger claimed otherwise (F-7). A flood wait is the
         # same shape one layer out: the surface is rate-limited, which is not a fault but is not
         # health either.
+        # THE UPTIME, READ AT LAST (R-2). `started` was written on every beat and read by
+        # nothing; a surface that has been up for days while the code changed is the shape B-2
+        # names, and the operator is the one who finds it.
+        _started = float(beat.get("started") or 0)
+        _up = (time.time() - _started) / 3600.0 if _started else 0.0
+        if _up >= 6:
+            add("warning", "telegram.uptime",
+                f"the {surface} poller has been up {_up:.1f}h; if the adapter changed since, it "
+                f"is running old bytes -- restart it (`systemctl --user restart {unit}`)")
         _failed = int(beat.get("agent_failures") or 0)
         if _failed:
             add("warning", "telegram.agent",

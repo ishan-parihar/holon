@@ -443,8 +443,14 @@ class Holon:
             return got
         raw = self.json("config", "show")
         sections = raw.get("sections") if isinstance(raw, dict) else None
+        # A FAILED READ IS NOT AN EMPTY CONFIG. `json` swallows every exception and returns {},
+        # and caching that emptied the allowlist for the process lifetime -- one slow
+        # `config show` and the surface answered "unavailable with an empty picker" (row 291's
+        # root cause, one layer down). Only a read that actually produced sections is cached.
+        if not sections:
+            return {}
         out: dict = {}
-        for name, keys in (sections or {}).items():
+        for name, keys in sections.items():
             if not isinstance(keys, dict):
                 continue
             out[str(name)] = {str(k): (v.get("value") if isinstance(v, dict) else v)
@@ -685,6 +691,8 @@ class Bot:
         # Turns that never reached the reader, since the process started (F-6): a dead agent is
         # otherwise visible only in the journal, so `holon doctor` could not see one.
         self._agent_failures = 0
+        # Turns that produced an EMPTY answer, counted apart from a dead runtime (B-3).
+        self._agent_empty = 0
         # 429s seen since the process started, shown by the doctor's heartbeat.
         self._flood_waits = 0
 
@@ -1341,6 +1349,7 @@ class Bot:
                 # A rate-limited surface is a working surface, but the operator should see it.
                 "flood_waits": int(getattr(self, "_flood_waits", 0)),
                 "agent_failures": int(getattr(self, "_agent_failures", 0)),
+                "agent_empty": int(getattr(self, "_agent_empty", 0)),
             }))
         except OSError:
             pass            # a read-only instance must not take the poller down with it
@@ -1577,6 +1586,17 @@ class Bot:
             self._last_tool = ""
             with _TypingKeepAlive(self, chat, topic):
                 reply = self._agent_turn(text, topic, self.topic_employee)
+            if reply is not None and not str(reply).strip():
+                # AN EMPTY ANSWER IS NOT A DEAD RUNTIME (B-3). `if reply:` sent a model that
+                # returned nothing down the unavailable branch, so the reader was told the agent
+                # was down and `agent_failures` counted it -- with no journal line, because
+                # nothing raised. Three outcomes: answered, empty, unavailable.
+                self._agent_empty = int(getattr(self, "_agent_empty", 0)) + 1
+                who = self._agent_name(self.topic_employee) or self.topic_employee
+                self._send(chat, f"{who} answered nothing.\n\nSay it again, or tap a name to "
+                                 f"talk to someone else.",
+                           self._picker()[1], topic=topic, mode=None)
+                return
             if reply:
                 tool = str(getattr(self, "_last_tool", "") or "")
                 body = f"🔧 {tool}\n\n{reply}" if tool else reply
