@@ -1669,6 +1669,35 @@ agent and for the peer's `sync-public.sh`.
 
 ---
 
+## 7.46 · THE DEBT IS PAID (round 41, closing)
+
+Every blocker named in §7.45 is closed, and each with a guard and a gate:
+
+| what | commit | evidence |
+|---|---|---|
+| the mirror died on one bad date | `0822c11` | `_date` validates ISO-8601; a row loses its date, not the sync |
+| 6 `ref.guard` errors on honest rows | `d5e2e9c` | a test MODULE is a guard; mutation-verified 6 → 0 → 6 |
+| E514 and A5 restored and E514 WIRED | `f1485db` | 12/12; the four axes carry `canon_axis`; seed is AD-006's four |
+| the lifeos deliverables landed | `b0ba132` | 117 guards; scrubbed of instance ids and names |
+| the scrub law unenforced on a public repo | `383fc11` | `is_overlay()` keys on the tombstone's own `status:`; 4 real leaks scrubbed |
+| AGENTS.md taught a dead architecture | `e12f2ab` | the overlay section is a tombstone; law 10 and step 6 corrected |
+| the telos unsigned | `f2615dd` | `TL-0001: stated → current · by human:Ishan` |
+
+**Both gates 0 errors** (`genome lint` 0/14, `holon lint --strict` 0/232) · **195 guards green**
+across the six suites · the tree carries only the peer's research audits.
+
+**Q2 is filed, not decided.** The impact outcome root needed a Goal that did not exist, and an
+agent never commits a row to Active — so it is in the Inbox as an intention
+(`423c18ce-5aab-815f-afe1-e95835d78d60`), and the inbox went 61 → 62. Promoting it is the
+operator's, and until then the systemic-impact leg still charters to *Reactivate my LifeOS*.
+
+**What is left is judgement, and it is all named:** the three empty relations (Direction 0 of 11 ·
+Condenses Into 0 of 377 with 19 archived Values, 20× Sovereignty first · Atlas fields 0 of 64) ·
+Q3 the drives · Q4 the means (a net-worth figure) · Q5 the four committed roots · `probe4` in the
+instance · the first mirror reconcile, after which the 17 stale Notion rows can be trashed.
+
+---
+
 ## 8 · Resume here
 
 Wave 1 is done. **Wave 2 next** (genome axis reading + E514 + the A5 slope rule). Wave 0's four
