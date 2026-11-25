@@ -83,6 +83,31 @@ class AClassCheckBindingResolves(KernelCase):
         self.assertEqual(row["check_id"], "reach",
                          "the gate must carry the bound check's name, or nothing can re-arm it")
 
-
-if __name__ == "__main__":
-    unittest.main()
+    # B18: the guard above keeps `breaker_enabled` false and hand-builds the Breaker, so it proves
+    # the BREAKER carries a bound check and never that the KERNEL passes one. The production caller
+    # is `record_dispatch`'s `check_id=self.breaker_check_for(cls)`, and it was executed by no test:
+    # dropping `check_id=` there left every test green and every gate at NULL, which
+    # `enter_probing` refuses. This drives THAT call, and it is mutation-verified -- replacing
+    # `check_id=self.breaker_check_for(cls)` with `check_id=None` fails it.
+    def test_a_dispatch_crash_gates_carry_the_bound_check(self):
+        self.configure('breaker_enabled = true\n[breaker]\n'
+                       'class_checks = { permission = "reach" }\n'
+                       '[checks.class.reach]\ncommands = ["true"]\n')
+        k = Kernel(self.home)
+        self.assertIsNotNone(k.work.breaker,
+                             "the fixture must switch the breaker on for this to be a test")
+        # a dispatch row the way the heartbeat writes one, then the reaper's own call
+        k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, employee_id, enabled, created_at) "
+            "VALUES ('sch_1','wake','0 * * * *',?,1,'2026-01-01T00:00:00.000000Z')",
+            (self.hod,))
+        k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at) "
+            "VALUES ('disp_1','sch_1',?,'execute','2020-01-01T00:00:00.000000Z')", (self.hod,))
+        k.wconn.commit()
+        k.record_dispatch("disp_1", "crashed", "Permission denied before the claim")
+        row = k.wconn.execute(
+            "SELECT check_id FROM automation_gates WHERE check_id IS NOT NULL").fetchone()
+        self.assertIsNotNone(row,
+                             "a dispatch crash must open a gate carrying its bound check")
+        self.assertEqual("reach", row["check_id"])
