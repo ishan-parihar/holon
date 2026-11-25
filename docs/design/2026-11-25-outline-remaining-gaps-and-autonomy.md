@@ -13,46 +13,67 @@ and four of them are configuration or policy rather than code.
 ## 1. Why 371 approvals are waiting (measured 09:22, 2026-11-25)
 
 ```
-371 ready approvals  =  213 routed to the Chair  +  158 routed to employees
-                         (145 active, 13 probation)
-Chair's 213          =  113 G3 improvement · 82 G2 improvement · 18 G2 incident
+371 ready approvals  =  134 routed to the Chair  +  237 routed to employees
+Chair's 134          =  113 G3 improvement · 18 G2 incident · 3 G2 improvement
 ```
 
-### 1.1 The per-class ceiling is below the grade the work is minted at — 195 approvals
+**RE-DERIVED 2026-11-25 20:15, and it corrects the figures this document first carried.** The
+first draft read `213 to the Chair + 158 to employees`, with 195 approvals above the ceiling. A
+peer session raised the CEO's `improvement` row from G1 to **G2** at about 09:00, which moved 79
+approvals to her: the split is now 134 / 237 and the population above the per-class ceiling is
+**113**, not 195. The live doctor at 13:57Z reports **29 errors / 75 warnings** (was 27 / 73); the
+two new errors are `surface.down` (a pooled switchpost route) and `stray.db` (a 0-byte `work.db` at
+the instance root, created by a probe). `aos.up` has cleared — the estate is dispatching again.
+
+### 1.1 The per-class ceiling is below the grade the work is minted at — 113 approvals
 
 `authority` holds `*` rows of G2 for eleven employees and G3 for the CEO, but the **per-class**
-`improvement` rows are `0, 1, 1, 1`. `org.authority_of` prefers the per-class row and falls back
-to `*`, so the effective `improvement` ceiling is **G1** while the work is graded **G2 and G3**.
+`improvement` row for the CEO is **G2**. `org.authority_of` prefers the per-class row and falls
+back to `*`, so the effective `improvement` ceiling is **G2** while 113 rows are graded **G3**.
 `resolve_approver` therefore finds nobody and returns the Chair.
 
 This is the round-86 shape, still live: the two mechanisms are each correct and disagree only in
-the queue. The Chair's 2026-11-24 ruling was *CEO authority to grade 3, grade 4 stays Chair*. The
-CEO holds G3 on `*` and **G1 on `improvement`**, so the ruling was never applied to the class that
-carries the queue.
+the queue. The Chair's 2026-11-24 ruling was *CEO authority to grade 3, grade 4 stays Chair*; a peer
+session applied it to `*` and to `improvement` at G2, which drained 79 approvals from the Chair.
+**What remains is the G3 tier**, and the ruling covers it.
 
-**This is a decision, not a repair** — widen the per-class row or lower the grading floor.
+**Seven class rows sit below their owner's wildcard** (`emp_…|improvement|0/1`, and two
+`repair|1` rows). The new uncommitted `authority.shadowed` check names that population; the G2
+rows routed to the Chair after the first draft's figures were measured are exactly this effect.
 
-### 1.2 The check that would have said so is silent
+### 1.2 The check that would have said so is silent — and the cause is the aggregation
 
 `approvals.unreachable` exists (`tests/test_integrity.py:4751` pins it, round 86 built it) and it
-did **not** appear in the live doctor's 27 errors / 73 warnings, with 195 approvals sitting above
-the ceiling it was written to report. Either its comparison reads the `*` row where the routing
-rule reads the per-class row — the exact defect round 86 fixed in `max_employee_grade` — or it is
-gated on something the live instance does not satisfy.
+did **not** appear in the live doctor's errors, with 113 approvals sitting above the per-class
+ceiling it was written to report.
 
-**First job of the next session:** drive the check against the live rows and print what it
-compares. A finding that fires at 159 in the round-86 fixture and is silent at 195 live is the
-highest-value unknown in this document.
+**Cause, verified at `holon/integrity/doctor.py:1740-1741`:** the ceiling is
+`max(k.org.max_employee_grade(c) for c in <every distinct task_class>)`. The generator iterates
+`*`, `improvement` and `repair`; the outer `max` makes the number class-blind. Live:
+`max_employee_grade('*') = 3` (the CEO), `('improvement') = 2`, `('repair') = 3` (the CEO again,
+through the `*` fallback) — so `_emp_max = 3`, and the 113 grade-3 rows are not `> 3`. The comment
+at 1735-1739 states this as an intention, which is the defect written down as a design choice.
 
-### 1.3 The heartbeat is fine; the 75 `schedule.missed` are the restart
+The counted population is right (`stage='approve' AND status='ready' AND approver='chair'`,
+`GROUP BY grade` — no class in the SELECT), so the comparison is the only thing wrong.
+
+**Smallest fix:** group the waiting rows by class and compare like for like, the rule
+`resolve_approver` uses; rewrite the comment in the same commit.
+
+**The guard that cannot catch it:** `tests/test_integrity.py:4780-4813` is a source grep for
+`approvals.unreachable`, `authority_of`, `_stuck` and `if _stuck:` — the class-blind aggregation
+keeps all four strings. No test calls `doctor.run()` and asserts on this finding with a per-class
+row in place.
+
+### 1.3 The heartbeat is fine; the `schedule.missed` rows are the restart
 
 `holon-tick.timer` is enabled and active, `last_tick` is 09:22, and the missed windows all name
 `2026-11-25T03:46:39Z` — the window when the host and this session restarted. The windows are
 recorded, not replayed, which is the documented contract. **No action.**
 
-### 1.4 79 gates can only be released by hand
+### 1.4 78 gates can only be released by hand
 
-`breaker.unreleasable`: 79 gates carry a NULL `check_id` because they predate the `[breaker]
+`breaker.unreleasable`: 78 gates carry a NULL `check_id` because they predate the `[breaker]
 class_checks` binding, and the binding only stamps gates at the moment they open. The only exit is
 `holon lifecycle release`, one probe run each. The 2 `probing` gates prove the binding works.
 
@@ -70,7 +91,7 @@ probe runs** (the 9 `retrying` rows hold nothing and `release` refuses them by d
 
 | finding | count | what it is |
 |---|---|---|
-| `aos.up` | 1 | the AOS is not whole: **873 ready stages**, 101 reachable from an enabled schedule, **458 with no schedule at all**, and the last dispatch claimed a run **111 minutes ago**. The clock ticks; nothing is being dispatched |
+| `aos.up` | — | **cleared** since the first draft: the estate is dispatching again |
 | `code.dirty` | 1 | the launcher points at this checkout, so the working tree is live in production (AGENTS.md) |
 | `isolation.broker_stale` | 1 | commits landed after the broker started; restart the broker |
 | `audit.chain` | 1 | event 1815 breaks the hash chain, attested by the Chair at 3584; the rows after it are accepted |
