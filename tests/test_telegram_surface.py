@@ -2754,6 +2754,64 @@ class TheBookIsReplacedNotMerged(unittest.TestCase):
         self.assertIsNone(bot.book.employee_of(1, 88))
 
 
+class ARefusedUpdateIsConsumed(unittest.TestCase):
+    """D-3. A refusal is a handled update, and an unconsumed one comes back forever.
+
+    The offset (Telegram's "already read" marker) advanced after the handler. Two branches
+    `continue`d before it: the kernel outage and the non-Chair sender. Telegram re-delivers every
+    update at or above the offset, so the same message was answered again on the next cycle --
+    every ~25 seconds, indefinitely.
+
+    MEASURED before the fix: a stranger's `/status` driven through three `poll_once` calls produced
+    two sends each time and the offset file was never created.
+    """
+
+    def _bot(self, actor):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = actor
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: []
+        off = _scratch("refused")
+        return Bot(api, k, off, surface="conversational"), api, off
+
+    @staticmethod
+    def _sent(api):
+        """Only the sends: `api.sent` also records the poll's own getUpdates."""
+        return [p for m, p in api.sent if m == "sendMessage"]
+
+    STRANGER = {"update_id": 1, "message": {"chat": {"id": 42}, "from": {"id": 999},
+                                            "text": "/status"}}
+
+    def test_a_non_chair_sender_is_answered_once_and_not_redelivered(self):
+        bot, api, off = self._bot(lambda i: "anonymous")
+        api.updates = [self.STRANGER]
+        for _ in range(3):
+            api.sent.clear()
+            bot.poll_once()
+            self.assertEqual(1, len(self._sent(api)),
+                             "the same update was answered again -- the offset never moved")
+        self.assertEqual("2", off.read_text(),
+                         "the update was handled (refused) and must be consumed")
+
+    def test_a_kernel_outage_is_reported_once_and_consumed(self):
+        """The Chair's own message during an outage: one honest sentence, not one per cycle."""
+        bot, api, off = self._bot(lambda i: None)
+        api.updates = [self.STRANGER]
+        for _ in range(3):
+            api.sent.clear()
+            bot.poll_once()
+            self.assertEqual(1, len(self._sent(api)))
+        self.assertEqual("2", off.read_text())
+
+    def test_a_normal_message_still_advances_exactly_once(self):
+        """The other half: the refusal fix must not double-advance a handled message."""
+        bot, api, off = self._bot(lambda i: vocab.CHAIR)
+        api.updates = [self.STRANGER]
+        bot.poll_once()
+        self.assertEqual("2", off.read_text())
+
+
 class TheAgentsProseReachesThePhone(unittest.TestCase):
     """D-2. A model's reply is prose, and prose under MarkdownV2 is a 400.
 
