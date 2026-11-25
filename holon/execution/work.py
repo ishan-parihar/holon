@@ -755,9 +755,32 @@ class Work:
         #
         # A REAL class is still never revisited: a class written at close time came from a log that
         # existed then, and `gc` may have collected it since, so re-reading could only downgrade.
+        #
+        # AND A SETTLED `unknown` IS NOT REVISITED EITHER. `unknown` is re-selected by its own
+        # WHERE clause and the answer is written back unchanged, so the row is re-read and
+        # re-written on every sweep forever -- a fixed point. Measured on a scratch instance with
+        # 600 such rows: 19.2 s and 19.5 s on two consecutive calls, identical work, with the file
+        # reads inside the write transaction, so a concurrent CLI write failed with
+        # `database is locked` after 15.18 s (== `BUSY_TIMEOUT_MS`). The sweep runs on every
+        # heartbeat (`service.py`), so this is not a command someone runs at their own pace.
+        #
+        # THE DISCRIMINATOR IS THE EVIDENCE, NOT THE CLASS. `classify_log` returns
+        # `(class, evidence)` and `_close_run` stores both, so an `unknown` row WITH evidence is one
+        # the classifier LOOKED at and could not explain -- settled. An `unknown` with NO evidence
+        # has not been looked at properly and stays selected: that is the original defect this
+        # module was written for, and this fix must not undo it.
+        #
+        # `NO_LOG_EVIDENCE` IS NOT A FINDING. A run that died before `set_run_paths` has no log, and
+        # the classifier says so in the evidence slot; that is the absence of a look, so the row
+        # stays selected and a log attached later is still picked up.
+        # MEASURED LIVE 2026-11-25: 24 rows in the sweep's set, 15 of them already settled. The
+        # population is small only because class coverage is high (977 of 1,001 runs named).
         rows = [dict(r) for r in self.conn.execute(
             "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') "
-            "AND (failure_class IS NULL OR failure_class = 'unknown')"
+            "AND (failure_class IS NULL OR (failure_class = 'unknown' "
+            "AND (failure_evidence IS NULL OR failure_evidence = '' "
+            "OR failure_evidence = ?)))",
+            (failure.NO_LOG_EVIDENCE,)
         ).fetchall()]
         counts: dict[str, int] = {}
         with write_txn(self.conn):
