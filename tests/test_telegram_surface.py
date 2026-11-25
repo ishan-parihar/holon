@@ -489,6 +489,138 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class ThePlainPathIsReadable(unittest.TestCase):
+    """F-1/F-2/F-3/F-4. The operator's screenshot: a plain send was escaped anyway, so the phone
+    showed `\\.` and `\\_`, and the prose carried MarkdownV2 backticks into a plain message.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("plain"), surface="conversational")
+        bot.topic_employee = "emp_ops"
+        return bot, api
+
+    def _payloads(self, api):
+        return [p for m, p in api.sent if m == "sendMessage"]
+
+    def test_a_plain_send_is_not_escaped(self):
+        bot, api = self._bot()
+        bot._send(42, "1. a.b (c) [d] _e_", mode=None)
+        text = self._payloads(api)[-1]["text"]
+        self.assertNotIn("\\", text, "a plain send was escaped for a mode it does not carry")
+        self.assertEqual("1. a.b (c) [d] _e_", text)
+
+    def test_a_mode_send_is_still_escaped(self):
+        bot, api = self._bot()
+        bot._send(42, "a.b")
+        text = self._payloads(api)[-1]["text"]
+        self.assertIn("a\\.b", text, "the renderer's screens lost their escaping")
+
+    def test_the_unavailable_message_has_no_backslash_and_no_backtick(self):
+        bot, api = self._bot()
+        bot._acps = lambda: (_ for _ in ()).throw(RuntimeError("model not available"))
+        bot._answer_locked(42, "hi", 11)
+        text = self._payloads(api)[-1]["text"]
+        self.assertNotIn("\\", text, f"the phone shows escapes: {text!r}")
+        self.assertNotIn("`", text, f"MarkdownV2 backticks in a plain message: {text!r}")
+        self.assertIn("Ops Lead is unavailable right now.", text)
+
+    def test_the_reason_carries_no_python_class_name(self):
+        bot, api = self._bot()
+        bot._acps = lambda: (_ for _ in ()).throw(RuntimeError("model not available"))
+        bot._answer_locked(42, "hi", 11)
+        text = self._payloads(api)[-1]["text"]
+        self.assertNotIn("RuntimeError", text, "the reader is shown a Python class")
+        self.assertIn("model not available", text, "the reason itself was dropped")
+
+
+class ADeadAgentDoesNotTrapTheThread(unittest.TestCase):
+    """F-5. A failed turn left the thread bound, so every sentence repeated the failure and the
+    cached dead session was never re-created. Hermes resets session state on a failed turn.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("dead"), surface="conversational")
+        bot.topic_employee = "emp_ops"
+        bot.conversational_agents = {"emp_ops"}
+        dropped = []
+
+        class _A:
+            # ONE ARGUMENT, LIKE THE REAL CLIENT: a double with the wrong arity raised, the
+            # best-effort `except` swallowed it, and the test read a clean drop that never ran.
+            def forget_thread(self, t):
+                dropped.append(t)
+                return 0
+
+            def session(self, *a, **kw):
+                raise RuntimeError("model not available")
+
+        bot._acps = lambda: _A()
+        return bot, api, dropped
+
+    def test_a_failed_turn_drops_the_session(self):
+        bot, api, dropped = self._bot()
+        bot._answer_locked(42, "hi", 11)
+        self.assertEqual([11], dropped, "the dead session is cached and retried forever")
+
+    def test_the_message_names_the_escape_hatch(self):
+        bot, api, _dropped = self._bot()
+        bot._answer_locked(42, "hi", 11)
+        text = [p for m, p in api.sent if m == "sendMessage"][-1]["text"]
+        self.assertIn("Pick one", text, "the picker is offered without saying what it does")
+
+
+class TheFailureIsCounted(unittest.TestCase):
+    """F-6. A dead agent was visible only in the journal, so `holon doctor` could not see it.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def test_the_count_reaches_the_heartbeat(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("count"), surface="conversational")
+        bot.topic_employee = "emp_ops"
+        bot._acps = lambda: (_ for _ in ()).throw(RuntimeError("model not available"))
+        import contextlib as _c
+        import io as _io
+        with _c.redirect_stderr(_io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual(1, bot._agent_failures, "the failure was not counted")
+        bot._beat()
+        beat = json.loads(bot.heartbeat_file.read_text())
+        self.assertEqual(1, beat.get("agent_failures"),
+                         "the count never reaches the operator")
+
+
 class TheIndicatorCoversTheTurn(unittest.TestCase):
     """The keep-alive was started and stopped AROUND THE RESET, not around the turn:
 

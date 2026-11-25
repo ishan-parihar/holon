@@ -676,6 +676,9 @@ class Bot:
         # One budget per process, shared by every chat: Telegram meters per PEER, so two threads
         # in one chat draw on the same allowance (G-3).
         self._action_budget = _ChatActionBudget()
+        # Turns that never reached the reader, since the process started (F-6): a dead agent is
+        # otherwise visible only in the journal, so `holon doctor` could not see one.
+        self._agent_failures = 0
         # 429s seen since the process started, shown by the doctor's heartbeat.
         self._flood_waits = 0
 
@@ -803,7 +806,7 @@ class Bot:
             # SAME ALLOWLIST AS THE TAP. A command that binds someone the tap would refuse is a
             # second door into the same room, and A-1's whole point was that one closed door.
             return (f"{emp} is not reachable from the phone. "
-                    f"The allowlist is in `[conversational] agents`.", None)
+                    f"The allowlist is in [conversational] agents.", None)
         # THROUGH THE READ PATH, NOT THE BOOK DIRECTLY. This read the raw book, so a /as aimed
         # at a thread a terminal bound had no binding to unbind: the kernel then refused the
         # re-bind ("unbind it first") and the command reported a thread it could not move --
@@ -962,7 +965,7 @@ class Bot:
             rows.append([_render._button(self._agent_label(emp), f"bind:{emp}")])
         if not rows:
             return ("Nobody is reachable from the phone yet. The allowlist is "
-                    "`[conversational] agents`.", _render._nav_rows())
+                    "[conversational] agents.", _render._nav_rows())
         return ("Who do you want to talk to? Pick one and this thread is theirs.",
                 rows + _render._nav_rows())
 
@@ -1146,7 +1149,7 @@ class Bot:
         if markdown:
             body, mode = _render.to_markdown_v2(text), "MarkdownV2"
         else:
-            body = _escape_markdown(text) if escape else text
+            body = _escape_markdown(text) if (escape and mode) else text
         ok = True
         # The same text cut the same way WITHOUT the mode, so a long reply's fallback pieces
         # line up with the pieces that were refused (red team R-1). Cut LAZILY: the fallback is
@@ -1325,6 +1328,7 @@ class Bot:
                 "started": getattr(self, "_started", 0),
                 # A rate-limited surface is a working surface, but the operator should see it.
                 "flood_waits": int(getattr(self, "_flood_waits", 0)),
+                "agent_failures": int(getattr(self, "_agent_failures", 0)),
             }))
         except OSError:
             pass            # a read-only instance must not take the poller down with it
@@ -1592,10 +1596,26 @@ class Bot:
             # picker is offered because a thread that cannot reach its agent is a thread that
             # needs a different one.
             who = self._agent_name(self.topic_employee) or self.topic_employee
+            # A DEAD SESSION IS DROPPED, NOT CACHED (F-5). The client keeps one session per
+            # thread, so a runtime that failed once was retried forever with the same cached
+            # object; dropping it means the next sentence re-creates it, which is the only way a
+            # runtime that comes back is ever picked up. Hermes resets session state on a failed
+            # turn for the same reason.
+            self._agent_failures = int(getattr(self, "_agent_failures", 0)) + 1
+            try:
+                self._acps().forget_thread(topic)
+            except Exception:
+                pass            # the drop is best-effort; the report below is the point
             body, keys = self._picker()
-            why = str(getattr(self, "_agent_error", "") or "")[:200]
+            # PLAIN PROSE: this path sends `mode=None`, so MarkdownV2 markers -- the backticks the
+            # picker used and the `_..._` around the reason -- arrived as characters, and the
+            # operator's screenshot read `right now\.` and `\`\[conversational\] agents\`\``.
+            # F-2/F-3. The reason is the runtime's own sentence; the class name belongs to the
+            # journal, which `_agent_error` still carries.
+            why = (str(getattr(self, "_agent_error", "") or "")
+                   .split(":", 1)[-1].strip())[:200]
             self._send(chat, f"{who} is unavailable right now."
-                             + (f"\n_{why}_" if why else "")
+                             + (f"\n\n{why}" if why else "")
                              + f"\n\n{body}", keys, topic=topic, mode=None)
             return
         try:
@@ -1818,7 +1838,7 @@ class Bot:
             # a conversation that answers as nobody.
             if emp and emp not in self.conversational_agents:
                 self._send(chat, f"{emp} is not reachable from the phone. "
-                                  f"The allowlist is in `[conversational] agents`.",
+                                  f"The allowlist is in [conversational] agents.",
                            _render._nav_rows(), topic=topic)
                 return
             if not emp:
