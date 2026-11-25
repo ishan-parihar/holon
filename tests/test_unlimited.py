@@ -282,3 +282,21 @@ class AWakeRefusalNamesTheGateCase(unittest.TestCase):
                           "the wake refusal arm must consult the gate before blaming the ladder")
             return
         self.assertIn("_gated_modes", src)
+
+
+class AnUnparseableCapDoesNotFailOpen(KernelCase):
+    """A cap that will not parse keeps the DEFAULT, never 0.
+
+    MEASURED 2026-11-25 (Hydrogen round 4, CONFIRMED): `script_spawn_cap` returned 0 on
+    TypeError/ValueError. 0 is the operator's explicit "unbounded", so a typo in
+    `max_script_spawns_per_tick` silently lifted the bound -- the fail-open direction the
+    method's own docstring says it must not go.
+    """
+
+    def test_a_typo_in_the_cap_keeps_the_default(self):
+        self.k.config["budget"]["max_script_spawns_per_tick"] = "eight"
+        self.assertEqual(self.k.script_spawn_cap(), 8)
+
+    def test_a_real_cap_is_still_honoured(self):
+        self.k.config["budget"]["max_script_spawns_per_tick"] = 3
+        self.assertEqual(self.k.script_spawn_cap(), 3)
