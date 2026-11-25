@@ -131,7 +131,11 @@ def stale_units(units, adapter_path, now=None):
     operator's "the dashboard is non-functional" was a ten-hour-old process. `holon doctor`
     reports it as `telegram.serve` and nothing acts on it. This is the check a deploy runs.
 
-    `units` is a list of `(name, started_epoch)`; `adapter_path` is the file the units run.
+    `units` is a list of `(name, started_epoch)` -- `ActiveEnterTimestamp` converted with `date
+    -d … +%s`, NOT `ActiveEnterTimestampMonotonic`, which is a duration and not an instant. `date`
+    is the conversion this needs because a unit's stamp is a local string.
+
+    `adapter_path` is the file the units run.
     Returns one finding per stale unit. A unit with no start time is skipped, not failed.
     """
     import os
