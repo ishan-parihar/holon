@@ -1,0 +1,318 @@
+---
+status: proposed
+date: 2026-11-26
+auditor: ponytail-audit (second pass)
+supersedes: 2026-11-25-remaining-gaps-ponytail-audit.md (all 32 of its rows landed or closed with a verdict)
+---
+
+# The remaining implementation gaps — second pass
+
+## 1. What this covers, and the load assumed
+
+The first audit (`2026-11-25-remaining-gaps-ponytail-audit.md`) closed 32 rows. This pass asks
+what is left, on three axes: **bottlenecks / fragmentations / integration gaps**, **redundancy
+consolidation**, and **feature / operational upgrades**.
+
+**Load assumed:** one Holon instance, one kernel process — the heartbeat runs `holon tick` every
+2 minutes and no other process writes `work.db` (law 3, one writer). 33 employees, 10 departments,
+~3,300 works, **1,043 failed/timeout runs**, 4,202 proposal messages, 582 stated shortfalls,
+0 variations. A concurrent peer session holds 6 uncommitted files; paths it owns are named below so
+this plan's rows do not collide with its work.
+
+Every finding below was **measured against the live instance read-only** (`--mode ro`) or on a
+scratch home, and the number quoted is the number the measurement produced. A finding I could not
+produce a case for is in §5, not in a tier.
+
+**The verdict in one line: the A and E drives' connecting tissue is where the gaps are — the Eros
+intake has run exactly once in the estate's history and its ledger has never been reconciled, and
+six guards in the suite cannot fail.**
+
+---
+
+## 2. Tier A — must fix
+
+### A1. The exploration-debt ledger is a 2026-11-18 snapshot that nothing reconciles, and the sensor that would correct it is intact, read-only, fast, and never invoked
+`holon/execution/variation/intake.py` (the readers), `holon/integrity/balance.py:412` (the reading), `service.py:7160-7180` (the cadence)
+
+- **What this is:** `balance.reading()` reports `exploration_debt = 1042`, and one part of it is
+  `shortfalls_without_experiment = 582`, read from the `shortfalls` table. That table is written by
+  `_evolution_intake`, which is gated behind `[cadence] evolution_intake_every_min` — **0, off, the
+  only cadence in BYLAWS §6 that is off.** It last ran on **2026-11-18T04:49:04–06**, a 1.2-second
+  pass that wrote all 582 rows in one burst and has never run again.
+- **Problem:** measured today. The intake's own readers, run read-only against the live instance,
+  return **862 shortfalls** — and they disagree with the ledger in both directions:
+
+  | | ledger holds | readers say today |
+  |---|---|---|
+  | `proposal` | 386 | 500 (of which **380 stored rows are already ACKED**) |
+  | `recurring_finding` | 192 | 269 (**161 stored rows are for a cause that opened ONCE**) |
+  | `metric_breach` | 4 | 26 |
+  | `capability_gap` | **0 — never once produced** | 55 |
+  | `repeated_workaround` | **0 — never once produced** | 12 |
+
+  390 rows in the ledger are no longer stated by any reader; 651 rows the readers state today were
+  never recorded. All six sources measured clean today (`unmeasured: []`), so the sensor works —
+  it has simply never been invoked since. The Chair reading `holon status` sees 1,042 where the
+  estate's own readers say the equivalent figure is built from 862 (and the honest *actionable*
+  figure — shortfalls whose source still states them and that have no experiment — is far lower
+  again: **6 unacked proposals** and **31 causes that actually recurred**).
+- **Fix:** reconcile on each intake run, in the transaction B3 already established: after recording
+  what the readers state, **retire every `open` shortfall no source states** — unless it already
+  carries a variation, because an experiment is fact the reconciliation must not erase. This is
+  ~15 lines in `_evolution_intake` and needs no migration. Arming the cadence stays the Chair's
+  (`BYLAWS §6` says why: "every other cadence here buys a reading, and this one buys bodies");
+  this row is the code, not the dial.
+- **If we skip it:** the debt reading that gates the Eros drive stays wrong in both directions
+  forever, two of the six sources have never once contributed, and 390 dead rows sit in the one
+  table an operator would trust.
+
+### A2. A shortfall that stopped being true has no way out — the `retired` state has a writer nothing calls
+`holon/execution/variation/intake.py` (the new `retire`), `holon/cli.py:3232-3310` (the command family)
+
+- **What this is:** the previous plan's B7 added `variation.retire(k, key, why=...)` because
+  `SHORTFALL_RETIRED` had no writer. `grep -rn "variation.retire"` now returns the definition, a
+  docstring, and **four test call sites — and no production caller.** The `variation` command
+  family carries `list`, `assay`, `retain`, `promote`, `revert`; there is no `retire`.
+- **Problem:** all 582 shortfalls are stuck in `open`, permanently. Measured: a shortfall whose
+  breach is fixed cannot leave `open` by any path an operator can take — the intake is off (A1), so
+  it is never marked `experimented`, and there is no command to retire it. The reader
+  `unexperimented` counts all 582 as exploration debt. **So the row I closed in the last plan is
+  half-landed: the state has a writer and the operator cannot reach it.**
+- **Fix:** one command, `holon variation retire <KEY> [--why ...]`, actor class `any` (it is an
+  operator correcting a reading, not authoring a variation — the same class `variation list` uses),
+  calling the library function that already exists and raises `KeyError` on an unknown key. One
+  guard that drives the command and asserts the state moved.
+- **If we skip it:** B7's ledger row keeps implying coverage the tree does not have, and the
+  582-row debt has exactly one direction to move — up.
+
+### A3. Four authority guards never run — a mid-file `unittest.main()`
+`tests/test_demotion_reroute.py:154`
+
+- **What this is:** the `if __name__ == "__main__": unittest.main()` block sits between the file's
+  two test classes.
+- **Problem:** measured. `python3 -m unittest discover` runs **8** tests from this module; running
+  the file directly runs **4**. The four that never run are `AGrantMustMoveTheRowsItUnfreezes` —
+  exactly the grant-side authority re-derivation area the tree is currently editing. Python stops
+  collecting a module at an executable `__main__` block during discovery, so half the file's
+  coverage is invisible to CI, to `holon lint`, and to anyone reading the count.
+- **Fix:** move the block to the end of the file. One-line move, no behaviour change, and the
+  discovery count goes 4 → 8.
+- **If we skip it:** the grant-side guard class is decoration; a regression in it lands green.
+
+### A4. A destructive cancel decision has substring guards only and a decorative constant
+`holon/execution/service.py:2759`, `:2768`; `tests/test_script_lane.py:1612-1621`
+
+- **What this is:** `_recurring_instance_abandoned` cancels open recurring work. Its only tests are
+  `assertIn("queued", src)` and `assertIn("busy", src)` against `inspect.getsource`, and
+  `assertIsInstance(Kernel.ABANDON_INTERVALS, int)`.
+- **Problem:** both words appear as variable names and in the docstring, so deleting the two
+  queries and the `if busy or queued: return False` guard while keeping the comment passes. Worse,
+  the interval arithmetic uses the literal `10.0` at `:2768` — `interval_h = max(24.0, 10.0 *
+  (24.0 / max(1, per_day)))` — **not** `Kernel.ABANDON_INTERVALS = 10` at `:2759`. The constant is
+  decorative; a Chair who tunes it changes nothing, and no test calls the function at all.
+- **Fix:** two behavioural cases through the real function — old work + a `ready` child → `False`
+  (keep it); old work + childless → `True` (abandon it) — and the arithmetic references the
+  constant, so the existing type test stops being decoupled from behaviour.
+- **If we skip it:** a decision that deletes open work is unpinned, and the dial that appears to
+  control it does nothing.
+
+### A5. A guard that cannot fail: the wake arm's call can be deleted and the guard still passes
+`tests/test_unlimited.py:281`; `holon/execution/service.py:4398`
+
+- **What this is:** `test_the_wake_path_asks_for_the_modes` asserts
+  `assertIn("_refusal_sentence(emp, employee_id, stage, why)", inspect.getsource(Kernel))`.
+- **Problem:** `grep -c` on `service.py` returns **2** — the wake arm and the claim arm both call
+  it. Delete the wake arm's call (the exact round-271 defect the guard was written for) and one
+  occurrence remains, so the assertion still passes. Its own docstring says "the refusal arms must
+  **both** finish through the one helper"; the assertion cannot verify "both". The companion
+  behavioural test is vacuous in the other direction: `assertTrue(k._gated_modes(backed) or not
+  backed)` with `backed_off()` returning `[]` is true regardless of `_gated_modes`.
+- **Fix:** scope the substring assertion to the wake arm's own source — split `_dispatch`'s source
+  at the `if task_id is None:` boundary and assert on the wake half; and give the behavioural test a
+  body that records a real failure so `backed` is non-empty.
+- **If we skip it:** the guard the ledger cites for the two-paths-one-sentence class is one of its
+  own instances.
+
+### A6. A test writes to the operator's live instance and its only assertion is conditional
+`tests/test_window.py:498-501`
+
+- **What this is:** `k = service.Kernel(Home(Path.home() / "holon"))` — the suite boots a kernel on
+  the **real operator instance**, under AGENTS.md's rule that instance specifics stay out of the
+  repo and that the suite must not touch live state.
+- **Problem:** it is red right now: `sqlite3.OperationalError: attempt to write a readonly
+  database` — `org.bootstrap` at `holon/execution/org.py:75` raises, so the live `work.db` being
+  0 bytes decides the test's outcome. And even when it runs, the only assertion sits inside
+  `if reading["unmeasured"] == 0:`, so any failing read makes it assert nothing and pass.
+- **Fix:** use the suite's own `self.k` fixture and assert unconditionally.
+- **If we skip it:** one test in the suite is decided by the operator's instance, can pass by
+  asserting nothing, and is red today for a reason that has nothing to do with the code.
+
+---
+
+## 3. Tier B — should fix
+
+### B1. `unexperimented` does not filter on state, so retiring a shortfall would not reduce the debt
+`holon/execution/variation/intake.py:325-327`
+
+- **What this is:** `unexperimented` calls `shortfalls(k)` with no `state`, then keeps rows with no
+  `differentia`.
+- **Problem:** a `retired` shortfall has no variation, so it counts as permanent debt. Measured
+  today it is latent (0 retired rows), but it bites the moment A2 lands: an operator retires 50
+  shortfalls and `holon status` still reports the same debt, which makes the whole feature look
+  broken.
+- **Fix:** `state='open'` in the reader's call — the debt is what is still open, not what was ever
+  stated. One argument. Latent today, so this row is cheap now and expensive after A2.
+
+### B2. B5 from the last plan is a partial fix reported as complete, on two counts
+`holon/execution/service.py:1735-1739`, `:3538`
+
+- **What this is:** last plan's B5 wrapped `_record_capabilities` in `write_txn(self.work.conn)`
+  and its ledger row says "the closure and the run paths are written inside ONE `write_txn`".
+- **Problem:** `set_run_paths` at `:1739` is **outside** that block, so the atomicity the row
+  claims does not exist and the crash window the row says it closed is unchanged. And the script
+  lane's `_record_capabilities` at `:3538` has **no transaction at all** — the original defect,
+  unfixed on the second call site. Measured: ~7.5 rows per run, so ~7.5 autocommit transactions
+  per script claim, each taking the WAL write lock on the same file the failure sweep starves.
+- **Fix:** move `set_run_paths` inside the block (the filesystem `share_run_dir` stays out — it is
+  not a DB write), and wrap `:3538` the same way. `write_txn` is documented re-entrant, so both are
+  safe. One guard asserting the structure at **both** sites — last plan's guard only inspected
+  `claim`.
+
+### B3. `isolation.reach` spawns one `git rev-parse` per scope root — 126 subprocesses per doctor run
+`holon/execution/isolation.py:796`
+
+- **What this is:** the reach builder loops over every scope root and every read_root and spawns
+  `git rev-parse --git-dir` per root, to find which root has a repository on its parent chain.
+- **Problem:** measured by instrumenting `subprocess.run`: **126 spawns**, all from this one line,
+  ≈4 s of the doctor's 4.9 s. `k.scopes()` yields 42 root-iterations over only **24 unique roots**
+  (`capabilities/memory` alone appears 8 times), and the doctor calls `reach` three times. So a
+  third of it is duplicated work, and the whole thing scales linearly with declared scopes.
+- **Fix:** memoize the git-dir lookup per root inside `reach`, and short-circuit roots already
+  resolved on the same parent chain. Collapses 126 → 24 spawns by the memo alone; walking the
+  parent chain with `os.path.isdir(.git)` instead of a subprocess removes the rest (~40 `stat`
+  calls, under a millisecond). No behaviour change — same answers, no fork.
+- **If we skip it:** every department that grants a root adds a process spawn to the one check that
+  runs on the heartbeat.
+
+### B4. `_proposal_shortfalls` has a silent 500-row cap
+`holon/execution/variation/intake.py:70`
+
+- **What this is:** the reader calls `work.messages(kind="proposal", unacked=True, limit=500)`.
+- **Problem:** 4,202 proposal messages exist; 940 are unacked. Under the cap today only by
+  accident (the honest number is 6 — see A1). The day there are 501 unacked, one is dropped
+  **without a word**: the debt reading simply stops corresponding to the queue, and nothing
+  distinguishes "6 proposals" from "the cap silently truncated at 500".
+- **Fix:** either page the read, or assert the count against an unpaged `SELECT count(*)` and
+  report a truncation in `unmeasured` — the same "checked or unmeasured, never silent" rule the
+  module's own `collect()` already follows for a failed source.
+- **If we skip it:** a silent ceiling on the drive's largest input.
+
+### B5. `docs/STATUS.md` is eight days stale and 32 rows undescribed
+`docs/STATUS.md` (`date: 2026-10-16`, "Last updated: 2026-11-18", §6 newest entry 2026-11-18)
+
+- **What this is:** AGENTS.md requires "Update it in the same commit as any change it describes."
+- **Problem:** the 2026-11-25 plan landed 32 rows across 20 commits — including A3 at 15.9% of all
+  failures, the arbor gate, the `result_landed` status, the Eros cadence visibility — and STATUS.md
+  describes none of it. Its §6 "What is next" still reads as of 2026-11-18. Every later session
+  routes by this file, so it outranks the code it describes.
+- **Fix:** one commit updating §6 and the date, listing what landed and what is still Chair-gated.
+  No code.
+- **If we skip it:** the next session re-plans work that is already done, which is exactly the
+  drift the ledger keeps recording.
+
+### B6. The isolation ACL guard's real property is unproven on any CI or sandbox run
+`tests/test_script_lane.py:1523-1550`; `holon/execution/isolation.py:522-530`
+
+- **What this is:** the guard that a failed *operator* default-ACL grant must not abort a dispatch
+  while the *agent* grant stays strict.
+- **Problem:** the test mocks only commands containing `d:u:` (the operator grant). In this sandbox
+  `setfacl -m u:956:rwx` returns `Invalid argument` (only uid 1000 is mappable), so the strict
+  agent-grant loop at `:525` raises before the mocked operator failure is reached — the test is red
+  for an environment reason and the property is unproven. Its two production callers
+  (`service.py:1738`, `:3569`) have no proof with it. This is one of the 56 pre-existing names.
+- **Fix:** mock the agent grant's subprocess too (or call the best-effort helper directly), so the
+  strict loop does not decide the outcome; keep one separate test asserting the agent grant stays
+  strict.
+- **If we skip it:** a data-loss-shaped rule ("a run that cannot be read is recoverable, a kernel
+  that cannot start a run is not") rests on a test that cannot run.
+
+### B7. `variation.reading` has no production caller
+`holon/execution/variation/readers.py:29`
+
+- **What this is:** last plan's B15 stopped `brief()` from calling `reading()`, which cost 0.86 s.
+  The measurement showed `reading` itself at 0.861 s — and its only remaining callers are tests.
+- **Problem:** a public reader whose docstring says "the read surface's payload" that no surface
+  reads. It is the only remaining production path that pays `collect()`'s capability-root walk.
+- **Fix:** either delete it, or wire it as the payload of a `holon variation reading` command that
+  prints `unmeasured` — the reason B15 kept `brief()` silent. Delete is the smaller change;
+  wiring is the row if the Chair wants the sensor's failure modes visible.
+- **If we skip it:** dead code carrying the estate's most expensive read, and the module reads as
+  though it has a surface.
+
+---
+
+## 4. Tier C — nice to have
+
+- **C1. `doctor.run` is still 1,742 lines.** Last plan's C1 measured 0 of its 65 probe blocks as
+  mechanically extractable (177 shared locals) and did not land. The oracle is kept at
+  `research/doctor-before.txt` (105 findings). Now that B3 removes its worst cost, the split is a
+  dedicated hand pass: a `_ctx` object threading `w`/`q`/`r`, extracted one probe at a time with
+  the oracle re-diffed after each.
+- **C2. `_lint_health` costs 8.6 s per 30 min** (measured twice on a fresh home). Closed as a Chair
+  dial in the last plan (B6) and re-measured unchanged; the row stands, the dial is
+  `[healing] lint_every_min`.
+- **C3. A comment block is duplicated verbatim in `isolation.py`** at `:755` and `:765` — the same
+  10-line paragraph twice. Delete one.
+- **C4. The A5 slope rule still has no caller anywhere** (`holon/integrity/lint.py:2115`); the last
+  plan's B16 pinned its contract from both sides and left the caller decision open. Residual
+  decision for the Chair: build the lens's reading pass, or drop the rule and its tests so the
+  ledger stops implying coverage.
+
+---
+
+## 5. What I checked and found healthy — not findings
+
+- **The tick's per-loop costs are all small at this load.** Measured on the live instance:
+  `variation.brief` 0.004 s, `_lint_health` 0.003 s (cached), `_department_retros` 0.535 s,
+  `holon status` 203 ms, `doctor.run` 4.9 s of which ~4 s is the B3 subprocess storm. No
+  heartbeat is near its 2-minute period. There is no bottleneck row to write here.
+- **All six shortfall sources have readers** (`intake._READERS` is complete) — the "uncalled arm"
+  shape does not apply to this classifier.
+- **Every cadence stamp now follows its work** (`keys_gc_ts`, `backup_ts`, `doctor_ts`,
+  `intake_ts`, `lint_ts`), verified by reading each one's order in `service.py`.
+- **`write_txn` is documented re-entrant**, so the B2 fix cannot deadlock.
+- **The 2026-11-25 plan's 20 commits** were re-audited by caller census, producer census, and
+  mutation; the four defects found in them are A2, A3, A5 and B2 above. The other sixteen rows
+  stand.
+
+## 6. Corrections to the 2026-11-25 plan's closed rows
+
+Recorded so the ledger's summary keeps saying what is true:
+
+- **B7 (the retired state) — half landed.** The writer exists; no command reaches it, and nothing
+  reconciles. Now A2 here.
+- **B14/B15 (the disarmed intake and the 0.7 s status) — the measurement was right and incomplete.**
+  `brief()` is 0.004 s, but the 582-row ledger it prints has never been reconciled and two of six
+  sources have never once contributed. Now A1 here.
+- **A1 (the failure sweep's fixed point) — the fix closed one of two fixed points.** It discriminates
+  settled from unlooked by the evidence, but `classify_log` returns `("unknown", "")` for a log it
+  **read and could not name** (`failure.py:277`, `:280`), which the discriminator reads as "not
+  looked at". Measured live: **9 runs** with an 8.8–44.7 KB log, class `unknown`, evidence NULL,
+  re-selected by every sweep forever (0.134 s today; 32 s at 600 on a scratch instance). The 4
+  no-log rows are the honest case the fix already handled. The fix is to make the two arms return a
+  **named** marker — and to name them differently, because a structurally broken log and a log with
+  no matching signature are two different defects a caller cannot repair if they collapse into one
+  string.
+
+## 7. Order
+
+A3 (one-line move, 4 guards back) → A5 and A4 (guards that cannot fail, both cheap) → A6 (a test
+that writes to live state) → B1 and B2 (the two half-landed rows from the last plan, cheapest
+first) → A2 (the retire command) → B3 (the subprocess storm, biggest measured win) → A1 (the
+reconciliation, largest change) → B4, B5, B6, B7 → Tier C.
+
+## 8. The gate
+
+`python3 -m holon --home "$(mktemp -d)" lint --strict` adds no finding, and each row's own guard
+goes red on the bytes it fixes. The suite stays red at HEAD (H16, 56 pre-existing names), so it is
+not the gate — which is why A3, A5, A4 and A6 exist as rows at all.
