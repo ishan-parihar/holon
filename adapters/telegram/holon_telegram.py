@@ -1132,6 +1132,7 @@ class Bot:
             self._beat(str(res.get("description") or "getUpdates failed"))
             return
         self._beat()
+        failed = False
         for u in res.get("result", []):
             # THE OFFSET ADVANCES AFTER THE UPDATE IS HANDLED, not before. It used to be the
             # first statement in the loop, which is at-most-once delivery: a crash anywhere below
@@ -1172,9 +1173,27 @@ class Bot:
             # message carries it directly. Absent in a private chat, which is the common case.
             topic = msg.get("message_thread_id") or (cb.get("message") or {}).get("message_thread_id")
             topic = int(topic) if topic else None
-            self._handle_text(chat, topic, text, cb=cb)
+            try:
+                self._handle_text(chat, topic, text, cb=cb)
+            except Exception as e:
+                # A MESSAGE THAT CRASHES ITS HANDLER MUST NOT WEDGE THE POLLER, AND MUST NOT
+                # BE CONSUMED EITHER. `serve` caught this a level up, which kept the unit alive
+                # and told nobody: the pulse had already been written at the top of the poll
+                # with `errors: 0`, so a bot that failed on every message looked perfectly
+                # healthy (D-5). Beat the cause, then STOP THE BATCH: the offset is a
+                # high-water mark, so handling a LATER update would consume this one, and the
+                # contract `test_the_offset_does_not_advance_past_an_update_that_was_not_handled`
+                # is that a crash replays rather than loses. `serve` sleeps and retries, and the
+                # pulse now says why every time it does.
+                failed = True
+                self._beat(f"{type(e).__name__}: {e}")
+                raise
             # handled: only now is the update consumed
             self._offset(u["update_id"] + 1)
+        if not failed:
+            # A CLEAN POLL CLEARS THE COUNT. `errors` means consecutive failing polls, so a
+            # single bad message must not leave the surface looking broken for ever.
+            self._beat()
 
     def _handle_text(self, chat: int, topic: int | None, text: str, cb: dict | None = None) -> None:
         """One inbound message, routed against the CONVERSATION it arrived in.

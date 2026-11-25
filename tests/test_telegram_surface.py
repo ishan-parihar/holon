@@ -2754,6 +2754,72 @@ class TheBookIsReplacedNotMerged(unittest.TestCase):
         self.assertIsNone(bot.book.employee_of(1, 88))
 
 
+class TheHeartbeatCountsMessageFailures(unittest.TestCase):
+    """D-5. The pulse was written before the work, so it could not see the work fail.
+
+    `_beat()` ran at the top of `poll_once` and `errors` counted only `getUpdates` failures;
+    `serve` caught everything else, wrote one line to stderr and slept. MEASURED with a
+    `_handle_text` that raises on every update: `{'errors': 0, 'last_error': ''}`, age 0.1 s --
+    the process looked perfectly alive while answering nobody, which is what D-1 would have
+    looked like had the refresh been reachable.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: []
+        # A REALISTIC STATE NAME. `heartbeat_file` derives the pulse by replacing "-offset" in
+        # the offset's name, so a fixture called plain "offset" makes the two files one and the
+        # heartbeat read returns the cursor.
+        bot = Bot(api, k, _scratch("beat").with_name("telegram-1-offset"),
+                  surface="conversational")
+        return bot, api
+
+    MSG = {"chat": {"id": 42}, "from": {"id": 5297486612}, "text": "hello"}
+
+    def test_a_message_that_crashes_its_handler_is_on_the_heartbeat(self):
+        bot, api = self._bot()
+        bot._handle_text = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("routing is broken"))
+        api.updates = [{"update_id": 1, "message": self.MSG}]
+        with self.assertRaises(RuntimeError):
+            bot.poll_once()
+        beat = json.loads(bot.heartbeat_file.read_text())
+        self.assertEqual(1, beat["errors"], "a failing message is invisible to the doctor")
+        self.assertIn("routing is broken", beat["last_error"],
+                      "the cause must be on the pulse, not only in the journal")
+
+    def test_a_clean_poll_clears_the_count_again(self):
+        """`errors` means consecutive failing polls, so one bad message must not stick."""
+        bot, api = self._bot()
+        bot._handle_text = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("once"))
+        api.updates = [{"update_id": 1, "message": self.MSG}]
+        with self.assertRaises(RuntimeError):
+            bot.poll_once()
+        self.assertEqual(1, json.loads(bot.heartbeat_file.read_text())["errors"])
+        bot._handle_text = lambda *a, **kw: None
+        api.updates = [{"update_id": 2, "message": self.MSG}]
+        bot.poll_once()
+        self.assertEqual(0, json.loads(bot.heartbeat_file.read_text())["errors"])
+
+    def test_a_failed_update_is_replayed_and_not_lost(self):
+        """The offset is a high-water mark: a failure must stop the batch, or handling a later
+        update would consume the one that was never handled. The pre-existing crash contract
+        (`TestTheSurfaceSurvivesARestart`) and this row agree on that; what D-5 adds is the
+        cause on the pulse, so the replay is visible instead of silent."""
+        bot, api = self._bot()
+        bot._handle_text = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("poison"))
+        api.updates = [{"update_id": 1, "message": self.MSG}]
+        with self.assertRaises(RuntimeError):
+            bot.poll_once()
+        self.assertFalse(bot.offset_file.exists(),
+                         "the offset advanced past a message that was never handled")
+        beat = json.loads(bot.heartbeat_file.read_text())
+        self.assertEqual(1, beat["errors"])
+        self.assertIn("poison", beat["last_error"])
+
+
 class ARefusedUpdateIsConsumed(unittest.TestCase):
     """D-3. A refusal is a handled update, and an unconsumed one comes back forever.
 
@@ -2772,7 +2838,9 @@ class ARefusedUpdateIsConsumed(unittest.TestCase):
         k.actor = actor
         k.run = lambda *a: "ok"
         k.json = lambda *a: []
-        off = _scratch("refused")
+        # A REALISTIC STATE NAME: `heartbeat_file` replaces "-offset" in the offset's name, so a
+        # fixture called plain "offset" makes the pulse and the cursor one file.
+        off = _scratch("refused").with_name("telegram-2-offset")
         return Bot(api, k, off, surface="conversational"), api, off
 
     @staticmethod
