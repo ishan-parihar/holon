@@ -2754,6 +2754,94 @@ class TheBookIsReplacedNotMerged(unittest.TestCase):
         self.assertIsNone(bot.book.employee_of(1, 88))
 
 
+class TheBookIsRefreshedOnTheReadPath(unittest.TestCase):
+    """D-1. The refresh A-2 was closed with had no caller that runs.
+
+    `_load_bindings` is called from three places and every one passes `force=True` -- as does
+    every test -- so the DEFAULT path, the one the docstring describes ("a binding minted at a
+    terminal is visible within a minute"), was executed by nothing. Worse, it could not have run:
+    `_BINDING_TTL` was a local of `__init__` read as `self._BINDING_TTL`, so the first
+    non-forced call raised `AttributeError`.
+
+    MEASURED before the fix: a topic the kernel bound read as `None` through `_who_is_speaking`
+    (the only reader, called on every inbound message), and `bot._load_bindings()` raised
+    `AttributeError: 'Bot' object has no attribute '_BINDING_TTL'`. The suite stayed green
+    because `not force` short-circuits before the attribute is touched.
+
+    Two consequences, both user-visible: a thread bound at a terminal answers with the picker
+    instead of the agent, and `/as` refuses to move that thread because the adapter cannot see
+    the binding it would have to unbind.
+    """
+
+    def _bot(self, rows):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: rows
+        return Bot(api, k, _scratch("refresh"), surface="conversational")
+
+    ROW = {"chat_id": 4242, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def test_a_binding_minted_elsewhere_is_visible_without_force(self):
+        """The whole row: the kernel bound this topic, and the read path must see it."""
+        bot = self._bot([self.ROW])
+        self.assertEqual("emp_rook", bot._who_is_speaking(4242, 11),
+                         "the book is empty until something forces a read the tests never make")
+
+    def test_the_default_refresh_does_not_raise(self):
+        """`_BINDING_TTL` was a local; the reader asked for an attribute that never existed."""
+        bot = self._bot([self.ROW])
+        bot._load_bindings()          # the form a read path uses
+        self.assertEqual("emp_rook", bot.book.employee_of(4242, 11))
+
+    def test_the_window_is_a_window_and_not_a_re_read_per_message(self):
+        """The TTL is the trade: one kernel call a minute, not one per message. A second read
+        inside the window must not re-read, or a busy group pays a subprocess per sentence."""
+        bot = self._bot([self.ROW])
+        calls = []
+        bot.k.json = lambda *a: (calls.append(a), [self.ROW])[1]
+        bot._load_bindings()
+        bot._load_bindings()
+        self.assertEqual(1, len(calls), "the window did not hold")
+        bot._load_bindings(force=True)
+        self.assertEqual(2, len(calls), "force must still re-read")
+
+    def test_as_moves_a_thread_the_kernel_bound(self):
+        """`/as` on a kernel-bound thread: the adapter must SEE the binding to unbind it.
+
+        The stub is stateful on purpose -- a stub that accepts any argv cannot show a refusal,
+        and the kernel really does refuse a re-bind (`org.py:581`).
+        """
+        bot = self._bot([self.ROW])
+        bot.conversational_agents = {"emp_rook", "emp_ada"}
+        calls = []
+        bound = {"who": "emp_rook"}          # the stub is STATEFUL: a stub that accepts any
+                                             # argv cannot show the kernel's refusal
+
+        def run(*argv):
+            calls.append(argv)
+            if argv[:2] == ("topic", "unbind"):
+                bound["who"] = None
+            elif argv[:2] == ("topic", "bind"):
+                if bound["who"]:
+                    raise RuntimeError(f"topic 11 in chat 4242 is already bound to "
+                                       f"{bound['who']}; unbind it first")
+                bound["who"] = argv[4]
+            return "ok"
+
+        bot.k.run = run
+        body, _keys = bot._repoint_thread(4242, 11, "emp_ada")
+        self.assertNotIn("Could not bind", body,
+                         f"the thread was invisible to the adapter, so /as never unbound it: {body}")
+        self.assertEqual(("topic", "unbind", "4242", "11"), calls[0],
+                         "the unbind must come first -- the kernel refuses a re-bind")
+        self.assertEqual(("topic", "bind", "4242", "11", "emp_ada"), calls[1][:5],
+                         "then the target, so the thread is never bound to nobody twice")
+        self.assertEqual(bound["who"], "emp_ada", "the kernel ends up holding the new agent")
+
+
 class TheAllowlistDecidesWhoIsReachable(KernelCase):
 
     def _bot(self, agents=()):
@@ -2890,9 +2978,12 @@ class ThePhoneCanHoldATurn(unittest.TestCase):
                         return "The agent's reply"
                 return S()
         bot._acps = FakeAcps
-        # the topic is bound BEFORE the message: the book is what `_who_is_speaking` reads, and
-        # stubbing `_bind_topic` without seeding it tests a topic nobody owns.
-        bot.book.bind(1, 77, "emp_1", title="Rook")
+        # the topic is bound BEFORE the message, and the binding comes from the KERNEL rather
+        # than a direct `book.bind`: the book is a cache the refresh replaces, so seeding it by
+        # hand and then driving a message tested a row the next refresh deleted (D-1).
+        k.json = lambda *a: ([{"chat_id": 1, "topic_id": 77, "employee_id": "emp_1",
+                               "title": "Rook", "minted_by": "kernel"}]
+                             if a[:2] == ("topic", "list") else [])
         bot._handle_text(1, 77, "hello")
         self.assertEqual(seen.get("text"), "hello",
                          "a text message in a bound topic never reached a turn")

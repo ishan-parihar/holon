@@ -495,6 +495,14 @@ def _escape_markdown(text: str) -> str:
 class Bot:
     """Long-poll, route, render. No state beyond the poll offset and the two-tap gate."""
 
+    # THE WINDOW IS A CLASS ATTRIBUTE BECAUSE THE READER ASKS FOR `self._BINDING_TTL`. It was a
+    # local of `__init__` while `_load_bindings` read the attribute, so the default refresh --
+    # the one the docstring describes, the one a read path uses -- raised `AttributeError` the
+    # first time anything called it. Nothing did: all three call sites and every test pass
+    # `force=True`, and `not force` short-circuits before the attribute is touched, so the suite
+    # was green over a refresh that could not run (D-1, measured 2026-11-25).
+    _BINDING_TTL = 60.0
+
     def __init__(self, api, holon: Holon, offset_file: Path, surface: str = "dashboard") -> None:
         self.api, self.k, self.offset_file = api, holon, offset_file
         # WHICH SURFACE THIS IS, STATED RATHER THAN INFERRED. The dashboard must not answer
@@ -530,7 +538,6 @@ class Bot:
         # group is not. The window is the trade: a binding minted at a terminal is visible within a
         # minute, and a lookup inside the window is free.
         self._bindings_at = 0.0
-        _BINDING_TTL = 60.0
         self.lease = _threads.TurnLease()
         # Set per inbound message by `_handle_text`: the employee the kernel bound to this topic,
         # or None. A write path reads it and refuses when it is None rather than deciding for
@@ -662,7 +669,11 @@ class Bot:
             # second door into the same room, and A-1's whole point was that one closed door.
             return (f"{emp} is not reachable from the phone. "
                     f"The allowlist is in `[conversational] agents`.", None)
-        current = self.book.employee_of(chat_id, topic_id)
+        # THROUGH THE READ PATH, NOT THE BOOK DIRECTLY. This read the raw book, so a /as aimed
+        # at a thread a terminal bound had no binding to unbind: the kernel then refused the
+        # re-bind ("unbind it first") and the command reported a thread it could not move --
+        # while the very next `_who_is_speaking` in the message loop would have seen it.
+        current = self._who_is_speaking(chat_id, topic_id)
         if current == emp:
             return (f"This thread is already talking to {emp}.", _render._nav_rows())
         if current:
@@ -714,9 +725,17 @@ class Bot:
 
         A private chat has no topic and therefore no binding: it is the Chair's own conversation,
         and `chair-check` already answered that.
+
+        THE REFRESH IS HERE, ON THE READ PATH, AND THAT IS THE ROW. A-2 was closed with a TTL
+        window, but the only caller was `force=True` at the three write sites, so a binding
+        minted anywhere else -- a terminal, a previous process, a release tap on another
+        surface -- stayed invisible until a restart. This is the call that makes the window mean
+        what its docstring says; it is one attribute compare inside the window and one indexed
+        kernel read a minute outside it.
         """
         if not topic:
             return None
+        self._load_bindings()
         return self.book.employee_of(chat, topic)
 
     @property
