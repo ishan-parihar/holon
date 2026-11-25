@@ -852,6 +852,88 @@ class EveryScreenFitsOneMessage(unittest.TestCase):
         self.assertGreater(len(seen), 1, "sixty people in one department must paginate")
 
 
+class TheAgentsMarkdownReachesThePhone(unittest.TestCase):
+    """G-7. D-2 sends prose plain, so `**bold**` and `` `code` `` arrived as literal characters.
+    The agent's markdown is now converted to MarkdownV2, and a reply Telegram refuses falls back
+    to plain rather than being lost.
+    """
+
+    def test_bold_italic_and_code_become_entities(self):
+        out = R.to_markdown_v2("**bold** and *it* and `x`")
+        self.assertIn("*bold*", out)
+        self.assertIn("*it*", out)
+        self.assertIn("`x`", out)
+        for marker in ("*", "_", "`"):
+            self.assertEqual(0, out.count(marker) % 2, f"unbalanced {marker}: {out!r}")
+
+    def test_a_link_keeps_its_label_and_target(self):
+        out = R.to_markdown_v2("see [the docs](https://example.test/a_b)")
+        self.assertIn("[the docs](https://example.test/a_b)", out)
+
+    def test_prose_specials_are_escaped(self):
+        out = R.to_markdown_v2("1. a.b — c! (d)")
+        self.assertIn("1\\. a\\.b", out)
+        self.assertIn("\\!", out)
+
+    def test_a_lone_marker_does_not_break_the_message(self):
+        """A model writes `2 * 3` and an unmatched backtick; both must survive as text.
+
+        Only an UNESCAPED marker needs a partner: `\\*` is a literal asterisk and is balanced by
+        itself, so the guard strips escapes before counting.
+        """
+        import re as _re
+        for text in ("2 * 3", "a ` b", "**unclosed", "snake_case_name"):
+            out = R.to_markdown_v2(text)
+            bare = _re.sub(r"\\(.)", "", out)
+            for marker in ("*", "`", "_"):
+                self.assertEqual(0, bare.count(marker) % 2,
+                                 f"{text!r} left {marker} unbalanced: {out!r}")
+
+    def test_a_fence_is_preserved_verbatim(self):
+        out = R.to_markdown_v2("```python\nx = 1\n```")
+        self.assertIn("```python", out)
+        self.assertIn("x = 1", out)
+
+    def test_a_refused_format_falls_back_to_plain(self):
+        import sys
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
+        from holon_telegram import Bot, FakeApi, Holon
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, Path(tempfile.mkdtemp()) / "telegram-1-offset", surface="conversational")
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                api.sent.append((method, payload))   # the test reads the original recorder
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if payload.get("parse_mode") == "MarkdownV2":
+                    return {"ok": False, "error_code": 400,
+                            "description": "Bad Request: can't parse entities"}
+                return {"ok": True}
+
+        bot.api = _Api()
+        ok = bot._send(42, "**bold**", markdown=True)
+        self.assertTrue(ok, "the fallback did not deliver the reply")
+        self.assertEqual(2, calls["n"], "the formatted send was not retried as plain")
+        self.assertNotIn("parse_mode", api.sent[-1][1],
+                         "the fallback must not carry the mode that was refused")
+
+    def test_a_plain_send_is_untouched(self):
+        import sys
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "telegram"))
+        from holon_telegram import Bot, FakeApi, Holon
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, Path(tempfile.mkdtemp()) / "telegram-1-offset", surface="conversational")
+        bot._send(42, "**bold**", mode=None)
+        self.assertNotIn("parse_mode", [p for m, p in api.sent if m == "sendMessage"][0])
+
+
 class AnEntityNeverSpansTwoPieces(unittest.TestCase):
     """G-1. A long line was cut by characters, so a code span or a bold pair could straddle the
     boundary -- and Telegram refuses a piece with an unclosed entity (400 "can't find end of the

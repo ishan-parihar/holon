@@ -440,6 +440,79 @@ def redact_paths(text: str) -> str:
 
 # ── fitting: one message into Telegram-sized pieces ─────────────────────────
 
+# ── the agent's markdown ──────────────────────────────────────────────────────
+#
+# A model writes markdown; Telegram only understands MarkdownV2 (or nothing). D-2 fixed the 400 by
+# sending prose plain, which is safe and ugly: `**bold**` arrives as ten characters of punctuation.
+# This converts the subset a model actually emits -- fences, inline code, bold, italic, links --
+# and escapes everything else, so an unmatched marker is text rather than a broken entity (G-7).
+#
+# The order is the whole algorithm: code is lifted out FIRST (its contents are literal), then the
+# emphasis markers are tokenised, and only the runs BETWEEN tokens are escaped. Escaping first and
+# un-escaping after is how the previous attempt produced a backslash before every full stop.
+
+_MD_ESCAPE = re.compile(r"([_*`\[\]()~>#+\-=|{}.!])")
+_FENCE_RE = re.compile(r"```([\w+-]*)\n?([\s\S]*?)```", re.S)
+_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)\)")
+_STRONG_RE = re.compile(r"(\*\*|__)(?=\S)([\s\S]*?\S)\1")
+# The lookarounds keep a `**bold**` pair out of the italic arm: without `(?!\1)` the italic
+# pattern matches the OUTER two asterisks and re-emits the text unchanged, which is how the
+# first draft of this converter returned its input.
+_EM_RE = re.compile(r"(?<![\w*_])([*_])(?!\1)(?=\S)([\s\S]*?\S)(?<!\1)\1(?![\w*_])")
+_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+
+def _md_escape(text: str) -> str:
+    return _MD_ESCAPE.sub(r"\\\1", text)
+
+
+def to_markdown_v2(text: str) -> str:
+    """Convert the markdown a model writes into text Telegram's MarkdownV2 will accept.
+
+    Unsupported constructs are left as escaped text rather than dropped: a reply that loses a
+    table is worse than one that shows the pipes.
+    """
+    body = str(text or "")
+    if not body.strip():
+        return ""
+    out: list[str] = []
+    pos = 0
+    for fence in _FENCE_RE.finditer(body):
+        out.append(_inline(body[pos:fence.start()]))
+        lang, code = fence.group(1), fence.group(2)
+        out.append("```" + lang + "\n" + code.rstrip("\n") + "\n```")
+        pos = fence.end()
+    out.append(_inline(body[pos:]))
+    return "".join(out)
+
+
+def _inline(text: str) -> str:
+    """Emphasis, code and links for one non-fence run, with the rest escaped."""
+    if not text:
+        return ""
+    tokens: list[tuple[int, int, str]] = []
+    for regex, render in ((_CODE_RE, lambda m: "`" + m.group(1) + "`"),
+                          (_LINK_RE, lambda m: "[" + m.group(1) + "](" + m.group(2) + ")"),
+                          (_STRONG_RE, lambda m: ("*" if m.group(1) == "**" else "_")
+                           + m.group(2) + ("*" if m.group(1) == "**" else "_")),
+                          (_EM_RE, lambda m: m.group(1) + m.group(2) + m.group(1))):
+        for m in regex.finditer(text):
+            tokens.append((m.start(), m.end(), render(m)))
+    if not tokens:
+        return _md_escape(text)
+    tokens.sort()
+    out: list[str] = []
+    at = 0
+    for start, end, rendered in tokens:
+        if start < at:
+            continue            # a token nested inside one already taken
+        out.append(_md_escape(text[at:start]))
+        out.append(rendered)
+        at = end
+    out.append(_md_escape(text[at:]))
+    return "".join(out)
+
+
 # MARKDOWNV2 ENTITIES THAT MUST NOT SPAN TWO PIECES. A piece that ends inside one is refused
 # by Telegram with 400 "can't find end of the entity" -- and the whole piece is lost, which is
 # ~3,500 characters the reader should have seen (G-1, measured 2026-11-25: a code span cut at

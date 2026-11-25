@@ -2950,7 +2950,7 @@ class TheTurnIsRecordedInTheKernel(unittest.TestCase):
         bot, api = self._bot()
         bot.topic_employee = "emp_rook"
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append(text) or True
         k = bot.k
         k.run = lambda *a: (_ for _ in ()).throw(RuntimeError("the database is locked"))
         bot._answer_locked(1, "what is the status?", topic=77)
@@ -3107,7 +3107,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot, api = self._bot()
         bot.topic_employee = None
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append((text, keys)) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append((text, keys)) or True
         bot._answer_sentence(1, "hello?", topic=77)
         self.assertTrue(sent, "the unbound thread said nothing")
         flat = [b for row in (sent[0][1] or []) for b in row]
@@ -3139,7 +3139,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot, _api = self._bot()
         bot.topic_employee = None
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append(text) or True
         bot._answer_sentence(1, "first", topic=77)
         bot._answer_sentence(1, "second", topic=77)
         pickers = [s for s in sent if "who" in s.lower() or "agent" in s.lower()]
@@ -3150,7 +3150,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot.topic_employee = "emp_rook"
         bot._agent_turn = lambda text, topic, employee: "the agent answered"
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append(text) or True
         bot._answer_sentence(1, "hello", topic=77)
         self.assertFalse(any("who" in s.lower() for s in sent),
                          "a bound thread was asked who it meant")
@@ -3189,7 +3189,7 @@ class TheDashboardDoesNotAnswerSentences(unittest.TestCase):
     def test_the_dashboard_points_at_the_conversational_bot(self):
         bot = self._bot("dashboard")
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append(text) or True
         bot._answer_sentence(1, "what is the status?", topic=None)
         self.assertTrue(sent, "the dashboard said nothing at all")
         self.assertIn("conversational", sent[0].lower(),
@@ -3229,7 +3229,7 @@ class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
     def test_it_says_the_agent_is_unavailable_and_offers_the_picker(self):
         bot = self._bot()
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append((text, keys)) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: sent.append((text, keys)) or True
         bot._answer_locked(1, "hello", topic=77)
         self.assertTrue(sent, "a dead agent left the thread silent")
         text, keys = sent[0]
@@ -3244,7 +3244,7 @@ class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
         asked = []
         bot._answerer = lambda worker=None: type("W", (), {
             "ask": lambda self, t: asked.append(t) or "a dashboard answer"})()
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2", markdown=False: True
         bot._answer_locked(1, "hello", topic=77)
         self.assertEqual([], asked, "the dashboard answered inside a bound thread")
 
@@ -3522,16 +3522,20 @@ class TheAgentsProseReachesThePhone(unittest.TestCase):
     def _payloads(self, api):
         return [p for m, p in api.sent if m == "sendMessage"]
 
-    def test_the_agent_reply_is_not_sent_under_a_mode_it_would_break(self):
+    def test_the_agent_reply_is_converted_and_survives_a_refusal(self):
+        """D-2 sent prose plain; G-7 converts it and falls back to plain if Telegram refuses.
+
+        The reply is arbitrary text, so MarkdownV2 can still reject it -- which is why the
+        formatted send has a plain fallback rather than a `False` nobody reads (G-5).
+        """
         bot, api = self._bot(self.REPLY)
         bot.topic_employee = "emp_rook"
         bot._answer_locked(4242, "what is ready?", 11)
         sent = self._payloads(api)
         self.assertTrue(sent, "the reply never reached the wire")
-        self.assertNotIn("parse_mode", sent[0],
-                         "prose under MarkdownV2 is a 400 the moment it contains a full stop")
-        self.assertIn(self.REPLY, sent[0]["text"],
-                      "the reply must arrive verbatim, not escaped into a wall of backslashes")
+        self.assertEqual("MarkdownV2", sent[0].get("parse_mode"),
+                         "the agent's markdown is converted, not shown as punctuation")
+        self.assertNotIn("**", sent[0]["text"], "the model's markers survived as text")
 
     def test_the_read_only_workers_answer_is_prose_too(self):
         """The same seam one branch over: the worker composes a sentence from kernel data."""
