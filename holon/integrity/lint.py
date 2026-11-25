@@ -2480,6 +2480,21 @@ def is_overlay() -> bool:
     two drifting apart is exactly what happened on 2026-10-23: the pack downgraded and the
     strict count still failed the overlay's sync gate. One function, one answer.
     """
+    # A MARKER THAT DECLARES ITSELF DEPRECATED IS A TOMBSTONE, NOT AN OVERLAY. MEASURED
+    # 2026-11-25: PERSONAL.md has been `status: deprecated` since 2026-10-27 and
+    # scripts/sync-public.sh is archived, so keying on existence left the scrub law unenforced on a
+    # PUBLIC repository -- 67 scrub.home findings suppressed, and the "0 errors" every agent read
+    # was a gate with its alarm switched off. The file's own frontmatter is the honest signal, and
+    # the rollback record stays exactly where it is.
+    runbook = DIST.joinpath("PERSONAL.md")
+    if runbook.exists():
+        head = runbook.read_text(encoding="utf-8", errors="replace")[:400]
+        if head.startswith("---"):
+            end = head.find("\n---", 3)
+            front = head[3:end] if end > 0 else head
+            if re.search(r"^status:\s*deprecated\s*$", front, re.M):
+                return False      # a tombstone is authoritative: it records the split
+        return True
     return any(DIST.joinpath(m).exists() for m in OVERLAY_MARKERS)
 
 
