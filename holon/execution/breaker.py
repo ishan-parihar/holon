@@ -94,7 +94,11 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
         # It ran, and reported failure. A second attempt is the same command failing the same way,
         # so this is efficacy: no retry, a rework.
         return "efficacy", 0
-    if cls in ("route_timeout", "deadline", "no_output"):
+    if cls in ("route_timeout", "deadline", "no_output", "rate_limit"):
+        # A throttle is the provider's, not the work's: it gets the transient budget and a retry,
+        # exactly like a timeout. Before `rate_limit` existed these runs were classed
+        # `command_error` and gated at efficacy with zero retries -- two design-aesthetics gates
+        # were held for a 429 that had already passed (2026-11-23).
         return "agent", max(0, vocab.BREAKER_THRESHOLDS["agent"] - 1)
     # NULL and 'unknown': ONE retry, not zero. FOUND BY THE ROUND-32 REVIEW (S1): with zero, the
     # FIRST unclassified failure gates, and a NULL class has no `[breaker] class_checks` key, so

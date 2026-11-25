@@ -49,6 +49,19 @@ _PATTERNS = (
     # and prose quotes.
     ("result_landed", re.compile(
         r"result was already in|flush on a closed handle", re.I)),
+    # THE PROVIDER REFUSED THE ROUTE AS THROTTLED. Measured live 2026-11-23: two design-aesthetics
+    # runs (gates work:tsk_01M84AZERX8Z77HQW071TY2QXG and work:tsk_01M84823BSR75RPH2BAEPE6YQ3) ended
+    # with the driver's own terminal line `dsh: RATE_LIMIT: 429 ... chain_throttled ... every provider
+    # in the chain is throttled`, and BOTH were classed `command_error` -- because an inner bash probe
+    # the agent had run printed `[exit] 1`, and the command_error regex matches any `[exit] N` line in
+    # the log, not only the run's own. A transient throttle was recorded as a work defect and gated
+    # the work at efficacy with ZERO retries.
+    #
+    # ANCHORED ON THE DRIVER'S PREFIX, for the reason the result_landed note above gives: the agent
+    # writes prose and prose quotes. A body that merely mentions a 429 it worked around is not a run
+    # that died of one; `dsh: RATE_LIMIT` is the driver speaking about the run's fate.
+    ("rate_limit", re.compile(
+        r"dsh:\s*RATE_LIMIT|rate_limit_error|chain_throttled", re.I)),
     # The route answered late or not at all. Measured: 35 runs carrying the gateway's own
     # "HTTP 504 ... upstream_timeout" and 5 carrying the harness's loop ceiling ("request timed out
     # after Ns (loop request_timeout ceiling)"). The gateway's deadline is the gateway's.

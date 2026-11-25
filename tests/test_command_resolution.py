@@ -122,5 +122,39 @@ class ScratchStepCase(KernelCase):
         self.assertIn(str(self.workdir), log, "the body ran and printed its own cwd")
 
 
+class QuotedPipesAreNotPipes(unittest.TestCase):
+    """A `|` inside a quoted argument is data, not a shell pipe.
+
+    Measured live 2026-11-24: design-aesthetics gate work:tsk_01M82ZQVFC2NC3YY5HPN8SKAXG
+    was refused because a printf argument held a markdown table's pipes. The splitter broke
+    on them, the fragments became bogus command positions, and `command_resolves` returned
+    False for a body that exits 0. The refusal message named `mkdir`, which was innocent.
+    """
+
+    def test_a_pipe_inside_single_quotes_is_not_a_separator(self):
+        # The whole printf is ONE segment, and the safety valve DROPS a segment holding a
+        # quote -- "the shell decides" -- so there are no positions to resolve. What matters
+        # is that the fragments are gone: they were what the gate refused.
+        cmd = "printf '%s\\n' '# Ledger' '| msg_id | title |' '|---|---|---|---|' > /tmp/l.md"
+        self.assertEqual(svc._command_positions(cmd), [],
+                         "one quoted segment, dropped whole -- no bogus fragments")
+
+    def test_a_pipe_inside_double_quotes_is_not_a_separator(self):
+        self.assertEqual(svc._command_positions('printf "%s" "a | b" > /tmp/x.md'), [])
+
+    def test_the_quoted_command_resolves(self):
+        """The gate must not refuse a command that runs."""
+        self.assertTrue(svc.command_resolves("printf '%s\\n' 'a | b' > /tmp/_q14.md"))
+
+    def test_a_real_pipe_still_splits(self):
+        """The other half: a fix that stops splitting everywhere is worse."""
+        self.assertEqual(len(svc._command_positions("a.py | b.py")), 2)
+        self.assertEqual(len(svc._command_positions("x.py && y.py")), 2)
+        self.assertEqual(len(svc._command_positions("p.py; q.py")), 2)
+
+    def test_an_escaped_quote_does_not_end_the_string(self):
+        self.assertEqual(svc._command_positions(r"printf '%s' 'it\'s a | b' > /tmp/x.md"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

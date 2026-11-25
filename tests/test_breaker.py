@@ -211,6 +211,30 @@ class VocabCase(unittest.TestCase):
         self.assertEqual(set(vocab.BREAKER_THRESHOLDS), set(vocab.FAILURE_MODES))
 
 
+class RateLimitIsTransient(unittest.TestCase):
+    """A provider throttle must not be treated as a work defect.
+
+    Measured live 2026-11-23: two design-aesthetics runs ended with the driver's
+    `dsh: RATE_LIMIT: 429 ... chain_throttled` and were classed `command_error`, because an
+    inner bash probe printed `[exit] 1` and the command_error regex matches ANY `[exit] N`
+    line. Both were gated at efficacy with ZERO retries for a condition that had passed.
+    """
+
+    def test_rate_limit_gets_the_transient_budget(self):
+        mode, retries = breaker.disposition_for("execution", "rate_limit")
+        self.assertEqual(mode, "agent")
+        self.assertGreater(retries, 0, "a throttle must be retried, not gated at zero")
+
+    def test_rate_limit_matches_the_transient_family(self):
+        self.assertEqual(breaker.disposition_for("execution", "rate_limit"),
+                         breaker.disposition_for("execution", "route_timeout"))
+
+    def test_command_error_is_unchanged(self):
+        """The other half: this fix must not soften a real command failure."""
+        self.assertEqual(breaker.disposition_for("execution", "command_error"),
+                         ("efficacy", 0))
+
+
 if __name__ == "__main__":
     unittest.main()
 

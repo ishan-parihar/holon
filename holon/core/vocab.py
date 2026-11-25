@@ -170,6 +170,13 @@ FAILURE_CLASSES = (
     # log ending "the run's result was already in" and no evidence field. Named so it can be
     # counted and cleared rather than sitting in the unexplained bucket forever.
     "result_landed",
+    # The provider refused the route as THROTTLED. Measured live 2026-11-23: two design-aesthetics
+    # runs ended with the driver's terminal `dsh: RATE_LIMIT: 429 ... chain_throttled ... every
+    # provider in the chain is throttled`, and BOTH were classed `command_error` -- an inner bash
+    # probe's `[exit] 1` matched the command_error regex, and the classifier had no throttle pattern
+    # at all. The work was then gated at efficacy with ZERO retries for a condition that had already
+    # passed. A throttle is the provider's; it belongs with the transients.
+    "rate_limit",
 )
 # HOW A FAILURE IS DISPOSED OF, which is a different question from what broke.
 #
