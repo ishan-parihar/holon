@@ -296,6 +296,11 @@ defect and the guard named in the same commit (`ref.guard`). Lint before every c
 Rows 1-4 are the ones that make the surface work; 5-9 are the ones that keep it working; 10-12 are
 decisions; 13 is cleanup.
 
+Row 1 is **shipped** (`0438ae0`, ledger 254). Three lessons carried forward: a stub that accepts any
+argv cannot show a refusal; a test that seeds a cache the production path replaces tests a row the
+next refresh deletes; and the only guard that matters here is one that fails when the refresh is
+removed from the read path.
+
 ## §6 How each row is proved
 
 - D-1: bind in a stub kernel, read through `_who_is_speaking` with no `force`, require the employee;
