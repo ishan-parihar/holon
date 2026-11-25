@@ -487,6 +487,63 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheDashboardDoesNotOfferAnAgent(unittest.TestCase):
+    """D-7. The dashboard rendered `agent:` buttons and then refused to talk in the thread.
+
+    A tap created and bound a topic; the next sentence in it was answered "This is the control
+    surface". The kernel keys a binding on `(chat, topic)`, not on a surface, so with both bots
+    in one group a bound thread could be answered twice -- once by the agent, once by the
+    dashboard's refusal.
+    """
+
+    def _bot(self, surface="dashboard"):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: ([{"id": "emp_rook", "name": "Rook", "status": "active",
+                               "roles": ["hod"]}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("door"), surface=surface)
+        bot.conversational_agents = {"emp_rook"}
+        return bot, api
+
+    def test_the_dashboard_names_the_other_bot_and_offers_no_agent(self):
+        bot, api = self._bot()
+        bot._command(42, "/agents")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent)
+        flat = [b for row in (sent[0].get("reply_markup") or {}).get("inline_keyboard", [])
+                for b in row]
+        self.assertFalse([b for b in flat if b.get("callback_data", "").startswith("agent:")],
+                         "the dashboard offered a thread it cannot talk in")
+        self.assertIn("conversational", sent[0]["text"])
+
+    def test_the_dashboard_refuses_the_tap_without_creating_a_topic(self):
+        bot, api = self._bot()
+        bot._callback(42, {"id": "cb", "data": "agent:emp_rook",
+                           "message": {"message_id": 5, "chat": {"id": 42}}})
+        self.assertFalse([c for c, _p in api.sent if c == "createForumTopic"],
+                         "a topic was created on the surface that cannot hold the conversation")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(any("conversational" in (p.get("text") or "") for p in sent))
+
+    def test_the_conversational_surface_still_offers_its_agents(self):
+        """The other half: the gate must not close the surface that can serve."""
+        bot, api = self._bot(surface="conversational")
+        bot._command(42, "/agents")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        flat = [b for row in (sent[0].get("reply_markup") or {}).get("inline_keyboard", [])
+                for b in row]
+        self.assertTrue([b for b in flat if b.get("callback_data", "").startswith("agent:")])
+
+    def test_the_name_comes_from_config_and_is_never_guessed(self):
+        bot, _api = self._bot()
+        self.assertEqual("", bot.conversational_bot, "an unnamed bot must not be invented")
+        bot.k.json = lambda *a: {"sections": {"conversational": {"bot": {"value": "@someone"}}}}
+        bot.k._config_cache = None
+        self.assertEqual("@someone", bot.conversational_bot)
+
+
 class AThreadKeepsItsReplies(unittest.TestCase):
     """D-6. A reply sent without `message_thread_id` lands in General, not the thread.
 
@@ -2201,7 +2258,7 @@ class TheConversationalHalfHasLiveCallers(unittest.TestCase):
         k.run = lambda *a: "RAN"
         k.json = lambda *a: (employees if a[:2] == ("emp", "list") else
                              bindings if a[:2] == ("topic", "list") else [])
-        return Bot(api, k, _scratch("livecallers")), api
+        return Bot(api, k, _scratch("livecallers"), surface="conversational"), api
 
     # -- 1. createForumTopic: a topic must be able to come into existence --
     def test_the_adapter_can_create_a_topic(self):
@@ -2284,7 +2341,7 @@ class TheAgentTapOpensAThread(unittest.TestCase):
                              [{"chat_id": 1, "topic_id": 77, "employee_id": "emp_rook",
                                "title": "Rook", "minted_by": "kernel", "retired": False}]
                              if a[:2] == ("topic", "list") else [])
-        bot = Bot(api, k, _scratch("agenttap"))
+        bot = Bot(api, k, _scratch("agenttap"), surface="conversational")
         bot._new_topic_result = (thread, "")
         return bot, api, calls
 
@@ -3190,7 +3247,7 @@ class TheAllowlistDecidesWhoIsReachable(KernelCase):
         k.json = lambda *a: [{"id": "emp_rook", "name": "Rook", "status": "active"},
                              {"id": "emp_maker", "name": "Maker", "status": "active"},
                              {"id": "emp_gone", "name": "Gone", "status": "retired"}]
-        bot = Bot(api, k, _scratch("allowlist"))
+        bot = Bot(api, k, _scratch("allowlist"), surface="conversational")
         bot.conversational_agents = list(agents)
         return bot
 
@@ -3221,7 +3278,7 @@ class TheAllowlistDecidesWhoIsReachable(KernelCase):
         k.actor = lambda i: vocab.CHAIR
         k.run = lambda *a: "RAN"
         k.json = lambda *a: [{"id": "emp_rook", "name": "Rook", "status": "active"}]
-        bot = Bot(api, k, _scratch("allowlist2"))
+        bot = Bot(api, k, _scratch("allowlist2"), surface="conversational")
         bot.conversational_agents = ["emp_rook"]
         # a callback naming an id that is not in the allowlist, and not on the roster at all
         bot._callback(1, {"id": "cb", "data": "agent:emp_maker",

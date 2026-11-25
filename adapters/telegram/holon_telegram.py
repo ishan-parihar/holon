@@ -421,6 +421,41 @@ class Holon:
             self.ok = False
             return {}
 
+    @property
+    def config(self) -> dict:
+        """The instance's configuration as a plain nested dict, from the kernel's own reader.
+
+        WHY THIS HAD TO EXIST. `conversational_agents` and `_acps` both read `self.k.config`,
+        and this class had no such attribute -- so each read raised `AttributeError`, each
+        `except Exception` swallowed it, and the live surface ran with an EMPTY allowlist and an
+        EMPTY runtime socket. MEASURED 2026-11-25: `[conversational] agents` named 10 people,
+        `enabled = true`, and the picker said "Nobody is reachable from the phone yet";
+        `AcpClient.command()` was `()`. A-1 was "a config block with no reader"; this is the
+        same defect one layer in -- a reader with no source.
+
+        `holon config show` nests each value as `{"value": ..., "type": ..., "source": ...}`;
+        this flattens it, and caches, because a poll must not spawn a subprocess per message.
+        """
+        got = getattr(self, "_config_cache", None)
+        if got is not None:
+            return got
+        raw = self.json("config", "show")
+        sections = raw.get("sections") if isinstance(raw, dict) else None
+        out: dict = {}
+        for name, keys in (sections or {}).items():
+            if not isinstance(keys, dict):
+                continue
+            out[str(name)] = {str(k): (v.get("value") if isinstance(v, dict) else v)
+                              for k, v in keys.items()}
+        self._config_cache = out
+        return out
+
+    @config.setter
+    def config(self, value) -> None:
+        # The seam the tests use, the same shape as `conversational_agents`: a caller states the
+        # configuration it wants without inventing a config file per test.
+        self._config_cache = dict(value or {})
+
     def actor(self, identity: str) -> str | None:
         """Who this channel identity is, per the kernel's ONE rule (R5).
 
@@ -766,6 +801,33 @@ class Bot:
         # The seam the tests use, the same as `_answerer(worker=)`: a caller states the allowlist
         # it wants without inventing a config file per test.
         self._conversational_agents = {str(a) for a in (value or [])}
+
+    @property
+    def conversational_bot(self) -> str:
+        """The other surface's bot, as the dashboard names it. Empty means "the other bot".
+
+        A config value, not a guess: the adapter cannot know another token's username without a
+        network call, and the instance is where a host-specific name belongs (AGENTS.md).
+        """
+        try:
+            cfg = self.k.config.get("conversational") or {}
+        except Exception:
+            cfg = {}
+        return str(cfg.get("bot") or "").strip()
+
+    def _agents_door(self) -> tuple:
+        """Where the dashboard sends a reader who wants an agent, instead of a dead end.
+
+        D-7. `/agents` and the `Agents` nav button rendered `agent:<emp>` buttons on BOTH
+        surfaces. A tap created and bound a topic, and the next sentence in it was answered
+        "This is the control surface" -- the dashboard offering what it cannot serve. The
+        kernel keys a binding on `(chat, topic)`, not on a surface, so with both bots in one
+        group a bound thread could also be answered twice.
+        """
+        who = self.conversational_bot
+        target = f" ({who})" if who else ""
+        return (f"Agents are on the conversational bot{target}: open its chat and use /agents "
+                f"there. This is the control surface -- screens and buttons.", _render._nav_rows())
 
     def _agent_label(self, employee: str) -> str:
         """`Rook · Operations` -- the person, and the department that answers for them.
@@ -1450,6 +1512,11 @@ class Bot:
             # R4. The conversational half's front door: who can be talked to. Retired employees
             # are filtered by the adapter rather than offered and then refused -- a button that
             # leads to a refusal is worse than an absent button.
+            if self.surface != "conversational":
+                # D-7: the dashboard must not offer a thread it will refuse to talk in.
+                body, keys = self._agents_door()
+                self._send(chat, body, keys, topic=topic)
+                return
             rows = self.k.json("emp", "list")
             allowed = self.conversational_agents
             people = [r for r in (rows if isinstance(rows, list) else [])
@@ -1532,6 +1599,11 @@ class Bot:
             # on an agent opens a topic and binds it, in that order: a topic that failed to be
             # created is never bound to anyone.
             self.api.send("answerCallbackQuery", {"callback_query_id": cb["id"]})
+            if self.surface != "conversational":
+                # D-7: no topic is created on a surface that cannot hold the conversation.
+                body, keys = self._agents_door()
+                self._send(chat, body, keys, topic=topic)
+                return
             # `agent:<employee>` splits into two parts, so the id is `action`, not `rid` -- and
             # `agent:release:<topic>` splits into three, where the topic is. Reading `rid` for
             # both is how the first draft answered "that button carried no agent" to a correct tap.
