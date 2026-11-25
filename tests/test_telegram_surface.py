@@ -489,6 +489,100 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheIndicatorCoversTheTurn(unittest.TestCase):
+    """The keep-alive was started and stopped AROUND THE RESET, not around the turn:
+
+        with _TypingKeepAlive(self, chat, topic):
+            self._last_tool = ""
+        reply = self._agent_turn(...)
+
+    So the thread lived for microseconds and the reader still saw nothing for the whole turn.
+    The old test passed by luck -- one tick landing inside that window.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self, turn_s):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("cover"), surface="conversational")
+
+        class _S:
+            def turn(self, text, **kw):
+                time.sleep(turn_s)
+                return "done"
+
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: _S()})()
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_the_indicator_runs_for_the_whole_turn(self):
+        bot, api = self._bot(0.3)
+        with mock.patch.object(_adapter._TypingKeepAlive, "INTERVAL", 0.02):
+            bot._answer_locked(42, "hi", 11)
+        typing = [p for m, p in api.sent
+                  if m == "sendChatAction" and p.get("action") == "typing"]
+        self.assertGreaterEqual(len(typing), 5,
+                                f"the keep-alive covered {len(typing)} ticks of a 300 ms turn")
+
+    def test_it_stops_when_the_turn_ends(self):
+        bot, api = self._bot(0.1)
+        with mock.patch.object(_adapter._TypingKeepAlive, "INTERVAL", 0.02):
+            bot._answer_locked(42, "hi", 11)
+        sent = len([p for m, p in api.sent if m == "sendChatAction"])
+        time.sleep(0.15)
+        self.assertEqual(sent, len([p for m, p in api.sent if m == "sendChatAction"]),
+                         "the keep-alive outlived the turn")
+
+
+class TheRetryDoesNotResendWhatArrived(unittest.TestCase):
+    """A 429 on the LAST piece of a three-piece reply made `_answer_locked` resend the WHOLE
+    body, so pieces 1 and 2 arrived twice. `_send` already retries the piece that failed; the
+    outer retry is the one that duplicates.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, _scratch("resend"), surface="conversational")
+        return bot, api
+
+    def test_a_partial_flood_does_not_duplicate_the_earlier_pieces(self):
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "y" * 9000})()})()
+        bot.topic_employee = "emp_rook"
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                api.sent.append((method, payload))
+                # The LAST piece is refused every time, so the inner retry fails too and the
+                # outer one is the only thing left -- which is the path that duplicates.
+                if str(payload.get("text", "")).startswith("(3/"):
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True}
+
+        bot.api = _Api()
+        with mock.patch.object(_adapter.time, "sleep", lambda s: None), \
+             contextlib.redirect_stderr(io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        texts = [p["text"] for m, p in api.sent if m == "sendMessage"]
+        first = [t for t in texts if t.startswith("(1/")]
+        self.assertEqual(1, len(first),
+                         f"piece 1 was delivered {len(first)} times: the retry resent the body")
+
+
 class TheReadmeKnowsTheSurface(unittest.TestCase):
     """Red team R-4. The README is the install path's only narrative, and it did not know about
     `/stop`, the typing indicator or the tool line.
