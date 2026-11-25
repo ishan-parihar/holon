@@ -531,14 +531,24 @@ class PeopleAndHealthAndHomeRender(unittest.TestCase):
         for label in ("Teams", "Needs you", "In flight", "Attention", "Last heartbeat"):
             self.assertTrue(any(line.startswith(label) for line in lines), label)
         flat = [b for row in keyboard for b in row]
-        self.assertEqual(2, len(keyboard), "home offers exactly the two-row nav")
+        # Three rows since 2026-11-24 (Why stuck / Window / Agents). The count moved because the
+        # nav listed 6 of 13 screens; the row-width guard in `TheNavReachesTheScreensThatExist`
+        # is what keeps a third row from becoming a menu.
+        self.assertEqual(3, len(keyboard), "home offers exactly the three-row nav")
         self.assertTrue(flat)
 
-    def test_an_unknown_screen_renders_home(self):
+    def test_an_unknown_screen_is_refused_not_rendered_as_home(self):
+        """THIS TEST USED TO ASSERT THE DEFECT.
+
+        It pinned `screen("no-such-screen")` rendering the org summary, which was the silent-empty
+        shape: a typo in a callback or a renamed screen produced a plausible screen rather than an
+        error, so the defect was invisible. The adapter's own dispatcher refuses at its tail;
+        now both do. See `AnUnknownScreenNameRefuses` for the full argument.
+        """
         rows = _rows_of(decisions=1)
         text, keyboard = R.screen("no-such-screen", rows, teams=1)
-        self.assertIn("Teams", text)
-        self.assertEqual(_nav_rows(), keyboard)
+        self.assertNotIn("Teams", text)
+        self.assertIn("no-such-screen", text, "the refusal must name what was asked for")
 
 
 class PathsNeverLeakWhereTheHostRuns(unittest.TestCase):
@@ -842,6 +852,60 @@ class EveryScreenFitsOneMessage(unittest.TestCase):
         self.assertGreater(len(seen), 1, "sixty people in one department must paginate")
 
 
+class AnEntityNeverSpansTwoPieces(unittest.TestCase):
+    """G-1. A long line was cut by characters, so a code span or a bold pair could straddle the
+    boundary -- and Telegram refuses a piece with an unclosed entity (400 "can't find end of the
+    entity"), losing ~3,500 characters the reader should have seen.
+
+    MEASURED before the fix: `"a"*3498 + "`x`" + "b"*200` split with ONE backtick in piece 0, at
+    offsets 3498 and 3499 for both a code span and a `**bold**` pair. The sweep below is the guard:
+    it tries every offset around the boundary rather than one chosen one, because the defect only
+    appears at the offsets where the cut lands inside the marker.
+    """
+
+    def _pieces(self, text, markdown=True):
+        return R.fit(text, [], markdown=markdown)
+
+    def test_a_code_span_cut_at_the_boundary_is_balanced_in_both_pieces(self):
+        for pad in range(3490, 3510):
+            text = "a" * pad + "`x`" + "b" * 200
+            pieces = self._pieces(text)
+            self.assertGreater(len(pieces), 1, f"no split at {pad}")
+            for n, (piece, _keys) in enumerate(pieces):
+                self.assertEqual(0, piece.count("`") % 2,
+                                 f"piece {n} at offset {pad} ends inside a code span: "
+                                 f"{piece[-20:]!r}")
+
+    def test_a_bold_pair_cut_at_the_boundary_is_balanced(self):
+        for pad in range(3490, 3510):
+            text = "a" * pad + "**x**" + "b" * 200
+            for n, (piece, _keys) in enumerate(self._pieces(text)):
+                self.assertEqual(0, piece.count("*") % 2,
+                                 f"piece {n} at offset {pad} ends inside a bold pair")
+
+    def test_the_pieces_still_carry_the_whole_text(self):
+        """Balance must not cost content: the reader still gets every character, once."""
+        text = "a" * 3498 + "`x`" + "b" * 200
+        joined = "".join(p for p, _k in self._pieces(text))
+        # the closers and openers are the only additions, so stripping them restores the input
+        stripped = joined.replace("`", "")
+        self.assertEqual(text.replace("`", ""), stripped)
+
+    def test_plain_text_is_not_padded_with_markers(self):
+        """A mode-less send has no entities to balance, so a carry would be visible rubbish."""
+        text = "a" * 3498 + "`x`" + "b" * 200
+        joined = "".join(p for p, _k in self._pieces(text, markdown=False))
+        self.assertEqual(text, joined, "plain text gained marker characters")
+
+    def test_a_fence_is_closed_and_reopened_with_its_language(self):
+        text = "```python\n" + "x = 1\n" * 900 + "```\n"
+        pieces = self._pieces(text)
+        self.assertGreater(len(pieces), 1)
+        for n, (piece, _keys) in enumerate(pieces[:-1]):
+            self.assertEqual(0, piece.count("```") % 2,
+                             f"piece {n} leaves a fence open")
+
+
 class TheSurfaceAgreesWithTheKernel(unittest.TestCase):
     """The cross-seam guard: this pure module restates the kernel's tokens as data.
 
@@ -942,3 +1006,183 @@ class TestIncidentsGroupByFailureClass(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheAuthorityGapIsOnTheSurface(unittest.TestCase):
+    """T-1, and the first row of the 2026-11-24 plan.
+
+    Measured live 2026-11-24: **392 approvals, of which 390 are G2/G3** against a highest active
+    employee authority of **G1**, plus **3 departments** whose declared role slots nobody fills.
+    `holon doctor` had been reporting all of it as `approvals.unreachable` and `slots.vacant`
+    errors for days, and the phone showed none of it: the eight screens carry counts, never the
+    one fact that explains them.
+
+    The screen exists because a count without its cause reads as "the org is slow" when the truth
+    is "the org is structurally blocked" — and only the second is actionable.
+    """
+
+    QUEUE = [
+        {"id": "stg_a", "grade": 3, "work_title": "Approve the platform plan", "approver": "chair"},
+        {"id": "stg_b", "grade": 3, "work_title": "Approve the design change", "approver": "chair"},
+        {"id": "stg_c", "grade": 2, "work_title": "Approve the migration", "approver": "chair"},
+        {"id": "stg_d", "grade": 1, "work_title": "Confirm Nila", "approver": "chair"},
+    ]
+    STAFFING = [
+        {"dept": "executive", "name": "Executive Office", "complete": False,
+         "slots": [{"slot": "charter", "roles": ["steward"], "min": 1, "ok": False,
+                    "filled_by": []}]},
+        {"dept": "ops", "name": "Operations", "complete": True,
+         "slots": [{"slot": "lead", "roles": ["head"], "min": 1, "ok": True,
+                    "filled_by": ["Rook (emp_1)"]}]},
+    ]
+
+    def _screen(self, queue=None, staffing=None, **kw):
+        return R.screen("authority", rows=queue if queue is not None else self.QUEUE,
+                        payload={"staffing": staffing if staffing is not None else self.STAFFING},
+                        ceiling="G1", **kw)
+
+    def test_the_screen_names_the_number_and_the_ceiling(self):
+        """The headline is the count only the Chair can sign, beside the ceiling that causes it.
+
+        The fixture is four rows at G3, G3, G2 and G1, so THREE sit above the G1 ceiling -- and the
+        number is derived from the rows, never typed: the live figure moves while the reviewer
+        reads (392 -> 390 -> 384 across three measurements on 2026-11-23/24).
+        """
+        text, _kb = self._screen()
+        above = len([r for r in self.QUEUE if int(r["grade"]) > 1])
+        self.assertIn(str(above), text, "the Chair-only count must be stated")
+        self.assertIn("G1", text, "and the authority ceiling beside it")
+        self.assertIn("4", text, "the queue's own total is not hidden")
+
+    def test_the_grade_split_is_visible(self):
+        """A count alone cannot be acted on; the split says WHERE the blockage is."""
+        text, _kb = self._screen()
+        self.assertIn("G3", text)
+        self.assertIn("G2", text)
+
+    def test_every_rate_carries_its_n(self):
+        """L3 from the rulings round: `first_pass_rate = 1.0 (n=3)` beside `rework_rate = 0.964`
+        is the most misleading pair on the surface. A rate without its denominator is a claim."""
+        text, _kb = self._screen()
+        self.assertNotRegex(text, r"\d+\.\d+%?(?!\s*\(n=)", "a rate with no (n=…) is a claim")
+
+    def test_a_vacant_slot_is_named_with_its_department(self):
+        text, _kb = self._screen()
+        self.assertIn("Executive Office", text, "the department that cannot do its work")
+        self.assertIn("charter", text, "and the slot nobody fills")
+
+    def test_a_complete_department_is_not_listed_as_vacant(self):
+        text, _kb = self._screen()
+        self.assertNotIn("Operations", text,
+                         "a complete department listed as vacant is a false alarm")
+
+    def test_the_intervention_verbs_are_offered(self):
+        """T-1's whole point: the screen must offer the verbs that change the number."""
+        _text, kb = self._screen()
+        data = [b["callback_data"] for row in kb for b in row]
+        self.assertTrue([d for d in data if d.startswith("act:hr:")],
+                        f"no hr verb is reachable from the screen that reports the gap: {data}")
+
+    def test_an_empty_queue_reads_as_absence_not_as_zero(self):
+        """A fresh instance has no gap. "390 can only reach you" over an empty queue is a lie,
+        and "0" reads as a measurement when it is a state."""
+        text, _kb = self._screen(queue=[], staffing=[])
+        self.assertNotIn("390", text)
+        self.assertTrue(text.strip(), "an empty queue still renders something")
+
+
+class AnUnknownScreenNameRefuses(unittest.TestCase):
+    """R5. `render.screen` substituted home for ANY unregistered name.
+
+    The docstring called it a deliberate default ("never raise, never render nothing"), and the
+    adapter's own dispatcher has the opposite policy at its tail: *"An UNKNOWN screen name is
+    reported, not silently served as status. A screen that does not exist is a bug in the renderer
+    or a typo in a callback, and both are real findings -- rendering status here is how eight of
+    nine buttons went unnoticed."*
+
+    Two policies for one question, and the quiet one was the one a caller reached by accident. A
+    name that resolves to a plausible screen instead of an error is the silent-empty shape: the
+    reader sees a working surface and the defect is invisible.
+    """
+
+    def test_a_screen_that_does_not_exist_is_refused(self):
+        body, _keys = R.screen("no-such-screen")
+        self.assertIn("no-such-screen", body, "the refusal must name what was asked for")
+        self.assertNotIn("Teams ·", body, "an unknown name rendered the org summary")
+
+    def test_an_empty_name_is_refused_not_defaulted(self):
+        """`screen("")` used to render home. An empty name is a bug upstream, not a request for
+        the summary."""
+        body, _keys = R.screen("")
+        self.assertNotIn("Teams ·", body)
+
+    def test_every_registered_name_still_renders(self):
+        """The refusal must not take the real screens with it."""
+        for name in R._SCREENS:
+            body, _keys = R.screen(name, rows=[], payload={})
+            self.assertTrue(body.strip(), f"{name} rendered nothing")
+
+    def test_the_refusal_is_not_a_kernels_json_dump(self):
+        body, _keys = R.screen("bogus")
+        self.assertNotIn("{", body)
+
+
+class TheAliasResolverEitherResolvesOrSaysSo(unittest.TestCase):
+    """`_screen_home_name` is named as an alias resolver and resolves no aliases.
+
+    Every input returns itself: `"status"` -> `"status"`, `"board"` -> `"board"`. Only case and
+    whitespace are normalised. A reader who trusts the name believes `status` maps to `home`; it
+    does not -- it falls through to the "unknown" path. A function named `_…_name` that maps
+    nothing is the defect, whichever way it is fixed.
+    """
+
+    def test_the_names_that_must_alias_do_alias(self):
+        """`status` and `digest` are what the slash commands ask for, and neither is a _SCREENS
+        key. If they are to keep working they must resolve; if not, the caller must change."""
+        self.assertEqual(R._screen_home_name(" Status "), "home",
+                         "the status screen name does not resolve to the screen that renders it")
+
+    def test_a_name_with_no_alias_is_returned_unchanged(self):
+        self.assertEqual(R._screen_home_name("board"), "board")
+        self.assertEqual(R._screen_home_name("AUTHORITY"), "authority")
+
+
+class TheNavReachesTheScreensThatExist(unittest.TestCase):
+    """R5. 13 screens, 6 nav buttons.
+
+    `/authority` -- the highest-value screen on the surface, the one that answers "why does the
+    queue not move" -- was reachable only by typing the command. `window`, `messages` and `agents`
+    were the same. The nav is the phone's table of contents and it listed half the book.
+
+    The counter-argument, at full strength: a nav row is a promise about what the phone is *for*,
+    and nine buttons across three rows is a menu. That is why this adds ONE row of three and stops
+    there rather than adding all four: the screen that changes a number the Chair can act on, the
+    one that shows what happened, and the conversational front door. Messages stay slash-only
+    because `Inbox` already leads to it.
+    """
+
+    def test_the_nav_names_the_authority_screen(self):
+        data = [b["callback_data"] for row in R._nav_rows() for b in row]
+        self.assertIn("nav:authority", data,
+                      "the screen that says why the queue cannot move is not reachable by button")
+
+    def test_the_nav_names_the_window_screen(self):
+        data = [b["callback_data"] for row in R._nav_rows() for b in row]
+        self.assertIn("nav:window", data, "what happened is not reachable by button")
+
+    def test_no_row_is_too_wide_for_a_phone(self):
+        """Telegram wraps buttons, but a row wider than the 96-character phone the operator uses
+        scrolls its own label out of view."""
+        for row in R._nav_rows():
+            width = sum(len(b["text"]) + 4 for b in row)
+            self.assertLessEqual(width, 60, f"a nav row renders {width} characters wide: {row}")
+
+    def test_every_nav_target_is_a_real_screen(self):
+        """A button that names a screen the renderer does not have is the silent-fallback bug one
+        layer out: it would render the refusal instead of the screen."""
+        for row in R._nav_rows():
+            for b in row:
+                name = b["callback_data"].split(":", 1)[1]
+                body, _keys = R.screen(name, rows=[], payload={})
+                self.assertNotIn("I don't know a screen", body,
+                                 f"{name} is not a screen the renderer has")

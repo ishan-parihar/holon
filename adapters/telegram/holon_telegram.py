@@ -1041,7 +1041,7 @@ class Bot:
         """
         ok = True
         for chunk, chunk_keys in _render.fit(_escape_markdown(text) if escape else text,
-                                       keys or []):
+                                       keys or [], markdown=bool(mode)):
             # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
             # (Telegram answers 400), so the key is added rather than set to None.
             res = self.api.send("sendMessage", {
