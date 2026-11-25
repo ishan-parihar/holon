@@ -860,3 +860,42 @@ class AClassRowThatShadowsTheWildcardIsReported(KernelCase):
         k.set_authority(ref, "*", 2, "four tiers", "chair", force=True)
         k.set_authority(ref, "improvement", 2, "same ceiling", "chair", force=True)
         self.assertEqual(self._doctor(), [], "no shadow, no finding")
+
+
+class TheSupervisorSuiteHasABudgetToo(KernelCase):
+    """`--timeout` must mean one thing in both suites, and a cutoff is not a contract failure.
+
+    `cmd_adapter_test` passes `args.timeout` only to the harness branch; `run_supervisor` had no
+    parameter at all and its per-clause call was a fixed `timeout=120`. So the same flag meant two
+    different things depending on which suite you invoked -- and a supervisor clause that overran
+    raised `subprocess.TimeoutExpired`, which `clause()`'s `except Exception` recorded as a
+    CONTRACT failure. That is the defect fixed for drivers in `f1f88f9`, one layer over.
+
+    The sharpest part: the supervisor suite's fifth clause is named `timeout`. The one suite that
+    exists to prove timeout handling was the one that could not be told a timeout.
+    """
+
+    def _run(self, script: str, **kw):
+        from holon.integrity import supervisor_conformance as sc
+        return sc.run_supervisor(self.k, script, kw.pop("clauses", None), **kw)
+
+    def test_an_explicit_budget_is_honoured(self):
+        """A supervisor that hangs must be cut off at the caller's budget, not at a fixed 120 s."""
+        hang = "import json, sys; json.load(sys.stdin); import time; time.sleep(120)"
+        report = self._run(hang, clauses=["timeout"], timeout_s=5)
+        row = report["clauses"][0]
+        self.assertFalse(row["ok"], "a body that never returns cannot pass the timeout clause")
+        self.assertIn("time", row["detail"].lower(),
+                      f"a cutoff must say so, not read as a contract failure: {row['detail']!r}")
+
+    def test_a_cut_off_is_not_reported_as_a_contract_failure(self):
+        hang = "import json, sys; json.load(sys.stdin); import time; time.sleep(120)"
+        row = self._run(hang, clauses=["timeout"], timeout_s=5)["clauses"][0]
+        self.assertNotIn("TimeoutExpired", row["detail"],
+                         "the exception name is the caller's patience, not the supervisor's fault")
+
+    def test_the_clauses_that_did_run_are_still_reported(self):
+        hang = "import json, sys; json.load(sys.stdin); import time; time.sleep(120)"
+        report = self._run(hang, clauses=["prepare", "timeout"], timeout_s=5)
+        self.assertEqual([c["clause"] for c in report["clauses"]], ["prepare", "timeout"],
+                         "every requested clause is named, whether it ran, failed or was cut off")

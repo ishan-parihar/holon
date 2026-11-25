@@ -4769,8 +4769,9 @@ def cmd_restore(args, k):
 def cmd_adapter_test(args, k):
     if args.supervisor:
         from holon.integrity import supervisor_conformance
-        report = supervisor_conformance.run_supervisor(k, args.supervisor,
-                                                        args.clauses.split(",") if args.clauses else None)
+        report = supervisor_conformance.run_supervisor(
+            k, args.supervisor, args.clauses.split(",") if args.clauses else None,
+            timeout_s=getattr(args, "timeout", None))
     else:
         if not args.driver:
             raise UsageError("a driver name, or --supervisor <cmd>")

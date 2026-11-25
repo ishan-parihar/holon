@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CLAUSES = ("prepare", "env", "finish", "lease", "timeout")
@@ -74,7 +75,8 @@ JD = ("Conformance body: a scripted fixture. Do exactly what the brief asks; the
       "checked by the supervisor conformance suite.")
 
 
-def run_supervisor(k, supervisor_cmd: str, clauses: list[str] | None = None) -> dict:
+def run_supervisor(k, supervisor_cmd: str, clauses: list[str] | None = None,
+                   timeout_s: float | None = None) -> dict:
     from holon.core import vocab
     from holon.core.paths import Home
     from holon.execution.service import Kernel
@@ -102,11 +104,39 @@ def run_supervisor(k, supervisor_cmd: str, clauses: list[str] | None = None) -> 
     s = Kernel(home, actor="chair", readonly=False)   # G4: this conformance driver dispatches real work
     old_lease = dict(vocab.LEASE_S)
 
+    # ONE BUDGET, BOTH SUITES. `--timeout` is documented as "the whole run's budget"; it used to
+    # reach only the harness path, so the same flag meant two different things depending on which
+    # suite you invoked. A supervisor clause that overran also raised `TimeoutExpired`, which the
+    # `except Exception` below recorded as a CONTRACT failure -- the caller's patience read as the
+    # supervisor's fault. The fifth clause here is literally named `timeout`.
+    import signal
+    from holon.integrity.conformance import DEFAULT_TIMEOUT_S, _ClauseCutoff
+    budget = timeout_s if timeout_s else DEFAULT_TIMEOUT_S
+    deadline = time.monotonic() + budget
+
     def clause(name, fn) -> None:
         if name not in wanted:
             return
+        left = deadline - time.monotonic()
+        if left <= 0:
+            results.append({"clause": name, "ok": False,
+                            "detail": f"out of time: the suite's {budget:.0f}s budget was spent on "
+                                      f"earlier clauses"})
+            return
+        def _cutoff(signum, frame):
+            raise _ClauseCutoff(f"out of time: the clause did not finish within the suite's "
+                                f"{budget:.0f}s budget ({left:.0f}s left when it started)")
         try:
-            ok, detail = fn()
+            _had = signal.signal(signal.SIGALRM, _cutoff)
+            signal.setitimer(signal.ITIMER_REAL, left)
+            try:
+                ok, detail = fn()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, _had)
+        except _ClauseCutoff as e:
+            results.append({"clause": name, "ok": False, "detail": str(e)})
+            return
         except Exception as e:  # a clause that crashes is a failed clause, not a crashed suite
             ok, detail = False, f"{type(e).__name__}: {e}"
         results.append({"clause": name, "ok": ok, "detail": detail})
