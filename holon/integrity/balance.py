@@ -515,7 +515,15 @@ def allow_variation(r: dict) -> tuple[bool, str]:
     try:
         debt = r["measures"][vocab.BALANCE_MEASURES[1]]
         owed = debt.get("value")
-        floors = (r.get("split") or {}).get("floors") or {}
+        # THE PRODUCER NESTS, SO THE READER DESCENDS. `_floors` puts the exploration allowance
+        # under `floors["exploration"]["novelty_slots"]`; this read the FLAT
+        # `floors["novelty_slots"]`, which is always `None`, so `slots` was always 0. Measured on a
+        # scratch kernel: the reading reported 2 and the arbiter answered "novelty_slots 0" -- the
+        # right answer for the wrong reason, and with integrity debt non-zero the same reading
+        # REFUSED, which `open_trial` turns into `PermissionError`, so no variation could ever open
+        # on an instance that owed anything. The guard that should have caught it hand-built the
+        # flat shape on both sides of the seam.
+        floors = ((r.get("split") or {}).get("floors") or {}).get("exploration") or {}
         slots = int(floors.get("novelty_slots") or 0)
         if owed is None:
             return True, "integrity debt is unmeasured, so there is nothing to pay first"
