@@ -489,6 +489,24 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheReadmeKnowsTheSurface(unittest.TestCase):
+    """Red team R-4. The README is the install path's only narrative, and it did not know about
+    `/stop`, the typing indicator or the tool line.
+    """
+
+    README = Path(__file__).resolve().parents[1] / "adapters" / "telegram" / "README.md"
+
+    def test_the_readme_names_the_thread_commands(self):
+        text = self.README.read_text()
+        for token in ("/stop", "/as", "typing", "🔧"):
+            self.assertIn(token, text, f"the README does not mention {token}")
+
+    def test_the_readme_states_the_stop_limit(self):
+        text = self.README.read_text()
+        self.assertIn("does not interrupt", text,
+                      "a command that promises an interrupt it cannot deliver")
+
+
 class AFloodWaitDoesNotParkThePoller(unittest.TestCase):
     """Red team R-3. `_send` slept `min(retry_after, 30)` on the poll loop, so one rate-limited
     chat stopped every other chat's updates for up to half a minute.

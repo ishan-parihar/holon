@@ -29,7 +29,14 @@ toasts "press again to confirm", the second does it. That is also the fix for th
 
 In a thread, `/as <employee>` moves that thread to another agent (the same job as the
 **Switch agent** button), and any sentence reaches the agent the kernel bound to the thread. A
-thread with no binding asks who you mean, once, with one inline button per person.
+thread with no binding asks who you mean, once, with one inline button per person. `/stop` ends
+the thread's session so the next sentence starts clean — it does not interrupt a turn already
+running, because the poll loop cannot read updates while one is in flight.
+
+While a turn runs the bot sends a typing indicator (once per 2 s, within Telegram's per-chat
+allowance), and the reply names the last tool the agent ran (`🔧 Read …`). A reply too long for
+one message arrives numbered `(1/3)`, and an entity cut by the split is closed and reopened so
+both pieces render.
 
 The rows: a **decision** (a yes/no owed) gets ✅ Approve and ✖ Reject; a **question** gets
 💬 Reply; an **incident** (the AOS needs a fix) gets 🔎 Open. The label carries no id — 27
@@ -41,7 +48,7 @@ the id rides in the callback data, where it cannot be mistyped.
 | surface | unit | token file (first match wins) | what it does |
 |---|---|---|---|
 | `dashboard` | `holon-telegram-dashboard.service` | `~/.config/holon/telegram-dashboard.json` | screens and buttons; the digest arrives here. A sentence gets one line pointing at the other bot |
-| `conversational` | `holon-telegram-conversational.service` | `~/.config/holon/telegram-conversational.json` | threads; `/agents` opens one, a sentence reaches the agent, `/as <employee>` switches |
+| `conversational` | `holon-telegram-conversational.service` | `~/.config/holon/telegram-conversational.json` | threads; `/agents` opens one, a sentence reaches the agent, `/as <employee>` switches, `/stop` ends the session; typing indicator and a `🔧` tool line while it works |
 
 The surface is **stated on the command line** (`--surface dashboard|conversational`), never
 inferred from the token: an unknown value is refused rather than defaulted, because a typo
