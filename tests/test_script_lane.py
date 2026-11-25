@@ -1444,17 +1444,30 @@ class AResultTheKernelCanReadCase(unittest.TestCase):
     def test_the_runs_tree_grants_the_operator_read(self):
         """A default ACL, so a NEW agent-written file inherits operator read. Without it every
         submission from every future run reproduces the 97%."""
+        # THE CONTRACT, ON A TREE THE TEST OWNS. This asserted
+        # `default:user:ishanp:rwx` against the LIVE `~/holon/execution/runtime/runs` and skipped
+        # when there was no live instance or no `getfacl` -- an instance specific (a named user) in
+        # the universal repo, which AGENTS.md forbids, and a guard that cannot fail in CI. The grant
+        # is the kernel's own act (`isolation` sets `d:u:<operator>:rX` on the run dir), so the
+        # guard drives THAT on a directory the test creates and reads the ACL back for the CURRENT
+        # user. It skips only when `setfacl` is genuinely absent.
+        import getpass
         import subprocess
-        runs = Path.home() / "holon" / "execution" / "runtime" / "runs"
-        if not runs.is_dir():
-            self.skipTest("no live instance here")
+        import tempfile
+        from holon.execution import isolation
+        runs = Path(tempfile.mkdtemp()) / "runs-acl"
+        runs.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(lambda: __import__("shutil").rmtree(runs.parent, ignore_errors=True))
+        if subprocess.run(["which", "setfacl"], capture_output=True).returncode != 0:
+            self.skipTest("setfacl unavailable")
+        isolation.share_run_dir(runs, getpass.getuser())
         out = subprocess.run(["getfacl", str(runs)], capture_output=True, text=True)
-        if out.returncode != 0:
-            self.skipTest("getfacl unavailable")
-        self.assertIn("default:user:ishanp:rwx", out.stdout + "".join(
-            l for l in out.stdout.splitlines()),
-            "the runs tree needs a default ACL granting the operator read, or agent submissions "
-            "are unreadable by the kernel that has to judge them")
+        user = getpass.getuser()
+        # `share_run_dir` grants `d:u:<operator>:rX` -- read, plus execute only where it is
+        # already set -- so the default entry is `r-x` on a fresh directory, not `rwx`
+        self.assertIn(f"default:user:{user}:r-x", out.stdout,
+                      "the runs tree needs a default ACL granting the operator read, or agent "
+                      "submissions are unreadable by the kernel that has to judge them")
 
     def test_an_unreadable_result_is_named_not_swallowed(self):
         """The driver must log WHY it could not read the result. A bare `except: envelope = None`
