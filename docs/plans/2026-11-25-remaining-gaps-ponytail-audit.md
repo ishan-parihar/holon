@@ -192,8 +192,9 @@ These are worse than missing tests: the ledger claims a guard exists, and it can
 
 ## 4. Tier B — should fix
 
-**Landed so far (11):** B1, B2, B3, B5, B9, B10, B11, B12, B13, B14, B15 (see the rows below).
-**Remaining (8):** B4, B6, B7, B8, B16, B17, B18, B19.
+**All nineteen landed or closed with a verdict.** B17 was already fixed by a peer when this pass
+reached it; B6 closed as a Chair dial rather than a defect (the cadence is honoured and the cost is
+a fixed 9 s per 30 min); the rest shipped with guards.
 
 | # | Row | Where |
 |---|---|---|
@@ -218,6 +219,13 @@ These are worse than missing tests: the ledger claims a guard exists, and it can
 | B19 | A guard hardcodes the operator's own uid (`default:user:ishanp:rwx`) and skips everywhere else — an instance specific in the universal repo, blind in CI | `tests/test_script_lane.py:1446-1457`, `tests/test_adapters.py:711-721` |
 
 ## 5. Tier C — nice to have
+
+**C1: attempted and NOT landed** — see the ledger's round 297. `doctor.run` is 1742 lines and
+**0 of its 65 probe blocks** can be extracted mechanically: every one reads a `run` local (177
+distinct names), so the split is a hand refactor that must thread state explicitly. The first
+attempt was caught by the oracle in one move (`NameError: recorded`), `doctor.py` is byte-identical
+to before, and the 105-finding capture is kept at `research/doctor-before.txt` so the next attempt
+starts from a proof.
 
 **C1 · `doctor.run` is one 1706-line function** (`holon/integrity/doctor.py:1267-2972`). ~40
 independent probes share no state, so one cannot be run, timed or skipped alone. Split on the
