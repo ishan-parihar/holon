@@ -30,6 +30,27 @@ CLAUSES = ("driver", "plan", "approve", "execute", "verify")
 DEFAULT_TIMEOUT_S = 3600
 
 
+def suite_budget(drv, wanted: list[str], timeout_s: float | None = None) -> float:
+    """How long the suite may take: the caller's patience, else the room the driver needs.
+
+    A driver declares `timeout_s` per run. A suite budget smaller than that is consumed by the
+    FIRST clause and every later clause is reported "out of time" -- which reads as a broken
+    harness and is a broken measurement. MEASURED LIVE 2026-11-25: a driver at `timeout_s = 3600`
+    against the 3600 s default could never score above 1/5.
+
+    An explicit `timeout_s` still wins: the caller is stating its patience, not asking for a
+    verdict. Split out as a pure function because the derivation is the rule and the suite is
+    slow -- a test can check the rule without running a harness.
+    """
+    if timeout_s:
+        return timeout_s
+    ceiling = getattr(drv, "timeout_s", 0) or 0
+    # The FLOOR is for a driver that declares no ceiling at all, not a cap on one that does: taking
+    # `max(FLOOR, ceiling * clauses)` made every clause's room collapse to 3600 s for any driver
+    # under 1800 s per clause, which is the same defect one line over.
+    return ceiling * max(1, len(wanted)) if ceiling else DEFAULT_TIMEOUT_S
+
+
 class _ClauseCutoff(Exception):
     """The suite's own budget ran out inside a clause. Not a contract failure -- a cutoff."""
 
@@ -49,13 +70,22 @@ def run(k, driver_name: str, workdir: str | None = None, clauses: list[str] | No
     if bad:
         raise ValueError(f"unknown clauses {sorted(bad)}; clauses: {CLAUSES}")
     start = time.monotonic()
+    drv = drivers.get(k.home, driver_name)
     # Measured 2026-10-21: a real harness spends several model minutes per stage — its bodies do
     # the work rather than short-circuiting — and a caller whose shell budget is shorter than that
     # gets the harness killed mid-clause and the run reads `FAIL plan — no result.json`. That is a
     # measurement of the caller's patience and says nothing about the contract. So the suite carries
     # its own ceiling, far above what any clause needs (a plan stage's lease alone is 1800 s), and
     # a caller with less time says so with --timeout instead of being told the harness broke.
-    budget = timeout_s if timeout_s else DEFAULT_TIMEOUT_S
+    #
+    # AND THE CEILING MUST COVER THE DRIVER'S OWN. A driver declares `timeout_s` per run; a suite
+    # budget smaller than that is consumed by the FIRST clause, and every later clause is reported
+    # "out of time" -- which reads as a broken harness and is a broken measurement. MEASURED LIVE
+    # 2026-11-25: a driver with `timeout_s = 3600` against the 3600 s default budget could never
+    # score above 1/5, and the register and that adapter's README disagreed about the score for
+    # exactly this reason. So the default is the driver's per-run ceiling times the clauses, floored
+    # at DEFAULT_TIMEOUT_S. An explicit --timeout still wins: the caller is stating its patience.
+    budget = suite_budget(drv, wanted, timeout_s)
     deadline = start + budget
     results: list[dict] = []
     state: dict = {}
@@ -95,7 +125,6 @@ def run(k, driver_name: str, workdir: str | None = None, clauses: list[str] | No
             ok, detail = False, f"{type(e).__name__}: {e}"
         results.append({"clause": name, "ok": ok, "detail": detail})
 
-    drv = drivers.get(k.home, driver_name)
     scratch = Path(tempfile.mkdtemp(prefix="holon-conformance-"))
     work = Path(workdir).expanduser().resolve() if workdir else scratch / "work"
     work.mkdir(parents=True, exist_ok=True)
