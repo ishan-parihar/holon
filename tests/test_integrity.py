@@ -863,6 +863,51 @@ class DoctorDisarmedBody(KernelCase):
         # and the real ledger was never touched
         self.assertIn("test_a_ledger_row_naming_no_existing_test_fails_the_lint",
                       (ROOT / "docs" / "REGRESSION.md").read_text())
+    def test_a_row_naming_a_test_MODULE_is_a_guard_too(self):
+        """MEASURED 2026-11-25: `holon lint --strict` reported 6 `ref.guard` errors --
+        `test_breaker`, `test_loops`, `test_window`, `test_dossier`, `test_classify_sweep`,
+        `test_breaker_check_binding` -- and NONE of the six is a function. They are module
+        shorthands in ledger prose (`test_breaker` for `tests/test_breaker.py`), and the check
+        demanded `def <name>` exist, so a red --strict became the standing state for every agent
+        and for the sync script AGENTS.md says must be green.
+
+        A module is a guard in the sense the ledger means: it is what runs. The check must accept
+        either a function or a module, and must still refuse a name that is neither.
+        """
+        import shutil
+        tmp = Path(tempfile.mkdtemp(prefix="holon-module-guard-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        for rel in ("docs", "tests", "holon", "README.md", "AGENTS.md"):
+            src = ROOT / rel
+            dst = tmp / rel
+            if src.is_dir():
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                dst.write_text(src.read_text())
+        ledger = tmp / "docs" / "REGRESSION.md"
+        text = ledger.read_text()
+        rows = text.splitlines()
+        # a module that exists as a file, and a name that is neither a function nor a module
+        for i, r in enumerate(rows):
+            if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
+                rows[i] = r.replace("`test_a_ledger_row_naming_no_existing_test_fails_the_lint`",
+                                    "`test_breaker` and `test_no_such_module_or_function`")
+                break
+        else:
+            self.fail("the fixture row is gone: this guard proves nothing")
+        ledger.write_text("\n".join(rows) + "\n")
+        with mock.patch.object(lint, "DIST", tmp):
+            findings = lint.run(self.k)
+        def name_of(f):
+            return f.get("rule") or f.get("check")
+        hit = [f for f in findings
+               if name_of(f) == "ref.guard" and "test_no_such_module_or_function" in f.get("message", "")]
+        self.assertTrue(hit, "a name that is neither a function nor a module is still not a guard")
+        quiet = [f for f in findings
+                 if name_of(f) == "ref.guard" and "test_breaker" in f.get("message", "")
+                 and "test_breaker_check_binding" not in f.get("message", "")]
+        self.assertEqual(quiet, [], "a test MODULE is a guard: tests/test_breaker.py is what runs")
+
     def _restore_ledger(self, text):
         (ROOT / "docs" / "REGRESSION.md").write_text(text)
 
