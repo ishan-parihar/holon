@@ -2115,12 +2115,6 @@ def legacy_cron(path: Path) -> dict:
             "foreign_runtime": _FOREIGN_RUNTIME_RE.search(str(meta.get("runtime") or "")) is not None}
 
 
-def venture_import(pool, dept: str, dry_run: bool = True, k=None) -> dict:
-    """The venture builder's seam, callable directly (the command wraps it)."""
-    from holon.execution import ventures
-    return ventures.venture_import(k, Path(pool), dept, dry_run=dry_run)
-
-
 @command("operation import", "chair", "propose operations from legacy cron-job protocols (cron-jobs/*.md); a dry "
          "run unless --apply", arg("files", nargs="+", path=True), arg("--dept", required=True),
          arg("--apply", action="store_true", help="create the operation proposals (each goes to its approver)"))

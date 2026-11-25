@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 
 from holon import cli
+from holon.execution import ventures
 from tests.helpers import KernelCase
 
 # The operator's B-side tree, never this repo. Located by environment, and the
@@ -58,7 +59,7 @@ class StatusVocabulary(KernelCase):
         names its own supersession is a declaration, and a declaration is honoured —
         the same rule the importer already applies to `paused` and `retired`."""
         pool = self._protocol("superseded-job", "superseded")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         self.assertIn("superseded-job", self._skipped(out),
                       "a protocol declaring itself superseded is a declaration, "
                       "not a protocol to import as live")
@@ -69,7 +70,7 @@ class StatusVocabulary(KernelCase):
         double-quoted `paused` all reach the skip tuple normalized."""
         for quoted in ("paused", "'paused'", '"paused"'):
             pool = self._protocol("paused-job", quoted)
-            out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+            out = ventures.venture_import(self.k, pool, "t", dry_run=True)
             self.assertIn("paused-job", self._skipped(out),
                           f"status: {quoted} must reach the skip tuple normalized")
 
@@ -80,7 +81,7 @@ class StatusVocabulary(KernelCase):
         importable pool declared no `status` at all, and a `!= "active"` default
         silently dropped every one."""
         pool = self._protocol("unstated-job", "")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         self.assertNotIn("unstated-job", self._skipped(out),
                          "absence is not a declaration of pause")
 
@@ -98,7 +99,7 @@ class StatusVocabulary(KernelCase):
         pool = CORPUS / "quant-trading"
         if not (pool / "cron-jobs").is_dir():
             self.skipTest("no quant-trading pool to measure")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         admitted = {"monthly-retrain", "weekly-reconciliation"}
         self.assertEqual(admitted & set(self._skipped(out)), admitted,
                          "quant-trading's two superseded-declaring protocols, which the "
@@ -143,7 +144,7 @@ class RefusalsAreNotShadowed(KernelCase):
         must report the cadence too, not swallow it. The status skip is real and
         correct; the refusal is the part a reader cannot re-derive from the file."""
         pool = self._protocol("retired-and-frequent", "paused", "*/30 9-21 * * *")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         reason = self._reason(out, "retired-and-frequent")
         self.assertIn("declares itself paused", reason,
                       "the status skip is honoured")
@@ -156,7 +157,7 @@ class RefusalsAreNotShadowed(KernelCase):
         pins that the refusal machinery works, so a failure above is the shadowing
         and not a dead check."""
         pool = self._protocol("active-and-frequent", "", "*/30 9-21 * * *")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         reason = self._reason(out, "active-and-frequent")
         self.assertIn("26 times a day", reason,
                       "an unretired protocol with the same cadence still refuses; if this"
