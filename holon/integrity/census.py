@@ -109,14 +109,19 @@ def repo(k) -> list[dict]:
     seen = set()
     for name, carrier in _STANDING:
         seen.add(name)
-        rows.append(_row(name, declared.get(name), carrier))
+        rows.append(_row(k, name, declared.get(name), carrier))
     for name in sorted(set(declared) - seen):
-        rows.append(_row(name, declared[name], declared[name]["carrier"]))
+        rows.append(_row(k, name, declared[name], declared[name]["carrier"]))
     return sorted(rows, key=lambda r: r["class"])
 
 
-def _row(name: str, m: dict | None, carrier: str) -> dict:
-    path = _carrier_path_from(carrier)
+def _row(k, name: str, m: dict | None, carrier: str) -> dict:
+    # THE INSTANCE-AWARE RESOLVER, WHICH HAD NO CALLER. `_carrier_path` prefers the instance when
+    # it holds the directory and `_carrier_path_from` is repo-only; this read the repo-only one, so
+    # an instance-resident class was measured against the distribution and `--check` reported
+    # "declared with carrier 'skills' and nothing is there" while the instance's `skills/` was
+    # full. A check that cries wolf gets muted.
+    path = _carrier_path(k, carrier)
     return {
         "class": name, "carrier": carrier,
         "owner": (m or {}).get("owner"), "consumer": (m or {}).get("consumer"),
