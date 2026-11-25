@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from holon.core import vocab
 from holon.core.db import now, write_txn
 from holon.execution import variation
+from holon.execution.service import Kernel
 
 from .helpers import KernelCase
 
@@ -59,6 +60,16 @@ class LedgerCase(KernelCase):
         # someone changed an unrelated operator setting.
         self.k.config["cadence"]["evolution_intake_every_min"] = 60
         self.dept = self.k.org.dept("eng")["id"]
+
+    def configure(self, toml: str):
+        """Replace the instance's config wholesale (KernelCase's class config included).
+
+        The capability-gap reader asks for `[capability] roots`, which is a config key rather
+        than a kernel object, so the fixture has to be able to set one the way an operator does.
+        """
+        self.home.config_file.write_text(self.pipeline + "\n" + toml)
+        self.k.close()
+        self.k = Kernel(self.home)
 
     # ── builders ──
     def stage(self, name: str, outcome: str | None = None, at: str | None = None,
@@ -140,14 +151,46 @@ class TheIntakeReadsSourcesThatExist(LedgerCase):
         self.assertEqual(1, len(stated), "a stated proposal reached no shortfall")
         self.assertIn("flaky checks", stated[0]["statement"])
 
-    def test_a_capability_a_job_needed_and_lacked_is_reported_unmeasured(self):
-        """The unbuilt source, named as unbuilt. The nearest real data is the wrong direction."""
+    def test_a_capability_the_organization_owns_and_nobody_declared_is_a_stated_shortfall(self):
+        """The source that was unbuilt, now read from the one reader that already answers it.
+
+        The direction the old `_NoSource` named was right -- `run_capabilities` records what each
+        run was OFFERED, which cannot answer "what did a job need and lack". But a second reader
+        already asks the prior question from the other side: `undeclared_capabilities` finds the
+        executables the organization OWNS that no unit declares, which is exactly a capability a
+        body could not reach. Measured on the live instance the day this shipped: 54 of them.
+        """
+        import os
+        root = self.tmp / "first-party"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        tool = root / "bin" / "an_undeclared_tool"
+        tool.write_text("#!/bin/sh\necho ok\n")
+        os.chmod(tool, 0o755)
+        self.configure(f'[capability]\nroots = ["{root}"]\n')
         got = variation.collect(self.k)
-        gaps = [u for u in got["unmeasured"] if u["source"] == vocab.SHORTFALL_SOURCES[2]]
-        self.assertEqual(1, len(gaps), "the capability gap must be reported, not silently dropped")
-        self.assertEqual(vocab.MEASURE_STATES[1], gaps[0]["state"])
-        self.assertIn("run_capabilities", gaps[0]["reason"])
-        self.assertNotIn("value", gaps[0], "an unmeasured source must not carry a number")
+        gaps = [s for s in got["shortfalls"] if s["source"] == vocab.SHORTFALL_SOURCES[2]]
+        self.assertEqual(1, len(gaps), "the undeclared capability reached no shortfall")
+        self.assertIn("an_undeclared_tool", gaps[0]["statement"])
+        self.assertEqual("capability_gap:an_undeclared_tool", gaps[0]["key"],
+                         "the key is the capability, so a second sighting bumps one row")
+        self.assertNotIn("value", gaps[0], "a stated shortfall carries a statement, not a number")
+        self.assertNotIn(vocab.SHORTFALL_SOURCES[2],
+                         [u["source"] for u in got["unmeasured"]],
+                         "a reader exists now, so the source must not be reported unmeasured")
+
+    def test_a_declared_capability_is_not_a_shortfall(self):
+        """The other direction: a root with nothing undeclared in it states nothing."""
+        import os
+        empty = self.tmp / "empty-root"
+        (empty / "bin").mkdir(parents=True, exist_ok=True)
+        self.configure(f'[capability]\nroots = ["{empty}"]\n')
+        got = variation.collect(self.k)
+        self.assertEqual([], [s for s in got["shortfalls"]
+                              if s["source"] == vocab.SHORTFALL_SOURCES[2]])
+        # and the department pools are read too: no executable in the fixture's pool, so nothing
+        roots = [(str(self.workdir), "eng")]
+        from holon.bylaws import units
+        self.assertEqual([], units.undeclared_capabilities(self.home, [], roots))
 
     def test_a_source_that_raises_costs_itself_and_nothing_else(self):
         self.k.config["metrics"]["verify_pass_rate_min"] = "not a number"
@@ -510,11 +553,30 @@ class TheLoopIsWiredAndTheSurfaceReads(LedgerCase):
 
     def test_the_reading_reports_what_it_could_not_read(self):
         """A quiet tick reports nothing, so the sensor's own blind spot is a property of the
-        READING rather than of whether the loop fired -- `variation.brief` always says it."""
-        unmeasured = {u["source"] for u in variation.reading(self.k)["unmeasured"]}
-        self.assertIn(vocab.SHORTFALL_SOURCES[2], unmeasured,
-                      "the unbuilt source was dropped rather than reported")
-        self.assertIn("run_capabilities", variation.brief(self.k))
+        READING rather than of whether the loop fired -- `variation.brief` always says it.
+
+        `capability_gap` is no longer on that list: it has a reader now (the undeclared-capability
+        scan), so a fixture with no `[capability] roots` reads an empty source rather than a blind
+        one. What stays unmeasured is a source with no reader at all, and the test below pins that
+        the list is still capable of being non-empty.
+        """
+        r = variation.reading(self.k)
+        self.assertNotIn(vocab.SHORTFALL_SOURCES[2], {u["source"] for u in r["unmeasured"]},
+                         "a source with a reader must not be reported unmeasured")
+        self.assertEqual([], r["unmeasured"],
+                         "every source in the vocabulary has a reader; none is blind")
+
+    def test_a_source_with_no_reader_is_still_reported_rather_than_dropped(self):
+        """The rule the class above was written for, stated without depending on which source is
+        currently unbuilt: a reader that is missing makes the reading say so."""
+        from holon.execution.variation import intake
+        saved = intake._READERS.pop(vocab.SHORTFALL_SOURCES[2])
+        try:
+            unmeasured = {u["source"] for u in variation.reading(self.k)["unmeasured"]}
+            self.assertIn(vocab.SHORTFALL_SOURCES[2], unmeasured,
+                          "the readerless source was dropped rather than reported")
+        finally:
+            intake._READERS[vocab.SHORTFALL_SOURCES[2]] = saved
 
 
 class TheSurfaceReadsTheLedger(KernelCase):

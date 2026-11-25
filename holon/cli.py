@@ -3728,6 +3728,33 @@ def cmd_skill_fork(args, k):
     _out(args, [str(p) for p in written], "\n".join(f"forked {p}" for p in written) or "already tailored")
 
 
+@command("skill promote", "chair",
+         "distill a department's own skill into the organization layer, where every department "
+         "resolves it (the upward half of `skill fork`)",
+         arg("name"), arg("--dept", required=True), arg("--force", action="store_true",
+                                                        help="replace the organization layer's copy"))
+def cmd_skill_promote(args, k):
+    written = k.skills.promote(args.name, args.dept, args.force)
+    _out(args, {"name": args.name, "dept": args.dept, "written": [str(p) for p in written]},
+         "\n".join(f"promoted {p}" for p in written)
+         + f"\nevery department now resolves {args.name} from the organization layer"
+           f" (distilled from {args.dept})")
+
+
+@command("skill audit", "any",
+         "the distillation queue: skills tailored in more than one department, and whether the "
+         "organization layer already carries them (the redundancy `cap audit` cannot see)",
+         mutates=False)
+def cmd_skill_audit(args, k):
+    rows = k.skills.duplicates()
+    lines = [f"  {r['name']:<28} {r['kind'] or '?':<10} {', '.join(r['depts'])}"
+             + ("  [org layer carries it]" if r["org"] else "  -> holon skill promote "
+                                                           f"{r['name']} --dept {r['depts'][0]}")
+             for r in rows]
+    _out(args, rows, f"{len(rows)} skill(s) tailored in more than one department\n"
+                     + ("\n".join(lines) if lines else "  nothing is duplicated across departments"))
+
+
 @command("skill new", "chair", "scaffold a new skill in the instance (or --dept) layer", arg("name"),
          arg("--kind", required=True, choices=list(vocab.SKILL_KINDS)), arg("--description", required=True),
          arg("--roles"), arg("--dept"))
