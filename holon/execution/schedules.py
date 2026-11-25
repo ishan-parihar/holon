@@ -346,13 +346,24 @@ class Schedules:
         body = (self.work.output(plan["id"]) or {"body": {}})["body"]
         return body.get("lane") or "full"
 
-    def arm_cooldown(self, sid: str, seconds: int) -> None:
+    def arm_cooldown(self, sid: str, seconds: int, expected_next_run_at: str | None = None) -> bool:
         """An event trigger fired: it will not fire again until the cooldown passes (next_run_at is
-        its clock; take_due ignores event rows, so it never fires by time)."""
+        its clock; take_due ignores event rows, so it never fires by time).
+
+        RETURNS whether this call armed it. With `expected_next_run_at`, the UPDATE carries the value
+        the caller tested as its predicate, so the LOSER of a race writes nothing and the winner's
+        cooldown stands -- the check-then-write in `fire_routine` is only safe because the write is
+        conditional on the read. Returns True when no expectation was given, which is the old
+        unconditional behaviour for every other caller.
+        """
         at = datetime.now(timezone.utc)
         with write_txn(self.conn):
-            self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=? WHERE id=?",
-                              (_iso(at), _iso(at + timedelta(seconds=seconds)), sid))
+            cur = self.conn.execute(
+                "UPDATE schedules SET last_run_at=?, next_run_at=? WHERE id=?"
+                + (" AND (next_run_at IS ?)" if expected_next_run_at is not None else ""),
+                (_iso(at), _iso(at + timedelta(seconds=seconds)), sid)
+                + ((expected_next_run_at,) if expected_next_run_at is not None else ()))
+            return bool(cur.rowcount)
 
     def take_due(self, at: datetime | None = None) -> list[dict]:
         """Atomically advance every due schedule to its next fire time and return them.

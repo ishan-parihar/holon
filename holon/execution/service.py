@@ -4803,15 +4803,33 @@ class Kernel:
         """H7: fire an event operation once per cooldown. The runtime that saw a matching event calls
         this (a gateway, a webhook receiver — `holon operation fire`); Holon never matches events
         itself. The payload rides on the firing's work as a message, where the executor's brief shows
-        it. Cooldown first, then the same skip-if-open guard a cron firing has."""
-        s = self.schedules.get(schedule_id)
-        if not s["event"]:
-            raise TransitionError(f"schedule {schedule_id} has no event; a cron schedule fires on its clock")
-        if not s["enabled"]:
-            return {"schedule": schedule_id, "skipped": "disabled"}
-        if s["next_run_at"] and s["next_run_at"] > now():
-            return {"schedule": schedule_id, "skipped": f"cooldown until {s['next_run_at']}"}
-        self.schedules.arm_cooldown(schedule_id, int(self.config.get("events", {}).get("cooldown_s", 300)))
+        it. Cooldown first, then the same skip-if-open guard a cron firing has.
+
+        THE COOLDOWN IS ONE TRANSACTION, NOT A CHECK AND A WRITE. It read `next_run_at`, decided the
+        cooldown had passed, and then called `arm_cooldown`, which opens its OWN transaction --
+        neither the read nor the arming UPDATE was guarded, and this path is not under `.tick.lock`
+        (only `tick()` takes it). Two overlapping `holon operation fire` calls -- a webhook receiver
+        plus a CLI invocation -- both passed the check and both fired, so one event opened two works.
+        `take_due` already does this correctly inside `write_txn`; this path now matches it, and the
+        schedule is RE-READ inside the transaction so the value tested is the value written against.
+        """
+        with write_txn(self.wconn):
+            s = self.schedules.get(schedule_id)
+            if not s["event"]:
+                raise TransitionError(
+                    f"schedule {schedule_id} has no event; a cron schedule fires on its clock")
+            if not s["enabled"]:
+                return {"schedule": schedule_id, "skipped": "disabled"}
+            if s["next_run_at"] and s["next_run_at"] > now():
+                return {"schedule": schedule_id, "skipped": f"cooldown until {s['next_run_at']}"}
+            # the arming UPDATE is guarded on the value just tested, so the loser of a race writes
+            # nothing and the winner's cooldown stands
+            armed = self.schedules.arm_cooldown(
+                schedule_id, int(self.config.get("events", {}).get("cooldown_s", 300)),
+                expected_next_run_at=s["next_run_at"])
+            if not armed:
+                return {"schedule": schedule_id,
+                        "skipped": "another firing armed the cooldown first"}
         out = self._fire_recurring(s)
         wid = out.get("recurring_work")
         if wid and payload:
