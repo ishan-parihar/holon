@@ -1156,9 +1156,16 @@ class Bot:
                 self._send(chat, "I can't reach the organization right now.\n"
                                  "This is about the connection, not about you.\n"
                                  "Try again in a moment.")
+                # CONSUMED, LIKE ANY OTHER HANDLED UPDATE. Telegram re-delivers everything at or
+                # above the offset, so a `continue` here answered the same message every cycle
+                # forever -- a 25-second loop for as long as the kernel stayed down (D-3).
+                self._offset(u["update_id"] + 1)
                 continue
             if who != vocab.CHAIR:
                 self._send(chat, "This channel is not the Chair's.")
+                # A refusal is a handled update (D-3). Without this a stranger's message was
+                # answered on every poll, forever, and nothing in the loop could stop it.
+                self._offset(u["update_id"] + 1)
                 continue
             text = (msg.get("text") or "").strip()
             # WHICH TOPIC SPOKE. A callback carries it on the message it was pressed on; a
