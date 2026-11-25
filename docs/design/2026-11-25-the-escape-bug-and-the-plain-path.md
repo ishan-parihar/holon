@@ -7,7 +7,7 @@ tags: [audit, plan, telegram, conversational, escape]
 
 # The escape bug on the phone, and what else it exposes
 
-**Status:** proposed · **Date:** 2026-11-25
+**Status:** shipped · **Date:** 2026-11-25
 **Evidence:** the operator's screenshot, reproduced locally before any change:
 
 ```
@@ -111,3 +111,27 @@ a message.
 - F-3: the phone gets the reason without the class name; the journal keeps both.
 - F-5: a failed turn drops the session, and the next sentence creates a new one.
 - F-6: the counter is on the heartbeat.
+
+---
+
+## §6 Execution record
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| F-1 + F-4 | `751dd54` | 286 | the escape runs only with a mode — one line at the seam, every plain send fixed |
+| F-2 | `751dd54` | 286 | the picker's backticks and the `_..._` reason are plain prose |
+| F-3 | `751dd54` | 286 | the phone gets the runtime's sentence; the class name stays in the journal |
+| F-5 | `751dd54` | 287 | a failed turn drops the thread's session so a live runtime is picked up |
+| F-6 | `751dd54` | 287 | `agent_failures` on the heartbeat |
+| F-7 | `a5ee667` | 288 | **F-6's counter had no reader** — `telegram.agent` and `telegram.flood` now warn |
+| F-8 | `a5ee667` | 289 | the allowlist's name is one constant, not three literals |
+
+**F-7 is the round's lesson.** F-6 shipped a counter and a ledger row claiming the doctor could see a
+dead agent; the doctor read three other keys and not that one. A field whose only statements are the
+writer and the clear is a state machine with no reader, and the claim in the row is what made it
+invisible for a whole round.
+
+**Verified after the last commit:** 414 adapter tests green, the doctor's own suite green apart from
+one pre-existing peer failure (`hr authority` at `doctor.py:1761`, a `ref.guard`-class row from
+commit `54279ca`), strict lint **0 errors**, and the live heartbeat read by the new check: 3 failures
+and 2 floods produce both warnings, the real zeros produce none.
