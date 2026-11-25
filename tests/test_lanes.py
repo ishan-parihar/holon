@@ -559,3 +559,58 @@ class PilotFloor(LaneCase):
         w2 = self.add("internal", dept="eng", task_class="demo")
         g2 = grade_plan(self.k.wconn, w2, {"grade": "G0"}, self.k.config)
         self.assertLess(g2["floor"], 4, "internal work in a pilot department is not held at the Chair")
+
+
+class TheCooldownIsOneWriteNotTwo(KernelCase):
+    """B4: `fire_routine`'s cooldown was a check-then-write with no transaction.
+
+    The method read `s["next_run_at"]`, decided the cooldown had passed, and then called
+    `arm_cooldown`, which opens its OWN transaction. Neither the read nor the arming UPDATE is
+    guarded, and this path is NOT under `.tick.lock` (only `tick()` takes it). Two overlapping
+    `holon operation fire` calls -- a webhook receiver plus a CLI invocation -- both pass the check
+    and both fire, so one event opens two works.
+
+    `take_due` does this correctly inside `write_txn`; this path did not. The window is the gap
+    between a read and a write, which is the shape a check-then-act race always has.
+    """
+
+    def _routine(self):
+        a = self.k.add_operation("Watch invoices", "Summarise each invoice", dept="eng",
+                                 event="event:webhook:invoice.*", lane="fast",
+                                 why="each needs judgement", workdir=str(self.workdir))
+        approval = self.k.work.plan_for_approval(a["id"])
+        self.k.approve(approval["id"])
+        return next(r for r in self.k.schedules.list() if r["event"])
+
+    def test_the_check_and_the_arming_share_one_transaction(self):
+        """A source-level guard: the read and the write must be inside ONE `write_txn`.
+
+        A behavioural test needs two processes to see the race, and a thread-based one is flaky
+        under the suite's load. The structure is the contract, so it is asserted directly.
+        """
+        import inspect
+        src = inspect.getsource(self.k.fire_routine)
+        txn = src.index("with write_txn(")
+        check = src.index('s["next_run_at"]')
+        arm = src.index("arm_cooldown(")
+        self.assertLess(txn, check,
+                        "the cooldown check must sit INSIDE the transaction")
+        self.assertLess(arm, src.index("out = self._fire_recurring("),
+                        "and the arming must be inside it too")
+        self.assertEqual(1, src.count("with write_txn("),
+                         "one transaction, not one per step")
+
+    def test_the_arming_update_is_guarded_by_the_value_it_tested(self):
+        """The UPDATE must carry the predicate, so the loser of a race writes nothing."""
+        import inspect
+        from holon.execution import schedules
+        src = inspect.getsource(schedules.Schedules.arm_cooldown)
+        self.assertIn("next_run_at", src)
+        self.assertIn("WHERE", src)
+
+    def test_a_second_fire_within_the_cooldown_is_still_skipped(self):
+        """The other direction: the guard must not let a second fire through."""
+        s = self._routine()
+        self.k.fire_routine(s["id"])
+        out = self.k.fire_routine(s["id"])
+        self.assertTrue(out.get("skipped"), "within the cooldown")
