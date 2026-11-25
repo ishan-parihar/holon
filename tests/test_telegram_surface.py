@@ -2360,7 +2360,7 @@ class TheTurnIsRecordedInTheKernel(unittest.TestCase):
         bot, api = self._bot()
         bot.topic_employee = "emp_rook"
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
         k = bot.k
         k.run = lambda *a: (_ for _ in ()).throw(RuntimeError("the database is locked"))
         bot._answer_locked(1, "what is the status?", topic=77)
@@ -2517,7 +2517,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot, api = self._bot()
         bot.topic_employee = None
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append((text, keys)) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append((text, keys)) or True
         bot._answer_sentence(1, "hello?", topic=77)
         self.assertTrue(sent, "the unbound thread said nothing")
         flat = [b for row in (sent[0][1] or []) for b in row]
@@ -2549,7 +2549,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot, _api = self._bot()
         bot.topic_employee = None
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
         bot._answer_sentence(1, "first", topic=77)
         bot._answer_sentence(1, "second", topic=77)
         pickers = [s for s in sent if "who" in s.lower() or "agent" in s.lower()]
@@ -2560,7 +2560,7 @@ class TheThreadAsksWhoYouMean(unittest.TestCase):
         bot.topic_employee = "emp_rook"
         bot._agent_turn = lambda text, topic, employee: "the agent answered"
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
         bot._answer_sentence(1, "hello", topic=77)
         self.assertFalse(any("who" in s.lower() for s in sent),
                          "a bound thread was asked who it meant")
@@ -2599,7 +2599,7 @@ class TheDashboardDoesNotAnswerSentences(unittest.TestCase):
     def test_the_dashboard_points_at_the_conversational_bot(self):
         bot = self._bot("dashboard")
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append(text) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append(text) or True
         bot._answer_sentence(1, "what is the status?", topic=None)
         self.assertTrue(sent, "the dashboard said nothing at all")
         self.assertIn("conversational", sent[0].lower(),
@@ -2639,7 +2639,7 @@ class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
     def test_it_says_the_agent_is_unavailable_and_offers_the_picker(self):
         bot = self._bot()
         sent = []
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: sent.append((text, keys)) or True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": sent.append((text, keys)) or True
         bot._answer_locked(1, "hello", topic=77)
         self.assertTrue(sent, "a dead agent left the thread silent")
         text, keys = sent[0]
@@ -2654,7 +2654,7 @@ class TheAgentBeingDownIsSaidOutLoud(unittest.TestCase):
         asked = []
         bot._answerer = lambda worker=None: type("W", (), {
             "ask": lambda self, t: asked.append(t) or "a dashboard answer"})()
-        bot._send = lambda chat, text, keys=None, escape=True, topic=None: True
+        bot._send = lambda chat, text, keys=None, escape=True, topic=None, mode="MarkdownV2": True
         bot._answer_locked(1, "hello", topic=77)
         self.assertEqual([], asked, "the dashboard answered inside a bound thread")
 
@@ -2752,6 +2752,90 @@ class TheBookIsReplacedNotMerged(unittest.TestCase):
         bot._load_bindings(force=True)
         self.assertEqual("emp_1", bot.book.employee_of(1, 77))
         self.assertIsNone(bot.book.employee_of(1, 88))
+
+
+class TheAgentsProseReachesThePhone(unittest.TestCase):
+    """D-2. A model's reply is prose, and prose under MarkdownV2 is a 400.
+
+    `_answer_locked` sent the agent's reply with `escape=False`, and `_send` sets
+    `parse_mode: MarkdownV2` unconditionally -- while `render.fit()` only splits, it never
+    escapes. Telegram requires `. _ * [ ] ( ) ~ ` > # + - = | { } . !` escaped in that mode, so
+    the first reply containing a full stop was rejected with 400 "can't parse entities".
+
+    The loss was silent in the worst direction: `_send` returns False, the caller ignored it, and
+    `_record_turn` filed the turn anyway -- the phone showed nothing while the kernel recorded an
+    answer that had been delivered. This is the round-143 digest failure (byte offset 609, 202
+    rows) in the one path added after that fix.
+    """
+
+    ROW = {"chat_id": 4242, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+    REPLY = ("I checked `holon task list` -- 3 items are ready.\n\n"
+             "*Ship it* _today_ [link](https://example.test).")
+
+    def _bot(self, reply=None):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: '{"id": "msg_1"}'
+
+        def js(*a):
+            if a[:2] == ("topic", "list"):
+                return [self.ROW]
+            if a[:2] == ("emp", "show"):
+                return {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+            return []
+
+        k.json = js
+        bot = Bot(api, k, _scratch("prose"), surface="conversational")
+
+        class _S:
+            def turn(self, text, **kw):
+                return reply
+
+        class _A:
+            def __init__(self, *a, **kw):
+                pass
+
+            def session(self, *a, **kw):
+                return _S()
+
+        bot._acps = lambda: _A()
+        return bot, api
+
+    def _payloads(self, api):
+        return [p for m, p in api.sent if m == "sendMessage"]
+
+    def test_the_agent_reply_is_not_sent_under_a_mode_it_would_break(self):
+        bot, api = self._bot(self.REPLY)
+        bot.topic_employee = "emp_rook"
+        bot._answer_locked(4242, "what is ready?", 11)
+        sent = self._payloads(api)
+        self.assertTrue(sent, "the reply never reached the wire")
+        self.assertNotIn("parse_mode", sent[0],
+                         "prose under MarkdownV2 is a 400 the moment it contains a full stop")
+        self.assertIn(self.REPLY, sent[0]["text"],
+                      "the reply must arrive verbatim, not escaped into a wall of backslashes")
+
+    def test_the_read_only_workers_answer_is_prose_too(self):
+        """The same seam one branch over: the worker composes a sentence from kernel data."""
+        bot, api = self._bot()
+        answer = _answers.Answer(text="3 rows. The first is _old_.", basis="holon_status")
+        bot._answerer = lambda: type("W", (), {"ask": lambda self, t: answer})()
+        bot._answer_locked(4242, "status?")
+        sent = self._payloads(api)
+        self.assertTrue(sent)
+        self.assertNotIn("parse_mode", sent[0])
+        self.assertIn("_old_", sent[0]["text"])
+
+    def test_a_renderer_screen_keeps_its_markdown(self):
+        """The other half: screens ARE MarkdownV2 and must not lose it to this fix."""
+        bot, api = self._bot()
+        body, keys = _render.screen("status", [])
+        bot._send(4242, body, keys, escape=False)
+        sent = self._payloads(api)
+        self.assertEqual("MarkdownV2", sent[0].get("parse_mode"),
+                         "a renderer screen is still sent as the markdown it is")
 
 
 class TheBookIsRefreshedOnTheReadPath(unittest.TestCase):
