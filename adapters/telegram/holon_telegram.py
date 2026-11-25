@@ -1487,7 +1487,11 @@ class Bot:
         """
         try:
             sess = self._acps().session(str(topic), employee, self._agent_roles(employee))
-            return sess.turn(text)
+            reply = sess.turn(text)
+            # G-4: one line naming what the agent did, cleared per turn so a stale tool cannot
+            # describe a turn that did not run it.
+            self._last_tool = str(getattr(sess, "last_tool", "") or "")
+            return reply
         except Exception as e:
             # THE REASON IS THE OPERATOR'S NEXT ACTION, SO IT IS KEPT (D-11). This swallowed
             # every failure, and the reader was told only "Rook is unavailable right now" while
@@ -1495,6 +1499,7 @@ class Bot:
             # and was discarded. The full text goes to the journal; a clipped form goes to the
             # phone, because a refusal that cannot say why is the shape this ledger keeps closing.
             self._agent_error = f"{type(e).__name__}: {e}"
+            self._last_tool = ""
             print(f"holon-telegram: agent turn failed: {self._agent_error}", file=sys.stderr)
             return None
 
@@ -1516,9 +1521,12 @@ class Bot:
             # is silent for all of it, which is the complaint that started this work (G-2). The
             # keep-alive is a daemon thread and is never awaited.
             with _TypingKeepAlive(self, chat, topic):
-                reply = self._agent_turn(text, topic, self.topic_employee)
+                self._last_tool = ""
+            reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
-                delivered = self._send(chat, reply, _render._nav_rows(), escape=False,
+                tool = str(getattr(self, "_last_tool", "") or "")
+                body = f"🔧 {tool}\n\n{reply}" if tool else reply
+                delivered = self._send(chat, body, _render._nav_rows(), escape=False,
                                        topic=topic, mode=None)
                 if not delivered:
                     # A TURN THE KERNEL FILES MUST HAVE REACHED THE READER. The send's verdict was
@@ -1530,7 +1538,7 @@ class Bot:
                     print(f"holon-telegram: the answer for {who} did not reach Telegram "
                           f"(code {self._last_send_code})", file=sys.stderr)
                     if not self._last_send_permanent:
-                        self._send(chat, reply, _render._nav_rows(), escape=False,
+                        self._send(chat, body, _render._nav_rows(), escape=False,
                                    topic=topic, mode=None)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
                 # swallowed: a turn the kernel could not file is still a turn the operator saw,

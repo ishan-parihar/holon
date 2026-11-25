@@ -489,6 +489,85 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheToolTheAgentRanIsNamed(unittest.TestCase):
+    """G-4. `parse_update` built a `ToolCall` and `Session.turn` kept only the text, so the
+    reader never learned that the agent had read a file or run a command before answering.
+
+    Hermes shows these as a progress overlay while the turn runs; our turn is synchronous, so the
+    honest version is one line on the reply naming the last tool that ran.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self, updates):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("tool"), surface="conversational")
+
+        batches = [list(b) for b in updates]
+
+        class _Rpc:
+            primed = False
+
+            def request(self, method, params=None, timeout=None):
+                return {"ok": True}
+
+            def drain_notifications(self):
+                # `Session.turn` drains ONCE before the prompt (a previous turn's tail) and once
+                # after it. A fixture that answers both with the batch loses it to the first
+                # call -- which is how the first draft of this test measured an empty turn.
+                if not self.primed:
+                    self.primed = True
+                    return []
+                batch = batches.pop(0) if batches else []
+                return [{"method": "session/update", "params": u} for u in batch]
+
+        client = type("C", (), {"_rpc": _Rpc()})()
+        import adapters.telegram.acp_client as _acp
+        session = _acp.Session(client=client, session_id="s1", employee="emp_rook",
+                               roles=["hod"])
+        bot._acps = lambda: type("A", (), {"session": lambda s, *a, **kw: session})()
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_a_tool_call_is_named_in_the_reply(self):
+        bot, api = self._bot([[
+            {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Read",
+             "status": "running"},
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "three items"}}]])
+        bot._answer_locked(42, "hi", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("Read", sent[-1]["text"],
+                      "the tool the agent ran was parsed and thrown away")
+
+    def test_a_turn_with_no_tool_says_nothing_extra(self):
+        bot, api = self._bot([[
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "three items"}}]])
+        bot._answer_locked(42, "hi", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertNotIn("🔧", sent[-1]["text"])
+
+    def test_the_line_does_not_follow_the_next_turn(self):
+        """A stale tool line is a claim about a turn that did not run it."""
+        bot, api = self._bot([
+            [{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Read",
+              "status": "completed"},
+             {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}],
+            [{"sessionUpdate": "agent_message_chunk", "content": {"text": "again"}}]])
+        bot._answer_locked(42, "hi", 11)
+        api.sent.clear()
+        bot._answer_locked(42, "again", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertNotIn("Read", sent[-1]["text"], "the previous turn's tool line was reused")
+
+
 class ARefusedSendIsReported(unittest.TestCase):
     """G-5/G-6. `_send` returned a bool nobody read, and a 429's `retry_after` was ignored.
 
