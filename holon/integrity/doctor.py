@@ -1764,6 +1764,42 @@ def run(k) -> list[dict]:
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "approvals.unreadable", f"approval reach could not be read: {e}")
 
+    # A CLASS ROW THAT SHADOWS A HIGHER WILDCARD. `authority_of` prefers the class-specific row and
+    # falls back to `*`, which is right -- a class row is the more specific statement. But an EARNED
+    # DEMOTION writes the class row and leaves the wildcard alone, so an employee can read as G2
+    # everywhere and be refused G2 on the one class that matters. Nothing reports it, so the queue
+    # that results looks stuck while the rule is working exactly as written.
+    #
+    # MEASURED LIVE 2026-11-25: six rows across five people, and 371 ready approvals of which 0 would
+    # move under a re-derivation -- every one of them at the Chair because a class row said so.
+    # This is not a defect and must not be reported as one: it is the precedence rule, made visible.
+    try:
+        _shadow = q("SELECT c.approver, c.task_class, c.max_grade, "
+                    "COALESCE((SELECT max_grade FROM authority w WHERE w.approver=c.approver "
+                    "AND w.task_class='*'), -1) AS wildcard "
+                    "FROM authority c WHERE c.task_class!='*' AND c.max_grade < COALESCE("
+                    "  (SELECT max_grade FROM authority w WHERE w.approver=c.approver "
+                    "  AND w.task_class='*'), -1) ORDER BY c.approver, c.task_class")
+        if _shadow:
+            _names = {}
+            for _r in q("SELECT id, name FROM employees WHERE status IN ('active','probation')"):
+                _names["emp:" + _r[0]] = _r[1]
+            _rows = ", ".join(
+                f"{_names.get(r['approver'], r['approver'])} {r['task_class']} G{r['max_grade']} "
+                f"(wildcard G{r['wildcard']})" for r in _shadow)
+            add("warning", "authority.shadowed",
+                f"{len(_shadow)} class row(s) sit BELOW the same person's wildcard, so the class wins "
+                f"and the wildcard never applies: {_rows}. A class row is the more specific statement "
+                f"and `authority_of` is right to prefer it -- but an earned demotion writes only the "
+                f"class row, so the person reads as G{{wildcard}} everywhere and is refused it on this "
+                f"class. Approvals they would have signed route to the Chair instead, and the queue "
+                f"looks stuck while the rule is working. Widen the class row "
+                f"(`holon hr authority <emp> <class> <grade> <reason>`) if that is the intent; "
+                f"otherwise this is the measurement that explains the queue")
+            parts["authority"] = parts.get("authority", 0) + 1
+    except Exception as e:                                    # pragma: no cover - defensive
+        add("error", "authority.unreadable", f"authority rows could not be read: {e}")
+
     # A GATE NOTHING CAN RELEASE. `[breaker] class_checks` is the binding that lets a named check
     # clear a gate (BYLAWS §6), and it is UNSET here -- so every gate opens with `check_id` NULL,
     # `enter_probing` refuses a blank one, and `holon lifecycle release` is the only exit. There is

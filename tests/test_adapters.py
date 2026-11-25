@@ -13,6 +13,9 @@ from pathlib import Path
 
 from holon import cli
 from holon.core import vocab
+from holon.execution.org import approver_ref
+
+JD = "Does the department's work, inside its reach and its declared classes."
 from holon.execution.drivers import Driver
 from holon.execution.policy import READ_ONLY_COMMANDS
 from holon.integrity import conformance
@@ -801,3 +804,59 @@ class TheBudgetCoversTheDriverItMeasures(unittest.TestCase):
     def test_a_driver_with_no_ceiling_falls_back_to_the_floor(self):
         self.assertEqual(conformance.suite_budget(self._Drv(None), ["plan"]),
                          conformance.DEFAULT_TIMEOUT_S)
+
+
+class AClassRowThatShadowsTheWildcardIsReported(KernelCase):
+    """The precedence rule is right, and it is invisible -- so the queue looks stuck.
+
+    `authority_of` prefers the class row over the wildcard, which is correct: a class row is the
+    more specific statement. But an EARNED DEMOTION writes only the class row and leaves the
+    wildcard alone, so a person reads as G2 everywhere and is refused G2 on the class that matters.
+    The approvals they would have signed route to the Chair, and nothing said why.
+
+    MEASURED LIVE 2026-11-25: 6 rows across 5 people, and 371 ready approvals of which 0 would move
+    under a re-derivation -- every one at the Chair because a class row said so.
+
+    NOT A DEFECT. This must warn and explain, never error: the rule is working as designed, and the
+    finding is the explanation for a queue that is not broken.
+    """
+
+    def _doctor(self):
+        from holon.integrity import doctor
+        return [f for f in doctor.run(self.k) if f["check"] == "authority.shadowed"]
+
+    def test_a_low_class_row_under_a_high_wildcard_is_named(self):
+        k = self.k
+        k.org.create_dept("shadow-one", "Shadow One", "one")
+        head = k.org.hire(name="Shadow Head", title="Head", dept="shadow-one", job_description=JD,
+                          roles=["head"], driver="fake", reason="fixture")["id"]
+        ref = approver_ref(head)
+        k.set_authority(ref, "*", 3, "four tiers", "chair", force=True)
+        k.set_authority(ref, "improvement", 1, "demoted on this class", "chair", force=True)
+        rows = self._doctor()
+        self.assertEqual(len(rows), 1, "the shadow must be reported")
+        self.assertIn("improvement", rows[0]["message"])
+        self.assertIn("Shadow Head", rows[0]["message"], "it names the person, not a bare ref")
+
+    def test_it_is_a_warning_not_an_error(self):
+        """The precedence rule is correct; the finding is an explanation, not a fault."""
+        k = self.k
+        k.org.create_dept("shadow-two", "Shadow Two", "two")
+        head = k.org.hire(name="Shadow Two", title="Head", dept="shadow-two", job_description=JD,
+                          roles=["head"], driver="fake", reason="fixture")["id"]
+        ref = approver_ref(head)
+        k.set_authority(ref, "*", 3, "four tiers", "chair", force=True)
+        k.set_authority(ref, "improvement", 1, "demoted", "chair", force=True)
+        self.assertEqual(self._doctor()[0]["severity"], "warning",
+                         "a working rule must not open an incident or reach the Chair as an error")
+
+    def test_an_ordinary_row_is_not_a_shadow(self):
+        """A class row at or above the wildcard is a normal grant and must be silent."""
+        k = self.k
+        k.org.create_dept("plain-head", "Plain Head", "three")
+        head = k.org.hire(name="Plain Head", title="Head", dept="plain-head", job_description=JD,
+                          roles=["head"], driver="fake", reason="fixture")["id"]
+        ref = approver_ref(head)
+        k.set_authority(ref, "*", 2, "four tiers", "chair", force=True)
+        k.set_authority(ref, "improvement", 2, "same ceiling", "chair", force=True)
+        self.assertEqual(self._doctor(), [], "no shadow, no finding")
