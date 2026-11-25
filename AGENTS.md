@@ -207,4 +207,10 @@ exists, so a guard cannot be deleted silently.
 | what is in the way | `genome view barriers-open` |
 | what we know, and how sure we are | `genome find finding` |
 | what the operator has ruled on, and what is still open | `genome q list` |
+| the week's Life-OS report: capture, queues, the join, the ladder, the three empty relations | `python3 scripts/lifeos_report.py week --config <cfg> --token-file <tok>` (`--brief` for the ritual, `--fail-on-gap` for a timer) |
+| what needs the operator this week, and which Goals could be Focus | the same command with `--brief`; the candidates are the `Active` Goals |
+| putting a row in a Life-OS queue (an intention or an event) | `python3 scripts/lifeos_capture.py intention\|event "…"` — dry run by default, `--commit` writes, `--init-config` discovers the data-source ids |
+| the strategy-review seat's body (both queues, one screen) | `python3 scripts/lifeos_review.py --config <cfg> --token-file <tok>` |
+| filling one of the three empty relations (Direction · Condenses Into/Values · Atlas person fields) | `python3 scripts/lifeos_act.py focus\|attest\|charter\|value …` — dry run by default, `--commit` writes, a title that matches nothing or two rows is refused |
+| is the Life-OS healthy? (an independent check) | `python3 ~/.agents/skills/life-os-notion/scripts/verify_lifeos.py` — **read every FAIL against the live schema first**: on 2026-11-25 it reported 8, of which 6 were stale constants (dated 2026-11-07), 1 was the four AD-006 axis Goals already listed for the Chair, and 1 was a verifier bug (`Trajectory.Logs` is the dual of `Logbook.Evidences`). The triage lives in `docs/design/2026-11-25-the-operational-thesis.md` §7.40 |
 | how the pipeline is run, step by step | docs/playbooks/goal-pipeline.md |

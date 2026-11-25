@@ -908,6 +908,32 @@ class DoctorDisarmedBody(KernelCase):
                  and "test_breaker_check_binding" not in f.get("message", "")]
         self.assertEqual(quiet, [], "a test MODULE is a guard: tests/test_breaker.py is what runs")
 
+    def test_a_deprecated_tombstone_is_not_an_overlay(self):
+        """MEASURED 2026-11-25: is_overlay() keyed on the EXISTENCE of PERSONAL.md and
+        scripts/sync-public.sh. Both are archived tombstones since 2026-10-27, so the scrub law
+        was unenforced on a PUBLIC repository -- 67 scrub.home findings suppressed, and the
+        '0 errors' every agent read was reading a gate with its alarm switched off.
+
+        PERSONAL.md declares itself `status: deprecated` in its own frontmatter. That is the real
+        signal: a tombstone is not an overlay, and the rollback record stays where it is.
+        """
+        import shutil
+        tmp = Path(tempfile.mkdtemp(prefix="holon-overlay-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        (tmp / "scripts").mkdir()
+        (tmp / "scripts" / "sync-public.sh").write_text("#!/bin/sh\n")
+        (tmp / "PERSONAL.md").write_text(
+            "---\nstatus: deprecated\ndate: 2026-10-27\n---\n\n# Deprecated\n")
+        with mock.patch.object(lint, "DIST", tmp):
+            self.assertFalse(lint.is_overlay(),
+                             "a tombstone that says deprecated is not an overlay")
+            (tmp / "PERSONAL.md").write_text("---\nstatus: active\n---\n\n# Runbooks\n")
+            self.assertTrue(lint.is_overlay(), "a live runbook is an overlay")
+            (tmp / "PERSONAL.md").unlink()
+            self.assertTrue(lint.is_overlay(),
+                            "the sync script alone still marks an overlay: the markers are the "
+                            "fallback, and only a tombstone overrides them")
+
     def _restore_ledger(self, text):
         (ROOT / "docs" / "REGRESSION.md").write_text(text)
 
@@ -4291,7 +4317,7 @@ class TheScrubWalkDoesNotEnterTheObjectStore(unittest.TestCase):
             hidden = tmp / ".git" / "objects"
             hidden.mkdir(parents=True)
             planted = hidden / "leak-home-path.md"
-            planted.write_text("/home/someone/private\n")
+            planted.write_text("<instance>/private\n")
             seen = []
             real_walk = os.walk
 
@@ -4891,7 +4917,7 @@ class ASkippedScheduleNamesTheCauseItActuallyHasCase(unittest.TestCase):
 class AReadableFileUnderAnUntraversableParentIsFoundCase(unittest.TestCase):
     """The error names the file; the cause is the parent.
 
-    MEASURED LIVE 2026-11-23. `/home/ishanp/holon/scripts` granted the agent user `---` -- no access
+    MEASURED LIVE 2026-11-23. `<instance>/holon/scripts` granted the agent user `---` -- no access
     at all -- while every sibling tree (`capabilities/`, `skills/`, `departments/`) granted `--x`. The
     script inside was `-rwxr-xr-x` with an ACL of `u:<agent>:r-x`, READABLE, and still failed with
     "can't open file ... Permission denied", because opening a file needs `x` on EVERY parent.

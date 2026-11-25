@@ -118,7 +118,7 @@ class TheProbeAsksTheAgentNotTheKernel(unittest.TestCase):
         falls back through cwds the agent can always enter, and only an unreachable runner on all of
         them is reported as the permission failure it is.
         """
-        self._config(["/home/ishanp/holon"]) if LIVE is not None else self._config(["unused"])
+        self._config(["<instance>/holon"]) if LIVE is not None else self._config(["unused"])
         r = _run(self.tmp)
         self.assertNotIn("the runner is unreachable", r.stdout,
                          "an unreachable cwd must not be reported as an unreachable runner")
