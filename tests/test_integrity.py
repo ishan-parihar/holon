@@ -924,7 +924,7 @@ class Doctor(KernelCase):
         self.assertEqual([f for f in self._surface("active")
                           if f["check"].startswith("telegram.")], [],
                          "a healthy dashboard must not raise a finding")
-        dead = [f for f in self._surface("inactive") if f["check"] == "telegram.buttons"]
+        dead = [f for f in self._surface("inactive") if f["check"] == "telegram.unit"]
         self.assertEqual(len(dead), 1, "a dead dashboard unit must be reported exactly once")
         self.assertEqual(dead[0]["severity"], "error",
                          "a warning is one of the 26 nobody reads")
@@ -1047,7 +1047,7 @@ class Doctor(KernelCase):
             "poller": "unknown", "errors": ["getMe: Unauthorized"]})
         self.assertEqual([f["check"] for f in findings].count("telegram.token"), 1,
                          "the credential is still reported")
-        self.assertEqual([f["check"] for f in findings].count("telegram.buttons"), 1,
+        self.assertEqual([f["check"] for f in findings].count("telegram.unit"), 1,
                          "a rejected token must not hide a dead unit")
 
     def test_a_missing_token_is_an_error_and_says_where_it_looked(self):
@@ -1396,12 +1396,18 @@ class Doctor(KernelCase):
         # fixed the same day, because a health check that answers about another instance's
         # credentials is worse than one that cannot answer. This fixture is that fix's honest
         # consequence: a fresh home has no token, so the check says so.
-        # `telegram.buttons` joins `telegram.token` as a deployment warning: a bare instance has
+        # `telegram.unit` joins `telegram.token` as a deployment warning: a bare instance has
         # no token, so its probe reports none, and the serve unit that would answer taps is not
         # installed. Both are the same missing configuration seen from two sides, which is what
-        # a fresh instance looks like BEFORE anyone has connected a phone to it.
+        # a fresh instance looks like BEFORE anyone has connected a phone to it. `telegram.serve`
+        # is the same shape one layer out: on a host that DOES run the unit, an edit newer than
+        # the process is a fact about the deployment, and this test must not fail for it.
+        #   telegram.unit      -- no serve unit is installed on a bare instance (was
+        #                         `telegram.buttons`; the check now covers both surfaces)
+        #   telegram.serve     -- the live unit, where one exists, predates the checkout's
+        #                         newest edit: a deployment fact about the HOST, not the fixture
         deployment = {"isolation.off", "backup.same_device", "guards.empty", "metrics.unpriced",
-                      "code.dirty", "telegram.token", "telegram.buttons"}
+                      "code.dirty", "telegram.token", "telegram.unit", "telegram.serve"}
         self.assertNotIn("extstore.missing", found,
                          "an absent optional store is the normal state, not a finding")
         self.assertNotIn("extstore.version", found)
@@ -2917,6 +2923,109 @@ class TheConfigReferenceCoversBothRegistries(KernelCase):
         missing = sorted(k for k in declared if f"`{k}`" not in documented)
         self.assertEqual([], missing,
                          f"classifier keys the code knows and BYLAWS §6 does not: {missing}")
+
+
+class TheDoctorChecksBothSurfaces(KernelCase):
+    """D-4. The check probed with no `--surface` and watched one unit, so half the product
+    had no health check at all -- and the half without one is the half the operator talks to.
+
+    The conversational rows appear only when `[conversational] enabled` is true: an instance
+    that never installed the unit must not carry a permanent error for it.
+    """
+
+    config = """
+[conversational]
+enabled = true
+agents = ["emp_01M5DYT6K005920WY8YWRPCK93"]
+"""
+
+    def _run(self, state="active", probe=None, show_pid=""):
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        import json as _json
+        import types
+
+        if probe is None:
+            probe = {"token": True, "token_source": "/instance/telegram.json",
+                     "bot": {"username": "holon_bot", "name": "Holon"},
+                     "poller": "held", "errors": []}
+
+        def fake_run(cmd, **kw):
+            joined = " ".join(str(c) for c in (cmd or []))
+            if "probe" in joined and "holon_telegram.py" in joined:
+                return types.SimpleNamespace(returncode=0, stdout=_json.dumps(probe), stderr="")
+            if "is-active" in joined:
+                return types.SimpleNamespace(returncode=0 if state == "active" else 3,
+                                             stdout=state + "\n", stderr="")
+            if "show" in joined and "MainPID" in joined:
+                return types.SimpleNamespace(returncode=0, stdout=show_pid, stderr="")
+            if "unittest" in joined:
+                return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        found = []
+
+        def add(sev, check, msg):
+            found.append({"severity": sev, "check": check, "message": msg})
+
+        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            doc._telegram_surface(self.k, add)
+        return found
+
+    def test_both_surfaces_are_probed(self):
+        """The probe is asked once per surface, with the surface stated on the command line."""
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        import json as _json
+        import types
+        seen = []
+
+        def fake_run(cmd, **kw):
+            joined = " ".join(str(c) for c in (cmd or []))
+            seen.append(joined)
+            if "probe" in joined and "holon_telegram.py" in joined:
+                return types.SimpleNamespace(returncode=0, stdout=_json.dumps(
+                    {"token": True, "token_source": "/x", "bot": {"username": "b"},
+                     "poller": "held", "errors": []}), stderr="")
+            if "is-active" in joined:
+                return types.SimpleNamespace(returncode=0, stdout="active\n", stderr="")
+            if "MainPID" in joined:
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="OK", stderr="")
+
+        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            doc._telegram_surface(self.k, lambda *a: None)
+        probes = [s for s in seen if "probe" in s and "holon_telegram.py" in s]
+        self.assertEqual(2, len(probes), f"one probe per surface: {probes}")
+        self.assertTrue(any("--surface dashboard" in s for s in probes))
+        self.assertTrue(any("--surface conversational" in s for s in probes))
+
+    def test_a_dead_conversational_unit_is_reported_and_names_itself(self):
+        dead = [f for f in self._run(state="inactive") if f["check"] == "telegram.unit"]
+        self.assertEqual(2, len(dead), "both units are down in this fixture")
+        conv = [f for f in dead if "conversational" in f["message"]]
+        self.assertEqual(1, len(conv), "the conversational unit has no finding of its own")
+        self.assertIn("holon-telegram-conversational.service", conv[0]["message"])
+        self.assertIn("sentence", conv[0]["message"],
+                      "the reader must be told what is lost: the conversation, not the taps")
+
+    def test_a_wedged_conversational_poller_is_reported_with_its_own_pulse(self):
+        findings = self._run(probe={
+            "token": True, "token_source": "/x", "bot": {"username": "conv_bot"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": 7200.0, "pid": 99, "errors": 0, "last_error": ""}})
+        wedged = [f for f in findings if f["check"] == "telegram.poller"]
+        self.assertEqual(2, len(wedged), "each surface's own pulse is its own finding")
+        self.assertTrue(any("conversational" in f["message"] for f in wedged))
+
+    def test_a_disabled_conversational_surface_is_not_an_error(self):
+        """An instance that never installed the unit must not be told to start it."""
+        self.k.config["conversational"]["enabled"] = False
+        findings = self._run(state="inactive")
+        self.assertEqual(1, len([f for f in findings if f["check"] == "telegram.unit"]),
+                         "a disabled surface is not a missing unit")
 
 
 if __name__ == "__main__":
