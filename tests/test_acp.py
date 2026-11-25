@@ -17,6 +17,8 @@ JSON-RPC on stdin/stdout. Law 1: stdlib only.
 import time
 import unittest
 
+from adapters.telegram import acp_client as _acp
+
 
 class TheWireIsWhatWasMeasured(unittest.TestCase):
 
@@ -59,6 +61,58 @@ class TheWireIsWhatWasMeasured(unittest.TestCase):
     def test_an_update_with_no_session_update_key_is_ignored(self):
         c = self._client()
         self.assertEqual(list(c.parse_update({"foo": "bar"})), [])
+
+
+class TheScopeAnswersTheRuntime(unittest.TestCase):
+    """D-8. A permission request was parsed and never answered.
+
+    `parse_update` built a `Permission` with the option the scope would take, and `Session.turn`
+    collected only `agent_message_chunk` -- so the request was dropped, the agent waited, and the
+    turn ran to its 120 s timeout. The scope is derived from the employee's roles and is correct;
+    it was simply never applied at the only seam the runtime offers.
+
+    AND THE FIRST POLICY WAS BACKWARDS. `_auto_option` returned the narrowest ALLOW for an observe
+    scope, which would have let a researcher's thread run a write because the runtime offered
+    `allow_once`. Observe means reads: a write is refused.
+    """
+
+    def test_an_observe_scope_refuses_a_write(self):
+        option, why = _acp._auto_option(["allow_once", "reject_once"], _acp.OBSERVE)
+        self.assertEqual("reject_once", option)
+        self.assertIn("may not act", why)
+
+    def test_an_act_scope_takes_the_narrowest_allow(self):
+        option, _why = _acp._auto_option(["allow_once", "allow"], _acp.ACT)
+        self.assertEqual("allow_once", option)
+
+    def test_a_scope_nothing_is_offered_to_is_not_answered(self):
+        """Silence is the honest outcome: a request nobody may answer must not be invented."""
+        option, _why = _acp._auto_option(["later", "ask_always"], _acp.OBSERVE)
+        self.assertIsNone(option)
+
+    def test_the_session_that_asked_decides_the_scope(self):
+        """Not a constant and not the caller's opinion: the session's own derived scope."""
+        client = _acp.AcpClient(command=["runtime"])
+        answered = []
+        client._rpc = type("R", (), {"respond": lambda self, mid, result: answered.append(
+            (mid, result))})()
+        sess = _acp.Session(client=client, session_id="s1", employee="emp_1", roles=["executor"])
+        client._sessions["1:emp_1"] = sess
+        self.assertTrue(client._answer_request({
+            "id": 7, "method": "session/request_permission",
+            "params": {"sessionId": "s1", "options": [{"optionId": "allow_once"},
+                                                      {"optionId": "reject_once"}]}}))
+        self.assertEqual((7, {"optionId": "allow_once"}), answered[0])
+
+    def test_an_unknown_session_is_refused_not_guessed(self):
+        client = _acp.AcpClient(command=["runtime"])
+        answered = []
+        client._rpc = type("R", (), {"respond": lambda self, mid, result: answered.append(
+            (mid, result))})()
+        self.assertFalse(client._answer_request({
+            "id": 8, "method": "session/request_permission",
+            "params": {"sessionId": "nobody", "options": [{"optionId": "allow_once"}]}}))
+        self.assertEqual([], answered)
 
 
 class OneBadLineDoesNotKillTheReader(unittest.TestCase):

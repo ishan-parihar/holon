@@ -205,20 +205,28 @@ def parse_update(params: dict) -> list:
     return []
 
 
-def _auto_option(option_ids) -> tuple:
-    """Which offered option an OBSERVE-scope turn takes, and why.
+def _auto_option(option_ids, scope: str = OBSERVE) -> tuple:
+    """Which offered option a turn takes, and why. The scope decides, and it is derived.
 
-    Observe means reads; a write sits behind a tap. So the auto answer is the narrowest allow the
-    runtime offered, and the reason is what the phone shows next to the tap. `None` means the
-    runtime offered nothing this scope can answer, and the turn must refuse rather than pick.
+    OBSERVE MEANS READS, SO A WRITE IS REFUSED. The first draft returned the narrowest ALLOW for
+    an observe scope, which is the opposite of what observe means -- it would have let a
+    researcher's thread run a write because the runtime offered `allow_once`. An `act` scope
+    takes the narrowest allow; an observe scope takes the narrowest reject.
+
+    `None` means the runtime offered nothing this scope may answer, and the turn must refuse
+    rather than pick: a request nobody answers times out, which is the honest outcome.
     """
     ids = list(option_ids or [])
-    for oid in ("allow_once", "allow"):
+    allows = ("allow_once", "allow")
+    rejects = ("reject_once", "reject")
+    if scope == ACT:
+        for oid in allows:
+            if oid in ids:
+                return oid, "act scope: allowed once, per turn"
+        return None, "act scope: the runtime offered no allow"
+    for oid in rejects:
         if oid in ids:
-            return oid, "observe scope: allowed once, per tap"
-    for oid in ("reject_once", "reject"):
-        if oid in ids:
-            return oid, "observe scope: refused, the runtime offered no allow"
+            return oid, "observe scope: refused, this role may not act"
     return None, "observe scope: nothing offered that can be answered"
 
 
@@ -229,8 +237,13 @@ class _JsonRpc:
     id counter is shared, so a `notification` (no id) can never be mistaken for a response.
     """
 
-    def __init__(self, proc: subprocess.Popen):
+    def __init__(self, proc: subprocess.Popen, on_request=None):
         self.proc = proc
+        # A REQUEST FROM THE RUNTIME (an id and a method, no result) is answered here rather
+        # than queued: the agent is BLOCKED waiting for the answer, so a drain after the turn
+        # would always be too late (D-8).
+        self._on_request = on_request
+        self._write_lock = threading.Lock()
         self._next = 1
         self._pending: dict[int, threading.Event] = {}
         self._responses: dict[int, dict] = {}
@@ -281,8 +294,26 @@ class _JsonRpc:
                 ev = self._pending.pop(msg["id"], None)
                 if ev:
                     ev.set()
+            elif "id" in msg and "method" in msg and self._answer(msg):
+                return          # answered in place; it is not a notification
             else:
                 self._notifications.append(msg)
+
+    def _answer(self, msg: dict) -> bool:
+        """Answer a runtime request if the policy has an answer. False leaves it queued."""
+        if self._on_request is None:
+            return False
+        try:
+            return self._on_request(msg) is True
+        except Exception:
+            return False
+
+    def respond(self, mid, result: dict) -> None:
+        """One JSON-RPC response, written under the lock so it cannot interleave a request."""
+        line = json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\n"
+        with self._write_lock:
+            self.proc.stdin.write(line.encode("utf-8"))
+            self.proc.stdin.flush()
 
     def request(self, method: str, params: dict | None = None, timeout: float = 120.0) -> dict:
         with self._lock:
@@ -391,7 +422,7 @@ class AcpClient:
             )
         except OSError as e:
             raise AcpError(f"there is no runtime is {e}") from e
-        self._rpc = _JsonRpc(self._proc)
+        self._rpc = _JsonRpc(self._proc, on_request=self._answer_request)
         info = self._rpc.request("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {},
@@ -400,6 +431,30 @@ class AcpClient:
             # A handshake that answers without naming itself is not the protocol this client
             # speaks: refuse rather than send a turn into the dark.
             raise AcpError("the runtime answered initialize without `agentInfo`")
+
+    def _answer_request(self, msg: dict) -> bool:
+        """The scope's answer to a permission request, sent while the agent waits (D-8).
+
+        The request carries the session id, so the scope is the one derived from that session's
+        employee roles -- never a constant, and never the caller's opinion.
+        """
+        if str(msg.get("method") or "") not in ("session/request_permission",
+                                                "session/requestPermission"):
+            return False
+        params = msg.get("params") or {}
+        sid = str(params.get("sessionId") or "")
+        scope = OBSERVE
+        for s in self._sessions.values():
+            if s.session_id == sid:
+                scope = s.scope
+                break
+        opts = [str(o.get("optionId")) for o in (params.get("options") or [])
+                if isinstance(o, dict) and o.get("optionId")]
+        option, _why = _auto_option(opts, scope)
+        if not option or self._rpc is None:
+            return False
+        self._rpc.respond(msg["id"], {"optionId": option})
+        return True
 
     def close(self) -> None:
         for s in self._sessions.values():
