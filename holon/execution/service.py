@@ -7130,9 +7130,18 @@ class Kernel:
                          .strftime("%Y-%m-%dT%H:%M:%S.%fZ")):
             return []
         got = variation.collect(self)
+        # THE STAMP GOES DOWN AFTER THE RECORDS, NOT BEFORE THEM. It was written here, between
+        # `collect()` and `record()`, so a `record` that raised -- it refuses a shortfall with no
+        # key or statement -- left the stamp already committed and the WHOLE intake was skipped for
+        # `evolution_intake_every_min`: the stated shortfall was never recorded and the ledger read
+        # as "nothing new was stated". `_backup` had the same shape (round 278); this is the other
+        # one. And the records share ONE transaction rather than one each, which at the assumed
+        # load was ~600 write transactions per run.
+        rows = []
         with write_txn(self.wconn):
+            for s in got["shortfalls"]:
+                rows.append(variation.record(self, s))
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('intake_ts', ?)", (now(),))
-        rows = [variation.record(self, s) for s in got["shortfalls"]]
         adopted = [self._adopt_variations(r) for r in rows]
         opened = [self._open_experiment(r) for r in rows if self._experiment_due(r)]
         assayed = [variation.assay(self, t["id"]) for t in variation.trials(self)

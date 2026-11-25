@@ -1072,3 +1072,48 @@ class TheBriefSaysWhenTheIntakeIsOff(LedgerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheIntakeRecordsBeforeItStamps(LedgerCase):
+    """B3: the cadence was stamped before anything was recorded, and one txn per shortfall.
+
+    `intake_ts` was written after `collect()` but BEFORE `record`/`_adopt_variations`/
+    `_open_experiment`. `variation.record` raises `ValueError` on a shortfall with no key or
+    statement, so the stamp was already committed and the WHOLE intake was skipped for
+    `evolution_intake_every_min` -- the stated shortfall was never recorded and the ledger read as
+    "nothing new was stated". The same loop opened one `write_txn` per shortfall: ~600
+    transactions per run at the assumed load.
+    """
+
+    def test_a_record_that_raises_does_not_consume_the_cadence(self):
+        """The defect in one assertion: the stamp must not survive a failed record."""
+        from holon.execution import variation
+        self.k.config["cadence"] = {"evolution_intake_every_min": 60}
+        # `shortfalls.statement` is NOT NULL, so the shape `record` refuses is driven through the
+        # source rather than a row: a source that yields a shortfall with no key
+        saved_record, saved_collect = variation.record, variation.collect
+        calls = []
+
+        def boom(k, s):
+            calls.append(s)
+            raise ValueError("a shortfall with no statement")
+        variation.record = boom
+        variation.collect = lambda k: {"shortfalls": [{"source": "test"}], "unmeasured": []}
+        try:
+            self.k._evolution_intake()
+        except ValueError:
+            pass
+        finally:
+            variation.record, variation.collect = saved_record, saved_collect
+        self.assertTrue(calls, "the fixture must reach record for this to be a test")
+        self.assertIsNone(self.k._setting("intake_ts"),
+                          "a failed record must leave the cadence UNSTAMPED, so the next tick retries")
+
+    def test_the_stamp_is_written_after_the_records(self):
+        """A source-level guard: the ORDER is the contract, and only the failure path shows it."""
+        import inspect
+        src = inspect.getsource(self.k._evolution_intake)
+        stamp = src.index("INSERT OR REPLACE INTO settings VALUES ('intake_ts'")
+        record = src.index("variation.record(")
+        self.assertGreater(stamp, record,
+                           "the stamp is written before the records, so a failure costs a cadence")
