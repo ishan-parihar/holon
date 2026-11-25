@@ -489,6 +489,30 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheAllowlistHasOneName(unittest.TestCase):
+    """F-8. The config key's name was written out three times -- the `/as` refusal, the empty
+    picker and the tap refusal. Three copies of a name that must change together is the merge
+    case: rename the section and two of the three keep telling the operator the old one.
+    """
+
+    SRC = (Path(__file__).resolve().parents[1] / "adapters" / "telegram" /
+           "holon_telegram.py").read_text()
+
+    def test_the_name_comes_from_one_constant(self):
+        import re
+        # every plain string that names the allowlist must be built from the constant
+        literals = [line.strip() for line in self.SRC.splitlines()
+                    if "conversational] agents" in line and "ALLOWLIST" not in line
+                    and not line.strip().startswith("#")
+                    and '"""' not in line and "MEASURED" not in line]
+        self.assertEqual([], literals,
+                         "the allowlist's name is written out instead of derived")
+
+    def test_the_constant_is_the_section_the_reader_uses(self):
+        self.assertIn('ALLOWLIST = "[conversational] agents"', self.SRC)
+        self.assertIn('self.k.config.get("conversational")', self.SRC)
+
+
 class ThePlainPathIsReadable(unittest.TestCase):
     """F-1/F-2/F-3/F-4. The operator's screenshot: a plain send was escaped anyway, so the phone
     showed `\\.` and `\\_`, and the prose carried MarkdownV2 backticks into a plain message.

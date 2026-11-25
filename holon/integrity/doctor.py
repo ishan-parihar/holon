@@ -885,6 +885,22 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
             add("warning", "telegram.poller",
                 f"the {surface} poller is running but failing: {beat.get('errors')} consecutive "
                 f"errors, last: {str(beat.get('last_error'))[:160]}")
+        # A SURFACE WHOSE TURNS NEVER REACH THE READER IS DEGRADED, NOT HEALTHY. The adapter
+        # counts them (`agent_failures`) and the count was written with no reader, so a dead
+        # agent was invisible here while the ledger claimed otherwise (F-7). A flood wait is the
+        # same shape one layer out: the surface is rate-limited, which is not a fault but is not
+        # health either.
+        _failed = int(beat.get("agent_failures") or 0)
+        if _failed:
+            add("warning", "telegram.agent",
+                f"the {surface} surface lost {_failed} agent turn(s) since it started: the reader "
+                f"was offered the picker instead of an answer. The reason is in the unit's journal "
+                f"(`journalctl --user -u {unit}`)")
+        _flood = int(beat.get("flood_waits") or 0)
+        if _flood:
+            add("warning", "telegram.flood",
+                f"the {surface} surface has been rate-limited {_flood} time(s) since it started: "
+                f"Telegram refused pieces and the adapter waited and resent them")
         # A SINGLE "free" SAMPLE IS NOT PROOF, AND THIS FIRED ON A COIN FLIP. MEASURED 2026-11-23:
         # the serve's long-poll holds for 25 s of every cycle, so an instant getUpdates lands in the
         # gap between polls about half the time -- eight probes in a row returned

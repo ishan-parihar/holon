@@ -538,6 +538,12 @@ def _escape_markdown(text: str) -> str:
 # keep moving; the wait is counted so a rate-limited surface is visible to the operator.
 MAX_RETRY_SLEEP_S = 5
 
+# THE ALLOWLIST'S NAME, WRITTEN ONCE (F-8). The `/as` refusal, the empty picker and the tap
+# refusal each spelled `[conversational] agents` out; three copies of a config key's name drift
+# the moment the section is renamed, and two of the three then send the operator to a section
+# that does not exist. The reader below uses the same two words.
+ALLOWLIST = "[conversational] agents"
+
 
 def _retry_after(res: dict) -> float | None:
     """The seconds a 429 asks us to wait, or None when it did not say."""
@@ -806,7 +812,7 @@ class Bot:
             # SAME ALLOWLIST AS THE TAP. A command that binds someone the tap would refuse is a
             # second door into the same room, and A-1's whole point was that one closed door.
             return (f"{emp} is not reachable from the phone. "
-                    f"The allowlist is in [conversational] agents.", None)
+                    f"The allowlist is in {ALLOWLIST}.", None)
         # THROUGH THE READ PATH, NOT THE BOOK DIRECTLY. This read the raw book, so a /as aimed
         # at a thread a terminal bound had no binding to unbind: the kernel then refused the
         # re-bind ("unbind it first") and the command reported a thread it could not move --
@@ -965,7 +971,7 @@ class Bot:
             rows.append([_render._button(self._agent_label(emp), f"bind:{emp}")])
         if not rows:
             return ("Nobody is reachable from the phone yet. The allowlist is "
-                    "[conversational] agents.", _render._nav_rows())
+                    f"{ALLOWLIST}.", _render._nav_rows())
         return ("Who do you want to talk to? Pick one and this thread is theirs.",
                 rows + _render._nav_rows())
 
@@ -1838,7 +1844,7 @@ class Bot:
             # a conversation that answers as nobody.
             if emp and emp not in self.conversational_agents:
                 self._send(chat, f"{emp} is not reachable from the phone. "
-                                  f"The allowlist is in [conversational] agents.",
+                                  f"The allowlist is in {ALLOWLIST}.",
                            _render._nav_rows(), topic=topic)
                 return
             if not emp:
