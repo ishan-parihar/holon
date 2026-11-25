@@ -487,6 +487,71 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheProbeDoesNotDisturbTheServe(unittest.TestCase):
+    """D-15. The probe's peek terminated the serve's long-poll, and the serve said so.
+
+    Telegram permits one `getUpdates` consumer per token, and a second call does not just fail:
+    it terminates the first. MEASURED 2026-11-25 -- the doctor's probe left the live dashboard
+    poller with `errors: 1, last_error: HTTP Error 409: Conflict`, and the doctor then reported
+    "the dashboard poller is running but failing". A health check that causes the symptom it
+    reports is worse than no check: it trains the reader to ignore the warning.
+    """
+
+    def _cfg(self, token="123:abc"):
+        return {"bot_token": token, "_token_from": "/instance/telegram.json",
+                "_sources": ["/checkout/telegram.json"]}
+
+    def _probe(self, api, cfg=None, home=None):
+        import io
+        from contextlib import redirect_stdout
+        cfg = self._cfg() if cfg is None else cfg
+        buf = io.StringIO()
+        env = {"HOLON_HOME": home} if home else {}
+        with mock.patch.object(_adapter, "Telegram", return_value=api), \
+             mock.patch.dict("os.environ", env, clear=False), redirect_stdout(buf):
+            rc = probe(cfg, only_json=True)
+        return rc, json.loads(buf.getvalue() or "{}")
+
+    def _beat(self, home, age_s, errors=0):
+        import time
+        state = Path(home) / "telegram-123-heartbeat"
+        state.write_text(json.dumps({"pid": 1, "at": time.time() - age_s,
+                                     "errors": errors, "last_error": ""}))
+
+    def test_a_fresh_pulse_is_enough_and_the_wire_is_left_alone(self):
+        home = tempfile.mkdtemp(prefix="holon-probe-")
+        self._beat(home, 10)
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}}]
+        _rc, out = self._probe(api, home=home)
+        self.assertEqual("held", out["poller"],
+                         "a pulse 10 s old proves a consumer; asking again can only disturb it")
+        self.assertEqual(1, api.get.call_count,
+                         "the probe called getUpdates and terminated the serve's long-poll")
+
+    def test_a_stale_pulse_still_gets_the_direct_answer(self):
+        """The peek is kept for the case that needs it: nothing has beaten for 20 minutes."""
+        home = tempfile.mkdtemp(prefix="holon-probe-")
+        self._beat(home, 1200)
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
+                               {"ok": True, "result": []}]
+        _rc, out = self._probe(api, home=home)
+        self.assertEqual("free", out["poller"])
+        self.assertEqual(2, api.get.call_count)
+
+    def test_a_pulse_carrying_errors_is_not_treated_as_alive(self):
+        home = tempfile.mkdtemp(prefix="holon-probe-")
+        self._beat(home, 10, errors=3)
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
+                               {"ok": False, "error_code": 409}]
+        _rc, out = self._probe(api, home=home)
+        self.assertEqual("held", out["poller"])
+        self.assertEqual(2, api.get.call_count,
+                         "a failing pulse is not proof that the loop is turning")
+
+
 class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):
     """Telegram's `inline_keyboard` is `[[button, ...], [button, ...]]` -- a list of ROWS.
 

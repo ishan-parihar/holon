@@ -2414,15 +2414,28 @@ def probe(cfg: dict, only_json: bool = False) -> int:
                           "name": str(who.get("first_name") or "")}
         else:
             out["errors"].append(f"getMe: {str(me.get('description'))[:200]}")
-        # `offset=-1` PEEKS at the last update without confirming it, so the probe cannot
-        # consume a tap the serve was about to read.
-        got = api.get("getUpdates", {"offset": -1, "limit": 1, "timeout": 0})
-        if got.get("ok"):
-            out["poller"] = "free"
-        elif int(got.get("error_code") or 0) == 409:
+        # A FRESH PULSE ALREADY ANSWERS THE QUESTION, AND THE PEEK WOULD DISTURB IT. Telegram
+        # allows ONE getUpdates consumer per token: a second call does not merely fail, it
+        # TERMINATES the serve's in-flight long-poll, and the serve records that as a 409 error
+        # on its own heartbeat. MEASURED 2026-11-25: the doctor's probe made the dashboard
+        # poller report `errors: 1, last_error: HTTP Error 409: Conflict`, and the doctor then
+        # warned "the poller is running but failing" -- a health check causing the symptom it
+        # reports. So when the pulse is fresh there is a consumer by definition, and the probe
+        # says `held` without touching the wire. The peek is kept for the case that needs it:
+        # a stale or missing pulse, where the direct answer is worth the disturbance.
+        age = (out["heartbeat"] or {}).get("age_s")
+        if age is not None and age <= 180 and not (out["heartbeat"] or {}).get("errors"):
             out["poller"] = "held"
         else:
-            out["errors"].append(f"getUpdates: {str(got.get('description'))[:200]}")
+            # `offset=-1` PEEKS at the last update without confirming it, so the probe cannot
+            # consume a tap the serve was about to read.
+            got = api.get("getUpdates", {"offset": -1, "limit": 1, "timeout": 0})
+            if got.get("ok"):
+                out["poller"] = "free"
+            elif int(got.get("error_code") or 0) == 409:
+                out["poller"] = "held"
+            else:
+                out["errors"].append(f"getUpdates: {str(got.get('description'))[:200]}")
     if only_json:
         print(json.dumps(out, indent=2, sort_keys=True))
     else:
