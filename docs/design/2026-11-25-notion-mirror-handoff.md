@@ -19,20 +19,24 @@ mode is read-only; every write goes through `python3 -m holon`. The Chair ruled 
 
 ## 2. The cause — one line
 
-**The four data sources are shared with the "LifeOS" integration as read-only. The mirror needs
-edit.** Notion answers `GET` with 200 and `PATCH` with 404 for a resource the integration can see
-but not change, which is exactly what happens here:
+**The four databases are NOT shared with the "LifeOS" integration.** Genome Q6 recorded this on
+2026-11-24 and it is correct. A first pass at this handoff claimed a read-only share on the
+strength of `GET /v1/data_sources/<id>` returning 200; that was wrong and is corrected here.
+
+The decisive test is search, not the object endpoint:
 
 ```
-GET   /v1/data_sources/8a626a66-…   -> 200   (16 properties, readable)
-PATCH /v1/data_sources/8a626a66-…   -> 404   object_not_found
+POST /v1/search  (filter: data_source)  -> 100 results, NONE mention Holon
+POST /v1/data_sources/<holon-id>/query  -> 404  (all four)
+GET  /v1/data_sources/<holon-id>        -> 200  (metadata only -- NOT proof of access)
+PATCH /v1/data_sources/<holon-id>       -> 404
 ```
 
-The mirror dies in `upgrade_schema()` → `check(repair=True)` → `update_data_source()`, which PATCHes
-the schema on every start. So it cannot get past startup.
+A 200 on the object endpoint is metadata visibility, not access. The mirror dies in
+`upgrade_schema()` → `check(repair=True)` → `update_data_source()` on the first PATCH, so it never
+gets past startup.
 
-**Do not re-share the pages.** They are already shared — that is what the 200 proves. The share
-*level* is the defect, not the share.
+**The act is the share itself** (Connections → LifeOS on each database), not the share level.
 
 ## 3. The four resources
 
@@ -79,13 +83,14 @@ Pass = `active`, `NRestarts=0`, no `notion.*` finding, and the serve line prints
 
 ## 6. Ruled out — do not spend time here
 
-- **Re-sharing the pages.** Already shared; the 200 on GET proves it.
+- ~~Re-sharing the pages.~~ **This was the cause** -- see §2. An earlier draft of this file
+  ruled it out on a misread 200; do not trust that reasoning.
 - **Rotating the token.** The token authenticates fine (`GET /v1/users/me` returns the LifeOS bot).
   The Telegram token is a separate, deferred matter owned by a parallel session.
 - **The data source ids being stale.** All four resolve. `reconciled_at` is old (2026-11-06) but
   nothing depends on it for this.
-- **Editing the audit's S1 row.** It said "re-share the data source". That was written before the
-  share happened and is corrected in `6a281ea`; the remaining act is the share *level*.
+- **Editing the audit's S1 row.** It said "re-share the data source" and was right. The wrong
+  turn was a single intermediate claim, corrected in the audit and here.
 
 ## 7. If PATCH still 404s after the edit
 

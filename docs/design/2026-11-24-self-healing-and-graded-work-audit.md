@@ -172,12 +172,14 @@ Root cause in the journal: `NotionError 404: Could not find data_source with ID
 The mirror crashes every pass, hits the restart limit, and stops. **Fix:** re-share the data source
 with the integration, then restart.
 
-**CAUSE FOUND (2026-11-25): the four data sources are shared with "LifeOS" as READ-ONLY, and
-the mirror PATCHes the schema on every start.** Verified live: `GET /v1/data_sources/<id>` returns
-200 for all four, `PATCH` returns 404 for all four -- Notion answers 404, not 403, for a resource
-the integration can see but not change. The mirror dies in `upgrade_schema()`. The act is the
-share LEVEL (Connections -> Can edit), not a re-share. Handoff with ids, verify steps and what is
-ruled out: `docs/design/2026-11-25-notion-mirror-handoff.md`.
+**CAUSE (2026-11-25, corrected twice): the four databases are NOT shared with the "LifeOS"
+integration, exactly as genome Q6 recorded on 2026-11-24.** A first pass read
+`GET /v1/data_sources/<id>` -> 200 as proof of a read-only share and published that; it is wrong.
+The decisive test is search: `POST /v1/search` filtered to data sources returns 100 results and
+**none mention Holon**, while `POST /v1/data_sources/<id>/query` returns 404 for all four. A 200 on
+the object endpoint is metadata visibility, not access. The act is the Notion UI share
+(Connections -> LifeOS) that Q6 named. Handoff with ids and verify steps:
+`docs/design/2026-11-25-notion-mirror-handoff.md`.
 
 **CORRECTION (2026-11-25, the grilling round).** This row used to end "until then `doctor`/`status`
 are the only surface — which is precisely why a 390-row queue accumulated unseen." That was
