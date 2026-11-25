@@ -25,8 +25,10 @@ produce a case for is in §5, not in a tier.
 
 **The verdict in one line: the A and E drives' connecting tissue is where the gaps are — the Eros
 intake has run exactly once in the estate's history and its ledger has never been reconciled, eight
-guards in the suite cannot fail or never run, and the only thing standing between a fired employee
-and the organization's conversations is a flag the sole consumer never reads.**
+guards in the suite cannot fail or never run, the only thing standing between a fired employee and
+the organization's conversations is a flag the sole consumer never reads, and the two rules that
+bound load and authority are enforced at the edge rather than at the primitive, where a conformance
+path has already walked past them.**
 
 ---
 
@@ -173,6 +175,46 @@ and the organization's conversations is a flag the sole consumer never reads.**
   again, one file on, with the stakes higher: there the dead copy was merely wrong, here it held the
   only protection.
 
+### A8. The "only the Chair may widen authority" rule sits at the edge, and a conformance path already bypasses it
+`holon/execution/org.py:671-678` (`write_authority`), `holon/execution/service.py:1539-1578` (`set_authority`), `holon/integrity/conformance.py:169` and `holon/integrity/supervisor_conformance.py:173`
+
+- **What this is:** `Org.write_authority` is the primitive that performs the state change, and it
+  enforces **only** `-1 <= max_grade <= 4`. The rule that a widening needs the Chair — and that
+  nobody approves their own widening — lives in `Kernel.set_authority`, and the primitive's own
+  docstring delegates it by name: *"Callers decide whether a widening needed approval
+  (service.Kernel)"*.
+- **Problem:** the primitive is public, so any sibling entry point that constructs an `Org` skips the
+  gate. One already does, twice:
+  `o.set_authority(f"emp:{ceo}", "*", 4, "conformance: the CEO approves everything here")` at
+  `conformance.py:169` and `supervisor_conformance.py:173` — a **G4 wildcard widen applied with no
+  Chair route and no proposal**, on a code path an adapter or an MCP surface can copy. `service.py`'s
+  `work.appliers["authority"]` lambda also reaches `write_authority` directly. The rule the ledger
+  records as load-bearing is enforced at one of three doors.
+- **Fix:** move the widening rule into `write_authority` — an `actor`/`requested_by` parameter the
+  primitive refuses to widen without — so the primitive refuses and `Kernel.set_authority` becomes
+  the policy router rather than the only gate. Then make the two conformance callers pass the
+  conformance principal explicitly and prove it.
+- **If we skip it:** every new entry point inherits the escalation, and the guard that would catch it
+  is on a different function than the one that writes.
+
+### A9. A budget bound that can only loosen: the department override `dict.update`s the org ceiling, and `0` means no cap
+`holon/execution/service.py:5612-5616`; `docs/BYLAWS.md:191`
+
+- **What this is:** `Kernel.budget(dept_slug)` starts from the global block and does
+  `b.update(config["budget"]["dept"][slug])` — last write wins.
+- **Problem:** for a **ceiling**, last-wins means the loosest of the two. BYLAWS §6 documents `0` as
+  "no cap" for `[budget] max_running_per_dept` (`:191`) and `max_runs_per_dept_per_day` (`:201`),
+  so the concrete case is: the organization sets `max_running_per_dept = 2` to bound total load, one
+  department declares `[budget.dept.x] max_running_per_dept = 0`, and since `0` is the documented
+  no-cap value that department reads as **unbounded** — the per-target override can only ever
+  loosen the org bound, never tighten it. The same flat exact-slug lookup has no parent-department
+  walk, so a child inherits nothing (register row H3 is the same gap, one table over).
+- **Fix:** resolve each ceiling key with `min(global, dept)` when the dept value is non-zero, and
+  treat `0` explicitly as "inherit", so a department can lower but not silently raise. One
+  expression per key.
+- **If we skip it:** the one mechanism that bounds runaway load is defeated by any department's
+  override, in the direction that removes the bound.
+
 ---
 
 ## 3. Tier B — should fix
@@ -316,6 +358,80 @@ and the organization's conversations is a flag the sole consumer never reads.**
   the catch-all.
 - **If we skip it:** a vocabulary member with no answer, covered by a test that cannot tell.
 
+### B10. `[dream] lease_s` is documented in BYLAWS §6 and read by nothing
+`holon/execution/service.py:444` (the default), `docs/BYLAWS.md:148`, `holon/capabilities/dream.py:276-356`
+
+- **What this is:** the only documented default key with no reader. The Dream consumer at
+  `service.py:2584-2592` reads `enabled`, `auto_commit` and `limit` only, and never passes
+  `lease_s`. `Dream.run`/`reclaim_stale`/`_start` take it as a **parameter** that falls back to the
+  hard constant `dream.DEFAULT_LEASE_S = 900`.
+- **Problem:** `holon config set dream lease_s 60` has zero effect — every `lease_s` hit tree-wide is
+  a function parameter or the `DEFAULT_LEASE_S` fallback. The key is enforced as *documented* by
+  `bind.config` (AGENTS.md: "a new config key is documented in BYLAWS §6 or lint fails"), so lint
+  green-lights a dial that does nothing, which is the shape that reads as operator error.
+- **Fix:** wire `cfg["lease_s"]` into `dream.run(...)`, or delete the key and its BYLAWS row. Wiring
+  is two tokens; deleting is the smaller change if the constant is the honest answer.
+- **If we skip it:** a documented conformance dial is inert, and the lint that exists to catch
+  undocumented keys actively certifies it.
+
+### B11. Five columns are written and read by nothing, and one of them is unmapped from its own SELECT
+`holon/execution/work.py:1134`/`:1157` (`verifier_note`), `:823` (`brief_path`), `holon/execution/org.py:515`/`:393` (`retired_at`/`retired_reason`/`hired_reason`), `holon/execution/variation/gates.py:128` (`grafted_at`/`reverted_at`), `holon/execution/automations.py:117`/`:126`/`:280` (`adopted_at`/`adopted_by`)
+
+- **What this is:** a census over all 41 tables / 325 columns: these are stored, and no SELECT,
+  row subscript or `.get` in `holon/`, `tests/` or `adapters/` reads them.
+- **Problem:** three of them carry a real consequence. `outputs.verifier_note` — a verifier's
+  refusal reason is stored and `holon task show` never renders it, so the reason is unrecoverable
+  from the row the audit trail points at. `runs.brief_path` — there is no path from a suspect run
+  back to the brief that produced it; the operator guesses `runtime/runs/<id>/brief.md` by hand
+  while `log_path` in the same UPDATE *is* read.
+  `differentia.grafted_at`/`reverted_at` — the assay's "re-measure after the window has elapsed"
+  (`assay.py:88`) can only read `judged_at`, so it never knows how long the graft was in place. And
+  `adopted_at`/`adopted_by` are fetched by the SELECT at `:117` and then dropped by the row-mapping
+  at `:126`, which reads `r[10]`/`r[11]` and never `r[8]`/`r[9] — so "which automation did the Chair
+  adopt, and when" is stored at adoption and unrecoverable.
+- **Fix:** each is a one-line "select it in the reader that already exists" — render `verifier_note`
+  in the outputs reader, select `brief_path` beside `log_path`, map `r[8]`/`r[9]`, and have
+  `assay_due` read the graft clock. This is one row because the census is one method; each column
+  gets its own guard.
+- **If we skip it:** provenance the kernel already paid to store is unrecoverable, and the SELECT
+  that fetches `adopted_at` keeps paying for two columns nothing reads.
+
+### B12. The grade ceiling is `max` over the whole roster, so one high-grade holder masks every approver the rows actually name — and the Chair is invisible to the join
+`holon/execution/work.py:341-349`; readers `holon/execution/work.py:1474` (`propose`'s overgrade
+warning) and `holon/integrity/doctor.py:1770` (`approvals.unreachable`)
+
+- **What this is:** `SELECT max(a.max_grade) FROM authority a JOIN employees e ...` over every
+  active/probation employee, and `WHERE a.approver LIKE 'emp:%'`.
+- **Problem — and a correction to the sweep that raised it:** the aggregation direction is a real
+  latent defect (a single holder of a high grade makes the ceiling read higher than any approver the
+  ready rows name, so `propose`'s warning and `doctor`'s `approvals.unreachable` both stay quiet),
+  and the `LIKE 'emp:%'` filter makes every non-`emp:` authority key invisible. **But measured on
+  the live instance today the two agree** — the reported ceiling is 3 and the max grade among the
+  approvers the 2,066 ready plan rows name is also 3, per class — and excluding the Chair makes the
+  ceiling *lower*, which warns more rather than less. So it fails safe on this estate, and the
+  must-fix framing the sweep used does not hold here.
+- **Fix:** report the ceiling as the max over the approvers the ready rows actually name, and include
+  the Chair's authority row in the population. A should-fix, not a must-fix.
+- **If we skip it:** the warning is quiet on any estate where the roster's top holder is not among
+  the named approvers, which is the estate where it matters.
+
+### B13. Four copies of one timestamp format, and a duplicated watchdog where one copy carries the other's fix
+`holon/execution/dossier.py:36`, `holon/execution/breaker.py:125`, `holon/execution/lifecycle.py:271` (+ `service.py:637`'s `_since_days`); `holon/integrity/conformance.py:93` vs `holon/integrity/supervisor_conformance.py:117`
+
+- **What this is:** `_now()` — `datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")` — is
+  written three times identically plus a same-format sibling. And `clause()`'s deadline/SIGALRM
+  driver is duplicated across the two conformance modules (34 lines vs 26, 0.83-identical), which
+  already share `_ClauseCutoff` but not the driver.
+- **Problem:** the ledger already records this class of defect — round 32, "compared Python's
+  `_utcnow()` ('T') against SQLite's `datetime('now')` (' '), so every comparison was false and no
+  probe was ever reverted". A stored-timestamp-format change touches four sites, and the conformance
+  copy carries a measured live timeout fix (its comment at `conformance.py:102-108`) **the
+  supervisor copy may not have** — the previous plan's A4 shape, with both copies live.
+- **Fix:** one `ts_now()` beside `_since_days`, imported by the four sites; one shared `clause()`
+  driver imported by both conformance modules. Both delete lines.
+- **If we skip it:** the defect class the ledger records recurs, in the two places least likely to
+  be read together.
+
 ---
 
 ## 4. Tier C — nice to have
@@ -374,11 +490,12 @@ Recorded so the ledger's summary keeps saying what is true:
 ## 7. Order
 
 A7 (the dead guard, ~304 lines deleted and one restored — the only row that changes what the suite
-can catch) → A3 (one-line move, 4 guards back) → A5 and A4 (guards that cannot fail, both cheap) →
-A6 (a test that writes to live state) → B1 and B2 (the two half-landed rows from the last plan,
-cheapest first) → B8 (one line, a fired employee's topic) → A2 (the retire command) → B3 (the
-subprocess storm, biggest measured win) → A1 (the reconciliation, largest change) → B4, B5, B6, B7,
-B9 → Tier C.
+can catch) → A8 and A9 (two rules enforced at the edge, with a live bypass already proven) → A3
+(one-line move, 4 guards back) → A5 and A4 (guards that cannot fail, both cheap) → A6 (a test that
+writes to live state) → B1 and B2 (the two half-landed rows from the last plan, cheapest first) →
+B8 (one line, a fired employee's topic) → A2 (the retire command) → B3 (the subprocess storm,
+biggest measured win) → A1 (the reconciliation, largest change) → B4, B5, B6, B7, B9, B10, B11,
+B12, B13 → Tier C.
 
 ## 8. The gate
 
