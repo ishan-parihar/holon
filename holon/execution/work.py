@@ -647,11 +647,29 @@ class Work:
         run = self.get_run(run_id)
         if run["status"] != "running":
             raise TransitionError(f"run {run_id} is already '{run['status']}'")
+        # THE CLASS IS READ BEFORE THE STATUS IS WRITTEN, BECAUSE THE CLASS CAN CORRECT IT.
+        # `result_landed` means the harness reported that the run's result was ALREADY IN when it
+        # tried to stop: the result landed, and what failed is the driver's bookkeeping. The class
+        # was added for exactly that and only ever NAMED the condition -- `disposition_for` has no
+        # arm for it, so it fell through the catch-all to ("agent", 3), and four such firings gated
+        # the automation that had WORKED, with only the Chair's release() as an exit
+        # (`enter_probing` refuses a blank `check_id`). MEASURED LIVE 2026-11-25: 154 of 969
+        # failures, 15.9%.
+        #
+        # A BUDGET CANNOT EXPRESS "THIS IS NOT A FAILURE": `disposition_for` returns
+        # `(mode, retry_budget)` and `record_failure` computes `limit = budget + 1`, so budget 0
+        # means gate on the FIRST failure -- the opposite of the intent. Only the status can say it,
+        # and this is the one writer of `runs.status`.
+        cls = evidence = None
+        if status in ("failed", "timeout"):
+            cls, evidence = failure.classify_log(run.get("log_path"))
+            if cls == "result_landed":
+                status = "succeeded"
         self.conn.execute(
             "UPDATE runs SET status=?, ended_at=?, exit_code=?, tokens_in=coalesce(?, tokens_in),"
             " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost) WHERE id=?",
             (status, now(), exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"), metrics.get("cost"), run_id))
-        if status in ("failed", "timeout"):
+        if cls is not None:
             # Why it failed, read from the harness's own log while the log is still the record of
             # the run. A run row that said only "failed" made every reader go to the log file
             # separately: the 2026-11-06 terrain audit read 362 of them by hand to find four
