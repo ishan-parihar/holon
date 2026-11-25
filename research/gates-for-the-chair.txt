@@ -1,0 +1,32 @@
+28 agent-mode gates on the live instance, 2026-11-25. NONE released.
+Every one carries check_id = NULL, so `enter_probing` refuses it and only the
+Chair's `release()` clears it. 0 of 96 total gates carry a check_id.
+
+  schedule:sch_01M77A3PGZBC7DBACW28PVEKA5 verify    failed: no_output
+  schedule:sch_01M82HYD3SJ8SVZBY8V3TD932S verify    failed: command_error
+  schedule:sch_01M82HYD41BK8VHB1JK7E5Q5SQ plan      TransitionError: employee emp_01M6NGN9CBYE1742HW29F4WZMK is paused
+  schedule:sch_01M82HYD43PXJ2PZ7PJFCD0QN7 plan      failed: command_error released by chair | probe inconclusive: no result within the lane window
+  schedule:sch_01M82HYD5WREAE81HJEH1EQH1P verify    failed: no_output
+  schedule:sch_01M82HYD6J7PT2JPAQH1ZZ81DR plan      failed: no_output
+  schedule:sch_01M82HYD6ZC9R85V9VZQVB190J retro     failed: unknown released by chair
+  template:tsk_01M5QXZ3GC4VNEX6B9SW8HPSA1 retro     failed: unknown released by chair
+  template:tsk_01M5QY0VW29FQTF6JVKQZF8179 verify    failed: no_output
+  template:tsk_01M7BV8CYTVX08XF2CRWKMDG6G retro     timeout: unknown released by chair
+  template:tsk_01M7DYNMTY5BF1XPHAVWDSXFQF retro     failed: unknown released by chair
+  work:tsk_01M77REPEN840Z4C4BN5VY0KQB plan      failed: no_output
+  work:tsk_01M7DW1ESY4Z8QTKE88SYXYSBK retro     timeout: unknown
+  work:tsk_01M7DWKVR4WTMBJBV5298RXPNV retro     timeout: unknown
+  work:tsk_01M7F70XSQWFFQAGZ4D0YDJBBY retro     failed: unknown released by chair
+  work:tsk_01M7FXAV1Q92SFJ67AK0E463EY retro     failed: unknown released by chair
+  work:tsk_01M7VYDRT9G12RWANCSW0RWM6V verify    failed: no_output
+  work:tsk_01M82PAZS4ANZXD5WZ7EMYKHXK execute   timeout: unknown released by chair
+  work:tsk_01M82R11Z5K3S1PWV2DFRCDX02 plan      failed: unknown
+  work:tsk_01M834VHAX4G39X5BTAD3B4QXR verify    failed: command_error
+  work:tsk_01M836CFG14XQ6H3P75DZJZA90 verify    failed: no_output
+  work:tsk_01M839SDZY6JGDTQDJEKXAW9C4 plan      failed: unknown released by chair released by chair released by chair | probe inconclusive: no result within the lane window
+  work:tsk_01M83AW3PVEA850A8MPB23PEJJ plan      failed: unknown released by chair
+  work:tsk_01M840F6EXNKJPKJF2YG2MK0Z6 approve   failed: no_output
+  work:tsk_01M84R4DNPPPDDCG7RZKEVKREE research  failed: no_output
+  work:tsk_01M85R243Z0C9B2Z4Q59STYHSQ plan      failed: no_output
+  work:tsk_01M85TPVBM394GVJBHWZPM9GZ1 plan      failed: no_output
+  work:tsk_01M85ZVJQ03D8VBFR3G1TA2TAC approve   failed: no_output
