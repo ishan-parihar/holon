@@ -867,6 +867,55 @@ class DoctorDisarmedBody(KernelCase):
         (ROOT / "docs" / "REGRESSION.md").write_text(text)
 
 
+class ADeadAgentIsReadableByTheDoctor(KernelCase):
+    """F-7. `agent_failures` reached the heartbeat and nothing read it, so the ledger's claim
+    that `holon doctor` could see a dead agent was false -- a field written and never read.
+    """
+
+    def _surface(self, probe):
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        import json as _json
+        import types as _types
+
+        def fake_run(cmd, **kw):
+            joined = " ".join(str(c) for c in (cmd or []))
+            if "probe" in joined and "holon_telegram.py" in joined:
+                return _types.SimpleNamespace(returncode=0, stdout=_json.dumps(probe), stderr="")
+            if "is-active" in joined:
+                return _types.SimpleNamespace(returncode=0, stdout="active\n", stderr="")
+            return _types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        found = []
+
+        def add(sev, check, msg):
+            found.append({"severity": sev, "check": check, "message": msg})
+
+        with mock.patch.object(doc, "_distribution_root", return_value=ROOT), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            doc._telegram_surface(self.k, add)
+        return [f for f in found if f["check"].startswith("telegram.")]
+
+    BASE = {"token": True, "token_source": "/instance/telegram.json",
+            "bot": {"username": "holon_bot", "name": "Holon"},
+            "poller": "held", "errors": [],
+            "heartbeat": {"age_s": 5, "errors": 0, "pid": 1, "agent_failures": 3,
+                          "flood_waits": 0}}
+
+    def test_a_healthy_surface_is_not_warned_about(self):
+        beat = dict(self.BASE["heartbeat"], agent_failures=0)
+        probe = dict(self.BASE, heartbeat=beat)
+        self.assertEqual([], [f for f in self._surface(probe)
+                              if f["check"] == "telegram.agent"],
+                         "a clean surface is warned about")
+
+    def test_a_dead_agent_is_a_finding(self):
+        found = [f for f in self._surface(self.BASE) if f["check"] == "telegram.agent"]
+        self.assertTrue(found, "agent_failures is written and never read")
+        self.assertEqual("warning", found[0]["severity"])
+        self.assertIn("3", found[0]["message"])
+
+
 class Doctor(KernelCase):
 
     def _surface(self, state, probe=None):
