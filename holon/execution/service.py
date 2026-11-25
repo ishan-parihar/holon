@@ -4480,10 +4480,30 @@ class Kernel:
         # This is `reconcile_if_due`'s precedent exactly: a documented mechanism with no reader.
         #
         # Best-effort by contract: a sweep that cannot finish must not take the heartbeat with it.
-        try:
-            self.work.classify_failures()
-        except Exception:
-            pass
+        #
+        # AND A CADENCE, NOT A PER-TICK RUN. The sweep reads every candidate run's log -- a file
+        # read inside the write transaction -- so its cost is the candidate population, and that
+        # population is a function of the classifier's COVERAGE rather than of the estate's size:
+        # measured 2026-11-25, 24 candidates on an instance with 969 failures, because 977 of 1,001
+        # runs are already named. Should coverage regress, the population grows with it, and a
+        # 600-candidate scratch instance measured 19.2 s of identical work with the write lock held
+        # -- which starves every CLI invocation that needs the same file. The `evidence` term keeps
+        # the fixed point from re-reading settled rows, but nothing bounds the UNSETTLED ones, so
+        # the cadence is what does. 30 minutes matches `doctor_every_min` and `lint_every_min`, and
+        # 0 = off (the ledger stays readable with `holon run show`).
+        every = int(self.config["cadence"].get("failure_sweep_every_min", 30) or 0)
+        last = self._setting("failure_sweep_ts")
+        if every and not (last and last > (datetime.now(timezone.utc)
+                                           - timedelta(minutes=every)).strftime(
+                                               "%Y-%m-%dT%H:%M:%S.%fZ")):
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('failure_sweep_ts', ?)",
+                                   (now(),))
+            # Best-effort by contract: a sweep that cannot finish must not take the heartbeat with it.
+            try:
+                self.work.classify_failures()
+            except Exception:
+                pass
         # THE DREAM PASS, ON THE SAME HEARTBEAT -- the fourth mechanism this session found with no
         # automatic caller. `[dream] enabled` was documented as "the only key that decides whether
         # the LOOP runs it at all", and no loop ran it: `Dream.run` was reachable only from

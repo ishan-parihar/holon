@@ -22,6 +22,12 @@ import re
 
 from holon.core import vocab
 
+# The evidence a run carries when there was no log to read. It is the ABSENCE of a look rather than
+# the result of one, so a reader deciding whether a row is settled must not read it as a finding --
+# `Work.classify_failures` selects on exactly that distinction. Named here because the sweep and the
+# classifier are in different modules and neither can see the other's literal.
+NO_LOG_EVIDENCE = "no log was recorded for this run"
+
 # A signature in the log, and the class it means. First match wins, so the order is the order of
 # specificity: a route that timed out is a route that timed out even if the log also mentions a
 # path it could not read on the way out.
@@ -157,7 +163,7 @@ def classify_log(log_path: str | Path | None) -> tuple[str, str]:
         # fall back on, so this returned ("unknown", "") and was indistinguishable from a log that
         # exists and matches no pattern. The branch below already separates a missing FILE from a
         # log that says nothing; the absent PATH now says so too.
-        return ("unknown", "no log was recorded for this run")
+        return ("unknown", NO_LOG_EVIDENCE)
     path = Path(log_path)
     try:
         text = _read_tail(path)

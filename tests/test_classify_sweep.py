@@ -169,3 +169,103 @@ class RateLimitClassified(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ASettledUnknownIsNotRevisited(KernelCase):
+    """A row the classifier already looked at and already wrote its findings for is DONE.
+
+    THE FIXED POINT. The sweep selects `failure_class IS NULL OR failure_class = 'unknown'`, and an
+    `unknown` row is re-selected by its own WHERE clause: the answer is written back unchanged, so
+    the row is re-read and re-written on every sweep forever. Measured on a scratch instance with
+    600 such rows: 19.2 s and 19.5 s on two consecutive calls, identical work -- and the file reads
+    sit inside `with write_txn(...)`, so a concurrent CLI write failed with `database is locked`
+    after 15.18 s (== `BUSY_TIMEOUT_MS`).
+
+    The population is not large today -- MEASURED LIVE 2026-11-25: 24 rows in the sweep's set, of
+    which 15 already carry evidence -- but the class coverage is what keeps it small (977 of 1,001
+    runs named). The day coverage dips, the cost returns, and nothing surfaces it until a CLI write
+    fails. And the sweep now runs on every heartbeat (`service.py:4484`), so it is not a command
+    someone runs at their own pace.
+    """
+
+    def _log(self, name: str, text: str) -> str:
+        d = self.workdir / "logs"
+        d.mkdir(exist_ok=True)
+        p = d / name
+        p.write_text(text)
+        return str(p)
+
+    def _failed_run(self, cls, log_path, evidence=None):
+        from holon.execution.work import Claimant
+        k = self.k
+        w = k.add_script_work("w", "do it", "echo x", dept="eng",
+                              workdir=str(self.workdir), author="emp:" + self.hod)
+        k.work.decide(w["approval"]["id"], "approve", "fine")
+        node = k.work.latest(w["work"]["id"], "execute")
+        got = k.work.claim(Claimant(), ["execute"], "script", node["id"], "tok", kernel=True)
+        k.work._close_run(got[1]["id"], "failed", 1)
+        k.wconn.execute("UPDATE runs SET log_path=?, failure_class=?, failure_evidence=? WHERE id=?",
+                        (log_path, cls, evidence, got[1]["id"]))
+
+    def _one_class(self):
+        return self.k.wconn.execute(
+            "SELECT failure_class, failure_evidence FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+
+    def test_an_unknown_row_that_already_carries_evidence_is_left_alone(self):
+        """The row is settled: a class was written, the evidence was written beside it.
+
+        `classify_log` returning `unknown` with evidence means the classifier LOOKED and could not
+        explain. Re-reading the same log produces the same answer -- which is the definition of a
+        fixed point. The row is done, and a sweep that keeps re-reading it is spending the write
+        lock on work already done.
+        """
+        log = self._log("s.log", "hello\n--- stderr ---\nnothing anyone recognises\n")
+        self._failed_run("unknown", log, evidence="no signature matched")
+        self.k.work.classify_failures()
+        row = self._one_class()
+        self.assertEqual(row["failure_class"], "unknown")
+        self.assertEqual(row["failure_evidence"], "no signature matched",
+                         "a settled row is not written again")
+        self.assertEqual(0, self.k.work.classify_failures()["classified"],
+                         "and the second sweep selects nothing")
+
+    def test_an_unknown_row_with_no_evidence_is_still_revisited(self):
+        """The other half: `unknown` with nothing recorded has NOT been looked at properly.
+
+        This is the guard that stops the fix from becoming "never revisit unknown again" -- which
+        was the original defect the module was written for. The discriminator is the evidence the
+        classifier left, not the class string.
+        """
+        log = self._log("u.log", "hello\n--- stderr ---\ndriver timed out after 3600s\n")
+        self._failed_run("unknown", log, evidence=None)
+        self.k.work.classify_failures()
+        self.assertEqual(self._one_class()["failure_class"], "deadline",
+                         "an unknown with no evidence has not been looked at")
+
+    def test_a_null_row_is_still_classified(self):
+        """The original population: a run that ended before the rule existed."""
+        log = self._log("n.log", "hello\n--- stderr ---\ndriver timed out after 3600s\n")
+        self._failed_run(None, log, evidence=None)
+        self.k.work.classify_failures()
+        self.assertEqual(self._one_class()["failure_class"], "deadline")
+
+    def test_a_real_class_is_still_never_overwritten(self):
+        """`_close_run`'s answer wins, with or without evidence beside it."""
+        log = self._log("p.log", "hello\n--- stderr ---\nPermission denied\n")
+        self._failed_run("permission", log, evidence="permission denied")
+        self.k.work.classify_failures()
+        self.assertEqual(self._one_class()["failure_class"], "permission")
+
+    def test_the_selection_settles_on_evidence(self):
+        """A source-level guard: the WHERE clause must name the discriminator.
+
+        The defect was one word in a WHERE clause and no behavioural test can tell the two apart
+        once every row happens to be classed -- the same lesson the existing
+        `test_the_selection_includes_the_string_unknown` carries, applied to the new term.
+        """
+        import inspect
+        from holon.execution import work as work_mod
+        src = inspect.getsource(work_mod.Work.classify_failures)
+        where = src[src.index("SELECT id, log_path"):src.index(").fetchall()")]
+        self.assertIn("unknown", where)
+        self.assertIn("evidence", where,
+                      "the selection must discriminate a SETTLED unknown from an unlooked one")
