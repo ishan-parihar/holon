@@ -501,11 +501,20 @@ class TheArbiterDecides(KernelCase):
     """
 
     def _reading(self, *, debt_value, slots):
+        """A reading in the shape the PRODUCER emits.
+
+        This used to hand-build `"floors": {"novelty_slots": slots}` -- the flat shape -- and
+        `_floors` nests the number under `floors["exploration"]`. Both sides of the seam were
+        stubbed to agree, so these tests proved the predicate and never crossed the join: the
+        arbiter read a key production never writes, `slots` was always 0, and the only thing
+        standing between this estate and a permanent refusal was the debt happening to be 0.
+        `TheArbiterReadsTheFloorsTheReadingProduces` now drives the real `reading()` as well.
+        """
         from holon.core import vocab
 
         return {
             "measures": {vocab.BALANCE_MEASURES[1]: {"value": debt_value}},
-            "split": {"floors": {"novelty_slots": slots}},
+            "split": {"floors": {"exploration": {"novelty_slots": slots}}},
         }
 
     def test_it_answers_both_ways_and_always_gives_a_reason(self):
@@ -544,3 +553,69 @@ class TheArbiterDecides(KernelCase):
         self.assertIn("allow_variation", src,
                       "open_trial no longer consults the arbiter: the join is gone")
         self.assertIn("PermissionError", src, "a refusal must be a refusal the caller can catch")
+
+
+class TheArbiterReadsTheFloorsTheReadingProduces(KernelCase):
+    """A2: the arbiter must read the shape `_floors` actually emits.
+
+    THE DEFECT. `allow_variation` reads `split["floors"]["novelty_slots"]`, and `_floors` nests
+    that number under `split["floors"]["exploration"]["novelty_slots"]`. The lookup is always
+    `None`, so `slots` is always 0.
+
+    MEASURED on a scratch kernel: `balance.reading(k)` returns
+    `floors.exploration.novelty_slots = 2` (the config default) while `allow_variation` answers
+    `(True, 'integrity debt 0, novelty_slots 0: the floor holds')` -- right answer, wrong reason,
+    and the reason is what a reader acts on. Force integrity debt to 7 (one unverified execute
+    result does it on any live instance) and the same real reading answers
+    `(False, '...the exploration floor is empty (novelty_slots=0)...')`, which
+    `variation.open_trial` turns into `PermissionError` -- so `_adopt_variations` can never open a
+    trial on an instance that owes anything.
+
+    WHY THE EXISTING GUARD PASSED. `TheArbiterSaysYesAndNo`'s `_reading` helper hand-builds
+    `"split": {"floors": {"novelty_slots": slots}}` -- the FLAT shape, which production never
+    emits. The seam was stubbed on both sides, so the test proved the predicate and never crossed
+    the join. This class drives the real `reading()` and the real `_floors`.
+    """
+
+    def test_the_arbiter_reads_the_slots_the_reading_reports(self):
+        from holon.integrity import balance
+        r = balance.reading(self.k)
+        reported = r["split"]["floors"]["exploration"]["novelty_slots"]
+        self.assertGreater(reported, 0, "the fixture must have a non-zero floor to be a test")
+        allowed, why = balance.allow_variation(r)
+        self.assertIn(str(reported), why,
+                      "the arbiter must name the slots the reading actually reports")
+
+    def test_the_arbiter_does_not_refuse_a_populated_floor_for_want_of_debt(self):
+        """The refusal must be driven by the debt, not by a key that is never there.
+
+        With the flat lookup, `slots` is 0 for every reading, so the ONLY thing standing between
+        this estate and a permanent refusal is the debt happening to be 0. That is not a floor.
+        """
+        from holon.integrity import balance
+        r = balance.reading(self.k)
+        allowed, why = balance.allow_variation(r)
+        self.assertTrue(allowed, why)
+        self.assertNotIn("floor is empty", why,
+                         "a populated floor must never read as empty")
+
+    def test_the_floor_key_is_read_where_the_producer_puts_it(self):
+        """A source-level guard: the reader must name the producer's nesting.
+
+        The behavioural tests above pass with a flat fixture and fail with the real one, which is
+        the join; this pins the path itself so a rename on either side is caught by name rather
+        than by a fixture that happens to agree.
+        """
+        import inspect
+        from holon.integrity import balance
+        src = inspect.getsource(balance.allow_variation)
+        # the CODE lines only: the comment explaining the defect names the flat lookup, and a guard
+        # that matched its own explanation would fail on the fix
+        code = "\n".join(l for l in src.splitlines()
+                          if l.strip() and not l.strip().startswith("#"))
+        self.assertIn('.get("exploration")', code,
+                      "the reader must descend into the exploration floor the producer nests")
+        self.assertIn('floors.get("novelty_slots")', code,
+                      "and the slots come from that floor, not from the top level")
+        self.assertNotIn('floors = (r.get("split") or {}).get("floors") or {}\n        slots',
+                         code, "the flat two-line lookup is the defect")
