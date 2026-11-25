@@ -487,6 +487,37 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class EveryShippedUnitStatesItsSurface(unittest.TestCase):
+    """D-10. The shipped unit had no `--surface`, so a fresh install ran the dashboard default
+    against the SHARED token -- the collision the split exists to prevent, arriving through the
+    install path rather than through a typo.
+    """
+
+    UNITS = Path(__file__).resolve().parents[1] / "adapters" / "telegram"
+
+    def test_both_surfaces_have_a_unit(self):
+        units = sorted(p.name for p in self.UNITS.glob("*.service"))
+        self.assertEqual(["holon-telegram-conversational.service",
+                          "holon-telegram-dashboard.service"], units)
+
+    def test_every_unit_states_its_surface(self):
+        for unit in sorted(self.UNITS.glob("*.service")):
+            text = unit.read_text().replace("\n", " ")
+            self.assertTrue("--surface dashboard" in text or "--surface conversational" in text,
+                            f"{unit.name} does not say which surface it is")
+
+    def test_the_two_units_name_different_surfaces(self):
+        seen = {}
+        for unit in sorted(self.UNITS.glob("*.service")):
+            text = unit.read_text().replace("\n", " ")
+            surface = ("dashboard" if "--surface dashboard" in text else
+                       "conversational" if "--surface conversational" in text else "")
+            self.assertTrue(surface, f"{unit.name} names no surface")
+            seen[unit.name] = surface
+        self.assertEqual(2, len(set(seen.values())),
+                         "two units that name the same surface would fight over one token")
+
+
 class TheAgentSaysWhyItCannotAnswer(unittest.TestCase):
     """D-11. A refusal that cannot say why is the shape this ledger keeps closing.
 

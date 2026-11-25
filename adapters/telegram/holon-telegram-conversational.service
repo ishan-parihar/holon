@@ -1,0 +1,24 @@
+# The Holon AOS Telegram CONVERSATIONAL surface: threads, one agent per thread, /as to switch.
+#
+# ONE BOT TOKEN PER SURFACE. This unit resolves ~/.config/holon/telegram-conversational.json first,
+# then the shared instance file; the dashboard holds its own credential so the two pollers never
+# compete for one inbox (a second consumer is a 409 that terminates the first).
+#
+# Install: copy to ~/.config/systemd/user/, replace <dist> and <home>, then
+#   systemctl --user enable --now holon-telegram-conversational
+[Unit]
+Description=Holon AOS Telegram conversational bot (threads, agents, /as)
+After=network-online.target
+
+[Service]
+WorkingDirectory=<home>
+Environment=PYTHONPATH=<dist>
+Environment=HOLON_HOME=<home>
+# Never add proxy vars here: Telegram's Bot API refuses the connection when one is injected.
+ExecStart=/usr/bin/env python3 <dist>/adapters/telegram/holon_telegram.py --surface conversational serve
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

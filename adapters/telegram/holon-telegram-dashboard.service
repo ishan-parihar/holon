@@ -1,0 +1,25 @@
+# The Holon AOS Telegram DASHBOARD: screens and buttons, no conversation.
+#
+# ONE BOT TOKEN PER SURFACE. Telegram permits a single getUpdates consumer per token, so this unit
+# and holon-telegram-conversational.service must hold DIFFERENT credentials: the dashboard resolves
+# ~/.config/holon/telegram-dashboard.json first, then the shared instance file.
+#
+# Install: copy to ~/.config/systemd/user/, replace <dist> and <home>, then
+#   systemctl --user enable --now holon-telegram-dashboard
+# The surface is STATED, never inferred: an unknown value is refused rather than defaulted.
+[Unit]
+Description=Holon AOS Telegram dashboard (inline-button surface)
+After=network-online.target
+
+[Service]
+WorkingDirectory=<home>
+Environment=PYTHONPATH=<dist>
+Environment=HOLON_HOME=<home>
+# Never add proxy vars here: Telegram's Bot API refuses the connection when one is injected.
+ExecStart=/usr/bin/env python3 <dist>/adapters/telegram/holon_telegram.py --surface dashboard serve
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
