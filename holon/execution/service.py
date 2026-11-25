@@ -4948,28 +4948,57 @@ class Kernel:
         return did
 
     def record_dispatch(self, dispatch_id: str | None, outcome: str, why: str | None = None,
-                        run_id: str | None = None) -> None:
+                        run_id: str | None = None) -> dict | None:
         """Say how a dispatch ended. One writer per outcome, and the vocabulary is closed.
 
         `outcome` is checked against `vocab.DISPATCH_OUTCOMES` because a row that says something
         else is a row no reader can interpret: the doctor's checks group by outcome, and an
         unknown word would fall out of every group and read as "no outcome at all".
+
+        RETURNS `{"recorded": True}` when this call closed the row, and
+        `{"recorded": False, "existing": <outcome>, "at": <finished_at>}` when somebody else had
+        already closed it. `None` means the call could not be made at all (no id, or a database
+        error). A caller that cannot tell the first two apart cannot log the race, and a silent
+        no-op is how the second writer's story stays invisible.
+
+        THE UPDATE CARRIES `AND finished_at IS NULL` RATHER THAN THE CALLER FILTERING. The reaper
+        selects open rows and then calls this on each; a child reporting between the two would have
+        its own outcome replaced by `crashed`, and the breaker is then raised on the schedule
+        subject, so a schedule that just succeeded is gated with only the Chair's `release()` as an
+        exit. Putting the guard here means every caller inherits it — the loser of any race is the
+        second writer, whatever it is — where a guard in the reaper alone would leave the child's
+        own death-report and the command surface free to overwrite.
         """
         if outcome not in vocab.DISPATCH_OUTCOMES:
             raise ValueError(f"unknown dispatch outcome {outcome!r}; "
                              f"it must be one of {vocab.DISPATCH_OUTCOMES}")
         if not dispatch_id:
-            return
+            return None
         try:
             with write_txn(self.wconn):
-                self.wconn.execute(
+                cur = self.wconn.execute(
                     "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
-                    "run_id=COALESCE(?, run_id) WHERE id=?",
+                    "run_id=COALESCE(?, run_id) WHERE id=? AND finished_at IS NULL",
                     (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
-            # TELL THE BREAKER HOW THE DISPATCH ENDED. A dispatch that crashed is a failure with a
-            # SUBJECT -- the schedule that fired it -- and without this the class-aware breaker saw
-            # only run-level failures, so a schedule whose every dispatch crashed was retried at
-            # every wake while `failure_streak` recorded nothing anyone read.
+                if not cur.rowcount:
+                    # SOMEBODY ELSE ALREADY CLOSED THIS ROW. The reaper selects
+                    # `finished_at IS NULL` and then calls this on each, and a child that reports
+                    # its own outcome between the two has that outcome replaced by `crashed` -- and
+                    # the breaker is raised on the schedule subject, so a schedule that just
+                    # succeeded is gated with only the Chair's release() as an exit. The guard
+                    # belongs in the WRITER because every caller then inherits it: the loser of any
+                    # race is the second writer, whatever it is.
+                    row = self.wconn.execute("SELECT outcome, finished_at FROM dispatches WHERE id=?",
+                                              (dispatch_id,)).fetchone()
+                    return {"recorded": False, "existing": row["outcome"] if row else None,
+                            "at": row["finished_at"] if row else None}
+        except sqlite3.Error:
+            return None
+        # TELL THE BREAKER HOW THE DISPATCH ENDED. A dispatch that crashed is a failure with a
+        # SUBJECT -- the schedule that fired it -- and without this the class-aware breaker saw
+        # only run-level failures, so a schedule whose every dispatch crashed was retried at
+        # every wake while `failure_streak` recorded nothing anyone read.
+        try:
             if outcome in ("crashed", "failed") and self.work.breaker is not None:
                 from holon.execution import breaker as _bk
                 why_text = why or ""
@@ -5021,6 +5050,7 @@ class Kernel:
                                                check=self.breaker_check_for(cls))
         except sqlite3.Error as e:
             self._dispatch_log(f"could not record the outcome of {dispatch_id}: {e}")
+        return {"recorded": True}
 
     def _reap_dead_dispatches(self) -> list[dict]:
         """Close out dispatches that started and never reported (IG-3's pre-claim reaper).
