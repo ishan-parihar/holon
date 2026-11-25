@@ -43,17 +43,22 @@ class ADeadDispatchIsNotOverwritten(KernelCase):
             "SELECT id, finished_at, outcome, why FROM dispatches WHERE id='disp_1'").fetchone())
 
     def test_an_outcome_already_written_is_not_overwritten(self):
-        """The whole defect: the child's answer survives the reaper."""
+        """The whole defect: the child's CONCLUSION survives the reaper.
+
+        `dispatched` is not a conclusion -- `_dispatch` records it before it runs the body, so a
+        harness that then dies must be able to refine the row to `crashed`. The outcome that must
+        survive is a real one, and `refused` is the clearest: the dispatch never ran at all.
+        """
         self._dispatch()
-        self.k.record_dispatch("disp_1", "dispatched", "the child took it")
+        self.k.record_dispatch("disp_1", "refused", "the employee is paused")
         first = self._row()
-        self.assertEqual(first["outcome"], "dispatched")
+        self.assertEqual(first["outcome"], "refused")
         # the reaper would now select nothing -- the row is finished -- but a row that was
         # finished between ITS select and this call is the case, and it is driven directly:
         out = self.k._reap_dead_dispatches()
         self.assertEqual([], [r for r in out if r.get("reaped")], "a finished row is not selected")
-        self.assertEqual(self._row()["outcome"], "dispatched",
-                         "and a recorded outcome is never replaced by 'crashed'")
+        self.assertEqual(self._row()["outcome"], "refused",
+                         "and a recorded conclusion is never replaced by 'crashed'")
 
     def test_record_dispatch_reports_that_the_row_was_already_finished(self):
         """The writer says so, rather than silently doing nothing.
@@ -62,13 +67,13 @@ class ADeadDispatchIsNotOverwritten(KernelCase):
         the race, and a silent no-op is how the second writer's story stays invisible.
         """
         self._dispatch()
-        self.k.record_dispatch("disp_1", "dispatched", "done")
+        self.k.record_dispatch("disp_1", "refused", "the employee is paused")
         r = self.k.record_dispatch("disp_1", "crashed", "reaped")
         self.assertIsInstance(r, dict)
         self.assertFalse(r.get("recorded"),
                          "the second writer writes nothing and says so")
-        self.assertEqual(self._row()["outcome"], "dispatched",
-                         "and the original outcome stands")
+        self.assertEqual(self._row()["outcome"], "refused",
+                         "and the original conclusion stands")
 
     def test_an_open_row_is_still_closed(self):
         """The other direction: a row nobody has closed is the reaper's to close."""
@@ -89,10 +94,55 @@ class ADeadDispatchIsNotOverwritten(KernelCase):
         # the UPDATE's own predicate, not the SELECT's: the string continuation carries it, so a
         # slice between two markers would cut at whichever `WHERE id=?` came first -- and this
         # method has one in the rowcount fallback read
-        self.assertIn('run_id=COALESCE(?, run_id) WHERE id=? AND finished_at IS NULL',
+        self.assertIn("finished_at IS NULL OR outcome = 'dispatched'",
                       src.replace('"\n                    "', ""),
-                      "the writer must not close a row that is already closed")
+                      "the writer must not replace a conclusion, but must refine a provisional "
+                      "'dispatched' row -- that is how a crash is recorded at all")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AProvisionalDispatchCanStillBeRefined(KernelCase):
+    """The other half of A8, found by the existing suite rather than by the audit.
+
+    The first cut of the `finished_at IS NULL` guard refused EVERY second write, which broke a
+    transition the kernel does by design: `_dispatch` records `dispatched` BEFORE it runs the body
+    (`service.py`: "the outcome is recorded BEFORE the body runs: a dispatch that dies inside the
+    harness still has a row saying it claimed work"), and the crash handler then refines that row to
+    `crashed`. With the strict guard the row stayed `dispatched` and the harness's death was
+    invisible -- `tests/test_aos_resilience.py::test_a_dispatch_that_dies_leaves_a_row_saying_so`
+    went red, which is the only reason this was caught.
+
+    So the guard distinguishes a CONCLUSION from a provisional state: `refused`, `spawn_failed` and
+    a reaper's `crashed` are final and must not be replaced; `dispatched` is a claim that work
+    started and a later writer may say how it ended.
+    """
+
+    def _dispatch(self):
+        self.k.wconn.execute(
+            "INSERT INTO schedules (id, kind, cron, employee_id, enabled, created_at) "
+            "VALUES ('sch_1','wake','0 * * * *',?,1,'2026-01-01T00:00:00.000000Z')", (self.hod,))
+        self.k.wconn.execute(
+            "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at) "
+            "VALUES ('disp_1','sch_1',?,'execute','2020-01-01T00:00:00.000000Z')", (self.hod,))
+        self.k.wconn.commit()
+
+    def test_a_dispatched_row_is_refined_to_crashed(self):
+        self._dispatch()
+        self.k.record_dispatch("disp_1", "dispatched", None, "run_1")
+        r = self.k.record_dispatch("disp_1", "crashed", "RuntimeError: the harness died")
+        self.assertTrue(r.get("recorded"), "a provisional row is refined, not refused")
+        row = dict(self.k.wconn.execute(
+            "SELECT outcome, why FROM dispatches WHERE id='disp_1'").fetchone())
+        self.assertEqual("crashed", row["outcome"])
+        self.assertIn("the harness died", row["why"])
+
+    def test_a_conclusion_is_never_replaced(self):
+        self._dispatch()
+        self.k.record_dispatch("disp_1", "spawn_failed", "the binary is missing")
+        r = self.k.record_dispatch("disp_1", "crashed", "reaped")
+        self.assertFalse(r.get("recorded"), "a conclusion stands")
+        self.assertEqual("spawn_failed", self.k.record_dispatch(
+            "disp_1", "crashed", "reaped")["existing"])
