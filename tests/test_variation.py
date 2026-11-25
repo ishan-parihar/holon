@@ -1117,3 +1117,55 @@ class TheIntakeRecordsBeforeItStamps(LedgerCase):
         record = src.index("variation.record(")
         self.assertGreater(stamp, record,
                            "the stamp is written before the records, so a failure costs a cadence")
+
+
+class TheRetiredStateHasAWriter(LedgerCase):
+    """B7: `SHORTFALL_RETIRED` had no writer, so the gate reading it was unreachable.
+
+    `_experiment_due` opens with `if row["state"] == vocab.SHORTFALL_RETIRED or ...`, and nothing
+    ever wrote that state: `intake.record` writes `SHORTFALL_OPEN`, `link_experiment` and
+    `open_trial` write `SHORTFALL_EXPERIMENTED`, and no CLI command retired one. A shortfall whose
+    metric breach had since been fixed stayed `open`/`experimented` forever, so `intake.record`
+    bumped its `occurrences` every cadence tick and `variation.unexperimented` counted it as
+    permanent exploration debt.
+
+    MEASURED LIVE 2026-11-25: 582 stated shortfalls, 0 experiments, and no state any of them could
+    leave. The plan offered two remedies -- add the writer, or drop the dead arm and the vocabulary
+    member. The writer is the smaller one and it makes the gate that already exists reachable.
+    """
+
+    def _stated(self, key="retire-probe"):
+        from holon.execution import variation
+        return variation.record(self.k, {"key": key, "source": "metric_breach",
+                                         "statement": "a breach"})
+
+    def test_a_shortfall_can_be_retired(self):
+        from holon.execution import variation
+        s = self._stated()
+        out = variation.retire(self.k, s["key"], why="the breach is fixed")
+        self.assertEqual(out["state"], "retired")
+
+    def test_a_retired_shortfall_is_not_restated(self):
+        """The point of the state: the intake must not re-open what was retired."""
+        from holon.execution import variation
+        s = self._stated()
+        variation.retire(self.k, s["key"], why="fixed")
+        again = variation.record(self.k, {"key": s["key"], "source": "metric_breach",
+                                          "statement": "a breach"})
+        self.assertEqual("retired", again["state"],
+                         "a retired shortfall stays retired when the source states it again")
+
+    def test_retiring_an_unknown_shortfall_raises(self):
+        from holon.execution import variation
+        with self.assertRaises(KeyError):
+            variation.retire(self.k, "no-such-shortfall", why="x")
+
+    def test_the_gate_reads_a_state_something_can_write(self):
+        """A source-level guard: the arm and the writer must name the same constant."""
+        import inspect
+        from holon.core import vocab
+        from holon.execution import variation
+        self.assertIn("SHORTFALL_RETIRED", inspect.getsource(variation.retire))
+        self.assertIn("SHORTFALL_RETIRED", inspect.getsource(self.k._experiment_due))
+        from holon.core import vocab
+        self.assertIn(vocab.SHORTFALL_RETIRED, vocab.SHORTFALL_STATES)
