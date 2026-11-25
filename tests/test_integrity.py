@@ -5414,3 +5414,44 @@ class GcReapsEveryTerminalWork(KernelCase):
         pinned = src.index("SELECT content FROM items WHERE kind='artifact'")
         self.assertLess(pinned, loop,
                         "the pinned-artifact query is inside the per-run loop")
+
+
+class TheCensusPrefersTheInstancesOwnCarrier(KernelCase):
+    """B1: the instance-aware resolver had no caller, so `--check` cried wolf.
+
+    `_carrier_path(k, carrier)` exists to prefer the instance when it holds the directory, and
+    `_row` called the repo-only `_carrier_path_from` instead. `grep -rn _carrier_path holon/ tests/`
+    returned only its own definition and the docstring that names it -- the shape the audit calls a
+    mechanism with no reader.
+
+    MEASURED on a scratch instance with a `skills/` tree: `manifest.declare(..., carrier="skills")`
+    then `census.repo` reported `{'carrier': 'skills', 'found': 0, 'exists': False}` and
+    `census.check` emitted "class 'routine-x' is declared with carrier 'skills' and nothing is
+    there", while `_carrier_path` resolved the same carrier to the instance's populated `skills/`.
+    A check that cries wolf gets muted, which is the failure the module's own docstring warns about.
+    """
+
+    def test_an_instance_resident_carrier_resolves_to_the_instance(self):
+        from holon.integrity import census
+        (self.k.home.root / "skills").mkdir(exist_ok=True)
+        (self.k.home.root / "skills" / "probe.md").write_text("x")
+        p = census._carrier_path(self.k, "skills")
+        self.assertEqual(self.k.home.root / "skills", p,
+                         "an instance-resident carrier belongs to the instance")
+
+    def test_the_row_uses_the_instance_aware_resolver(self):
+        """A source-level guard: the caller is the defect, not the resolver."""
+        import inspect
+        from holon.integrity import census
+        src = inspect.getsource(census._row)
+        self.assertIn("_carrier_path(k,", src,
+                      "the row must resolve through the k-aware resolver")
+        self.assertNotIn("_carrier_path_from(", src,
+                         "the repo-only resolver ignores the instance")
+
+    def test_a_repo_carrier_still_resolves_to_the_distribution(self):
+        """The other direction: a carrier the instance does not have is the repo's."""
+        from holon.integrity import census
+        p = census._carrier_path(self.k, "holon/integrity")
+        self.assertTrue(p.exists(), f"{p} should be the distribution's own directory")
+        self.assertNotIn(str(self.k.home.root), str(p))
