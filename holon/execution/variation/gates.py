@@ -142,6 +142,38 @@ _RUNG_TARGETS = {
 }
 
 
+def _shortfall_dept(k, key: str) -> str | None:
+    """The SLUG of the department that STATED this shortfall, or None if it has no row.
+
+    The intake writes `dept_id` on every shortfall it records, so this is a lookup rather than a
+    second source of the same fact. The library keys its layer directories by `departments.slug`
+    (`@eng`, `@rnd`) and `Library.resolve` validates the value against `NAME_RE`, which an internal
+    `dept_...` id would fail -- so the join is through `departments`, not the raw id.
+    """
+    try:
+        row = k.wconn.execute(
+            "SELECT d.slug FROM shortfalls s JOIN departments d ON d.id = s.dept_id "
+            "WHERE s.key=?", (key,)).fetchone()
+    except Exception:
+        return None
+    return (row["slug"] if row else None) or None
+
+
+def _measured_before(k, variation_id) -> float | None:
+    """The assay's own before value for this variation -- the number the rubric line means.
+
+    Read from `assays.before_value` through the variation id. None means no complete assay, and the
+    caller falls back to the honest phrase rather than inventing a figure.
+    """
+    try:
+        row = k.wconn.execute(
+            "SELECT before_value FROM assays WHERE variation=? "
+            "ORDER BY id DESC LIMIT 1", (variation_id,)).fetchone()
+    except Exception:
+        return None
+    return row["before_value"] if row else None
+
+
 def _existing_version(root) -> int:
     """The `version:` the playbook at `root` already carries, or 0 when there is none.
 
@@ -174,7 +206,17 @@ def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
     lib = playbooks.Library(k.home)
     if lib.instance is None:
         return False, "no skills library on this home"
-    dept = t.get("dept") or "eng"
+    # THE DEPARTMENT COMES FROM THE SHORTFALL, NOT FROM A COLUMN NOTHING WRITES. This read
+    # `t.get("dept") or "eng"`, and the single `INSERT INTO differentia` writes no `dept` column
+    # (no migration adds one), so `dept` was ALWAYS the fallback: a shortfall stated by `rnd` that
+    # reached the playbook rung wrote `skills/@eng/operation-<slug>/`, and `Library.resolve` looks
+    # only at `@<dept>`, the instance root and stdlib -- so the department that asked could not see
+    # its own playbook while `_graft` reported success. The collision guard and the undo row are
+    # keyed on the same value, so two departments also shared one namespace.
+    #
+    # The shortfall row already carries `dept_id` (the intake writes it), so a migration would
+    # denormalise a fact the ledger can already reach.
+    dept = _shortfall_dept(k, t["shortfall"]) or "eng"
     name = playbooks.for_routine(t["shortfall"])
     root = lib.instance / ("@" + dept) / name
     prior = {f.name: f.read_text() for f in root.glob("*.md")} if root.is_dir() else None
@@ -208,9 +250,15 @@ def _graft(k, t: dict, rung: str) -> tuple[bool, str]:
     # playbook whose history had already reached it. `playbooks.bump` is the kernel's incrementer and
     # is used here rather than a second copy of the same arithmetic.
     version = _existing_version(root) + 1
+    # THE BASELINE IS THE ASSAY'S OWN NUMBER, NOT A COLUMN THAT WAS NEVER WRITTEN. This read
+    # `t.get('before')`, which no writer sets, so the rubric line always rendered "its baseline" --
+    # a placeholder that read as a promise. `assays.before_value` is the measured figure the line
+    # means, and it is one join away through the variation id.
+    before = _measured_before(k, t["id"])
     files = playbooks.render(
         name, t["shortfall"][:120], t["dimension"], [t["surface"]],
-        [f"the measured verify pass rate holds or improves on {t.get('before') or 'its baseline'}"],
+        [f"the measured verify pass rate holds or improves on "
+         f"{before if before is not None else 'its baseline'}"],
         version=version)
     playbooks.write(lib, dept, name, files)
     return True, f"wrote {len(files)} file(s) at @{dept}/{name}"

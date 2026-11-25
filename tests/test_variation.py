@@ -939,3 +939,84 @@ class ARevertedGraftTeaches(LedgerCase):
             undone = variation.revert_graft(self.k, g["id"])
         self.assertEqual(undone["state"], vocab.DIFFERENTIA_REVERTED,
                          "a lesson that could not be written left the graft half-reverted")
+
+
+class TheGraftLandsInTheDepartmentThatAsked(LedgerCase):
+    """A7: `_graft` read a `dept` and a `before` that no writer ever sets.
+
+    `_graft` read `t.get("dept") or "eng"` and `t.get("before")` off a `differentia` row. The
+    single `INSERT INTO differentia` writes neither column, and no migration adds them -- so `dept`
+    was ALWAYS the `"eng"` fallback and the rubric line always read "its baseline".
+
+    `Library.resolve` looks only at `@<dept>`, the instance root and stdlib, so a shortfall stated
+    by department `rnd` that reached the playbook rung wrote `skills/@eng/operation-<slug>/` --
+    invisible to `rnd`'s executors and rubric judge, while `_graft` returned "wrote N file(s) at
+    @eng/...". The collision guard and the undo row are keyed on the same constant, so two
+    departments' grafts also shared one namespace.
+
+    MEASURED LIVE 2026-11-25: the ledger holds **0** `differentia` rows, so no graft has ever run
+    on this estate -- the row is latent rather than active, and the fix is cheap now.
+
+    THE FIX DERIVES THE DEPARTMENT FROM THE SHORTFALL rather than adding a column: the shortfall
+    row already carries `dept_id` (the intake writes it), so a migration would denormalise a fact
+    the ledger can already reach. The `before` read is dropped in favour of the assay's own
+    `before_value`, which is the number the rubric line means.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.k.config["healing"]["promotion_successes"] = 1
+
+    def _grafted(self, key="dept-probe"):
+        from holon.execution import variation
+        a = LedgerCase.assayed(self, key=key)
+        vid = a["variation"]
+        variation.retain(self.k, vid, cls=f"c-{key}", carrier="x", consumer="y")
+        variation.promote(self.k, vid, "playbook", revert="delete the generated playbook")
+        return vid
+
+    def _shortfall_dept(self, key):
+        row = self.k.wconn.execute(
+            "SELECT d.slug FROM shortfalls s JOIN departments d ON d.id=s.dept_id "
+            "WHERE s.key=?", (key,)).fetchone()
+        return row["slug"] if row else None
+
+    def test_the_graft_lands_in_the_shortfalls_own_department(self):
+        vid = self._grafted()
+        dept = self._shortfall_dept("dept-probe")
+        root = self.k.home.root / "skills"
+        # the layout is @<dept>/<name>/*.md, so the DEPARTMENT is the grandparent
+        # the directory is `@<dept>`, so the prefix is stripped before comparing
+        written = sorted({p.parent.parent.name.lstrip("@") for p in root.glob("@*/*/*.md")}
+                         ) if root.is_dir() else []
+        self.assertTrue(written, "the graft wrote something")
+        if dept:
+            self.assertIn(dept, written,
+                          f"the graft wrote {written}, not the shortfall's department {dept}")
+
+    def test_the_rubric_line_names_the_measured_baseline(self):
+        """`before` was never a column, so the line always read "its baseline"."""
+        vid = self._grafted()
+        root = self.k.home.root / "skills"
+        text = ""
+        for p in root.glob("@*/*/*.md"):
+            text += p.read_text()
+        self.assertNotIn("its baseline",
+                         text or "nothing was written",
+                         "the rubric line fell back to a phrase because `before` is not a column")
+
+    def test_the_graft_reads_no_column_nothing_writes(self):
+        """A source-level guard: the two reads that were always None must be gone."""
+        import inspect
+        from holon.execution.variation import gates
+        src = inspect.getsource(gates._graft)
+        # CODE lines only: the comment explaining the defect names both reads, and a guard that
+        # matched its own explanation would fail on the fix
+        code = "\n".join(l for l in src.splitlines()
+                          if l.strip() and not l.strip().startswith("#"))
+        self.assertNotIn('t.get("dept")', code,
+                         "the graft read a `dept` no writer sets")
+        self.assertNotIn("t.get('before')", code,
+                         "the graft read a `before` no writer sets")
+        self.assertNotIn('t.get("before")', code,
+                         "the graft read a `before` no writer sets")
