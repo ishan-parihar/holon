@@ -360,7 +360,7 @@ class AcpClient:
     agent) closes the old session and opens a new one without re-spawning the binary.
     """
 
-    def __init__(self, command=None, cwd: str = "/tmp"):
+    def __init__(self, command=None, cwd: str = "/tmp", max_sessions: int = 8):
         # A STRING IS A COMMAND LINE, NOT A SEQUENCE OF CHARACTERS. `tuple("jcode acp")` is
         # `('j','c','o','d','e',...)`, so a caller passing the config value straight through got a
         # spawn of the single character `j`. Measured 2026-11-24: the adapter's first wiring of
@@ -372,6 +372,10 @@ class AcpClient:
         self._rpc: _JsonRpc | None = None
         self._proc: subprocess.Popen | None = None
         self._sessions: dict[str, "Session"] = {}
+        # THE DOCUMENTED CEILING, NOW ENFORCED (D-9). `[conversational] max_sessions` promised
+        # "idle sessions evict oldest-first; a live one never does" while `_sessions` was an
+        # unbounded dict no code ever trimmed. A burst of topics could exhaust the runtime.
+        self._max_sessions = max(1, int(max_sessions or 1))
 
     # ── the wire ──────────────────────────────────────────────────────────
     # Both are the protocol, not the client's state, so they live at module level and are
@@ -499,8 +503,24 @@ class AcpClient:
         if not sid:
             raise AcpError("the runtime answered session/new with no sessionId")
         s = Session(client=self, session_id=sid, employee=employee, roles=roles)
+        self._evict_one()
         self._sessions[k] = s
         return s
+
+    def _evict_one(self) -> int:
+        """Drop the oldest session nobody is using. A busy session is never dropped.
+
+        Returns how many were evicted. If every session is mid-turn the cap is exceeded rather
+        than a live turn broken -- the comment in `threads.TurnLease` says the same thing about
+        its own cap, and for the same reason.
+        """
+        while len(self._sessions) >= self._max_sessions:
+            idle = [(v.last_used, k, v) for k, v in self._sessions.items() if not v.busy]
+            if not idle:
+                return 0
+            _when, _k, victim = min(idle, key=lambda row: row[0])
+            self.drop(victim)          # `drop` removes every key this session is cached under
+        return 1
 
     def drop(self, session: "Session") -> None:
         """Close and forget. `/as` re-points a thread with this, not with `del`."""
@@ -550,6 +570,8 @@ class Session:
         self.employee = employee
         self.roles = tuple(roles or ())
         self.scope = scope_for(roles)
+        self.busy = False
+        self.last_used = time.time()
 
     def turn(self, text: str, timeout: float = 120.0) -> str:
         """One turn: the sentence in, the agent's own reply out.
@@ -562,6 +584,7 @@ class Session:
         rpc = self.client._rpc
         if rpc is None:
             raise AcpError("no runtime: start() was not called")
+        self.last_used = time.time()
         # drain what arrived before this prompt (a previous turn's tail, or the opening command
         # list) so it is not attributed to this turn
         rpc.drain_notifications()
@@ -573,6 +596,7 @@ class Session:
         #
         # The reader thread queues notifications while this blocks, so draining AFTER the result
         # yields everything the turn produced, in order, with no polling loop to race.
+        self.busy = True
         try:
             rpc.request("session/prompt", {
                 "sessionId": self.session_id,
@@ -589,6 +613,7 @@ class Session:
             for ev in parse_update(m.get("params") or {}):
                 if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
                     texts.append(ev.text)
+        self.busy = False
         return "".join(texts).strip()
 
     def close(self) -> None:
