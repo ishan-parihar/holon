@@ -440,12 +440,38 @@ def redact_paths(text: str) -> str:
 
 # ── fitting: one message into Telegram-sized pieces ─────────────────────────
 
-def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict]]]]:
+# MARKDOWNV2 ENTITIES THAT MUST NOT SPAN TWO PIECES. A piece that ends inside one is refused
+# by Telegram with 400 "can't find end of the entity" -- and the whole piece is lost, which is
+# ~3,500 characters the reader should have seen (G-1, measured 2026-11-25: a code span cut at
+# offsets 3498/3499 left one backtick in piece 0).
+_ENTITY_MARKERS = ("```", "||", "__", "~~", "*", "_", "`")
+
+
+def _entity_carry(text: str) -> tuple[str, str]:
+    """The closers and openers that balance every entity `text` leaves open.
+
+    A fence is handled first and alone: everything inside it is literal, so carrying inline
+    markers across a fence boundary would add characters the reader sees. Otherwise each marker
+    with an odd count is closed at the end and reopened at the start of the next piece, which is
+    what keeps both halves renderable (hermes carries the same way, with a 20-character reserve).
+    """
+    if text.count("```") % 2:
+        return "```", "```"
+    odd = [m for m in _ENTITY_MARKERS if m != "```" and text.count(m) % 2]
+    joined = "".join(odd)
+    return joined, joined
+
+
+def fit(text: str, key_rows: list[list[dict]],
+        markdown: bool = True) -> list[tuple[str, list[list[dict]]]]:
     """Split one message into Telegram-sized pieces, keeping every button.
 
     Buttons are never dropped: a row whose buttons do not fit starts a new message, and a
     message's nav row is repeated on each piece so the reader can always move. Text is cut on a
     line boundary, because a subject cut mid-word is worse than a subject cut short.
+
+    `markdown=False` is for a send with no parse mode (D-2's agent prose): there are no entities
+    to balance, and a carry would put visible marker characters in the reader's message.
     """
     out: list[tuple[str, list[list[dict]]]] = []
     body = str(text or "")
@@ -502,16 +528,23 @@ def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict
         # is where a prose screen's actions belong.
         per_line[0] = list(content)
 
-    ki = 0
     cur: list[str] = []
     cur_keys: list[list[dict]] = []
     size = 0
+    # The openers the previous piece needed, prepended to this one so the entity reopens.
+    pending = ""
+
+    def emit(text: str, keys: list[list[dict]]) -> None:
+        nonlocal pending
+        closers, openers = _entity_carry(text) if markdown else ("", "")
+        out.append((pending + text + closers, keys + nav))
+        pending = openers
 
     def flush():
         nonlocal cur, cur_keys, size
         if not cur:
             return
-        out.append(("\n".join(cur), cur_keys + nav))
+        emit("\n".join(cur), cur_keys)
         cur, cur_keys, size = [], [], 0
 
     for line_no, line in enumerate(lines):
@@ -528,7 +561,7 @@ def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict
             for n, part in enumerate(parts):
                 last = n == len(parts) - 1
                 tail = list(row_keys) if last else []
-                out.append((part, tail + nav))
+                emit(part, tail)
             continue
         cost = len(line) + 1
         # `inline_keyboard` is an ARRAY OF ROWS: [[button, ...], [button, ...]]. A row is
@@ -552,6 +585,12 @@ def fit(text: str, key_rows: list[list[dict]]) -> list[tuple[str, list[list[dict
             cur_keys.extend(row_keys)
         size += cost
     flush()
+    # THE LAST PIECE CLOSES WHAT IT OPENED. The carry reopens an entity at the start of the next
+    # piece; the final piece has no next one, so without this it ends inside the entity it
+    # inherited and Telegram refuses it -- the same 400, one piece later.
+    if pending and out:
+        text, keys = out[-1]
+        out[-1] = (text + pending, keys)
     return out or [("Nothing needs you.", nav)]
 
 
