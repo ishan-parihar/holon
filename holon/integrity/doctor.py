@@ -1754,34 +1754,37 @@ def run(k) -> list[dict]:
         # loop recomputed it here; two computations of one number is how a warning and a finding come
         # to describe different worlds. It still names the person holding it -- the finding's whole
         # value is that it says WHO -- but the number comes from `org.max_employee_grade()`.
-        # THE ESTATE-WIDE CEILING IS THE MAX OVER TASK CLASSES, and it is computed that way on
-        # purpose. An approval's own class is not in this query, so a per-class ceiling here would
-        # be an arbitrary pick; what this check asks is "is any grade above what ANYONE can sign",
-        # which is the max over every class row. The per-class truth is enforced where the class is
-        # known: `Work.propose` passes the work's class at mint.
-        _emp_max = max(k.org.max_employee_grade(c) for c in
-                       (r[0] for r in q("SELECT DISTINCT task_class FROM authority")) or [None])
-        _who = None
-        for _e in q("SELECT id, name FROM employees WHERE status IN ('active','probation')"):
-            if k.org.authority_of(approver_ref(_e[0]), None) == _emp_max:
-                _who = _e[1]
-                break
+        # THE CEILING IS COMPARED LIKE FOR LIKE, THE RULE `resolve_approver` USES. This read
+        # `max(max_employee_grade(c) for c in every class)` -- a class-BLIND estate number -- and
+        # the deciding row was the `*` G3 that `repair` re-imports through the `*` fallback, so the
+        # comparison was against a number nobody holds for the class the work is actually in.
+        # MEASURED LIVE 2026-11-25: 113 grade-3 `improvement` approvals sat above that class's G2
+        # ceiling while the check, comparing against 3, stayed silent; the class that mattered was
+        # never in the query. The comment that declared the estate-wide max deliberate is the
+        # defect written down as an intention, and it is rewritten with this fix.
         _wait = {}
-        for _t in q("SELECT grade, count(*) FROM tasks WHERE stage='approve' AND status='ready' "
-                    "AND approver=? GROUP BY grade", vocab.CHAIR):
-            _wait[_t[0]] = _t[1]
-        _stuck = {g: n for g, n in _wait.items() if g is not None and g > _emp_max}
+        for _t in q("SELECT coalesce(task_class, '*') AS tc, grade, count(*) FROM tasks "
+                    "WHERE stage='approve' AND status='ready' AND approver=? "
+                    "GROUP BY tc, grade", vocab.CHAIR):
+            _cls = None if _t[0] == "*" else _t[0]
+            _ceil = k.org.max_employee_grade(_cls)
+            if _t[1] is not None and _t[1] > _ceil:
+                _wait[(_t[0], _t[1])] = (_t[2], _ceil)
+        _stuck = {g: v for g, v in _wait.items()}
         if _stuck:
-            _n = sum(_stuck.values())
-            _grades = ", ".join(f"G{g}: {n}" for g, n in sorted(_stuck.items()))
+            _n = sum(v[0] for v in _stuck.values())
+            _grades = ", ".join(
+                f"{cls} G{g}: {v[0]} (ceiling G{v[1]})" for (cls, g), v in sorted(_stuck.items()))
             add("error", "approvals.unreachable",
-                f"{_n} ready approval(s) sit at a grade no employee can sign ({_grades}), so every "
-                f"one routes to the Chair: the highest authority any active employee holds is "
-                f"G{_emp_max} ({_who}), and the grading floors that produce these grades -- "
-                f"script-lane work and novel task classes among them -- sit above it. The queue grows "
-                f"without bound and no code path can clear it. Either widen an employee's authority "
-                f"(`holon hr authority <emp> <class> <grade> <reason>`) or lower the floors; both are "
-                f"the Chair's, and this is the measurement that makes the choice visible")
+                f"{_n} ready approval(s) sit at a grade no employee can sign for their task class "
+                f"({_grades}), so every one routes to the Chair. The ceiling is per class because "
+                f"that is what `authority_of` reads: a class row shadows the wildcard, and a class "
+                f"row below the wildcard is invisible until something counts the queue. The grading "
+                f"floors that produce these grades -- script-lane work and novel task classes among "
+                f"them -- sit above the class ceiling. Either widen the class row "
+                f"(`holon charter authority --set-for <emp> --task-class <class> --max-grade G<n> "
+                f"--reason '<why>'`) or lower the floors; both are the Chair's, and this is the "
+                f"measurement that makes the choice visible")
             parts["approvals"] = parts.get("approvals", 0) + 1
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "approvals.unreadable", f"approval reach could not be read: {e}")
