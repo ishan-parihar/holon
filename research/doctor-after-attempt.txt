@@ -1,0 +1,106 @@
+105 findings
+{"check": "extstore.version", "message": "trajectory.db exists but does not declare an api_version (no such table: meta); the bundle joins its schema blind (CONTR", "severity": "warning"}
+{"check": "extstore.version", "message": "logbook.db exists but does not declare an api_version (no such table: meta); the bundle joins its schema blind (CONTRACT", "severity": "warning"}
+{"check": "isolation.reach", "message": "the agent user cannot write /home/ishanp/holon/adapters/jcode/home, which is in its reach (holon isolation apply --force", "severity": "error"}
+{"check": "smoke.reach", "message": "6 path(s) a critical smoke check names are outside the declared reach (every check that names one is passing today, beca", "severity": "warning"}
+{"check": "isolation.broker_stale", "message": "the broker is running a DIFFERENT TREE than this one (its code digest 9e5c739105bc\u2026 over 76 files, this tree 8373d9884bc", "severity": "error"}
+{"check": "dispatch.crashed", "message": "1 dispatch(es) crashed in the last 2 hours -- the AOS is not doing its work, and the schedule's own failure counter neve", "severity": "error"}
+{"check": "lifecycle.coverage", "message": "94 of 190 testing automation(s) have a PROVED dossier and may be flipped to production (`holon lifecycle list` marks the", "severity": "warning"}
+{"check": "smoke.verdicts", "message": "the smoke findings below were measured at 2026-11-25T16:27:29.813747Z, not just now \u2014 this doctor ran read-only, so it s", "severity": "warning"}
+{"check": "smoke.check", "message": "org: memory:project-memory failed (exit 1) after 0.04s of a 60s budget \u2014 memory's declared probe for its `project-memory", "severity": "warning"}
+{"check": "smoke.check", "message": "org: publishing:switchpost failed (exit 1) after 0s of a 60s budget \u2014 publishing's declared probe for its `switchpost` r", "severity": "warning"}
+{"check": "smoke.check", "message": "career-pipeline: genome doctor (genome.toml contract) failed (exit 1) after 0.34s of a 60s budget \u2014 RG-067 (Phase C) \u2014 t", "severity": "warning"}
+{"check": "smoke.check", "message": "design-aesthetics: python scripts compile (scripts) failed (exit 123) after 0.06s of a 60s budget \u2014 syntax gate \u2014 every ", "severity": "warning"}
+{"check": "smoke.check", "message": "design-aesthetics: genome doctor (genome.toml contract) failed (exit 1) after 0.3s of a 60s budget \u2014 RG-067 (Phase C) \u2014 ", "severity": "warning"}
+{"check": "smoke.check", "message": "platform-ops: every declared route resolves on this machine failed (exit 2) after 0.03s of a 30s budget \u2014 a service whos", "severity": "warning"}
+{"check": "smoke.check", "message": "opportunity-recon: pool test suite is green failed (exit 1) after 18.15s of a 300s budget \u2014 Demoted 2026-11-14: the reco", "severity": "warning"}
+{"check": "smoke.check", "message": "opportunity-recon: browseros-neo endpoint answers failed (exit 1) after 0.4s of a 120s budget \u2014 The whole fleet drives r", "severity": "warning"}
+{"check": "smoke.check", "message": "opportunity-recon: fleet is generated and registered failed (exit 1) after 0.05s of a 60s budget \u2014 Demoted 2026-11-14: t", "severity": "warning"}
+{"check": "smoke.check", "message": "opportunity-recon: genome doctor (genome.toml contract) failed (exit 1) after 0.3s of a 60s budget \u2014 RG-067 (Phase C) \u2014 ", "severity": "warning"}
+{"check": "notion.mirror", "message": "the Notion mirror has not run since 2026-11-12T13:48:58Z (18881 minutes ago) and wrote no liveness stamp: the last pass ", "severity": "warning"}
+{"check": "notion.mirror", "message": "the Notion mirror is failing on every pass: 20 errors in its last 20 log rows, newest 18881 minutes ago (2026-11-12T13:4", "severity": "error"}
+{"check": "telegram.unit", "message": "the dashboard surface is DOWN: holon-telegram-dashboard.service is 'not running'. Messages still reach the Chair but NOT", "severity": "error"}
+{"check": "telegram.unit", "message": "the conversational surface is DOWN: holon-telegram-conversational.service is 'not running'. Nothing answers a sentence i", "severity": "error"}
+{"check": "metrics.unpriced", "message": "dept:executive has 615 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound cannot fi", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:tools has 236 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound cannot fire (", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:career-pipeline has 312 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound can", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:freelance-agency has 312 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound ca", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:design-aesthetics has 190 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound c", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:ops has 24 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound cannot fire (the", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:oss-growth has 136 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound cannot f", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:platform-ops has 247 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound cannot", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:opportunity-recon has 104 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound c", "severity": "warning"}
+{"check": "metrics.unpriced", "message": "dept:community-loo has 220 run(s) and not one carries a cost: cost_per_verified_result has no sample, so its bound canno", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-001 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-003 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-002 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-001 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-002 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-001 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-001 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-003 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-003 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.guard", "message": "Incident: invariant AD-003 violated: closed without a guard or a waiver \u2014 the fix leaves nothing that re-checks it (a `g", "severity": "warning"}
+{"check": "incident.structural", "message": "1541 closed incident(s) scoped out of incident.guard: the mechanism that opened them is its own guard (runs keep failing", "severity": "info"}
+{"check": "unit.down", "message": "memory:project-memory: its health probe failed (exit 1) \u2014 pooled by: career-pipeline, freelance-agency, opportunity-reco", "severity": "warning"}
+{"check": "surface.down", "message": "publishing:switchpost: its health probe failed (exit 1) \u2014 pooled by: oss-growth \u2014 briefs mark the route (down); route ar", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M8603KTNSZVF6PX8Z7Z30XF3 has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82Q3CFW81ZJPAW22YA20XAA has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82R0CV293Z7DVZSV9TKAE1M has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82RTTVKR024D1YX48XPTV41 has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82RV178JQ8GZ3PAEJH5AXAN has waited 6+h for emp:emp_01M76Z7AQ959B30E0K6RD5HQGJ: a stalled work the reques", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82RX9S79KA13RM2KWMJJPP4 has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82V852KC7GKERJ00VRC4E4B has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82V9FXBC1PGWCTP0SHA6GRY has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82VM2PTTKQ2CFHS7MRAJC6N has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.approval_stale", "message": "approval tsk_01M82W8RS0AP51TK3HM0YQYWE0 has waited 6+h for chair: a stalled work the requester cannot see (holon task sh", "severity": "warning"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M85J2ST80TQS0535113A8JXQ: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M84803X5SQDTBDKA4ATAKAJF: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "execute stage tsk_01M8620Z7P6CXRYBMQAR85ZE1J: no active employee who can claim it performs 'execute'", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M864Y7SFZ5H59SFB27G1Q77E: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M8662MYTR588B0FCG87ZMY0Y: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M8662MZ5JCW8ZX19J78J90FR: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M8662MZGM7YZGX87T4MA8RG2: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M8662MZWCXKRXHG1MZB7TZ0S: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "plan stage tsk_01M8699XZ9SD5WQ2FM7J2T3FFX: no active employee who can claim it performs 'plan'; Remy is paused could per", "severity": "error"}
+{"check": "graph.unstaffed", "message": "execute stage tsk_01M89M5368N2WZ2NGB1CN0CQ71 is assigned to emp_01M6NGN9CBYE1742HW29F4WZMK, who is not active\n(14 more o", "severity": "error"}
+{"check": "authority.shadowed", "message": "7 class row(s) sit BELOW the same person's wildcard, so the class wins and the wildcard never applies: Tess improvement ", "severity": "warning"}
+{"check": "breaker.unreleasable", "message": "77 automation gate(s) have no bound check, so none can re-arm automatically: `[breaker] class_checks` is set for 1 class", "severity": "error"}
+{"check": "breaker.stage_scope", "message": "12 ready task(s) are held by a gate recorded at a DIFFERENT stage (9x retro, 1x approve, 1x plan, 1x execute): `automati", "severity": "warning"}
+{"check": "backup.same_device", "message": "the backups go to /home/ishanp/holon/backups, on the same device as the instance: a dead disk takes the backups with it ", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M6NGNA1MJ3SMC187YJCP6AC0 ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M6NGNAA0H0RN1YQA0F4X1PNQ ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.failing", "message": "schedule sch_01M6NGNQ70JJ6MYDXVR47P34B1 ('40 7 * * 5') has failed 3 firing(s) in a row", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3NQAZM2ZF9G08WZQ22AC ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3NVNA9MEH78TDE22WBDT ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3P020RTYYC97QZVFQSY9 ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3P4HDPTTZXB0H6P4F6K4 ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3P8QDM6NF7R7Z46JAMEZ ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3PCVJA7ZYKZ971JEWBNX ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.missed", "message": "schedule sch_01M77A3PGZBC7DBACW28PVEKA5 ('*/15 * * * *') slept through 2 window(s) since 2026-11-25T16:16:54.137250Z: th", "severity": "warning"}
+{"check": "schedule.failing", "message": "schedule sch_01M7DYGEVP4C5W8981TBCR1AC4 ('0 6 * * *') has failed 1 firing(s) in a row", "severity": "warning"}
+{"check": "schedule.failing", "message": "schedule sch_01M7DYGF0TC3EXN5E70052HGK9 ('30 6 * * 1') has failed 2 firing(s) in a row", "severity": "warning"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH (sch_01M6NGN9S4GH2B62JQBFQ5BSXH) has skipped 130 windows and started non", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M6NGNAA0H0RN1YQA0F4X1PNQ (sch_01M6NGNAA0H0RN1YQA0F4X1PNQ) has skipped 132 windows and started non", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1NVA23QFFC9V1V0QRR7D (recon-builtin) has skipped 5 windows and started none: its previous ins", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1P3Q8AX0YDXZXKMY4XYW (recon-jackandjill) has skipped 2 windows and started none: its previous", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1PCDXXNMW1H2FNWMQQ39 (recon-linkedin) has skipped 5 windows and started none: its previous in", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1PMXNKJN42C2F73WDX8D (recon-mercor) has skipped 5 windows and started none: its previous inst", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1PXCM63D3M9GG6R5FG2M (recon-opentrain) has skipped 2 windows and started none: its previous i", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1Q5RHVW3ER7YASCBVHQH (recon-otta) has skipped 2 windows and started none: its previous instan", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1QZ88X7P2B1VN3TXA9T0 (recon-remoteok) has skipped 2 windows and started none: its previous in", "severity": "error"}
+{"check": "schedule.skipping", "message": "enabled schedule sch_01M76Q1R7QE34PNZZ8QSMNX78B (recon-remotive) has skipped 2 windows and started none: the previous in", "severity": "error"}
+{"check": "failure.undiagnosable", "message": "9 failed run(s) carry no cause and no evidence: the log was gone before the class was read, or it said nothing. `holon r", "severity": "warning"}
+{"check": "automation.duplicate", "message": "2 different jobs declare the same purpose ('reddit job-lead scan'): sch_01M76Q1SHR3PSBE9FC15NVVP0G, sch_01M76WZDPJH8B8HH", "severity": "warning"}
+{"check": "automation.duplicate", "message": "2 different jobs declare the same purpose ('gated hourly conversational tick'): sch_01M85HCM5SKX47JBDF9D30NV10, sch_01M8", "severity": "warning"}
+{"check": "schedule.nowork", "message": "employee emp_01M85S48GKZ4BKN39T9B8P0SHS (Ops Lead) has a live wake schedule (sch_01M85S5SG0S4ZZPPDJY73G3X9Y, */15 * * * ", "severity": "warning"}
+{"check": "schedule.nowake", "message": "employee emp_01M85GKFPZHW5A5VK0ZTNMBNXH (LoO Conversational, executor) cannot be dispatched by its clock: its wake sched", "severity": "error"}
+{"check": "scope.stray", "message": ".pytest_cache/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Dec", "severity": "warning"}
+{"check": "scope.stray", "message": "data/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Declare it (", "severity": "warning"}
+{"check": "scope.stray", "message": "docs/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Declare it (", "severity": "warning"}
+{"check": "scope.stray", "message": "research/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Declare ", "severity": "warning"}
+{"check": "scope.stray", "message": "state/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Declare it ", "severity": "warning"}
+{"check": "scope.stray", "message": "tests/ sits at the instance root named by nothing: no work's workdir, no [scope] root, no kernel vocabulary. Declare it ", "severity": "warning"}
+{"check": "stray.db", "message": "work.db sits at the instance root: no kernel path opens a database there (work.db is execution/runtime/work.db, memory.d", "severity": "warning"}
+{"check": "audit.chain", "message": "event 1815 breaks the hash chain (re-linked: edited, deleted, or inserted); the Chair attested this break on event 3584 ", "severity": "error"}
