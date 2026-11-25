@@ -63,6 +63,53 @@ class TheWireIsWhatWasMeasured(unittest.TestCase):
         self.assertEqual(list(c.parse_update({"foo": "bar"})), [])
 
 
+class TheSessionCeilingIsEnforced(unittest.TestCase):
+    """D-9. `[conversational] max_sessions` was documented and read by nothing.
+
+    BYLAWS promised "idle sessions evict oldest-first; a live one never does" while
+    `AcpClient._sessions` was an unbounded dict no code ever trimmed, so a burst of topics could
+    exhaust the runtime the ceiling exists to protect.
+    """
+
+    def _client(self, max_sessions=2):
+        c = _acp.AcpClient(command=["runtime"], max_sessions=max_sessions)
+        counter = {"n": 0}
+
+        def request(self, method, params=None, timeout=None):
+            counter["n"] += 1
+            return {"sessionId": f"s{counter['n']}"}
+
+        c._rpc = type("R", (), {"request": request, "notify": lambda self, *a, **k: None,
+                                "respond": lambda self, mid, result: None})()
+        return c
+
+    def test_the_oldest_idle_session_is_evicted(self):
+        c = self._client(2)
+        c.session("1", "emp_a", ["executor"])
+        c.session("2", "emp_b", ["executor"])
+        c.session("3", "emp_c", ["executor"])
+        self.assertEqual(2, c.live, "the ceiling was not enforced")
+        self.assertNotIn("1:emp_a", c._sessions, "the oldest idle session was kept")
+
+    def test_a_busy_session_is_never_evicted(self):
+        c = self._client(2)
+        c.session("1", "emp_a", ["executor"])
+        c.session("2", "emp_b", ["executor"])
+        c._sessions["1:emp_a"].busy = True
+        c.session("3", "emp_c", ["executor"])
+        self.assertIn("1:emp_a", c._sessions, "a live turn was dropped to make room")
+        self.assertEqual(2, c.live, "the idle session made room instead")
+        self.assertIn("3:emp_c", c._sessions, "the new session was not seated")
+
+    def test_the_adapter_passes_the_configured_ceiling(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "adapters" / "telegram" /
+               "holon_telegram.py").read_text()
+        self.assertIn("max_sessions", src,
+                      "the adapter never passes the ceiling, so the client's default is the only "
+                      "one that ever applies")
+
+
 class TheScopeAnswersTheRuntime(unittest.TestCase):
     """D-8. A permission request was parsed and never answered.
 
@@ -137,7 +184,7 @@ class OneBadLineDoesNotKillTheReader(unittest.TestCase):
                 self.buf = b""
 
             def write(self, data):
-                self.proc.respond()
+                self.proc.respond_one()
                 return len(data)
 
             def flush(self):
@@ -150,11 +197,17 @@ class OneBadLineDoesNotKillTheReader(unittest.TestCase):
             self.stdin = self._Stdin(self)
             self.stdout = self
 
-        def respond(self):
-            """The runtime's output, released by the first write -- never before it."""
-            for line in self._lines:
+        def respond_one(self):
+            """One response per request: the runtime answers the request it was sent.
+
+            Releasing everything on the first write let the reader consume the second response
+            before the second request existed, so the test measured a race in the fixture.
+            """
+            while self._lines:
+                line = self._lines.pop(0)
                 self._q.put(line)
-            self._lines = []
+                if b'"result"' in line:
+                    return          # one response per request, garbage skipped
 
         def readline(self):
             import queue

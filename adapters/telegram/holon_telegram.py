@@ -1363,8 +1363,10 @@ class Bot:
             # Loaded by PATH, like the three sibling modules: a relative import needs a package
             # context, and this file is also run directly as a script (the unit's ExecStart) and
             # imported top-level by the tests. One loader, both contexts.
+            cfg = self.k.config.get("conversational") or {}
             c = _load_acp()(
-                command=str(self.k.config.get("conversational", {}).get("socket") or ""))
+                command=str(cfg.get("socket") or ""),
+                max_sessions=int(cfg.get("max_sessions") or 8))
             self._acp_client = c
         return c
 
