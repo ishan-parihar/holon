@@ -22,6 +22,38 @@ rewrites itself in place). Every mutating action therefore takes **two taps**: t
 toasts "press again to confirm", the second does it. That is also the fix for the audit's
 **R4** (one destructive class button-reachable with no second gate).
 
+## Proving it works (read this before claiming "verified")
+
+A unit test asks whether a function does what its author wrote. The operator asks whether the
+surface works. Twelve consecutive rounds of the first were green while the second was false, so
+this adapter carries the second kind of check:
+
+```sh
+python3 -c "
+import sys; sys.path.insert(0, 'adapters/telegram'); sys.path.insert(0, '.')
+from pathlib import Path
+from holon_telegram import Bot, FakeApi, Holon
+from tools.tg_claims import run_claims
+api = FakeApi(); k = Holon(home='<instance>', api=api)   # the REAL instance
+bot = Bot(api, k, Path('/tmp/drive-offset'), surface='conversational')
+[print(claim, 'OK' if not f else f) for claim, f in run_claims(bot)]
+"
+```
+
+- `tools/tg_drive.py` feeds updates through `Bot._handle_text` — the function the poll loop calls
+  — and reads what the bot put on the wire. The callback dispatcher, the renderer, the command
+  table, the escaping and the send budget all really run. It does **not** fake the socket, and
+  says so: faking JSON would prove the fake.
+- `tools/tg_claims.py` is the manifest: `buttons`, `binding`, `config`, each a probe. A claim
+  with no probe is a hope — delete it or write the probe. It runs in the driver and not in lint,
+  because a probe needs a kernel and lint runs on a tree with no instance.
+- `stale_units()` in the driver is the deploy check: a unit whose process predates the adapter
+  file is running old bytes. Measured 2026-11-25: the dashboard was ten hours stale, and the
+  operator's "nothing works" was a process from before every fix that day.
+
+**The rule:** a row may not claim "verified" on a unit test alone for anything a reader touches.
+The method is the `verify-surface` skill.
+
 ## The commands
 
 `/status` · `/board` · `/approvals` · `/window` · `/authority` · `/digest` · `/agents` ·

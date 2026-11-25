@@ -489,6 +489,48 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class ThePickerHasOneBuilder(unittest.TestCase):
+    """R-1. The `bind:<employee>` rows were composed twice -- the unbound dialog and the bound
+    thread's header -- so a change to the label, the namespace or the empty case landed in one
+    and not the other. Two sites that must change together are one site.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("pick"), surface="conversational")
+        bot.conversational_agents = {"emp_ops"}
+        return bot
+
+    def test_both_dialogs_carry_the_same_rows(self):
+        bot = self._bot()
+        _pb, pk = bot._picker()
+        _sb, sk = bot._switch_rows(11)
+        picker = [b["callback_data"] for r in pk for b in r
+                  if isinstance(b, dict) and str(b.get("callback_data", "")).startswith("bind:")]
+        switch = [b["callback_data"] for r in sk for b in r
+                  if isinstance(b, dict) and str(b.get("callback_data", "")).startswith("bind:")]
+        self.assertEqual(picker, switch, "the two dialogs disagree about who can be bound")
+        self.assertEqual(["bind:emp_ops"], picker)
+
+    def test_the_empty_case_is_one_sentence(self):
+        bot = self._bot()
+        bot.conversational_agents = set()
+        body, keys = bot._picker()
+        self.assertIn("Nobody is reachable", body)
+        switch_body, _sk = bot._switch_rows(11)
+        self.assertIn("an agent", switch_body, "the bound thread lost its own header")
+
+
 class TheManifestNamesWhatItProbes(unittest.TestCase):
     """U-1. The claim manifest: what a surface says about itself, and the probe that settles it.
     A claim with no probe is a hope, so the guard asserts every entry is callable.

@@ -969,6 +969,22 @@ class Bot:
                 return f"{name} · {d.get('name') or d.get('slug') or ''}".strip(" ·")
         return name
 
+    def _agent_rows(self) -> tuple[str, list[list[dict]]]:
+        """ONE BUILD OF THE PICKER'S ROWS, read by both `_picker` and `_switch_rows`.
+
+        R-1. The `bind:<employee>` rows were composed twice -- once for the unbound dialog and
+        once behind the bound thread's header -- so a change to the label, the namespace or the
+        empty case landed in one and not the other. Two sites that must change together are one
+        site.
+        """
+        rows = [[_render._button(self._agent_label(emp), f"bind:{emp}")]
+                for emp in sorted(self.conversational_agents)]
+        if not rows:
+            return ("Nobody is reachable from the phone yet. The allowlist is "
+                    f"{ALLOWLIST}.", _render._nav_rows())
+        return ("Who do you want to talk to? Pick one and this thread is theirs.",
+                rows + _render._nav_rows())
+
     def _picker(self) -> tuple:
         """The unbound-thread dialog: who do you want to talk to?
 
@@ -980,19 +996,13 @@ class Bot:
         while `agent:` opens a new one. One namespace per meaning, so a tap cannot do both -- the
         same reasoning as the three-part callback split above.
         """
-        rows = []
-        for emp in sorted(self.conversational_agents):
-            rows.append([_render._button(self._agent_label(emp), f"bind:{emp}")])
-        if not rows:
-            return ("Nobody is reachable from the phone yet. The allowlist is "
-                    f"{ALLOWLIST}.", _render._nav_rows())
-        return ("Who do you want to talk to? Pick one and this thread is theirs.",
-                rows + _render._nav_rows())
+        return self._agent_rows()
 
     def _switch_rows(self, topic: int) -> tuple:
         """The bound thread's way back to the picker. `/as` is the typed equivalent."""
+        body, keys = self._agent_rows()
         return (f"This thread talks to {self._agent_name(self.topic_employee) or 'an agent'}.",
-                [[_render._button("Switch agent", f"pick:{topic}")]] + _render._nav_rows())
+                [[_render._button("Switch agent", f"pick:{topic}")]] + list(keys))
 
     def _agent_name(self, employee: str) -> str:
         """An employee's name for a topic title. Empty when unknown, never a guess."""
