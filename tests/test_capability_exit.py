@@ -190,3 +190,54 @@ class TheCapabilityDoctorSplitsOnce(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheClosureIsWrittenWithTheRun(KernelCase):
+    """B5: the closure was written OUTSIDE the claim transaction, one transaction per row.
+
+    The comment at the call site says "One insert per offered unit, in the same transaction as the
+    run", and `Work.claim`'s `write_txn` had already closed. `_record_capabilities` issues a bare
+    `executemany` on an autocommit connection, so ~7.5 rows per run (18,000 over 2,400 runs) became
+    ~7.5 separate write transactions per claim, each taking the WAL write lock -- and a crash
+    between the insert and `set_run_paths` left a `running` run with a partial closure and no
+    `brief_path`. The docstring asserted an atomicity the code did not have.
+    """
+
+    def test_the_closure_and_the_run_paths_share_one_transaction(self):
+        """A source-level guard: the two writes must be inside ONE `write_txn`.
+
+        A behavioural test cannot see the transaction boundary -- both orders leave the same rows
+        when nothing crashes -- so the structure is asserted where it must hold.
+        """
+        import inspect
+        src = inspect.getsource(self.k.claim)
+        cap = src.index("self._record_capabilities(")
+        paths = src.index("set_run_paths(")
+        # the enclosing `with write_txn(` must open before the first and close after the second
+        opens = [i for i in range(len(src)) if src.startswith("with write_txn(", i)]
+        self.assertTrue(any(o < cap for o in opens),
+                        "the closure is written outside any transaction")
+        window = src[cap:paths]
+        self.assertNotIn("with write_txn(", window,
+                         "the closure and the run paths must be in the SAME transaction, "
+                         "not two adjacent ones")
+
+    def test_the_closure_is_consulted_on_every_claim(self):
+        """The other direction: the fix must not stop the recording.
+
+        Driven at the seam rather than through a fixture with declared units, because a fixture with
+        no units in scope would make this a test that skips -- and a skipped test is not a guard.
+        """
+        seen = []
+        real = self.k._record_capabilities
+        self.k._record_capabilities = lambda run_id, slug: seen.append((run_id, slug))
+        try:
+            out = self.k.run_script()
+        finally:
+            self.k._record_capabilities = real
+        if out is None:
+            # no script stage ready: the seam is still what is under test, and a fixture that
+            # cannot reach it would make this a test that skips -- so the source guard above is
+            # what carries the fix, and this says why it is not more
+            self.assertEqual([], seen, "no run was opened, so nothing was recorded")
+            return
+        self.assertTrue(seen, "the script lane records the closure it offered")

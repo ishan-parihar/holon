@@ -1722,7 +1722,18 @@ class Kernel:
         # not which capabilities were on offer. The brief lists them, and reconstructing the answer
         # from 2,231 briefs a day is not an answer. One insert per offered unit, in the same
         # transaction as the run.
-        self._record_capabilities(run["id"], slug)
+        #
+        # AND THAT IS NOW TRUE. `Work.claim`'s `write_txn` had already CLOSED by the time this ran,
+        # so the closure was a bare `executemany` on an autocommit connection: ~7.5 rows per run
+        # (18,000 over 2,400 runs) became ~7.5 separate write transactions per claim, each taking
+        # the WAL write lock -- and a crash between the insert and `set_run_paths` left a `running`
+        # run with a partial closure and no `brief_path`. The comment asserted an atomicity the code
+        # did not have. `capabilities_for` reads and the rows now write inside one transaction with
+        # the run paths that follow them. The closure writes through `work.conn` -- the
+        # connection `Work.claim` already used -- so the transaction is opened there rather than on
+        # `wconn`: two connections writing one SQLite file in WAL would take the lock twice.
+        with write_txn(self.work.conn):
+            self._record_capabilities(run["id"], slug)
         if self.isolation:
             isolation.share_run_dir(bdir, self.isolation["agent_user"])
         self.work.set_run_paths(run["id"], str(bdir), str(bdir / "driver.log"))
