@@ -51,14 +51,20 @@ class Claimant:
     """Who is claiming. With no id: an unaffiliated pull-mode worker that may claim any ready stage."""
     id: str | None = None
     dept_id: str | None = None
-    is_head: bool = False
-    is_ceo: bool = False
     in_executive: bool = False
     stages: tuple[str, ...] = vocab.STAGES
     # The task classes this employee performs. None = no restriction (an unaffiliated worker, or
     # an employee whose record names none). A named list is a claim filter: the employee may
     # claim a stage whose work carries a task class, only if the class is one of theirs.
     task_classes: tuple[str, ...] | None = None
+
+    # `is_head` and `is_ceo` WERE HERE AND NOTHING READ THEM -- a fact the kernel computed on every
+    # claim (`is_ceo` cost an `org.ceo()` query) and no reader honoured. The claim's executive
+    # reach is `in_executive`, a different field with a different meaning, which is why the pair
+    # looked load-bearing and was not. Removed rather than wired, because wiring them would give
+    # one claim two answers to "who may this body reach" -- and `in_executive` is the one the SQL
+    # reads. Measured 2026-11-25: `grep -rn '(who|claimant)\.is_(head|ceo)' holon/` returns
+    # nothing. `tests/test_claimant_fields.py` stops the next one.
 
     @property
     def ref(self) -> str | None:
