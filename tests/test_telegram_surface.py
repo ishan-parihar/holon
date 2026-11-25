@@ -487,6 +487,69 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class AThreadKeepsItsReplies(unittest.TestCase):
+    """D-6. A reply sent without `message_thread_id` lands in General, not the thread.
+
+    A census of all 37 `_send`/`_edit` sites found 20 with no `topic=`; five of them are on the
+    inbound path of a thread -- every slash command, the answer prompt, and the three
+    `_second_tap` replies. The surface's whole premise is that it lives in a thread, so a
+    command answered in the main chat is the reader having to scroll out of the conversation to
+    find the answer to what they typed inside it.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "RAN"
+        k.json = lambda *a: []
+        return Bot(api, k, _scratch("thread"), surface="conversational"), api
+
+    def _payloads(self, api, method="sendMessage"):
+        return [p for m, p in api.sent if m == method]
+
+    def test_a_command_answered_in_a_thread_names_the_thread(self):
+        bot, api = self._bot()
+        bot._command(42, "/status", topic=77)
+        sent = self._payloads(api)
+        self.assertTrue(sent)
+        self.assertEqual(77, sent[0].get("message_thread_id"),
+                         "the answer to a command typed in a thread went to the main chat")
+
+    def test_the_answer_prompt_stays_in_the_thread(self):
+        bot, api = self._bot()
+        bot.pending[(42, 77)] = {"mode": "confirm", "data": "act:approve:x", "verb": "approve",
+                                 "id": "x"}
+        bot._callback(42, {"id": "cb", "data": "act:answer:msg_1",
+                           "message": {"message_id": 5, "chat": {"id": 42},
+                                       "message_thread_id": 77}}, topic=77)
+        sent = self._payloads(api)
+        self.assertTrue(any("What is your answer?" in (p.get("text") or "") for p in sent),
+                        f"the prompt was not sent: {sent}")
+        self.assertEqual(77, [p for p in sent if "What is your answer?" in (p.get("text") or "")
+                              ][0].get("message_thread_id"))
+
+    def test_the_typed_answer_and_its_cancellations_stay_in_the_thread(self):
+        bot, api = self._bot()
+        bot.pending[(42, 77)] = {"mode": "input", "verb": "answer", "id": "msg_1"}
+        bot._second_tap(42, "yes", topic=77)
+        sent = self._payloads(api)
+        self.assertEqual(77, sent[-1].get("message_thread_id"),
+                         "the answer was filed in the main chat")
+        bot.pending[(42, 77)] = {"mode": "confirm", "data": "act:approve:x", "verb": "approve",
+                                 "id": "x"}
+        api.sent.clear()
+        bot._second_tap(42, "never mind", topic=77)
+        self.assertEqual(77, self._payloads(api)[-1].get("message_thread_id"))
+
+    def test_a_private_chat_still_carries_no_thread_id(self):
+        """Telegram answers 400 to a `message_thread_id` in a private chat, so the key is
+        added rather than set to None."""
+        bot, api = self._bot()
+        bot._command(42, "/status")
+        self.assertNotIn("message_thread_id", self._payloads(api)[0])
+
+
 class TheProbeDoesNotDisturbTheServe(unittest.TestCase):
     """D-15. The probe's peek terminated the serve's long-poll, and the serve said so.
 

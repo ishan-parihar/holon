@@ -1477,7 +1477,7 @@ class Bot:
         # One send path, one dialect: `_send` escapes for MarkdownV2, budgets the text and keeps
         # the buttons. The old tail hand-rolled the escape and a `[:3900]` cut, which is how a
         # long /status could split a `\X` pair into a 400.
-        self._send(chat, body, keys, escape=False)
+        self._send(chat, body, keys, escape=False, topic=topic)
 
     def _callback(self, chat: int, cb: dict, topic: int | None = None) -> None:
         data, msg_id = cb.get("data", ""), (cb.get("message") or {}).get("message_id")
@@ -1608,7 +1608,7 @@ class Bot:
                                    {_render.failure_class(r) for r in rows if r})
                 rows = [r for r in rows if _render.failure_class(r) == key]
                 body, keys = _render.screen("incidents", rows, page=0)
-                self._send(chat, body, keys, escape=False)
+                self._send(chat, body, keys, escape=False, topic=topic)
                 return
             if kind == "thread":
                 # T-15. A thread is reachable only by typing its id, which the phone never shows.
@@ -1667,7 +1667,8 @@ class Bot:
             # T-18. A pending prompt with no inline cancel is one you escape by typing -- the
             # phone's only way out is a command the reader has to remember.
             self._send(chat, "What is your answer? Type it here, or press Cancel.",
-                       [[_render._button("✖ Cancel", "act:cancel")]] + _render._nav_rows())
+                       [[_render._button("✖ Cancel", "act:cancel")]] + _render._nav_rows(),
+                       topic=topic)
             return
         self.pending[self._key(chat, topic)] = {"mode": "confirm", "data": data, "verb": action, "id": rid,
                               "message_id": msg_id}
@@ -1695,18 +1696,20 @@ class Bot:
         wait = self.pending.pop(self._key(chat, topic), None)
         self._save_pending()
         if not wait:
-            self._send(chat, "Nothing is waiting for an answer.")
+            self._send(chat, "Nothing is waiting for an answer.", topic=topic)
             return
         if text.strip().lower() == "/cancel":
-            self._send(chat, "Cancelled.")
+            self._send(chat, "Cancelled.", topic=topic)
             return
         if wait.get("mode") == "input":
             # Same seam as /msg: the kernel answers in JSON, the reader reads a sentence.
             body = _render.human(self.k.run("msg", "reply", wait["id"], text.strip()),
                                  fallback="Sent.")
-            self._send(chat, body, _render._nav_rows())
+            self._send(chat, body, _render._nav_rows(), topic=topic)
             return
-        self.api.send("sendMessage", {"chat_id": chat, "text": f"Cancelled: {wait.get('verb')} {wait.get('id')}"})
+        self.api.send("sendMessage", {"chat_id": chat,
+                                      **({"message_thread_id": topic} if topic else {}),
+                                      "text": f"Cancelled: {wait.get('verb')} {wait.get('id')}"})
 
     def _act(self, data: str) -> tuple[str, list[list[dict]]]:
         """What a tapped action DOES and what it then SHOWS: a rendered screen, both times.
