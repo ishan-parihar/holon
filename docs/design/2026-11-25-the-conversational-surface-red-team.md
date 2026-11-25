@@ -116,6 +116,8 @@ does not mention the typing indicator or `🔧`. The README is the install path'
 | R-2 | `7c47053` | 282 | only a 429 is retried — the one answer that means nothing was posted; a 5xx or a timeout is named and stops |
 | R-3 | `7c47053` | 283 | the flood sleep is capped at 5 s and every 429 is counted on the heartbeat as `flood_waits` |
 | R-4 | `f3d4124` | 284 | the README's command table and surfaces row, each with its limit stated |
+| R-5 | `097df98` | 285 | the keep-alive was scoped to a one-line reset instead of the turn — 1 tick instead of 15 |
+| R-6 | `097df98` | 285 | the outer 429 retry re-sent every piece that had arrived; deleted, `_send` owns the per-piece retry |
 
 **The row that mattered was a test asserting the defect.** G-5's `test_a_retryable_loss_is_retried_once`
 required a 500 to be retried; R-2 forbids it. The test was rewritten to the new contract rather than
@@ -123,3 +125,13 @@ the code being bent back to the old one.
 
 **Verified after the last commit:** 419 tests green, `tests-first: ok`, the conversational unit restarted
 on the new code (process 10:07:02, code 10:03:49) with a fresh pulse, zero errors and `flood_waits: 0`.
+
+**Red-teaming the red team found two more.** R-5 is the class the skill warns about — a mechanism on
+disk and absent from the running system — and the guard that should have caught it passed by luck, on
+one tick landing inside a microsecond window. R-6 is a double-post the R-2 fix introduced: `_send`
+already retried the refused piece, so retrying the whole body from the caller re-sent the pieces that
+had arrived. Both are measured above and both now have guards that fail on the old bytes.
+
+**Verified after the last commit:** 422 tests green, `tests-first: ok`, the conversational unit
+restarted on the new code (process 10:12:46, code 10:11:49) with a fresh pulse and zero errors, and
+the live heartbeat carrying `flood_waits`.
