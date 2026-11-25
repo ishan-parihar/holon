@@ -12,7 +12,9 @@ The guards here are about the three ways that gap gets papered over:
   3. a slope rule that stays silent when one axis is falling and another rising.
 """
 
+import re
 import unittest
+from pathlib import Path
 
 from holon.integrity import lint
 
@@ -127,3 +129,54 @@ class TheBlueprintCarriesTheRatifiedModel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TheSlopeRuleSaysWhatItNeeds(unittest.TestCase):
+    """B16: A5 cannot fire in this checkout, and the reason is a property, not an oversight.
+
+    `genome_slope_problems` is called by NO production code -- `grep` returns its definition and
+    these tests. That is deliberate and the pack's own comment says so: a slope needs the PREVIOUS
+    reading, previous readings live in the lens's own store, and that store is not in this
+    checkout. Calling it with an empty dict would make it quiet forever, which is the unreachable-
+    code defect, so it stays a library the lens's reading pass calls.
+
+    What was missing is the crossing: no test drove the rule with the shape the LENS produces, so
+    the contract between them was asserted nowhere. These pin that contract from both sides.
+    """
+
+    def test_no_axis_file_in_this_checkout_carries_a_level(self):
+        """The rule is quiet HERE by construction, and this says so rather than leaving it implied.
+
+        If a future axis file gains `current:`, this fails and the reader must decide whether the
+        pack should start feeding the rule -- which is the decision the comment defers.
+        """
+        root = Path(__file__).resolve().parents[1] / "goal-pipeline" / "axes"
+        axes = sorted(root.glob("*.md"))
+        self.assertTrue(axes, "the fixture needs the real axis files to be a test")
+        with_level = [p.name for p in axes
+                      if re.search(r"^current:", p.read_text(encoding="utf-8"), re.M)]
+        self.assertEqual([], with_level,
+                         "an axis file now carries a level; the pack must decide whether to feed A5")
+
+    def test_the_rule_reads_the_shape_the_lens_would_supply(self):
+        """The crossing: `fields["current"]` and a `previous` keyed by axis id.
+
+        The lens's reading pass builds `{id: float}` from its own store; this is that shape, built
+        from the same field the pack's `_axis_entities` reads, so a rename on either side fails.
+        """
+        a = axis("AX-006", canon="axis-physical", current=9)
+        b = axis("AX-007", canon="axis-immaterial-subjective", current=12)
+        previous = {a["id"]: 11.0, b["id"]: 10.0}
+        self.assertEqual({"AX-006": 11.0, "AX-007": 10.0}, previous)
+        found = lint.genome_slope_problems([a, b], previous=previous)
+        self.assertEqual(1, len(found), found)
+        self.assertIn("AX-006", found[0])
+        self.assertIn("AX-007", found[0])
+
+    def test_a_superseded_axis_is_skipped_even_with_a_level(self):
+        """The other guard in the loop: a superseded axis is history, not a slope."""
+        old = axis("AX-006", canon="axis-physical", current=1)
+        old["state"] = "superseded"
+        new = axis("AX-007", canon="axis-immaterial-subjective", current=9)
+        self.assertEqual([], lint.genome_slope_problems(
+            [old, new], previous={"AX-006": 11.0, "AX-007": 2.0}),
+            "a superseded axis falling is not the slope")
