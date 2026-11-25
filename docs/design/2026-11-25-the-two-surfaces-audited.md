@@ -296,9 +296,46 @@ defect and the guard named in the same commit (`ref.guard`). Lint before every c
 Rows 1-4 are the ones that make the surface work; 5-9 are the ones that keep it working; 10-12 are
 decisions; 13 is cleanup.
 
-Rows 1-5 are **shipped** (`0438ae0`, `20bb04c`, `99846b9`, `50a955f`, `54279ca`; ledger 254-258),
-plus one row the execution found: **D-15**, the probe's peek terminating the serve it checks
-(`b7b7611`, ledger 259).
+**All 13 rows are shipped**, plus one the execution found. Each row is one commit, tests first,
+with a ledger row naming its guards.
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| D-1 | `0438ae0` | 254 | the binding book refreshes on the read path; `_BINDING_TTL` is a class attribute |
+| D-2 | `20bb04c` | 255 | `_send` takes a mode; agent prose goes plain, screens keep MarkdownV2 |
+| D-3 | `99846b9` | 256 | a refused update is consumed, so it is not answered forever |
+| D-5 | `50a955f` | 257 | a handler failure beats the cause and re-raises (the batch stops, the update replays) |
+| D-4 | `54279ca` | 258 | the doctor probes and checks both surfaces, gated on `[conversational] enabled` |
+| D-15 | `b7b7611` | 259 | a fresh pulse answers the probe without touching the wire |
+| D-6 | `6b72294` | 260 | the five thread-path sends carry `topic` |
+| D-7 | `8c6123b` | 261 | `/agents` and `agent:` are gated on the surface; `Holon.config` exists |
+| D-11 | `b698647` | 262 | the reason an agent is unavailable reaches the phone and the journal |
+| D-12 | `c4cd21c` | 263 | one malformed line no longer kills the JSON-RPC reader |
+| D-8 | `b10f43a` | 264 | the derived scope answers the runtime's permission request |
+| D-9 | `4995b5a` | 265 | `max_sessions` is enforced (idle evicts, busy never) |
+| D-10 | `6931a93` | 266 | two shipped units, a README that describes two surfaces |
+| D-13/14 | `ecb7d1a` | 267 | four dead names deleted, with guards that keep them gone |
+
+**The row that mattered most was the one nobody wrote.** D-7's fix needed `self.k.config`, and the
+adapter's `Holon` had no such attribute — so the live allowlist was EMPTY (10 people are configured)
+and the runtime socket was `()`, both swallowed by `except Exception`. The conversational surface
+could not have answered anyone. A-1 was "a config block with no reader"; this was a reader with no
+source, one layer in.
+
+**Two rows were found by the execution rather than the audit**: D-15 (the doctor's probe terminating
+the serve it checks — a health check manufacturing the warning it reports) and the `Holon.config`
+half of D-7.
+
+**Verified after the last commit**: 380 tests green (telegram + topics), `tests-first: ok`, strict
+lint 0 errors of my own, both units `active` with fresh pulses and their own bots
+(`@ip_holon_bot` / `@ip_holonc_bot`), and the live picker resolving 10 agents with department
+labels.
+
+**One live finding that is not this plan's**: the dashboard token's long-poll is being consumed by
+something outside this tree — 409s began at 08:28:01 on the pre-restart pid, the conversational
+surface has none, and `ss` shows only the two local serves. A third, short-lived socket appears
+every ~7 s. That is Stack B's bridge or a peer session holding `@ip_holon_bot`; it is a
+one-consumer-per-token violation to resolve with the operator, not a code change here.
 
 Row 1 is Three lessons carried forward: a stub that accepts any
 argv cannot show a refusal; a test that seeds a cache the production path replaces tests a row the
