@@ -1,8 +1,0 @@
-..................................holon: authentication is not configured (open mode); run `holon init` to create the Chair key
-..............holon: authentication is not configured (open mode); run `holon init` to create the Chair key
-.holon: authentication is not configured (open mode); run `holon init` to create the Chair key
-.......
-----------------------------------------------------------------------
-Ran 56 tests in 90.112s
-
-OK
