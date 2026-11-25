@@ -234,10 +234,6 @@ class RateLimitIsTransient(unittest.TestCase):
         self.assertEqual(breaker.disposition_for("execution", "command_error"),
                          ("efficacy", 0))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class SubjectJoinCase(unittest.TestCase):
     """The join from a task to the subject that keeps failing.
 
@@ -3124,3 +3120,8 @@ class TheLadderIsTheFallbackWhenTheBreakerIsUnarmedCase(TheBreakerReplacesTheCla
         tid = self._ladder_fixture()
         out = set(self.k.backed_off())
         self.assertIn(tid, out, "with the breaker unarmed the ladder is the only back-off")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

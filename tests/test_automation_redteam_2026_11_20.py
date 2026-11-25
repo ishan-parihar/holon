@@ -267,10 +267,6 @@ class ResolveMethodCase(KernelCase):
         self.assertNotIn("shutil.which", src)
         self.assertIn("command_resolves(cmd)", src)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class StepPreFlightCase(KernelCase):
     """THE SEAM THE ROUND FOUND: a steps operation's step commands, checked before the fire.
 
@@ -502,3 +498,8 @@ class SkipSensorCase(KernelCase):
         self._schedule_row(enabled=0)
         self._skip(5)
         self.assertEqual(self._skipping_findings(), [])
+
+
+
+if __name__ == "__main__":
+    unittest.main()

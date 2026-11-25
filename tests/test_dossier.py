@@ -305,10 +305,6 @@ class DossierCase(KernelCase):
         self.assertFalse(d["measured_writes"]["has_run"])
         self.assertEqual(d["runs"]["total"], 0)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class MutationProofCase(unittest.TestCase):
     """Two of the four mutations survived, which means the guards did not pin them.
 
@@ -872,3 +868,8 @@ class ARegressedAutomationIsNotProvedByOldSuccesses(KernelCase):
         pr = probe_from_own_runs(k, subj)
         self.assertFalse(pr["regressed"], f"a healthy automation is not regressed: {pr}")
         self.assertEqual("succeeded twice", pr["verdict"], pr["verdict"])
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -126,10 +126,6 @@ class TheBlueprintCarriesTheRatifiedModel(unittest.TestCase):
             "the seed must declare AD-006's four ratified axes and no other",
         )
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TheSlopeRuleSaysWhatItNeeds(unittest.TestCase):
     """B16: A5 cannot fire in this checkout, and the reason is a property, not an oversight.
 
@@ -180,3 +176,8 @@ class TheSlopeRuleSaysWhatItNeeds(unittest.TestCase):
         self.assertEqual([], lint.genome_slope_problems(
             [old, new], previous={"AX-006": 11.0, "AX-007": 2.0}),
             "a superseded axis falling is not the slope")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

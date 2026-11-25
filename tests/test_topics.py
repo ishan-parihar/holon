@@ -156,10 +156,6 @@ class AnUnmigratedInstanceReadsEmpty(unittest.TestCase):
         self.assertIsNone(org.topic_binding(1, 2))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ABindingIsInTheKernelNotInTheProcess(unittest.TestCase):
     """Round 148. A PEER SESSION RAN `git reset` AND ERASED 1,000+ LINES OF UNCOMMITTED WORK.
 
@@ -204,3 +200,8 @@ class ABindingIsInTheKernelNotInTheProcess(unittest.TestCase):
         self.assertIsNotNone(got, "the binding did not survive a new connection")
         self.assertEqual(got["employee_id"], emp)
         self.assertEqual(got["minted_by"], "kernel")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

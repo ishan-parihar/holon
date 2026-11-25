@@ -76,10 +76,6 @@ class AnAnnotationCannotVoidTheResultCase(unittest.TestCase):
                                msg="a REPLAN with no note says nothing the planner can act on"):
             contract.validate("replan", {"decision": "replan"})
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class ADepartmentSuffixIsNotADepartmentNameCase(unittest.TestCase):
     """`max_running_per_dept` is measured PER department, it does not NAME one.
 
@@ -166,3 +162,8 @@ class AEachStageNeedsItsOwnWakeCase(unittest.TestCase):
                       "a body with no wake at all is still the original nowake case")
         self.assertIn("schedule.nowork", src,
                       "and the nowork warning is unchanged")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1070,10 +1070,6 @@ class TheBriefSaysWhenTheIntakeIsOff(LedgerCase):
         self.assertIn("shortfalls", body, "and it still reads the counts")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheIntakeRecordsBeforeItStamps(LedgerCase):
     """B3: the cadence was stamped before anything was recorded, and one txn per shortfall.
 
@@ -1169,3 +1165,8 @@ class TheRetiredStateHasAWriter(LedgerCase):
         self.assertIn("SHORTFALL_RETIRED", inspect.getsource(self.k._experiment_due))
         from holon.core import vocab
         self.assertIn(vocab.SHORTFALL_RETIRED, vocab.SHORTFALL_STATES)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

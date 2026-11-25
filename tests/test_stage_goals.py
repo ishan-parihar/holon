@@ -128,10 +128,6 @@ class StageGoals(unittest.TestCase):
                          "a stage goal with both fields is not a defect")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class AnInitiativePointsAtAnAxisThatIsCurrent(unittest.TestCase):
     """`genome lint` E510: an initiative's `compounds:` must name a CURRENT axis.
 
@@ -176,3 +172,8 @@ class AnInitiativePointsAtAnAxisThatIsCurrent(unittest.TestCase):
                 elif state != "current":
                     bad.append(f"{f.name}: compounds {aid}, which is {state}")
         self.assertEqual(bad, [], "initiatives pointing at retired axes:\n  " + "\n  ".join(bad))
+
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

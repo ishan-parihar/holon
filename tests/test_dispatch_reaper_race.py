@@ -100,10 +100,6 @@ class ADeadDispatchIsNotOverwritten(KernelCase):
                       "'dispatched' row -- that is how a crash is recorded at all")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AProvisionalDispatchCanStillBeRefined(KernelCase):
     """The other half of A8, found by the existing suite rather than by the audit.
 
@@ -146,3 +142,8 @@ class AProvisionalDispatchCanStillBeRefined(KernelCase):
         self.assertFalse(r.get("recorded"), "a conclusion stands")
         self.assertEqual("spawn_failed", self.k.record_dispatch(
             "disp_1", "crashed", "reaped")["existing"])
+
+
+
+if __name__ == "__main__":
+    unittest.main()

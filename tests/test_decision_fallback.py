@@ -106,10 +106,6 @@ class PatientFallback(KernelCase):
         self.assertTrue(self.fallback.requests)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheJudgeGetsABarFromAMethodThatExists(unittest.TestCase):
     """A CALLER WITH NO METHOD, AND THE LIVE INSTANCE FOUND IT.
 
@@ -189,3 +185,8 @@ class TheJudgeGetsABarFromAMethodThatExists(unittest.TestCase):
             d.ask("state", dict(self.Q))
         self.assertIsNone(d.answered_by)
         self.assertEqual(d.pass_bar(d.answered_by), 0.85, "and the bar still resolves")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -114,10 +114,6 @@ class TheInstanceIsReadAsClasses(KernelCase):
         self.assertTrue(all("bytes" in r for r in removed), removed)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheStandingPopulationsAreCensusedWhetherDeclaredOrNot(unittest.TestCase):
     """G1's literal ask: 141 docs, 96 tools/ files, 112 design records, none inventoried.
 
@@ -191,3 +187,8 @@ class TheCensusStaysOffTheHeartbeat(unittest.TestCase):
         # and nothing in the tick path calls it
         tick = inspect.getsource(Kernel.tick)
         self.assertNotIn("census", tick, "the tick calls the census")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

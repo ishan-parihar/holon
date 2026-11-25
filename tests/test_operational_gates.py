@@ -740,10 +740,6 @@ class TheWakeHole(OperationalGates):
                          "the woken colleague must not be named by the drifted finding")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestTheWorkAddPathConsultsStaffing(unittest.TestCase):
     """The staffing rule has five callers and the work-add path is not one of them.
 
@@ -798,3 +794,8 @@ class TestTheWorkAddPathConsultsStaffing(unittest.TestCase):
             "unstaffed_stages", body,
             "the schedule enable gate stopped consulting the staffing rule; the one "
             "populated arm is now uncalled too")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

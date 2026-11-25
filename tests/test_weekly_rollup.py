@@ -252,10 +252,6 @@ class TestTheSection(unittest.TestCase):
                          "the section reads in the order it was written, the note last")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class TestOneDefinitionPerName(unittest.TestCase):
     """A4: a fix committed above the old body is overridden by it, silently.
 
@@ -322,3 +318,8 @@ class TestOneDefinitionPerName(unittest.TestCase):
                 names.setdefault(n.name, []).append(n.lineno)
         dupes = {k: v for k, v in names.items() if len(v) > 1}
         self.assertEqual({}, dupes, f"these names are defined more than once: {dupes}")
+
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
