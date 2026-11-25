@@ -293,7 +293,7 @@ class StaffingReach(KernelCase):
         # a department member does not (their reach is their own department's work)
         exdept = self.k.org.dept("executive")["id"]
         ada = self.k.wconn.execute("SELECT id FROM employees WHERE name='Ada'").fetchone()[0]
-        got = self.k.work.claim(Claimant(id=ada, dept_id=exdept, is_ceo=True, in_executive=True,
+        got = self.k.work.claim(Claimant(id=ada, dept_id=exdept, in_executive=True,
                                         stages=("plan",)), stages=("plan",),
                                  task_id=self.k.work.add_work("org plan work", "probe", dept=None,
                                                               acceptance="x")["id"])

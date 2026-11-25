@@ -1164,9 +1164,11 @@ class Kernel:
         e = self.org.employee(employee_id)
         if e["status"] not in ("active", "probation"):
             raise TransitionError(f"employee {employee_id} is {e['status']}")
-        ceo = self.org.ceo()
-        return Claimant(id=e["id"], dept_id=e["dept_id"], is_head=e["is_head"], stages=tuple(e["stages"]),
-                        is_ceo=bool(ceo and ceo["id"] == e["id"]), in_executive=e["dept"] == EXECUTIVE,
+        # NO `org.ceo()` LOOKUP HERE. It fed `Claimant.is_ceo`, which nothing read, so every claim
+        # in the instance paid for a query whose answer was discarded. `in_executive` is the field
+        # the claim's SQL reads, and it comes from the employee row already in hand.
+        return Claimant(id=e["id"], dept_id=e["dept_id"], stages=tuple(e["stages"]),
+                        in_executive=e["dept"] == EXECUTIVE,
                         task_classes=tuple(e["task_classes"]) if e.get("task_classes") else None), e
 
     def identity(self, employee_id: str) -> str:
