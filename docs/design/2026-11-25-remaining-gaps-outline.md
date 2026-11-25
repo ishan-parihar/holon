@@ -89,3 +89,37 @@ five behaviours are the contract, and is jcode a supported driver or an experime
 - No change to the probe's declared-list fallback: it is reachable (a read-only invocation never
   writes the manifest), so it is a fallback and not dead code.
 - Nothing that touches another session's in-flight files.
+---
+
+## Item 3 — resolved by measurement (2026-11-25): the queue is correct, not stuck
+
+The 82 G2 `improvement` approvals at the Chair were investigated as a possible fresh defect. They
+are **correct routing**, and the sweep that would have moved them correctly moved nothing.
+
+**Why.** `resolve_approver` walks HOD → CEO → Chair and takes the first ceiling that covers the
+grade. A class-specific row **shadows** the wildcard, so an employee can hold `*` G2 and still be
+refused a G2 `improvement`:
+
+| employee | class | class G | wildcard G |
+|---|---|---|---|
+| Ava | improvement | 1 | 3 |
+| Ops Lead | improvement | 1 | 2 |
+| Rook | improvement | 1 | 2 |
+| Tess | improvement | 0 | 2 |
+| Tess | repair | 1 | 2 |
+| OPP-lead | repair | 1 | 2 |
+
+A grade-2 `improvement` plan in a department whose head holds G1 on that class therefore goes to the
+Chair, and `reroute_approvals` leaves it there. Measured: 371 ready approvals, **0 would move**.
+
+**The consequence is the real item.** Those six rows are *earned demotions* on one class while the
+wildcard stays high — so the operator reads "Tess holds G2" and the class silently refuses. That is
+the same precedence trap found earlier, and it is not a bug: it is the rule. What is missing is that
+nothing reports the shadowing, so the queue looks stuck when it is working.
+
+**Fix (small, if wanted):** a `doctor` row listing class rows that shadow a higher wildcard, so the
+operator sees why a queue is not moving. Not done here — it is a new check, and this round's scope
+was the grant re-route.
+
+**Verdict: no defect. The 113 G3 stay (nobody holds G3 on that class); the rest are at the Chair
+because a class row says so.**
