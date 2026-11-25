@@ -43,12 +43,34 @@ def reading(k) -> dict:
 
 
 def brief(k) -> str:
-    """`reading()` as a few lines, for `holon status` and the tick's report."""
-    r = reading(k)
-    lines = [f"shortfalls {r['shortfalls']} ({r['unexperimented']} with no experiment), "
-             f"variations {r['variations']}: {r['assayed']} assayed, {r['retained']} retained, "
-             f"{r['grafted']} grafted, {r['reverted']} reverted"]
-    lines += [f"  unmeasured: {u['source']}: {u['reason']}" for u in r["unmeasured"]]
+    """`reading()` as a few lines, for `holon status` and the tick's report.
+
+    TWO THINGS A READER COULD NOT SEE. (1) The intake is DISARMED by default
+    (`evolution_intake_every_min` is 0, the only cadence in BYLAWS §6 that is off), and the brief
+    said "shortfalls 582 (582 with no experiment)" without ever saying the loop that would reduce
+    the debt was switched off -- so the debt read as an unsolved problem rather than as a dial.
+    (2) `reading()` calls `collect()`, which walks every declared capability root and every
+    department root, so `holon status` paid 0.71 s cold / 0.68 s warm on every call and the
+    heartbeat paid it every tick. The counts are what the brief needs, so the brief reads the
+    counts and leaves `collect()` to the intake and to `holon variation list`.
+    """
+    counts = {"shortfalls": len(shortfalls(k)), "unexperimented": len(unexperimented(k)),
+              "variations": len(trials(k)),
+              "assayed": len(trials(k, state=vocab.DIFFERENTIA_ASSAYED)),
+              "retained": len(trials(k, state=vocab.DIFFERENTIA_RETAINED)),
+              "grafted": len(trials(k, state=vocab.DIFFERENTIA_GRAFTED)),
+              "reverted": len(trials(k, state=vocab.DIFFERENTIA_REVERTED))}
+    lines = [f"shortfalls {counts['shortfalls']} ({counts['unexperimented']} with no experiment), "
+             f"variations {counts['variations']}: {counts['assayed']} assayed, "
+             f"{counts['retained']} retained, {counts['grafted']} grafted, "
+             f"{counts['reverted']} reverted"]
+    every = int(k.config.get("cadence", {}).get("evolution_intake_every_min", 0) or 0)
+    if not every:
+        lines.append("  intake OFF (evolution_intake_every_min=0): the stated shortfalls above are "
+                     "not being reduced")
+    else:
+        last = k._setting("intake_ts")
+        lines.append(f"  intake every {every} min; last ran {last or 'never'}")
     return "\n".join(lines)
 
 

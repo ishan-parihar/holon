@@ -1020,3 +1020,55 @@ class TheGraftLandsInTheDepartmentThatAsked(LedgerCase):
                          "the graft read a `before` no writer sets")
         self.assertNotIn('t.get("before")', code,
                          "the graft read a `before` no writer sets")
+
+
+class TheBriefSaysWhenTheIntakeIsOff(LedgerCase):
+    """B14/B15: the disarmed intake was invisible, and the brief paid for a scan it did not need.
+
+    B14. `evolution_intake_every_min` defaults to 0 -- the only cadence in BYLAWS §6 that is off --
+    and `brief()` printed "shortfalls 582 (582 with no experiment)" without ever saying the loop
+    that would reduce that debt was switched off. The debt read as an unsolved problem rather than
+    as a dial the operator had not turned.
+
+    B15. `brief()` called `reading()`, which calls `collect()` -- a walk over every declared
+    capability root and every department root. MEASURED LIVE 2026-11-25: 0.71 s cold / 0.68 s warm
+    on every `holon status`, and the heartbeat pays it every tick. The brief needs counts, so it
+    reads counts.
+    """
+
+    def test_the_brief_says_the_intake_is_off(self):
+        from holon.execution.variation import readers
+        self.k.config["cadence"] = {"evolution_intake_every_min": 0}
+        text = readers.brief(self.k)
+        self.assertIn("intake OFF", text,
+                      "a disarmed intake must be visible in the surface that shows the debt")
+
+    def test_the_brief_names_the_cadence_when_it_is_on(self):
+        from holon.execution.variation import readers
+        self.k.config["cadence"] = {"evolution_intake_every_min": 60}
+        text = readers.brief(self.k)
+        self.assertIn("every 60 min", text)
+        self.assertNotIn("intake OFF", text)
+
+    def test_the_brief_does_not_scan_the_capability_roots(self):
+        """A source-level guard: `collect` is the expensive walk, and the brief must not call it.
+
+        The behavioural test would need a fixture with many capability roots to see the cost, and a
+        timing assertion is flaky. The call graph is the contract, so it is asserted directly.
+        """
+        import inspect
+        from holon.execution.variation import readers
+        import ast
+        src = inspect.getsource(readers.brief)
+        # the BODY only: both the docstring and the comment name `collect()` to explain why it is
+        # not called, and a guard that matched its own explanation would fail on the fix
+        fn = ast.parse(src).body[0]
+        # fn.body[0] is the docstring, which names `collect()` to explain the omission
+        body = "\n".join(ast.dump(n) for n in fn.body[1:])
+        self.assertNotIn("collect", body,
+                         "the brief must not pay for the capability-root scan")
+        self.assertIn("shortfalls", body, "and it still reads the counts")
+
+
+if __name__ == "__main__":
+    unittest.main()
