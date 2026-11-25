@@ -489,6 +489,58 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class AThreadCanBeStopped(unittest.TestCase):
+    """G-8. `/cancel` cleared a pending confirmation; nothing interrupted a running turn.
+
+    A true mid-turn interrupt needs the poll loop to read updates while a turn blocks, which it
+    does not. The honest version is a reset: `/stop` drops the thread's sessions (and sends the
+    runtime a best-effort `session/cancel`), so the NEXT sentence starts clean.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("stop"), surface="conversational")
+        bot.topic_employee = "emp_rook"
+        dropped = []
+        bot._acps = lambda: type("A", (), {
+            "forget_thread": lambda s, t: dropped.append(t) or 1,
+            "session": lambda s, *a, **kw: None})()
+        return bot, api, dropped
+
+    def test_stop_drops_the_threads_sessions(self):
+        bot, api, dropped = self._bot()
+        bot._command(42, "/stop", topic=11)
+        self.assertEqual([11], dropped, "the thread kept the session that was going nowhere")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "the reader was not told")
+
+    def test_stop_with_nothing_running_says_so(self):
+        bot, api, dropped = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "forget_thread": lambda s, t: 0,
+            "session": lambda s, *a, **kw: None})()
+        bot._command(42, "/stop", topic=11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("Nothing to stop", sent[-1]["text"],
+                      "an empty stop reads as a broken one")
+
+    def test_stop_outside_a_thread_is_refused(self):
+        bot, api, _dropped = self._bot()
+        bot._command(42, "/stop")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("thread", sent[-1]["text"].lower())
+
+
 class TheToolTheAgentRanIsNamed(unittest.TestCase):
     """G-4. `parse_update` built a `ToolCall` and `Session.turn` kept only the text, so the
     reader never learned that the agent had read a file or run a command before answering.
