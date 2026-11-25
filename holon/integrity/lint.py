@@ -816,7 +816,13 @@ def _guards(f: Findings) -> None:
     tests = DIST / "tests"
     if not tests.is_dir():  # an installed package without its tests: nothing to check against
         return
+    # A guard is a function OR a module. The ledger's prose names modules as shorthand
+    # (`test_breaker` for `tests/test_breaker.py`), and MEASURED 2026-11-25 that cost 6 `ref.guard`
+    # errors on a tree whose rows were all honest -- the check demanded `def test_breaker` exist and
+    # could not tell a module from a function, so --strict was red for every agent and for the sync
+    # script AGENTS.md says must be green. What must still fail is a name that is NEITHER.
     defined = set(re.findall(r"def (test_\w+)", "\n".join(p.read_text() for p in tests.glob("test_*.py"))))
+    defined |= {p.stem for p in tests.glob("test_*.py")}
     for doc in _docs():
         for name in sorted(set(re.findall(r"`(test_\w+)`", doc.read_text())) - defined):
             f.add("error", "ref.guard", _rel(doc), f"names guard test {name}, which does not exist")
