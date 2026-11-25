@@ -1029,8 +1029,11 @@ class Kernel:
         # deliberate, not an upgrade side effect.
         self.memory.rules_enabled = bool(self.config["memory"].get("rules_enabled", False))
         self.org = Org(self.wconn, actor, self.config, self.home)
-        self.work.appliers["authority"] = lambda a: self.org.write_authority(
-            a["approver"], a["task_class"], a["max_grade"], a["reason"])
+        # An approved widening CHANGES THE TABLE, so it re-derives like every other writer:
+        # the rows naming that approver were addressed to the ceiling it just moved.
+        self.work.appliers["authority"] = lambda a: (
+            self.org.write_authority(a["approver"], a["task_class"], a["max_grade"], a["reason"]),
+            self.reroute_approvals(actor="kernel"))
         self.work.appliers["employee_status"] = self._apply_status
         self.work.appliers["operation"] = self._apply_operation
         self.decider = Decider(self.config["classifier"])
@@ -1543,7 +1546,12 @@ class Kernel:
                               else f" (requested by {requested_by})" if requested_by != CHAIR
                               else f" (requested by {requested_by})")
             self.org.set_authority(approver, task_class, max_grade, note)
-            return {"applied": True, "direct": direct}
+            # A GRANT INVALIDATES ROWS THAT NAME SOMEONE ELSE. The grantee's new ceiling means
+            # queued work addressed to the Chair (or to a lower ceiling) should move -- so the
+            # rows to re-derive are NOT the ones naming the grantee, and a targeted query cannot
+            # find them. Only the full re-derivation knows, which is why every writer calls it.
+            return {"applied": True, "direct": direct,
+                    "re_routed": self.reroute_approvals(actor=requested_by)}
         decider = CHAIR
         ceo = self.org.ceo()
         if widen_approver == "ceo" and ceo and approver_ref(ceo["id"]) not in (approver, requested_by):

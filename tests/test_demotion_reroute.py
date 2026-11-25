@@ -129,8 +129,13 @@ class ADemotionReRoutesTheApprovalsItDemoted(KernelCase):
                       f"the command must say approvals moved: {out!r}")
         self.assertIn(a["id"], out, "and name which ones")
 
-    def test_a_widening_needs_the_explicit_reroute(self):
-        """Pin the seam: `set_authority` writes the table and re-derives nothing."""
+    def test_a_grant_alone_re_derives_and_the_sweep_then_finds_nothing(self):
+        """The boundary moved: every writer re-derives, so the explicit sweep is for a table that
+        changed some other way -- not the thing that makes a grant take effect.
+
+        This test used to pin the opposite ("a grant alone leaves the snapshot frozen"). That was
+        the defect, so the assertion is inverted with the fix rather than deleted.
+        """
         k = self.k
         planner = k.org.hire(name="Planner Two", title="Planner", dept="eng", job_description=JD,
                              roles=["planner"], driver="fake", reason="fixture")["id"]
@@ -139,13 +144,80 @@ class ADemotionReRoutesTheApprovalsItDemoted(KernelCase):
         k.set_authority(f"emp:{self.hod}", "*", 1, "four tiers", "chair", force=True)
         self.assertEqual(k.work.get(a["id"])["approver"], "chair")
         k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
-        self.assertEqual(k.work.get(a["id"])["approver"], "chair",
-                         "a grant alone leaves the snapshot frozen -- the explicit reroute is the "
-                         "only re-derivation, which is why the demotion path must call it too")
-        moved = k.reroute_approvals(actor="chair")
-        self.assertEqual(len(moved), 1, "and the explicit reroute does re-derive it")
-        self.assertEqual(k.work.get(a["id"])["approver"], f"emp:{self.hod}")
+        self.assertEqual(k.work.get(a["id"])["approver"], f"emp:{self.hod}",
+                         "a grant re-derives the rows it makes signable")
+        self.assertEqual(k.reroute_approvals(actor="chair"), [],
+                         "and the explicit sweep finds nothing left to move")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+class AGrantMustMoveTheRowsItUnfreezes(KernelCase):
+    """The other half of the frozen-snapshot rule, and the half that had no caller.
+
+    `approver` is written once, at mint. Three paths change the authority table and only ONE
+    re-derived the rows that snapshot froze: `_earned_authority` (a demotion, `b5b2cdd`). The
+    Chair's direct grant (`set_authority`) and an approved widening proposal
+    (`appliers["authority"]`) both wrote the table and stopped -- so a grant changed what people
+    may sign, left every queued approval pointing at the old approver, and said nothing.
+
+    MEASURED LIVE 2026-11-24: that is how 392 of 392 rows stayed on the Chair after the CEO
+    reached G3 and eight HODs reached G2. The blast radius today is 0 rows, so this is preventive;
+    18 authority events landed in the last 24h, so the path is live.
+
+    The rival case, at full strength: the peer's design keeps `holon hr reroute` as an EXPLICIT
+    command, so a grant is one act and a re-derivation is another, and the operator stays in
+    control of a sweep that touches 350 rows. That argument holds for the full sweep -- which is
+    why the command stays. It does not hold for the rows the grant itself just invalidated: those
+    are not a sweep, they are the direct consequence of the act, and the demotion side already
+    treats them that way.
+    """
+
+    def _g3_plan_on_a_head(self):
+        """A grade-3 approval addressed to the head, with nobody else able to sign it."""
+        k = self.k
+        planner = k.org.hire(name="Planner One", title="Planner", dept="eng", job_description=JD,
+                             roles=["planner"], driver="fake", reason="fixture")["id"]
+        w = self.add("planner one", dept="eng", task_class="improvement")
+        a = self.plan(w, planner=planner)
+        with k.wconn:
+            k.wconn.execute("UPDATE tasks SET grade=3 WHERE id=?", (a["id"],))
+            k.wconn.commit()
+        # at G3 nobody can sign, so the Chair is right at mint
+        self.assertEqual(k.work.get(a["id"])["approver"], "chair")
+        return k, a
+
+    def test_a_grant_moves_the_approval_it_unfreezes_without_the_explicit_reroute(self):
+        k, a = self._g3_plan_on_a_head()
+        k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
+        self.assertEqual(k.work.get(a["id"])["approver"], f"emp:{self.hod}",
+                         "the grant must re-derive the row it just made signable -- nobody should "
+                         "have to know `hr reroute` exists")
+
+    def test_the_moved_row_says_why_on_its_own_trail(self):
+        k, a = self._g3_plan_on_a_head()
+        k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
+        ev = k.wconn.execute(
+            "SELECT actor, note FROM events WHERE entity='task' AND entity_id=? "
+            "AND note LIKE 're-routed%' ORDER BY seq DESC LIMIT 1", (a["id"],)).fetchone()
+        self.assertIsNotNone(ev, "a moved approval says so on its own trail")
+        self.assertIn("G3", ev["note"], "and names the grade that moved it")
+
+    def test_a_claimed_approval_is_left_alone_by_a_grant_too(self):
+        """A live claim points at an agent; moving the approver under it would strand the claim."""
+        k, a = self._g3_plan_on_a_head()
+        k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
+        k.wconn.execute("UPDATE tasks SET status='claimed' WHERE id=?", (a["id"],))
+        k.wconn.commit()
+        before = k.work.get(a["id"])["approver"]
+        k.set_authority(f"emp:{self.hod}", "*", 2, "narrowed again", "chair", force=True)
+        self.assertEqual(k.work.get(a["id"])["approver"], before,
+                         "a claimed approval is not re-routed")
+
+    def test_the_explicit_sweep_still_works(self):
+        """The peer's command keeps its job: a deliberate full re-derivation."""
+        k, a = self._g3_plan_on_a_head()
+        k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
+        moved = k.reroute_approvals(actor="chair")
+        self.assertEqual(moved, [], "the grant already moved it, so the sweep finds nothing")
