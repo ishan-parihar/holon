@@ -900,7 +900,13 @@ class Bot:
             try:
                 cfg = self.k.config.get("conversational") or {}
             except Exception:
-                cfg = {}
+                # A FAILED READ IS NOT AN EMPTY ALLOWLIST. This cached the empty set, so one
+                # slow config subprocess made the surface answer "X is unavailable right now"
+                # and offer an empty picker for the life of the process, while a second process
+                # read ten agents. AD-007's "refuse, never default" is about identity, not about
+                # a timeout: retry on the next read, and only a read that SUCCEEDS with no
+                # agents is the governed empty.
+                return set()
             raw = {str(a) for a in (cfg.get("agents") or []) if a}
             self._conversational_agents = raw
         return raw
