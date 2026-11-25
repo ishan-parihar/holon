@@ -30,3 +30,13 @@ _wt/
 # fails (genome.E309), so the placeholder is not ignored; the adapter simply never reads a
 # token from it first (instance -> environment -> checkout).
 adapters/telegram/offset
+
+# scratch trees, not distribution: a pristine copy of HEAD for a suite baseline, a count or push
+# log written by hand, an audit working directory. Round 272 deleted 17 committed scratch files
+# from `.audit/` for the same reason -- they keep coming back because nothing refuses them.
+.audit/
+.base*/
+.pristine/
+.count.py
+.pushlog.txt
+.suite-run.txt
