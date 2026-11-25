@@ -959,7 +959,8 @@ class Bot:
     _last_send_code = 0
 
     def _send(self, chat: int, text: str, keys: list[list[dict]] | None = None,
-              escape: bool = True, topic: int | None = None) -> bool:
+              escape: bool = True, topic: int | None = None,
+              mode: str | None = "MarkdownV2") -> bool:
         """One message, escaped for the mode it is sent under, budgeted by the renderer.
 
         `escape=False` is for text the RENDERER composed: its screens are already MarkdownV2
@@ -967,6 +968,12 @@ class Bot:
         screen into visible backslashes. Raw kernel text -- a digest body, `task show` stdout,
         a typed answer -- is escaped, because that is the text that once shipped a JSON blob
         and a 400 to the phone.
+
+        `mode=None` SENDS PLAIN TEXT, AND IT EXISTS FOR PROSE. A model's reply is not a renderer
+        screen: it is arbitrary text, and MarkdownV2 rejects any unescaped `.` `_` `*` `[` or
+        backtick -- which is nearly every sentence. Escaping it instead would put a backslash
+        before every full stop on the phone. So the agent's voice goes as it wrote it, and the
+        renderer's screens keep the mode they were composed in (D-2).
 
         Returns False if any piece failed, so a caller that must report the failure can.
         """
@@ -976,7 +983,8 @@ class Bot:
             # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
             # (Telegram answers 400), so the key is added rather than set to None.
             res = self.api.send("sendMessage", {
-                "chat_id": chat, "text": chunk, "parse_mode": "MarkdownV2",
+                "chat_id": chat, "text": chunk,
+                **({"parse_mode": mode} if mode else {}),
                 **({"message_thread_id": topic} if topic else {}),
                 **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
             self._last_send_permanent = bool((res or {}).get("ok") is False
@@ -1302,7 +1310,8 @@ class Bot:
         if topic and getattr(self, "topic_employee", None):
             reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
-                self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic)
+                self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic,
+                           mode=None)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
                 # swallowed: a turn the kernel could not file is still a turn the operator saw,
                 # and the reverse order would lose the answer to a locked database.
@@ -1324,7 +1333,7 @@ class Bot:
             self._send(chat, body, keys, escape=False, topic=topic)
             return
         body = f"{answer}\n\n_{answer.basis}_" if answer.basis else str(answer)
-        self._send(chat, body, _render._nav_rows(), escape=False, topic=topic)
+        self._send(chat, body, _render._nav_rows(), escape=False, topic=topic, mode=None)
 
     def _record_turn(self, sentence: str, reply: str, employee: str) -> str | None:
         """C-7. File one agent turn in the kernel's message log, both directions.
