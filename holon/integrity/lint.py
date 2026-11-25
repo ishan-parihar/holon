@@ -2077,6 +2077,95 @@ def _genome_lint_cached(script: Path) -> tuple[int, str] | None:
     return r.returncode, text
 
 
+# ── the genome's missing number: the axis reading, the canon axis, and the A5 slope ──────────
+# Three records name this as the rate-limiting gap: the genome can say what an axis IS and cannot
+# say where the operator STANDS on it, so "the substrate is failing while ambition rises" is
+# structurally unreportable. E514 is the one-to-one canon rule AD-006 ratified; the slope rule is
+# A5, which is a relation between readings and never a level.
+def genome_axis_problems(axes: list[dict]) -> list[tuple[str, str]]:
+    """E514 and the reading contract, over axis entities shaped {id, state, fields}.
+
+    A finding is (axis_id, problem). Superseded axes are tombstones and never occupy a canon.
+    """
+    live = [a for a in axes if a.get("state") != "superseded"]
+    out: list[tuple[str, str]] = []
+    seen: dict[str, str] = {}
+    for a in live:
+        ax, fields = a.get("id", "?"), a.get("fields") or {}
+        canon = fields.get("canon_axis")
+        if not canon:
+            out.append((ax, f"E514: live axis {ax} names no canon_axis, so nothing anchors it to "
+                            "the canonical model"))
+            continue
+        if canon in seen:
+            out.append((ax, f"E514: {ax} and {seen[canon]} both claim canon_axis {canon}; "
+                            "AD-006 ratified one live axis per canonical axis"))
+        else:
+            seen[canon] = ax
+        if fields.get("current") is not None:
+            if not fields.get("reading_evidence"):
+                out.append((ax, f"{ax} carries current={fields['current']} with no reading_evidence: "
+                                "a number without an artefact is a guess"))
+            if not fields.get("as_of"):
+                out.append((ax, f"{ax} carries current={fields['current']} with no as_of, so the "
+                                "reading cannot be dated"))
+    return out
+
+
+def genome_slope_problems(axes: list[dict], previous: dict[str, float] | None = None) -> list[str]:
+    """A5: a slope is where the axes point RELATIVE to each other, never a level.
+
+    One axis falling while another rises is the case the telos was asked about and the one a
+    per-axis reading cannot show. A first reading has no slope and is quiet.
+    """
+    prev = previous or {}
+    rising: list[str] = []
+    falling: list[str] = []
+    for a in axes:
+        ax, fields = a.get("id", "?"), a.get("fields") or {}
+        if a.get("state") == "superseded" or fields.get("current") is None or ax not in prev:
+            continue
+        try:
+            now, was = float(fields["current"]), float(prev[ax])
+        except (TypeError, ValueError):
+            continue
+        if now > was:
+            rising.append(ax)
+        elif now < was:
+            falling.append(ax)
+    if rising and falling:
+        return [f"A5: {', '.join(sorted(rising))} rising while {', '.join(sorted(falling))} "
+                "falling -- the slope is the telos's evidence and a per-axis level hides it"]
+    return []
+
+
+def _axis_entities() -> list[dict]:
+    """The goal-pipeline's axes as {id, state, fields}, read from frontmatter.
+
+    The rules above are only load-bearing if something calls them, so the pack reads the entities
+    the distribution actually holds rather than leaving the functions to the tests.
+    """
+    root = DIST / "goal-pipeline" / "axes"
+    out: list[dict] = []
+    if not root.is_dir():
+        return out
+    for path in sorted(root.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        if not text.startswith("---"):
+            continue
+        end = text.find("\n---", 3)
+        if end < 0:
+            continue
+        fields: dict[str, str] = {}
+        for line in text[3:end].splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                fields[k.strip()] = v.strip().strip('"')
+        out.append({"id": fields.get("id", path.stem), "state": fields.get("state", "current"),
+                    "fields": fields})
+    return out
+
+
 def pack_genome(k, f: Findings) -> None:
     """The distribution's own genome checks, run by the kernel's own lint.
 
@@ -2090,6 +2179,14 @@ def pack_genome(k, f: Findings) -> None:
     The genome CLI is the distribution's own script; it is optional, so a checkout without it skips
     this pack silently rather than failing an otherwise-clean instance.
     """
+    # E514 has its data here (the axes' own frontmatter), so it runs. The SLOPE rule does not:
+    # a slope needs the PREVIOUS reading, and previous readings live in the lens's own store,
+    # which is not in this checkout. Calling it with an empty dict would make it quiet forever --
+    # a rule nothing can feed is the unreachable-code defect, so it stays a library the lens's
+    # reading pass calls, and this comment is where that is written down.
+    axes = _axis_entities()
+    for ax, problem in genome_axis_problems(axes):
+        f.add("error", "genome.E514", ax, problem)
     script = DIST / "scripts" / "genome"
     if not (script).exists():
         return
