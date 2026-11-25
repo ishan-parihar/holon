@@ -235,6 +235,9 @@ class _JsonRpc:
         self._pending: dict[int, threading.Event] = {}
         self._responses: dict[int, dict] = {}
         self._notifications: list[dict] = []
+        # Lines that did not parse. Kept for the operator: a runtime that prints a warning to
+        # stdout is a real thing, and the surface must survive it and say it happened.
+        self._bad_lines: list[str] = []
         self._lock = threading.Lock()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
@@ -248,7 +251,16 @@ class _JsonRpc:
             buf += line
             if not buf.endswith(b"\n"):
                 continue
-            self._line(buf)
+            try:
+                self._line(buf)
+            except AcpTransportError as e:
+                # ONE BAD LINE IS NOT A DEAD TRANSPORT (D-12). `_line` raises on a line that is
+                # not JSON-RPC, and this used to let that kill the reader thread: every later
+                # request then waited its full timeout and failed, so a single stray log line on
+                # stdout wedged the surface until the unit restarted. The line is recorded and
+                # the reader carries on -- a request that was waiting for a response it will now
+                # never get still times out with its own message, which is honest.
+                self._bad_lines.append(str(e))
             buf = b""
         # stdout closed: wake every waiter. A runtime that exited mid-request must unblock it,
         # or the turn hangs on an Event nobody sets.

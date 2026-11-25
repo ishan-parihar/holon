@@ -61,6 +61,77 @@ class TheWireIsWhatWasMeasured(unittest.TestCase):
         self.assertEqual(list(c.parse_update({"foo": "bar"})), [])
 
 
+class OneBadLineDoesNotKillTheReader(unittest.TestCase):
+    """D-12. `_line` raises on a line that is not JSON-RPC, and nothing caught it in the reader.
+
+    The exception killed the reader thread; every later request then waited its full 120 s and
+    failed, so a single stray stdout line -- a log, a warning from a newer build -- wedged the
+    surface until the unit restarted.
+    """
+
+    class _Proc:
+        """A pipe, not a file: the runtime's lines arrive only after the request is written.
+
+        A BytesIO stdout let the reader thread consume the response BEFORE `request` registered
+        its waiter, so the event was never set and the request timed out -- the test measured a
+        race in the fixture rather than the transport.
+        """
+
+        class _Stdin:
+            def __init__(self, proc):
+                self.proc = proc
+                self.buf = b""
+
+            def write(self, data):
+                self.proc.respond()
+                return len(data)
+
+            def flush(self):
+                return None
+
+        def __init__(self, lines):
+            import queue
+            self._q = queue.Queue()
+            self._lines = [l if isinstance(l, bytes) else l.encode() for l in lines]
+            self.stdin = self._Stdin(self)
+            self.stdout = self
+
+        def respond(self):
+            """The runtime's output, released by the first write -- never before it."""
+            for line in self._lines:
+                self._q.put(line)
+            self._lines = []
+
+        def readline(self):
+            import queue
+            try:
+                return self._q.get(timeout=5)
+            except queue.Empty:
+                return b""
+
+    def test_a_bad_line_is_recorded_and_the_next_request_still_answers(self):
+        import json as _json
+        from adapters.telegram import acp_client as _acp
+        good = _json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}) + "\n"
+        proc = self._Proc(["not json at all\n", good])
+        rpc = _acp._JsonRpc(proc)
+        got = rpc.request("session/prompt", {}, timeout=5)
+        self.assertEqual({"ok": True}, got, "the reader died on the bad line")
+        self.assertEqual(1, len(rpc._bad_lines), "the bad line was not recorded")
+        self.assertIn("did not parse", rpc._bad_lines[0])
+
+    def test_the_reader_is_still_alive_for_the_next_request(self):
+        import json as _json
+        from adapters.telegram import acp_client as _acp
+        good1 = _json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"n": 1}}) + "\n"
+        good2 = _json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"n": 2}}) + "\n"
+        proc = self._Proc(["garbage\n", good1, good2])
+        rpc = _acp._JsonRpc(proc)
+        self.assertEqual({"n": 1}, rpc.request("a", {}, timeout=5))
+        self.assertEqual({"n": 2}, rpc.request("b", {}, timeout=5),
+                         "the second request failed: the reader thread is dead")
+
+
 class TheScopeIsDerivedFromTheRoles(unittest.TestCase):
     """C-5's guard. Scope is NOT configured -- it is read off ROLE_STAGES + POSTURE, the same
     enums the work graph uses, so the phone and the graph cannot disagree."""
