@@ -317,10 +317,6 @@ class TheManifestSaysWhatItKeeps(KernelCase):
         found = lint.run(self.k, ["manifest"])
         self.assertEqual(["manifest.undeclared"], [x["rule"] for x in found])
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TheManifestIsOperableFromTheCommandLine(unittest.TestCase):
     """A capability with no caller is the defect class this whole audit keeps finding.
 
@@ -492,3 +488,8 @@ class BranchIHasADoor(KernelCase):
             manifest.set_expiry(self.k, "design-record", expiry="x", fitness="y")
         with self.assertRaises(ValueError):
             manifest.set_supersedes(self.k, "design-record", supersedes="old-class", expiry="x")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -516,10 +516,6 @@ class Hiring(KernelCase):
         self.assertEqual(head["stages"], ["shape", "approve", "retro", "repair"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SupervisorProtocol(KernelCase):
     """H6 (phase E): dispatch --prepare hands an external supervisor everything it needs to run
     the body itself; run finish salvages the result and runs what follows. One protocol for any
@@ -1274,3 +1270,8 @@ class ACapIsAStepNotACliff(KernelCase):
         self.assertIsNotNone(out, "a dispatch returns a refusal, not None")
         self.assertFalse(out.get("dispatched"), "with no claimable work it dispatches nothing")
         self.assertTrue(out.get("why"), "a refusal says why")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

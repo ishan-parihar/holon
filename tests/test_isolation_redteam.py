@@ -1857,10 +1857,6 @@ class ReadOnlyPublishingIsRefused(KernelCase):
                       "the newest stage's schema is missing, so a harness cannot see it")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ThePlanDeniesWhatItGrantsLastCase(KernelCase):
     """A recursive grant on a directory hands the agent read on every secret inside it.
 
@@ -1919,3 +1915,8 @@ class ThePlanDeniesWhatItGrantsLastCase(KernelCase):
                       "the declared reads must be subtracted from the secret set")
         self.assertIn("declared", src,
                       "and the subtraction must be named, so a reader sees the rule")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

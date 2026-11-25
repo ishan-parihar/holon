@@ -122,10 +122,6 @@ def _actor_of(actor):
     return [actor] if isinstance(actor, str) else list(actor)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheHodClassEndsToEnd(KernelCase):
     """A-6. 12 tests drove `Org` directly; one asserted the registry declares `hod`.
 
@@ -191,3 +187,8 @@ class TheHodClassEndsToEnd(KernelCase):
         finally:
             os.environ.pop(EMPLOYEE_KEY, None)
         self.assertNotEqual(code, 0, "a maker reached `hr hire`")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

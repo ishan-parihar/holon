@@ -146,10 +146,6 @@ class TheAnswerIsNeverRawJson(unittest.TestCase):
         self.assertEqual(w.asked, ["holon_status"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NestedKernelShapesAreRenderedNotDumped(unittest.TestCase):
     """The defect the first live run found: `holon status` returns `{"work": {...}}`, and a
     one-level render printed `work: {"cancelled": 353, ...}` -- raw kernel JSON, which is the
@@ -259,3 +255,8 @@ class TheAdapterImportsFromACleanCheckout(unittest.TestCase):
         self.assertEqual([], missing,
                          "loaded by path but NOT committed, so only this disk has them: "
                          + ", ".join(missing))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

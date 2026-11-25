@@ -187,10 +187,6 @@ class TheCapabilityDoctorSplitsOnce(KernelCase):
         self.assertEqual(out["json"], out["text"],
                          "the JSON arm and the text arm answered with different exit codes")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TheClosureIsWrittenWithTheRun(KernelCase):
     """B5: the closure was written OUTSIDE the claim transaction, one transaction per row.
 
@@ -241,3 +237,8 @@ class TheClosureIsWrittenWithTheRun(KernelCase):
             self.assertEqual([], seen, "no run was opened, so nothing was recorded")
             return
         self.assertTrue(seen, "the script lane records the closure it offered")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

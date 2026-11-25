@@ -1171,10 +1171,6 @@ class AStageOfAClosedWorkIsNotClaimable(KernelCase):
         self.assertTrue(found, "doctor is silent about a claimable stage on a closed work")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ADepartmentIsRemovedThroughItsOnlyDoor(KernelCase):
     """A department is a head, a staff, a scope and its work -- not a row.
 
@@ -1500,3 +1496,8 @@ class TheBackupStampsAfterItCopies(KernelCase):
         copy = src.index("backup.backup(")
         self.assertGreater(stamp, copy,
                            "the stamp is written before the copy, so a failed copy looks fresh")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

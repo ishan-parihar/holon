@@ -79,10 +79,6 @@ class ColdStart(unittest.TestCase):
         work.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 
     def test_a_record_only_instance_still_gets_its_broker_unit(self):
         """Measured 2026-10-26 end-to-end on a fresh instance: `install.py --systemd` decided
@@ -301,3 +297,8 @@ class TheWatchdogShipsWithTheHeartbeatCase(unittest.TestCase):
             units = self._install(Path(d))
             self.assertNotIn("holon-watchdog.service", units)
             self.assertNotIn("holon-watchdog.timer", units)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

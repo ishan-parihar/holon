@@ -166,10 +166,6 @@ class RateLimitClassified(unittest.TestCase):
         from holon.core import vocab
         self.assertIn("rate_limit", vocab.FAILURE_CLASSES)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class ASettledUnknownIsNotRevisited(KernelCase):
     """A row the classifier already looked at and already wrote its findings for is DONE.
 
@@ -269,3 +265,8 @@ class ASettledUnknownIsNotRevisited(KernelCase):
         self.assertIn("unknown", where)
         self.assertIn("evidence", where,
                       "the selection must discriminate a SETTLED unknown from an unlooked one")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

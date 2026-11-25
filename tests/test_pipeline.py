@@ -495,10 +495,6 @@ class Communication(KernelCase):
         self.assertEqual({m["body"] for m in self.k.inbox(f"emp:{self.dev1}")}, {"standup moved", "can you review?"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RunPolicy(KernelCase):
     """H3+H5: policy.json is compiled at claim, carries the run's reach and budget,
     and refusals a harness reports are blockers, never breaches."""
@@ -912,3 +908,8 @@ class TheBuildCommandIsAnArgv(KernelCase):
         self.k._build_cache.clear()
         self.assertIsNone(self.k._driver_build("fake"),
                           "an unsplittable command must report no build, the same as a failure")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -332,10 +332,6 @@ console.log(JSON.stringify({ found: Boolean(row), cause: row && row.failure_clas
         self.assertEqual(got["cause"], "permission")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ResultLandedIsNotAFailureCase(unittest.TestCase):
     """A run the harness says SUCCEEDED must not be written down as an unexplained failure.
 
@@ -532,3 +528,8 @@ class TheRunsOwnExitIsNotALineInItsBody(KernelCase):
         p = Path(tempfile.mkdtemp()) / "driver.log"
         p.write_text(text)
         return str(p)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

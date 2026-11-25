@@ -1116,10 +1116,6 @@ class TestIncidentsGroupByFailureClass(unittest.TestCase):
         self.assertTrue(keys)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheAuthorityGapIsOnTheSurface(unittest.TestCase):
     """T-1, and the first row of the 2026-11-24 plan.
 
@@ -1298,3 +1294,8 @@ class TheNavReachesTheScreensThatExist(unittest.TestCase):
                 body, _keys = R.screen(name, rows=[], payload={})
                 self.assertNotIn("I don't know a screen", body,
                                  f"{name} is not a screen the renderer has")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

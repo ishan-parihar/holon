@@ -1003,10 +1003,6 @@ class Agnosticism(unittest.TestCase):
         self.assertEqual(f, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ChairChannels(KernelCase):
     """H8 (phase F): the Chair's channel identities — a runtime that fronts a channel (a gateway)
     may run Chair commands only for one of these; the broker still forbids agents every Chair
@@ -2077,3 +2073,8 @@ class AnAdoptedUnitStatesWhyItHasNoWrites(KernelCase):
         self.assertFalse(got["has_run"])
         self.assertIn("reason", got, "the branch's own comment says the reason is stated")
         self.assertIn("adopted", got["reason"].lower())
+
+
+
+if __name__ == "__main__":
+    unittest.main()

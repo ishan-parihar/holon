@@ -246,10 +246,6 @@ class VocabCase(unittest.TestCase):
         self.assertEqual(set(vocab.AUTOMATION_KINDS), {"operation", "wake", "adopted"})
         self.assertEqual(vocab.LIFECYCLE_FLIP, ("testing", "production"))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class ActorDefaultCase(unittest.TestCase):
     """A default actor of CHAIR is a default GRANT of autonomy.
 
@@ -786,3 +782,8 @@ class EveryTransitionIsInTheAuditChainCase(unittest.TestCase):
         self.assertEqual([], [e for e in self._events("tsk_c")
                               if e[1] == "production"],
                          "a refused flip must not leave a production event behind")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

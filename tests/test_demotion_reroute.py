@@ -150,9 +150,6 @@ class ADemotionReRoutesTheApprovalsItDemoted(KernelCase):
                          "and the explicit sweep finds nothing left to move")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class AGrantMustMoveTheRowsItUnfreezes(KernelCase):
     """The other half of the frozen-snapshot rule, and the half that had no caller.
 
@@ -221,3 +218,6 @@ class AGrantMustMoveTheRowsItUnfreezes(KernelCase):
         k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
         moved = k.reroute_approvals(actor="chair")
         self.assertEqual(moved, [], "the grant already moved it, so the sweep finds nothing")
+
+if __name__ == "__main__":
+    unittest.main()

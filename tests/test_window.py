@@ -220,10 +220,6 @@ class WindowCase(unittest.TestCase):
         self.assertIn("silent", brief.lower())
         self.assertIn("human", brief.lower())
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class CutoffFormatCase(unittest.TestCase):
     """The window's `since` must be in the kernel's own timestamp format.
 
@@ -644,3 +640,8 @@ class ARefusedWakeIsNotAStalledOneByDefaultCase(KernelCase):
         self.assertEqual(0, done, "and it must never have dispatched anything")
         self.assertGreater(win.read(k, hours=24)["silent"]["stalled_schedules"], 0,
                            "a schedule that refuses every window is stalled however many rows it wrote")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -168,10 +168,6 @@ class ConfigKeyCase(unittest.TestCase):
         rows = [l for l in bylaws.splitlines() if l.startswith("| `[budget]` | `unlimited` |")]
         self.assertTrue(rows, "bind.config fails lint without a BYLAWS row")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class UnlimitedKeepsBreakerLiveCase(unittest.TestCase):
     """The Chair's two flags together: ceilings off, safety on.
 
@@ -308,3 +304,8 @@ class AnUnparseableCapDoesNotFailOpen(KernelCase):
     def test_a_real_cap_is_still_honoured(self):
         self.k.config["budget"]["max_script_spawns_per_tick"] = 3
         self.assertEqual(self.k.script_spawn_cap(), 3)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

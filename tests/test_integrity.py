@@ -3148,10 +3148,6 @@ agents = ["emp_01M5DYT6K005920WY8YWRPCK93"]
                          "a disabled surface is not a missing unit")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
     """G13 and G3/G4 of docs/design/2026-11-16-self-healing-and-self-evolution-architecture.md.
 
@@ -5573,3 +5569,8 @@ class TheCensusPrefersTheInstancesOwnCarrier(KernelCase):
         p = census._carrier_path(self.k, "holon/integrity")
         self.assertTrue(p.exists(), f"{p} should be the distribution's own directory")
         self.assertNotIn(str(self.k.home.root), str(p))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

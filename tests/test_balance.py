@@ -424,10 +424,6 @@ class NothingActsOnTheReading(KernelCase):
         payload = json.loads(out.getvalue())
         self.assertEqual(tuple(payload["balance"]["measures"]), vocab.BALANCE_MEASURES)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TheExplorationRateCountsEachVariationOnce(unittest.TestCase):
     """Audit finding 1: the reading's exploration rate counted every variation twice.
 
@@ -619,3 +615,8 @@ class TheArbiterReadsTheFloorsTheReadingProduces(KernelCase):
                       "and the slots come from that floor, not from the top level")
         self.assertNotIn('floors = (r.get("split") or {}).get("floors") or {}\n        slots',
                          code, "the flat two-line lookup is the defect")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

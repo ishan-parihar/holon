@@ -142,10 +142,6 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
             lc.by_state("nonsense")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LifecycleIsInjectedCase(unittest.TestCase):
     """The reader must be constructed, or the rule that needs it is unreachable.
 
@@ -1249,3 +1245,8 @@ class AFlipNeedsAProvedDossierCase(unittest.TestCase):
         # the guard would fire on its own keyword. The assignment form is what a hardcode looks like.
         self.assertNotIn("probed=True)", src)
         self.assertNotIn("probed=True,", src)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

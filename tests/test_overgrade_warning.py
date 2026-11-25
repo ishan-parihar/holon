@@ -97,10 +97,6 @@ class AnUnsignableGradeIsNamedAtMintTime(KernelCase):
         self.assertEqual(approval["stage"], "approve")
         self.assertEqual(approval["grade"], ceiling + 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TheCeilingIsReadAtTheTasksOwnClass(KernelCase):
     """The ceiling and the routing rule must consult ONE population.
 
@@ -155,3 +151,8 @@ class TheCeilingIsReadAtTheTasksOwnClass(KernelCase):
             self.assertEqual(k.org.max_employee_grade(cls),
                              k.work.max_employee_grade(cls),
                              f"the SQL and Python ceilings disagree at {cls!r}")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

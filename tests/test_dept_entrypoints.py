@@ -336,10 +336,6 @@ command = "scripts/build.py"
         self.assertLess(out.index("job"), out.index("freelance"),
                         "the caller's word must come after the declared default")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class DeptSurfaceLint(unittest.TestCase):
     """The ENFORCEMENT half: `holon lint` must fail on a declaration that cannot run.
 
@@ -442,3 +438,8 @@ class DeptSurfaceLint(unittest.TestCase):
                             f"the resolved path must name the SCRIPT, got {ep['path']}")
         finally:
             k.close()
+
+
+
+if __name__ == "__main__":
+    unittest.main()
