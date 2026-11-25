@@ -4597,28 +4597,34 @@ class Kernel:
                 continue
             if foreground:
                 # A WAKE WHOSE EMPLOYEE CANNOT CLAIM IS SKIPPED, NOT CRASHED INTO. The wake path
-                # called `dispatch` with no check on the employee's status, and `claim` raises
-                # `TransitionError` for anyone who is not active -- so every wake for a paused or
-                # retired employee ended as a CRASHED dispatch. MEASURED LIVE 2026-11-24: **27
-                # enabled schedules** point at employees who cannot claim (25 probation, 2 paused),
-                # two of them on a 15-minute cron, so the estate was manufacturing a crash every
-                # fifteen minutes and `dispatch.crashed` was an error on the doctor's board.
+                # called `dispatch` with no check at all, and `claim` raises `TransitionError` for
+                # an employee who cannot claim -- so every wake for a paused or retired employee
+                # ended as a CRASHED dispatch. MEASURED LIVE 2026-11-24: **27 enabled schedules**
+                # pointed at employees who could not claim, two of them on a 15-minute cron, so the
+                # estate was manufacturing a crash every fifteen minutes and `dispatch.crashed` was
+                # an error on the doctor's board.
                 #
-                # A probation employee is not "inactive" for claiming -- the status means the
-                # probation review has not confirmed them, and `_probation_reviews` is the loop
-                # that settles it. What they may not do is what the crash was actually about, so
-                # the check is the claim's own precondition: `active`. A skipped wake is recorded
-                # as a refusal with the reason, which is what objective 5 asks for, rather than as
-                # a crash that reads as a broken harness.
-                _emp = self.wconn.execute(
-                    "SELECT status FROM employees WHERE id=?", (s["employee_id"],)).fetchone()
-                if _emp is not None and _emp["status"] != "active":
-                    if foreground:
-                        _did = self.begin_dispatch(None, s["employee_id"], s["stage"])
-                        self.record_dispatch(
-                            _did, "refused",
-                            f"{_emp['status']}: this employee cannot claim work, so the wake "
-                            f"was skipped (set them active, or disable the schedule)")
+                # AND THE CHECK ASKS THE CLAIM RATHER THAN RESTATING IT. The first version wrote
+                # `status != 'active'` here, which is a SECOND list of who may claim: `claimant` --
+                # the one gate that raises -- has accepted `('active','probation')` since P1.5, so
+                # the arm skipped 25 probation employees whose wakes would have run. A probation head
+                # is an ELIGIBLE APPROVER (`resolve_approver` admits probation) whose approvals could
+                # therefore never be dispatched: the row was minted to a body the wake would not
+                # wake, with no message and no reminder. Hydrogen's round-4 review named it the
+                # probation split-brain. The 25 were also misdiagnosed: `Kernel.claim` raises "has
+                # no role that performs the '<stage>' stage" for a role mismatch, which is a
+                # different `TransitionError` than a status refusal.
+                try:
+                    self.claimant(s["employee_id"])
+                    _cannot = None
+                except TransitionError as e:
+                    _cannot = str(e)
+                if _cannot is not None:
+                    _did = self.begin_dispatch(None, s["employee_id"], s["stage"])
+                    self.record_dispatch(
+                        _did, "refused",
+                        f"{_cannot}; this employee cannot claim work, so the wake "
+                        f"was skipped (set them active, or disable the schedule)")
                     # AND THE SKIP IS RECORDED WHERE `schedule.skipping` CAN SEE IT. A refusal row
                     # in `dispatches` is a fact about one firing; the doctor's rule counts `skipped:`
                     # EVENTS on the schedule. Without this line a wake refused every fifteen minutes
@@ -4626,12 +4632,11 @@ class Kernel:
                     # 2026-11-24, 73 schedules refused 108 times each in 24 hours while the estate
                     # recorded 27 skipped events in total, and the doctor reported 5 rows.
                     self.work._event("schedule", s["id"], None, None,
-                                     f"skipped: the wake for {_emp['status']} employee "
-                                     f"{s['employee_id']} was refused",
+                                     f"skipped: the wake for employee {s['employee_id']} was "
+                                     f"refused ({_cannot})",
                                      actor="kernel")
                     self.schedules.record_outcome(s["id"], True)
-                    fired.append({"schedule": s["id"],
-                                  "skipped": f"employee is {_emp['status']}"})
+                    fired.append({"schedule": s["id"], "skipped": _cannot})
                     continue
                 try:
                     res = self.dispatch(s["employee_id"], s["stage"])
