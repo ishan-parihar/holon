@@ -593,12 +593,19 @@ class Session:
             # chunks below are the honest partial answer, and the caller decides what to do.
             pass
         texts: list[str] = []
+        self.last_tool = ""
         for m in rpc.drain_notifications():
             if m.get("method") != "session/update":
                 continue
             for ev in parse_update(m.get("params") or {}):
                 if getattr(ev, "kind", None) == "agent_message_chunk" and ev.text:
                     texts.append(ev.text)
+                elif isinstance(ev, ToolCall):
+                    # G-4: the reader learns what the agent did before it answered. Kept as the
+                    # LAST tool of the turn rather than a stream -- one line is the whole value,
+                    # and a per-call message would spend the flood budget on decoration.
+                    if getattr(ev, "title", ""):
+                        self.last_tool = str(ev.title)
         self.busy = False
         return "".join(texts).strip()
 
