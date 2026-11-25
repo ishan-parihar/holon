@@ -4366,16 +4366,16 @@ class Kernel:
         if task_id is None:
             backed = set(self.backed_off())
             if backed and not self._claimable_for(employee_id, stage, backed):
-                # NAME THE CAUSE, and name the RIGHT one. `backed_off()` unions the class-blind
-                # ladder WITH the breaker's gated subjects, so this arm used to tell a body woken
-                # for a GATED subject to "wait longer" -- for a stop that waiting cannot lift.
-                # Measured live: 5,335 refusals carried that sentence while a gate held the work.
-                gated = self._gated_modes(backed)
-                if gated:
-                    why = ("the only work it could claim is held by the circuit breaker "
-                           f"({', '.join(sorted(gated))})")
-                else:
-                    why = "the only work it could claim is backing off after repeated failures"
+                # THE SAME TWO HELPERS THE CLAIM ARM USES, IN THE SAME ORDER. This arm built its own
+                # sentence from `_gated_modes` alone, so it named the breaker whenever ANY subject
+                # anywhere was gated -- MEASURED LIVE 2026-11-24, 5,335 refusals told a body woken
+                # for a GATED subject to "wait longer", and the mirror error survived here after the
+                # claim arm was fixed: a gate on another body's work was named as this body's cause.
+                # `_refusal_reason` then `_refusal_sentence` is one decision with one narrow
+                # question, and both arms now call it. Two paths, one sentence: the shape that has
+                # produced most of this ledger's defects.
+                why = self._refusal_reason(emp, employee_id, stage)
+                why = self._refusal_sentence(emp, employee_id, stage, why)
                 self.record_dispatch(dispatch_id, "refused", why)
                 return {"stage": stage, "dispatched": False, "why": why}
         # checked inside the claim's transaction: two wakes due in one tick must not both start

@@ -266,22 +266,30 @@ class AWakeRefusalNamesTheGateCase(unittest.TestCase):
                         "either a gate explains the backoff or there was nothing to back off")
 
     def test_the_wake_path_asks_for_the_modes(self):
-        """A source-level guard: the wake refusal arm must consult `_gated_modes` the way the claim
-        arm does. Two paths, one sentence -- the shape that has produced most of this project's
-        defects, caught here before it can fire."""
+        """A source-level guard: the wake refusal arm must reach the gate the way the claim arm
+        does. Two paths, one sentence -- the shape that has produced most of this project's
+        defects, caught here before it can fire.
+
+        REWRITTEN 2026-11-25 (round 271). The first version searched for `_gated_modes` in the
+        1600 characters before the ladder sentence, which pinned a TEXT WINDOW rather than the
+        contract: when the arm was unified to call `_refusal_reason` then `_refusal_sentence` --
+        the same two helpers the claim arm uses -- the sentence moved into a helper and the window
+        no longer contained the call, so the guard failed on a correct tree. The contract is the
+        call chain, so that is what is asserted: the arm asks `_refusal_sentence`, and
+        `_refusal_sentence` asks `_gate_holding_this_body`, which is the one place that consults
+        `_gated_modes` and the only place that decides whether a gate held THIS body.
+        """
         import inspect
         from holon.execution.service import Kernel
-        src = inspect.getsource(Kernel._wake_dispatch) if hasattr(Kernel, "_wake_dispatch") else ""
-        if not src:
-            # The arm may be inlined in a differently named method; find the one holding the sentence.
-            whole = inspect.getsource(Kernel)
-            i = whole.find("the only work it could claim is backing off")
-            self.assertNotEqual(i, -1, "the wake refusal sentence must exist")
-            window = whole[max(0, i - 1600):i]
-            self.assertIn("_gated_modes", window,
-                          "the wake refusal arm must consult the gate before blaming the ladder")
-            return
-        self.assertIn("_gated_modes", src)
+        whole = inspect.getsource(Kernel)
+        self.assertIn("_refusal_sentence(emp, employee_id, stage, why)", whole,
+                      "the refusal arms must both finish through the one helper")
+        sentence = inspect.getsource(Kernel._refusal_sentence)
+        self.assertIn("_gate_holding_this_body", sentence,
+                      "and the sentence must ask the narrow question, not the estate's gated set")
+        narrow = inspect.getsource(Kernel._gate_holding_this_body)
+        self.assertIn("_gated_modes", narrow,
+                      "the narrow question is the one that consults the gate rows")
 
 
 class AnUnparseableCapDoesNotFailOpen(KernelCase):
