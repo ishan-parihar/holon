@@ -158,6 +158,40 @@ class AStaleRowIsNotACrashedChild(KernelCase):
         row = k.wconn.execute("SELECT outcome FROM dispatches WHERE id='dsp_real_dead'").fetchone()
         self.assertEqual(row["outcome"], "crashed")
 
+    def test_a_child_reporting_between_the_select_and_the_update_wins(self):
+        """A8's second half: the reaper must not gate a schedule on a dispatch that already
+        reported. MEASURED: the reaper selects `finished_at IS NULL` and calls
+        `record_dispatch(..., "crashed")`; a child that reports between the two has its real
+        outcome replaced by `crashed`, and the breaker then gates the `schedule:` subject, whose
+        only exit is the Chair's `release()`. The guard is in the WRITER (`AND finished_at IS
+        NULL`), so the loser of the race is the second writer whatever it is -- and the early
+        return skips the breaker block, which is the half that stops the gate.
+
+        Driven without a real race: the first call is the child's report, the second is the
+        reaper's, and the assertion is that the second changes nothing and raises nothing.
+        """
+        k = self.k
+        w, sid = self._work_with_schedule()
+        old = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        _insert_dispatch(k.wconn, "dsp_race", old, schedule_id=sid)
+        k.wconn.commit()
+        # The child reports a CONCLUSION first. `dispatched` is provisional by design
+        # (`fa8537d`): the crash handler must be able to refine it, so it is the wrong shape for
+        # this test. `refused` is a conclusion, and it is what the reaper must not replace.
+        first = k.record_dispatch("dsp_race", "refused", "over its ceiling")
+        self.assertTrue(first.get("recorded", True), "the child's own report is recorded")
+        # the reaper arrives second, with the outcome it would have written
+        second = k.record_dispatch("dsp_race", "crashed", "reaped")
+        self.assertEqual(second.get("recorded"), False,
+                         "the second writer must be told it lost")
+        row = k.wconn.execute(
+            "SELECT outcome, why FROM dispatches WHERE id='dsp_race'").fetchone()
+        self.assertEqual(row["outcome"], "refused",
+                         "the child's real outcome survives the reaper")
+        self.assertIsNone(k.work.breaker.gate(f"schedule:{sid}", "execute")
+                          if k.work.breaker is not None else None,
+                          "and no gate is opened on a schedule that just reported")
+
 
 if __name__ == "__main__":
     unittest.main()
