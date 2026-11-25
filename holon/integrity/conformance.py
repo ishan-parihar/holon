@@ -28,6 +28,11 @@ CLAUSES = ("driver", "plan", "approve", "execute", "verify")
 # stage's lease alone is 1800 s, so a ceiling at that level is a floor for a caller's own patience
 # rather than a limit on the harness.
 DEFAULT_TIMEOUT_S = 3600
+
+
+class _ClauseCutoff(Exception):
+    """The suite's own budget ran out inside a clause. Not a contract failure -- a cutoff."""
+
 TARGET = "conformance.txt"
 JD = ("Conformance employee: checks that this harness honors the Holon contract. Do exactly what the "
       "brief asks and return the JSON result it describes.")
@@ -58,13 +63,34 @@ def run(k, driver_name: str, workdir: str | None = None, clauses: list[str] | No
     def clause(name: str, fn) -> None:
         if name not in wanted:
             return
-        if time.monotonic() > deadline:
+        left = deadline - time.monotonic()
+        if left <= 0:
             results.append({"clause": name, "ok": False, "detail": f"out of time: the suite's "
                                                           f"{budget:.0f}s budget was spent on earlier "
                                                           f"clauses"})
             return
+        # THE DEADLINE MUST CUT A CLAUSE, NOT ONLY STAND BETWEEN THEM. It used to be read once at
+        # the top of this function, so a clause that never returned held the suite forever and the
+        # caller's own --timeout could not help: MEASURED LIVE 2026-11-25, a real adapter's run
+        # went past 400 s and printed NOTHING (exit 124), which is indistinguishable from a harness
+        # that works. Worse, when the DRIVER's timeout fired first the row read
+        # `no result.json and no JSON output` -- a contract failure -- for what is a measurement of
+        # the caller's patience. A cutoff is a third answer, and it must say so.
+        def _cutoff(signum, frame):
+            raise _ClauseCutoff(f"out of time: the clause did not finish within the suite's "
+                                f"{budget:.0f}s budget ({left:.0f}s left when it started)")
         try:
-            ok, detail = fn()
+            import signal
+            _had = signal.signal(signal.SIGALRM, _cutoff)
+            signal.setitimer(signal.ITIMER_REAL, left)
+            try:
+                ok, detail = fn()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, _had)
+        except _ClauseCutoff as e:
+            results.append({"clause": name, "ok": False, "detail": str(e)})
+            return
         except Exception as e:  # a clause that crashes is a failed clause, not a crashed suite
             ok, detail = False, f"{type(e).__name__}: {e}"
         results.append({"clause": name, "ok": ok, "detail": detail})

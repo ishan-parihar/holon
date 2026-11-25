@@ -722,3 +722,47 @@ class ASubmissionRefusalIsNotReportedAsSuccess(KernelCase):
         for p in (Path(__file__).resolve().parent.parent / self.ADAPTER, live):
             r = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{p} is not valid JavaScript: {r.stderr[:200]}")
+
+
+class ASlowClauseIsAReportNotAHang(KernelCase):
+    """The conformance suite must REPORT what it could not finish, not hang.
+
+    MEASURED LIVE 2026-11-25: `holon adapter test jcode` ran past 400 s (exit 124), printed
+    nothing, and the caller cannot tell a harness that works from one that died. The register's
+    H11 row says jcode scores 1/5 while the adapter's own README records 5/5 since 2026-10-21 --
+    neither claim is checkable while the runner cannot finish.
+
+    The cause is in `conformance.run`: the deadline is checked BETWEEN clauses
+    (`if time.monotonic() > deadline` at the top of `clause()`), so a clause that never returns
+    holds the suite forever. The caller's `--timeout` cannot help -- it is read once, into
+    `deadline`, and never again consulted.
+
+    A hanging clause is not "a harness that works", and it is not "a harness that is broken".
+    It is a third answer, and the report must carry it as one.
+    """
+
+    def _run_with(self, driver_mode: str, **kw) -> dict:
+        self.install_fake_driver("fake", mode=driver_mode)
+        return conformance.run(self.k, "fake", timeout_s=kw.pop("timeout_s", 60), **kw)
+
+    def test_a_clause_that_never_returns_produces_a_report(self):
+        """The clause runs in a way that lets a deadline cut it off, and the row says so."""
+        reported = self._run_with("stall", timeout_s=45)
+        self.assertIn("plan", {c["clause"] for c in reported["clauses"]},
+                      "every clause must be REPORTED, whether it finished, failed, or was cut off")
+        row = {c["clause"]: c for c in reported["clauses"]}["plan"]
+        self.assertFalse(row["ok"], "a clause that never returned is not a pass")
+        self.assertIn("time", row["detail"].lower(),
+                      f"the row must record that it was cut off, not that it failed: {row['detail']!r}")
+
+    def test_the_report_still_names_the_clauses_that_did_run(self):
+        reported = self._run_with("stall", timeout_s=45)
+        rows = {c["clause"]: c for c in reported["clauses"]}
+        self.assertTrue(rows["driver"]["ok"], "the driver clause runs first and must still pass")
+        self.assertIsInstance(reported["passed"], int, "the summary counts, not crashes")
+
+    def test_a_clause_cut_off_is_not_mistaken_for_a_contract_failure(self):
+        """`failed` and `cut off` are different findings: one is the harness, one is the budget."""
+        row = {c["clause"]: c for c in self._run_with("stall", timeout_s=45)["clauses"]}["plan"]
+        self.assertNotIn("read-only", row["detail"],
+                         "a cutoff must not carry another clause's failure detail")
