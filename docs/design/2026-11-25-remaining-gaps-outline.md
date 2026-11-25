@@ -138,3 +138,24 @@ because a class row says so.**
 **Correction carried into this round:** H11's "1/5" is stale. The register entry was written
 2026-11-24 from a session note; the adapter's own README records 5/5 on 2026-10-21 with the four
 clauses that closed it. Neither is verifiable until the runner reports.
+
+## Step 1-2 done (2026-11-25): the runner reports, and H11 is answered
+
+**The runner.** `conformance.run` read its deadline once and checked it only *between* clauses, so a
+clause that never returned held the suite forever and `--timeout` could not help. Fixed two ways:
+
+1. the remaining budget is enforced **inside** the clause with `SIGALRM`, so a cutoff is a third
+   answer with its own row (`out of time: ...`) and the clauses that did run are still reported;
+2. the default budget is **derived from the driver** (`suite_budget`), because a driver declaring
+   `timeout_s = 3600` against a 3600 s budget had its first clause eat everything.
+
+**H11 is a budget artifact, not a verdict.** With `--timeout 60` the real adapter answers
+`1/5 passed`, exit 1, every clause named -- the same "1/5" the register recorded, produced by the
+caller's patience rather than by the harness. The README's 5/5 was measured with a budget that
+covered the driver. **Neither number is a property of the adapter; both are properties of the
+budget.** A full-length run is ~5 h (3600 s x 5 clauses) and is the only thing that can confirm
+5/5 -- it is not run here.
+
+**Recommendation:** close H11 as *unverifiable-by-budget* and record the real rule (a conformance
+score is only meaningful beside the budget it was measured with), rather than leaving a row that
+sends the next session to re-measure a number that cannot be wrong or right on its own.
