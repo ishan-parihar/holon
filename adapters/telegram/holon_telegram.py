@@ -530,9 +530,13 @@ def _escape_markdown(text: str) -> str:
 # ── the session: what a press does ────────────────────────────────────────────
 
 # A FLOOD WAIT IS A NUMBER. Telegram answers 429 with `parameters.retry_after` in seconds; the
-# adapter used to read none of it, so a burst lost every piece after the first (G-6). The sleep is
-# bounded because a runtime that answers "retry in 3 hours" must not park the poll loop.
-MAX_RETRY_SLEEP_S = 30
+# adapter used to read none of it, so a burst lost every piece after the first (G-6).
+#
+# THE SLEEP IS SHORT ON PURPOSE (red team R-3). `_send` runs on the poll loop, so a 30-second wait
+# for one rate-limited chat stops every other chat's updates for 30 seconds. Five seconds is long
+# enough for Telegram's own per-chat window to roll over and short enough that the other threads
+# keep moving; the wait is counted so a rate-limited surface is visible to the operator.
+MAX_RETRY_SLEEP_S = 5
 
 
 def _retry_after(res: dict) -> float | None:
@@ -672,6 +676,8 @@ class Bot:
         # One budget per process, shared by every chat: Telegram meters per PEER, so two threads
         # in one chat draw on the same allowance (G-3).
         self._action_budget = _ChatActionBudget()
+        # 429s seen since the process started, shown by the doctor's heartbeat.
+        self._flood_waits = 0
 
     # ── the pending state, across a restart ─────────────────────────────────
     #
@@ -1136,12 +1142,17 @@ class Bot:
         # G-7: `markdown=True` CONVERTS the model's markdown instead of sending it raw. The
         # formatted send is tried first and a 400 falls back to plain, so a reply Telegram will
         # not parse is still delivered rather than lost.
+        original = text
         if markdown:
             body, mode = _render.to_markdown_v2(text), "MarkdownV2"
         else:
             body = _escape_markdown(text) if escape else text
         ok = True
-        for chunk, chunk_keys in _render.fit(body, keys or [], markdown=bool(mode)):
+        # The same text cut the same way WITHOUT the mode, so a long reply's fallback pieces
+        # line up with the pieces that were refused (red team R-1).
+        plain_pieces = _render.fit(original, [], markdown=False) if markdown else []
+        for index, (chunk, chunk_keys) in enumerate(
+                _render.fit(body, keys or [], markdown=bool(mode))):
             # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
             # (Telegram answers 400), so the key is added rather than set to None.
             res = self.api.send("sendMessage", {
@@ -1159,6 +1170,7 @@ class Bot:
                 # send the SAME piece again; a second 429 is reported, not retried forever.
                 wait = _retry_after(res)
                 if wait is not None:
+                    self._flood_waits += 1
                     time.sleep(min(wait, MAX_RETRY_SLEEP_S))
                     res = self.api.send("sendMessage", {
                         "chat_id": chat, "text": chunk,
@@ -1172,8 +1184,12 @@ class Bot:
                     and int((res or {}).get("error_code") or 0) == 400):
                 # THE FORMATTED SEND WAS REFUSED: deliver the same text as plain rather than
                 # losing the answer to a mode it could not parse.
+                # THE ORIGINAL, NOT THE CONVERTED TEXT. `chunk` carries the MarkdownV2
+                # escapes, so resending it as plain delivered `1\. a\.b` -- the D-2 symptom
+                # the conversion existed to end (red team R-1, measured).
+                plain = plain_pieces[index][0] if index < len(plain_pieces) else chunk
                 res = self.api.send("sendMessage", {
-                    "chat_id": chat, "text": chunk,
+                    "chat_id": chat, "text": plain,
                     **({"message_thread_id": topic} if topic else {}),
                     **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
                 self._last_send_code = int((res or {}).get("error_code") or 0)
@@ -1303,6 +1319,8 @@ class Bot:
                 "pid": os.getpid(), "at": time.time(), "errors": self._errors,
                 "last_error": error[:200],
                 "started": getattr(self, "_started", 0),
+                # A rate-limited surface is a working surface, but the operator should see it.
+                "flood_waits": int(getattr(self, "_flood_waits", 0)),
             }))
         except OSError:
             pass            # a read-only instance must not take the poller down with it
@@ -1553,7 +1571,12 @@ class Bot:
                     who = self._agent_name(self.topic_employee) or self.topic_employee
                     print(f"holon-telegram: the answer for {who} did not reach Telegram "
                           f"(code {self._last_send_code})", file=sys.stderr)
-                    if not self._last_send_permanent:
+                    if self._last_send_code == 429:
+                        # A 429 IS CERTAIN NON-DELIVERY: Telegram refused the piece, so it is
+                        # safe to send again. A 5xx or a timeout is NOT -- the request may have
+                        # been accepted and the answer lost on the way back, and resending it
+                        # posts the reply twice (red team R-2; hermes keeps MAY_HAVE_DELIVERED
+                        # for the same reason).
                         self._send(chat, body, _render._nav_rows(), escape=False,
                                    topic=topic, markdown=True)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
