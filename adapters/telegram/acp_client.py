@@ -50,10 +50,6 @@ UPDATE_KINDS = ("agent_message_chunk", "tool_call_update", "available_commands_u
 ACT = "act"
 OBSERVE = "observe"
 
-# The command a `[conversational] socket` names. Empty = no runtime.
-DEFAULT_COMMAND = ("jcode", "acp")
-
-
 class AcpError(RuntimeError):
     """The runtime is missing, died, or answered something unusable.
 
@@ -89,8 +85,6 @@ def scope_for(roles) -> str:
         return ACT
     for role in roles:
         stages = ROLE_STAGES.get(role, ())
-        if POSTURE.get("execute") == ACT and "execute" in stages:
-            return ACT
         if any(POSTURE.get(s) == ACT for s in stages):
             return ACT
     return OBSERVE
@@ -394,20 +388,12 @@ class AcpClient:
         instance spawned `jcode acp` anyway and failed later with the daemon's error, while this
         docstring and `start()`'s own refusal both promised "no runtime is configured". A default
         that fires when the operator configured nothing is a claim nobody made.
+
+        ONE SOURCE. A `_raw_runtime` class attribute was a second source for the same value that
+        nothing ever set -- only a test did -- so `command()` had two answers and the live one was
+        always the constructor's.
         """
-        if self._command:
-            return self._command
-        return self._runtime() or ()
-
-    def _runtime(self) -> tuple | None:
-        """Where the runtime comes from. Empty means no runtime, and `start` then refuses."""
-        cmd = self._raw_runtime
-        if not cmd:
-            return None
-        parts = [p for p in str(cmd).split() if p]
-        return tuple(parts) if parts else None
-
-    _raw_runtime = ""
+        return self._command
 
     def start(self, timeout: float = 30.0) -> None:
         """Spawn the runtime and complete the handshake. Raises `AcpError` if it cannot."""

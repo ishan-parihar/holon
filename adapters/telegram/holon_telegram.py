@@ -1056,7 +1056,7 @@ class Bot:
         return ok
 
     def _edit(self, chat: int, message_id, text: str,
-              keys: list[list[dict]], escape: bool = True, topic: int | None = None) -> bool:
+              keys: list[list[dict]], escape: bool = True) -> bool:
         """Rewrite a message in place, and SAY what happens to its keyboard.
 
         TELEGRAM HAS NO "LEAVE IT ALONE". `editMessageText` without `reply_markup` REMOVES the
@@ -1086,9 +1086,7 @@ class Bot:
                    "parse_mode": "MarkdownV2",
                    # an explicit [] clears: an empty inline_keyboard is how Telegram is told to
                    # drop the buttons. Every caller states which it means.
-                   "reply_markup": {"inline_keyboard": keys},
-                   # Same rule as `_send`: a topic is addressed, a private chat is not.
-                   **({"message_thread_id": topic} if topic else {})}
+                   "reply_markup": {"inline_keyboard": keys}}
         res = self.api.send("editMessageText", payload)
         if not (res or {}).get("ok", True):
             # a message too old to edit, or already edited: say it as a new message rather than

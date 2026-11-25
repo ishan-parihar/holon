@@ -487,6 +487,55 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheDeadNamesStayDead(unittest.TestCase):
+    """D-13/D-14. Four pieces of dead code, each a second answer to a question the code answers.
+
+    A deletion is proved two ways: the suite still passes, and the name does not come back. This
+    is the second one -- a source guard, because a re-added constant or parameter has no
+    behaviour of its own to catch it. Each assertion reads the DEFINITION, not the prose: the
+    comments that explain why a thing was deleted necessarily name it.
+    """
+
+    ROOT = Path(__file__).resolve().parents[1] / "adapters" / "telegram"
+
+    def _src(self, name):
+        return (self.ROOT / name).read_text()
+
+    def test_the_default_command_constant_is_gone(self):
+        self.assertNotIn("DEFAULT_COMMAND =", self._src("acp_client.py"),
+                         "a default runtime command is a claim nobody made")
+
+    def test_the_second_runtime_source_is_gone(self):
+        src = self._src("acp_client.py")
+        self.assertNotIn("self._raw_runtime", src,
+                         "two sources for one command means the live one is whichever ran last")
+        self.assertNotIn("def _runtime", src)
+
+    def test_the_edit_parameter_is_gone(self):
+        """`_edit`'s `topic` was a parameter with no caller, and the field it would have added is
+        one `editMessageText` does not accept -- a latent 400 waiting for the first caller.
+
+        The assertion reads `_edit`'s OWN body, not the file: a `sendMessage` elsewhere may and
+        must carry a thread id, and a guard over the whole file would fail on the correct path.
+        """
+        src = self._src("holon_telegram.py")
+        start = src.index("def _edit(")
+        end = src.index("\n    def ", start + 1)
+        body = src[start:end]
+        signature = body[:body.index("\n\n") if "\n\n" in body else body.index("\n")]
+        self.assertNotIn("topic", signature,
+                         "editMessageText does not accept a thread id")
+        self.assertNotIn("message_thread_id", body,
+                         "the field Telegram rejects is still in this payload")
+        self.assertIn('"reply_markup": {"inline_keyboard": keys}', body,
+                      "the keyboard stays explicit -- its default is what made it destructive")
+
+    def test_the_scope_tests_each_stage_once(self):
+        src = self._src("acp_client.py")
+        self.assertEqual(1, src.count("POSTURE.get(s) == ACT"),
+                         "the execute branch is tested twice")
+
+
 class EveryShippedUnitStatesItsSurface(unittest.TestCase):
     """D-10. The shipped unit had no `--surface`, so a fresh install ran the dashboard default
     against the SHARED token -- the collision the split exists to prevent, arriving through the
