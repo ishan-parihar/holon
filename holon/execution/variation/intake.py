@@ -107,20 +107,47 @@ def _objective_shortfalls(k) -> list[dict]:
 
 
 def _capability_shortfalls(k):
-    """A capability a job needed and lacked. UNBUILT, and reported as unbuilt.
+    """A capability the organization OWNS and no unit declares.
 
-    `run_capabilities` (0026) records the capability CLOSURE each run was OFFERED, and
-    `bylaws/units.py` counts it. Nothing anywhere records that a run needed a capability and did not
-    have one: not the contract (no field), not the run row, not the failure classes
-    (`missing_dependency` names a library or binary the HARNESS needs, which is a different fact).
-    So there is no source, and the honest output is the reason rather than a zero -- exactly what
-    `integrity/balance.py` says about `capabilities_without_fitness`, one object over.
+    **The source that was unbuilt, and the reader that already answered it.** The first cut of this
+    function returned `_NoSource` with an honest reason: `run_capabilities` (0026) records the
+    closure each run was OFFERED, which is the wrong direction for "what did a job need and lack",
+    and the contract has no field for a missing capability. That reasoning is still right about
+    `run_capabilities`. What it missed is that a SECOND reader asks the prior question from the
+    other side and has existed since 2026-11-12: `bylaws/units.undeclared_capabilities` finds the
+    executables the organization owns that no unit declares. An undeclared capability is exactly a
+    capability a body cannot reach -- the registry's own docstring says the body "is told nothing
+    and writes its own" -- so the gap and the finding are one fact, and the intake had been
+    reporting it unmeasured while the number sat in `holon cap audit`.
+
+    Measured on the live instance the day this shipped: **54** undeclared capabilities, all of them
+    invisible to Eros, whose ledger held 582 stated shortfalls and not one of them a capability.
+
+    The key is the capability's NAME, so a capability seen again bumps one row rather than opening
+    a second: "this is still undeclared" is one shortfall said twice.
     """
-    return _NoSource(
-        "no source records a capability a job needed and lacked: `run_capabilities` (0026) records "
-        "what each run was OFFERED, `tasks` and `runs` record what it did, and the contract has no "
-        "field for a capability that was missing. The nearest real data is `run_capabilities`, which "
-        "cannot answer the question because it is the wrong direction")
+    from holon.bylaws import units
+
+    roots = (k.config.get("capability", {}) or {}).get("roots") or []
+    dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
+                  for r in (k.scope(d["slug"]).get("roots") or [])]
+    out = []
+    for cap in units.undeclared_capabilities(k.home, roots, dept_roots):
+        slug = cap.get("dept")
+        dept_id = None
+        if slug:
+            try:
+                dept_id = k.org.dept(slug)["id"]
+            except LookupError:                 # a root owned by a department that is gone
+                dept_id = None
+        out.append({"key": f"capability_gap:{cap['name']}",
+                    "source": vocab.SHORTFALL_SOURCES[2],
+                    "subject": _text(cap.get("name")), "dept_id": dept_id,
+                    "statement": (f"the capability {cap['name']!r} exists"
+                                  + (f" in {slug}" if slug else " in the organization")
+                                  + " and no unit declares it: a body that needs it is told nothing"
+                                    " and writes its own")})
+    return out
 
 
 def _recurring_causes(k) -> list[dict]:

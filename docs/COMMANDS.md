@@ -191,6 +191,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 
 | Command | Actor | What it does |
 |---|---|---|
+| `holon skill audit` | any | the distillation queue: skills tailored in more than one department, and whether the organization layer already carries them (the redundancy `cap audit` cannot see) |
 | `holon skill check` `--dept` | any | validate every skill (frontmatter, links, roles) |
 | `holon skill export` `--to` `--name` `--dept` | chair | write resolved, rendered skills to a directory a harness loads skills from |
 | `holon skill fork` `--file` `--dept` <name> | chair | copy a skill (or one file) into the instance or --dept layer to tailor it |
@@ -198,6 +199,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon skill list` `--as` `--dept` `--role` | any | skills available (an employee's own with --as) |
 | `holon skill new` `--kind` `--description` `--roles` `--dept` <name> | chair | scaffold a new skill in the instance (or --dept) layer |
 | `holon skill path` `--as` `--dept` <name> <file> | any | where a skill file resolves |
+| `holon skill promote` `--dept` `--force` <name> | chair | distill a department's own skill into the organization layer, where every department resolves it (the upward half of `skill fork`) |
 | `holon skill show` `--as` `--dept` <name> <file> | any | print a skill file |
 
 ## recurring work and objectives

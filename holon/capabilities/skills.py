@@ -143,6 +143,91 @@ class Library:
         return Template(text).safe_substitute({k: v for k, v in variables.items() if v is not None})
 
     # ── authoring ─────────────────────────────────────────────────────────
+    def departments(self) -> list[str]:
+        """The departments that have their own layer (`$HOLON_HOME/skills/@<dept>/`).
+
+        A directory is a layer whether or not it holds a skill yet, because `new` and `fork` create
+        it on demand and a department that has not tailored anything is not thereby excluded.
+        """
+        if not self.instance or not self.instance.is_dir():
+            return []
+        # `@` with nothing after it is a directory some tool made, not a department: the name is
+        # validated as it is, never defaulted into a value that would pass.
+        return sorted(p.name[1:] for p in self.instance.glob("@*")
+                      if p.is_dir() and NAME_RE.match(p.name[1:]))
+
+    def duplicates(self) -> list[dict]:
+        """The DISTILLATION QUEUE: a skill tailored in more than one department.
+
+        `fork` only ever copies DOWN the layers, so a department that improves a skill keeps the
+        improvement to itself -- and two departments that both tailored the same skill are carrying
+        two copies of one capability, which is the redundancy `cap audit` cannot see because it
+        counts SERVICES rather than skills. This is the report that makes the upward path get used;
+        it is a candidate list, not a verdict, for the same reason `cap audit`'s collisions are:
+        `release-checklist` in eng and in ops may be two genuinely different jobs.
+        """
+        rows = []
+        depts = self.departments()
+        for name in sorted({n for d in depts for n in self.names(d)}):
+            holders = [d for d in depts if (self.instance / f"@{d}" / name / "SKILL.md").is_file()]
+            if len(holders) < 2:
+                continue
+            meta = self.meta(name, holders[0])
+            rows.append({"name": name, "depts": holders, "kind": meta.get("kind"),
+                         "description": (meta.get("description") or "")[:140],
+                         # the org layer already carrying it is the row's ANSWER, not its absence:
+                         # the duplication is real either way, and a queue that empties when the
+                         # remedy lands would stop reporting the second department's copy
+                         "org": (self.instance / name / "SKILL.md").is_file()})
+        return rows
+
+    def promote(self, name: str, dept: str, force: bool = False) -> list[Path]:
+        """Copy a department's own skill UP into the organization layer, where everyone resolves it.
+
+        The missing half of `fork`. The three layers have always been a ladder and only the downward
+        direction had a writer, so the layer that makes a capability reusable by the whole
+        organization was read-only in practice. The capability registry already had this edge for
+        scripts (`bylaws draft` -> the Chair promotes a unit); this is the same edge for a skill.
+
+        Three refusals, each a decision somebody would otherwise have made by accident:
+
+        * the department has no such skill -- only a department's OWN tailoring can be distilled,
+          so a stdlib skill is refused rather than copied onto itself;
+        * the organization layer already carries it -- a shared layer is not overwritten silently,
+          `force` is the deliberate act;
+        * the name or the department is not a name -- the same rule `resolve` applies.
+        """
+        if not self.instance:
+            raise SkillError("promoting needs an instance (HOLON_HOME)")
+        if not NAME_RE.match(name or "") or not NAME_RE.match(dept or ""):
+            raise SkillError(f"invalid skill or department name {name!r} / {dept!r}")
+        src = self.instance / f"@{dept}" / name
+        if not (src / "SKILL.md").is_file():
+            raise SkillError(f"no skill {name!r} in the {dept} layer: only a department's own "
+                             f"tailoring can be promoted")
+        dst = self.instance / name
+        if dst.exists() and not force:
+            raise SkillError(f"the organization layer already carries {name!r}; pass --force to "
+                             f"replace it")
+        files = ["SKILL.md"] + [str(p.relative_to(src)) for p in sorted(src.rglob("*.md"))
+                                if p.name != "SKILL.md"]
+        written = []
+        for f in files:
+            target = dst / f
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src / f, target)
+            written.append(target)
+        # WHERE IT CAME FROM, in the file every reader already parses. A distilled skill that does
+        # not say so is indistinguishable from an org skill, and the department that did the work
+        # loses the credit for it.
+        text = (dst / "SKILL.md").read_text()
+        if not re.search(r"^promoted_from:", text, flags=re.M):
+            line = f"promoted_from: {dept}\n"
+            text = (f"---\n{line}" + text[4:]) if text.startswith("---\n") \
+                else f"---\n{line}---\n\n{text}"
+            (dst / "SKILL.md").write_text(text)
+        return written
+
     def fork(self, name: str, dept: str | None = None, file: str | None = None) -> list[Path]:
         """Copy the resolved skill (or one file of it) into the instance or department layer for tailoring.
 
