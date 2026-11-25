@@ -221,3 +221,14 @@ Counted, not assumed:
 1. **Item 1** -- autonomous, small, tests first.
 2. Nothing else executable: the 5-hour jcode run is the only thing that can close H11, and Notion
    stays skipped by your ruling.
+
+---
+
+## Grilling round 4 (2026-11-25) — the rulings
+
+| # | ruling | note |
+|---|---|---|
+| 1 | **Fix the `command_error` classifier** | it matches any `[exit] N` in the body, so an agent's inner probe marks the run. Measured: **415 logs carry a bare `[exit] 1` against 110 real timeouts (124)**, and **33 of 71** gated gates ride on the class. The code's own comment (failure.py:61) documents the shape. |
+| 2 | **Start the ~5 h jcode conformance run in the background** | the only thing that can close H11. Retires a row that already misled one session. |
+| 3 | **Leave the peer's 6 lint errors** | all the same shape (a ledger row naming a module as a test name); another session's in-flight work. |
+| 4 | **Leave the 6 shadowing rows** | an earned demotion is deliberate, and `doctor authority.shadowed` now names them so the queue reads correctly. |
