@@ -629,8 +629,11 @@ def fit(text: str, key_rows: list[list[dict]],
         # subject became a 400 the API refused for the entire message.
         if len(line) > MAX_MESSAGE_CHARS:
             flush()
-            parts = [line[i:i + MAX_MESSAGE_CHARS]
-                     for i in range(0, len(line), MAX_MESSAGE_CHARS)]
+            # The indicator a split adds is ~16 characters, so the pieces are cut shorter than
+            # the cap by that much: a piece that ends at exactly MAX_MESSAGE_CHARS plus "(3/4) "
+            # would be over the budget the guards assert.
+            budget = MAX_MESSAGE_CHARS - 16
+            parts = [line[i:i + budget] for i in range(0, len(line), budget)]
             for n, part in enumerate(parts):
                 last = n == len(parts) - 1
                 tail = list(row_keys) if last else []
@@ -658,6 +661,13 @@ def fit(text: str, key_rows: list[list[dict]],
             cur_keys.extend(row_keys)
         size += cost
     flush()
+    # A SPLIT MESSAGE SAYS WHERE IT IS. Several messages with no position leave the reader
+    # unsure they have the whole thing (G-9); one message needs no marker. The indicator is
+    # added AFTER the split, so it can push a piece past the cap -- the split budget below is
+    # reduced by its own worst case (a two-digit count) when the text needs more than one piece.
+    if len(out) > 1:
+        total = len(out)
+        out = [(f"({n}/{total}) " + text, keys) for n, (text, keys) in enumerate(out, start=1)]
     # THE LAST PIECE CLOSES WHAT IT OPENED. The carry reopens an entity at the start of the next
     # piece; the final piece has no next one, so without this it ends inside the entity it
     # inherited and Telegram refuses it -- the same 400, one piece later.

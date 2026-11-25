@@ -852,6 +852,30 @@ class EveryScreenFitsOneMessage(unittest.TestCase):
         self.assertGreater(len(seen), 1, "sixty people in one department must paginate")
 
 
+class EveryPieceSaysWhereItIs(unittest.TestCase):
+    """G-9. A long reply arrives as several messages with no position: the reader cannot tell
+    whether they have the whole thing. Hermes appends `(N/M)` to each piece.
+    """
+
+    def test_a_split_message_numbers_its_pieces(self):
+        pieces = R.fit("x" * 9000, [])
+        self.assertGreater(len(pieces), 1)
+        for n, (text, _keys) in enumerate(pieces, start=1):
+            self.assertIn(f"({n}/{len(pieces)})", text,
+                          f"piece {n} does not say where it is")
+
+    def test_one_message_carries_no_indicator(self):
+        text, _keys = R.fit("short", [])[0]
+        self.assertNotIn("(1/1)", text, "a single message does not need a position")
+
+    def test_the_indicator_does_not_consume_the_budget(self):
+        """A piece that gains an indicator must still fit: the reserve is part of the split."""
+        pieces = R.fit("y" * 9000, [])
+        for text, _keys in pieces:
+            self.assertLessEqual(len(text.encode()), 4096,
+                                 "a piece grew past Telegram's cap")
+
+
 class TheAgentsMarkdownReachesThePhone(unittest.TestCase):
     """G-7. D-2 sends prose plain, so `**bold**` and `` `code` `` arrived as literal characters.
     The agent's markdown is now converted to MarkdownV2, and a reply Telegram refuses falls back
@@ -948,6 +972,12 @@ class AnEntityNeverSpansTwoPieces(unittest.TestCase):
     def _pieces(self, text, markdown=True):
         return R.fit(text, [], markdown=markdown)
 
+    @staticmethod
+    def _bare(pieces):
+        """The pieces with the `(N/M)` indicator removed, so a content guard measures content."""
+        import re as _re
+        return [_re.sub(r"\(\d+/\d+\) ", "", text) for text, _keys in pieces]
+
     def test_a_code_span_cut_at_the_boundary_is_balanced_in_both_pieces(self):
         for pad in range(3490, 3510):
             text = "a" * pad + "`x`" + "b" * 200
@@ -968,7 +998,7 @@ class AnEntityNeverSpansTwoPieces(unittest.TestCase):
     def test_the_pieces_still_carry_the_whole_text(self):
         """Balance must not cost content: the reader still gets every character, once."""
         text = "a" * 3498 + "`x`" + "b" * 200
-        joined = "".join(p for p, _k in self._pieces(text))
+        joined = "".join(self._bare(self._pieces(text)))
         # the closers and openers are the only additions, so stripping them restores the input
         stripped = joined.replace("`", "")
         self.assertEqual(text.replace("`", ""), stripped)
@@ -976,7 +1006,7 @@ class AnEntityNeverSpansTwoPieces(unittest.TestCase):
     def test_plain_text_is_not_padded_with_markers(self):
         """A mode-less send has no entities to balance, so a carry would be visible rubbish."""
         text = "a" * 3498 + "`x`" + "b" * 200
-        joined = "".join(p for p, _k in self._pieces(text, markdown=False))
+        joined = "".join(self._bare(self._pieces(text, markdown=False)))
         self.assertEqual(text, joined, "plain text gained marker characters")
 
     def test_a_fence_is_closed_and_reopened_with_its_language(self):
