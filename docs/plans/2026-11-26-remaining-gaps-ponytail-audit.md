@@ -24,8 +24,9 @@ scratch home, and the number quoted is the number the measurement produced. A fi
 produce a case for is in §5, not in a tier.
 
 **The verdict in one line: the A and E drives' connecting tissue is where the gaps are — the Eros
-intake has run exactly once in the estate's history and its ledger has never been reconciled, and
-six guards in the suite cannot fail.**
+intake has run exactly once in the estate's history and its ledger has never been reconciled, eight
+guards in the suite cannot fail or never run, and the only thing standing between a fired employee
+and the organization's conversations is a flag the sole consumer never reads.**
 
 ---
 
@@ -147,6 +148,31 @@ six guards in the suite cannot fail.**
 - **If we skip it:** one test in the suite is decided by the operator's instance, can pass by
   asserting nothing, and is red today for a reason that has nothing to do with the code.
 
+### A7. Four test classes are duplicated, and the dead copy holds the guard the live copy lacks — the double-post rule is unprotected
+`tests/test_telegram_surface.py:1131` and `:1437`, `:1210`/`:1516`, `:1262`/`:1568`, `:1341`/`:1647`
+
+- **What this is:** `TheFallbackAndTheRetryAreHonest`, `AThreadCanBeStopped`, `TheToolTheAgentRanIsNamed`
+  and `ARefusedSendIsReported` are each defined twice, the second copy exactly 306 lines after the
+  first. Python keeps the last, so the first four blocks (L1131-1434, ~304 lines) are dead.
+- **Problem:** three of the four pairs are byte-identical. The fourth is not. `ARefusedSendIsReported`'s
+  **dead** copy (L1341-1434, 94 lines) contains a method the **live** copy (L1647-1715, 69 lines)
+  does not: `test_a_server_error_is_named_and_not_retried` (L1411), whose docstring reads *"R-2: a
+  5xx may have been delivered, so resending it can answer twice. This test previously asserted the
+  opposite — that a 500 is retried once — which was the defect the red team found."* Proved inert:
+  `loadTestsFromModule` yields **240** tests and that name is **absent** from the set. So the guard
+  for the double-post rule is dead while the fix itself survives in source —
+  `adapters/telegram/holon_telegram.py:1619-1628` carries the "NO RETRY HERE, AND THAT IS THE FIX
+  FOR A DOUBLE-POST" comment. Commit `7c47053` "the retry cannot double-post" introduced the
+  duplication and shipped the fix it then unprotected. The file is committed, so this is shipped,
+  not in-flight.
+- **Fix:** keep the second copy of each class, delete the four first-copy blocks, and port
+  `test_a_server_error_is_named_and_not_retried` into the live `ARefusedSendIsReported`. Net about
+  −280 lines, and a dead guard becomes live.
+- **If we skip it:** the exact red-team defect the guard was written for can be reintroduced and the
+  suite stays green — the failure mode a guard exists to prevent. This is the previous plan's A4
+  again, one file on, with the stakes higher: there the dead copy was merely wrong, here it held the
+  only protection.
+
 ---
 
 ## 3. Tier B — should fix
@@ -249,6 +275,47 @@ six guards in the suite cannot fail.**
 - **If we skip it:** dead code carrying the estate's most expensive read, and the module reads as
   though it has a surface.
 
+### B8. A fired employee's Telegram topic still answers as them — the kernel computes `retired` and the only consumer never reads it
+`holon/execution/org.py:602-628` (the reader), `adapters/telegram/holon_telegram.py:758-772` (`_load_bindings`)
+
+- **What this is:** `Org.topic_bindings()` computes
+  `d["retired"] = d.pop("employee_status", None) not in ("active", "probation")` and returns it on
+  every row. The adapter, the only consumer, reads `r["employee_id"]`, `r.get("title")` and
+  `r.get("minted_by")` — and never reads `r["retired"]`.
+- **Problem:** proved live on a scratch kernel — hire a body, `bind_topic(4242, 11, tess)`, then
+  `fire(tess)`. The kernel's own reaper correctly returns `None`, and the list the adapter reads
+  returns `{'employee_id': 'emp_…', 'retired': True}`. `_load_bindings` binds on `employee_id` and
+  never looks at `retired`, so the book keeps returning the fired body for that topic. `fire()` sets
+  `status='retired'` and does not delete, so `ON DELETE CASCADE` never fires — exactly the shape the
+  reaper's own comment names: "the row is still there, the person is not". AD-007's "refuse, never
+  default" holds for a deleted row and fails for a fired one, and the falsifier AD-007 names is
+  undetectable from the live path.
+- **Fix:** one line at the kernel end — have `topic_bindings()` omit retired rows — or one line at
+  the adapter end. The kernel end is the smaller change and fixes every consumer at once.
+- **If we skip it:** the organization's conversations route to someone who has left, and the only
+  check that would notice is blind by construction.
+
+### B9. `result_landed` has no deliberate disposition, and the coverage guard cannot tell one from the catch-all
+`holon/execution/breaker.py:118` (the catch-all), `holon/core/vocab.py:172`, `tests/test_breaker.py:60-66`
+
+- **What this is:** `disposition_for('execution', 'result_landed')` returns `('agent', 3)` by falling
+  through the catch-all — no arm names the class.
+- **Problem — and a correction to the sweep that raised it:** after the last plan's A3 there is **no
+  production path** that reaches this. `_close_run` closes a `result_landed` run as `succeeded`, and
+  every reader that classifies — the sweep, the reaper, the brief's "Measured cause" — selects
+  `status IN ('failed','timeout')`, so a succeeded run is excluded. The 154 historical rows carry the
+  class but are already closed. So the danger the sweep described ("four firings gate a working
+  automation") is **pre-A3 behaviour, not today's**. What remains is a real inconsistency: the class
+  is declared in `FAILURE_CLASSES`, the disposition table has no arm for it, and the coverage guard
+  iterates every class asserting only that the tuple is well-formed — `mode` in `FAILURE_MODES` and
+  `budget` a non-negative int. The catch-all satisfies both, so the guard cannot distinguish a
+  deliberate arm from an accidental fall-through.
+- **Fix:** either give the class an explicit arm above the catch-all (`return "agent", 0` — it is not
+  a failure), or drop it from `FAILURE_CLASSES` and let the class be a status alone, which is what A3
+  made it. Either way, tighten the coverage guard to assert each class is named somewhere other than
+  the catch-all.
+- **If we skip it:** a vocabulary member with no answer, covered by a test that cannot tell.
+
 ---
 
 ## 4. Tier C — nice to have
@@ -306,13 +373,18 @@ Recorded so the ledger's summary keeps saying what is true:
 
 ## 7. Order
 
-A3 (one-line move, 4 guards back) → A5 and A4 (guards that cannot fail, both cheap) → A6 (a test
-that writes to live state) → B1 and B2 (the two half-landed rows from the last plan, cheapest
-first) → A2 (the retire command) → B3 (the subprocess storm, biggest measured win) → A1 (the
-reconciliation, largest change) → B4, B5, B6, B7 → Tier C.
+A7 (the dead guard, ~304 lines deleted and one restored — the only row that changes what the suite
+can catch) → A3 (one-line move, 4 guards back) → A5 and A4 (guards that cannot fail, both cheap) →
+A6 (a test that writes to live state) → B1 and B2 (the two half-landed rows from the last plan,
+cheapest first) → B8 (one line, a fired employee's topic) → A2 (the retire command) → B3 (the
+subprocess storm, biggest measured win) → A1 (the reconciliation, largest change) → B4, B5, B6, B7,
+B9 → Tier C.
 
 ## 8. The gate
 
 `python3 -m holon --home "$(mktemp -d)" lint --strict` adds no finding, and each row's own guard
-goes red on the bytes it fixes. The suite stays red at HEAD (H16, 56 pre-existing names), so it is
-not the gate — which is why A3, A5, A4 and A6 exist as rows at all.
+goes red on the bytes it fixes — which for A7 means the guard's absence is proved first:
+`loadTestsFromModule` must report 240 tests and not contain
+`test_a_server_error_is_named_and_not_retried` before the fix, and contain it after. The suite stays
+red at HEAD (H16, 56 pre-existing names), so it is not the gate — which is why A3, A5, A4, A6 and
+A7 exist as rows at all.
