@@ -1115,7 +1115,7 @@ class Bot:
 
     def _send(self, chat: int, text: str, keys: list[list[dict]] | None = None,
               escape: bool = True, topic: int | None = None,
-              mode: str | None = "MarkdownV2") -> bool:
+              mode: str | None = "MarkdownV2", markdown: bool = False) -> bool:
         """One message, escaped for the mode it is sent under, budgeted by the renderer.
 
         `escape=False` is for text the RENDERER composed: its screens are already MarkdownV2
@@ -1132,9 +1132,15 @@ class Bot:
 
         Returns False if any piece failed, so a caller that must report the failure can.
         """
+        # G-7: `markdown=True` CONVERTS the model's markdown instead of sending it raw. The
+        # formatted send is tried first and a 400 falls back to plain, so a reply Telegram will
+        # not parse is still delivered rather than lost.
+        if markdown:
+            body, mode = _render.to_markdown_v2(text), "MarkdownV2"
+        else:
+            body = _escape_markdown(text) if escape else text
         ok = True
-        for chunk, chunk_keys in _render.fit(_escape_markdown(text) if escape else text,
-                                       keys or [], markdown=bool(mode)):
+        for chunk, chunk_keys in _render.fit(body, keys or [], markdown=bool(mode)):
             # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
             # (Telegram answers 400), so the key is added rather than set to None.
             res = self.api.send("sendMessage", {
@@ -1161,6 +1167,15 @@ class Bot:
                     self._last_send_code = int((res or {}).get("error_code") or 0)
                     self._last_send_permanent = bool((res or {}).get("ok") is False
                                                      and self._last_send_code in (400, 403))
+            if (markdown and (res or {}).get("ok") is False
+                    and int((res or {}).get("error_code") or 0) == 400):
+                # THE FORMATTED SEND WAS REFUSED: deliver the same text as plain rather than
+                # losing the answer to a mode it could not parse.
+                res = self.api.send("sendMessage", {
+                    "chat_id": chat, "text": chunk,
+                    **({"message_thread_id": topic} if topic else {}),
+                    **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
+                self._last_send_code = int((res or {}).get("error_code") or 0)
             ok = bool((res or {}).get("ok", True)) and ok
         return ok
 
@@ -1527,7 +1542,7 @@ class Bot:
                 tool = str(getattr(self, "_last_tool", "") or "")
                 body = f"🔧 {tool}\n\n{reply}" if tool else reply
                 delivered = self._send(chat, body, _render._nav_rows(), escape=False,
-                                       topic=topic, mode=None)
+                                       topic=topic, markdown=True)
                 if not delivered:
                     # A TURN THE KERNEL FILES MUST HAVE REACHED THE READER. The send's verdict was
                     # ignored, so a 403 or a 5xx lost the answer while `_record_turn` wrote it
@@ -1539,7 +1554,7 @@ class Bot:
                           f"(code {self._last_send_code})", file=sys.stderr)
                     if not self._last_send_permanent:
                         self._send(chat, body, _render._nav_rows(), escape=False,
-                                   topic=topic, mode=None)
+                                   topic=topic, markdown=True)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
                 # swallowed: a turn the kernel could not file is still a turn the operator saw,
                 # and the reverse order would lose the answer to a locked database.
