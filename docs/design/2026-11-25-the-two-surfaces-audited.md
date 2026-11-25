@@ -296,7 +296,11 @@ defect and the guard named in the same commit (`ref.guard`). Lint before every c
 Rows 1-4 are the ones that make the surface work; 5-9 are the ones that keep it working; 10-12 are
 decisions; 13 is cleanup.
 
-Row 1 is **shipped** (`0438ae0`, ledger 254). Three lessons carried forward: a stub that accepts any
+Rows 1-5 are **shipped** (`0438ae0`, `20bb04c`, `99846b9`, `50a955f`, `54279ca`; ledger 254-258),
+plus one row the execution found: **D-15**, the probe's peek terminating the serve it checks
+(`b7b7611`, ledger 259).
+
+Row 1 is Three lessons carried forward: a stub that accepts any
 argv cannot show a refusal; a test that seeds a cache the production path replaces tests a row the
 next refresh deletes; and the only guard that matters here is one that fails when the refresh is
 removed from the read path.
