@@ -361,6 +361,55 @@ class ApplyTokenRotation(KernelCase):
         self.assertEqual(self.sync.cfg["webhook_token"], "rotated-by-anyone")
 
 
+class ADateTheKernelCannotHoldDoesNotStopThePush(NotionMirror):
+    """MEASURED LIVE 2026-11-25: the mirror had not reconciled since 2026-11-06 because ONE work row
+    carried `Due = "not-a-date"` -- a leftover probe -- and `create_page` sent it to Notion, which
+    answered 400 `body.properties.Due.date.start should be a valid ISO 8601 date string`. The
+    exception ended the push, so 8,195 tasks and 2,407 runs never reached Notion and the Chair's
+    dashboard sat empty for 19 days. One junk row must cost that row its date, not the sync."""
+
+    def test_a_date_that_is_not_iso_is_dropped_rather_than_sent(self):
+        self.assertIsNone(hn._date("not-a-date"))
+        self.assertIsNone(hn._date(""))
+        self.assertEqual(hn._date("2026-11-25"), {"start": "2026-11-25"})
+
+    def test_one_bad_date_does_not_stop_the_other_rows(self):
+        w = self.add(dept="eng")
+        self.k.wconn.execute("UPDATE tasks SET due='not-a-date' WHERE id=?", (w["id"],))
+        self.k.wconn.commit()
+        out = self.sync.push()          # must not raise
+        self.assertGreaterEqual(out["created"] + out["updated"], 1,
+                                "the rows after the bad one still reached Notion")
+
+
+class TheWindowNarrowsWhatReachesNotion(NotionMirror):
+    """README: "at scale this needs a mirror window (open work, plus terminal work and runs from the
+    last N days; older pages archived, never deleted from SQLite)." MEASURED 2026-11-25: 8,195 tasks
+    and 2,407 runs against a paced API is hours per pass."""
+
+    def test_no_window_mirrors_every_row(self):
+        self.sync.cfg.pop("window_days", None)
+        self.assertIn("SELECT * FROM tasks", self.sync.window_sql(
+            next(e for e in hn.ENTITIES if e.key == "work")))
+
+    def test_open_work_is_always_in_the_window(self):
+        self.sync.cfg["window_days"] = 3650
+        sql = self.sync.window_sql(next(e for e in hn.ENTITIES if e.key == "work"))
+        self.assertIn("NOT IN", sql, "terminal work falls out of the window; open work never does")
+
+    def test_an_old_terminal_row_falls_out_and_an_open_one_does_not(self):
+        """A tautology (`x <= x`) was the first draft of this guard; it asserted nothing."""
+        old = self.add(dept="eng", title="Long finished")
+        self.k.wconn.execute(
+            "UPDATE tasks SET status='done', updated_at='2020-01-01T00:00:00Z' WHERE id=?", (old["id"],))
+        self.add(dept="eng", title="Still open")
+        self.k.wconn.commit()
+        self.sync.cfg["window_days"] = 7
+        titles = [r["title"] for r in self.sync.rows(self.k)["work"]]
+        self.assertIn("Still open", titles)
+        self.assertNotIn("Long finished", titles)
+
+
 class TheMirrorSurvivesItsOwnErrors(KernelCase):
     """A long-running service must outlive the errors it meets.
 
