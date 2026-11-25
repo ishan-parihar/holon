@@ -177,3 +177,27 @@ Still open, with the measurement that would justify it:
   read of one function against live rows, not a guess.
 - Whether the `aos.up` failure is the probe or the service. Not measured here.
 - Anything about Stack B. Law 10: a statement about the runtime is never a finding about A.
+
+---
+
+## Grilling rounds 1-3 (2026-11-25) — the rulings
+
+| # | ruling | note |
+|---|---|---|
+| 1 | Follow the audit's §8 order, with **A8 promoted into batch 1** | it is the only row whose fix reduces the `schedule.skipping` errors |
+| 2 | **Raise the CEO's `improvement` row to G3** | executed live: the Chair's queue went **134 -> 23**, the CEO's 88 -> 212 |
+| 3 | **Release the gates in one pass, then backfill-bind** | executed live: 79 released, 84 now `probing`, 5 already carry a `check_id` |
+| 4 | **Fix the baseline first**: record the 45, require no new reds | `docs/BASELINE.md`, 44 rows at `34c664e` |
+| 5 | Leave `doctor.run` alone (C1) | splitting by line count is the anti-pattern |
+| 6 | Fix `approvals.unreachable` **per class**, keep `authority.shadowed` | shipped: `64b4eda`, mutation-verified, and the two source-grep guards replaced by a behavioural pair |
+| 7 | A8: fix the UPDATE **and** stop gating on a reaped dispatch | the fix was already in; the missing guard is now pinned (`7a84ab7`) |
+| 8 | **freelance-agency stays paused** — no unpause, no role grant, no hire | the Chair's objective for path-003 is under scrutiny; a note is in the department's `STATUS.md` |
+| 9 | Backfill-bind **only where a class check is bound** | live effect is nil: `class_checks` binds `permission` only, and no gate is that class |
+| 10 | A4 in this batch, **A7 deferred** with a note | A7 needs a migration (law 6) |
+| 11 | Fix the **H11 conformance runner** in this batch | a runner that cannot finish cannot confirm any adapter |
+| 12 | Finish line: **zero unexplained interventions** | not zero doctor errors, and not 32 closed rows |
+
+**The correction that mattered:** my own Q9 told the Chair that "an active head can perform plan".
+Heads hold `head`/`steward`; `plan` needs the `planner` role (`vocab.STAGE_ROLE`). The Chair
+refused the reassignment and directed that the department stay paused. The note in the department's
+`STATUS.md` exists so a later session does not staff its way past the pause.
