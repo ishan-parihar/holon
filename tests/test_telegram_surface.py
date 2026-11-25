@@ -489,6 +489,125 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheUptimeAndTheStaleUnitAreVisible(unittest.TestCase):
+    """R-2 / B-2. `started` was written on every beat and read by nothing; and a unit whose
+    process predates the adapter file runs old bytes, which is what the operator saw.
+    """
+
+    def test_the_doctor_reads_the_uptime(self):
+        import inspect
+        from holon.integrity import doctor as doc
+        src = inspect.getsource(doc)
+        self.assertIn('beat.get("started")', src,
+                      "the heartbeat writes a start time and the doctor never reads it")
+
+    def test_a_stale_unit_is_a_finding(self):
+        from tools.tg_drive import stale_units
+        import os, time
+        path = os.path.abspath("adapters/telegram/holon_telegram.py")
+        mtime = os.path.getmtime(path)
+        findings = stale_units([("dashboard", mtime - 3600)], path)
+        self.assertTrue(findings, "a process older than the code passed")
+        self.assertIn("dashboard", findings[0])
+
+    def test_a_fresh_unit_passes(self):
+        from tools.tg_drive import stale_units
+        import os, time
+        path = os.path.abspath("adapters/telegram/holon_telegram.py")
+        mtime = os.path.getmtime(path)
+        self.assertEqual([], stale_units([("conversational", mtime + 5)], path),
+                         "a fresh unit was reported stale")
+
+
+class TheConfigCacheKeepsOnlyWhatItRead(unittest.TestCase):
+    """B-1. `Holon.json` swallows every exception and returns `{}`, and `config` cached that empty
+    dict for the process lifetime -- so one slow `holon config show` emptied the allowlist until
+    the unit restarted, one layer below the row 290 fix.
+    """
+
+    def _k(self):
+        api = FakeApi()
+        return Holon(home="/tmp/does-not-matter", api=api)
+
+    def test_a_failed_config_read_is_not_cached(self):
+        k = self._k()
+        calls = {"n": 0}
+
+        def flaky(*a, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("config show was slow")
+            return '{"sections": {"conversational": {"agents": {"value": ["emp_ops"], "type": "list"}}}}'
+
+        k.run = flaky
+        self.assertEqual({}, k.config, "a failed read is honestly empty -- for now")
+        self.assertEqual(["emp_ops"], k.config["conversational"]["agents"],
+                         "the failure was cached and the config stayed empty")
+
+    def test_a_real_config_is_cached(self):
+        k = self._k()
+        calls = {"n": 0}
+
+        def once(*a, **kw):
+            calls["n"] += 1
+            return '{"sections": {"x": {"y": {"value": 1}}}}'
+
+        k.run = once
+        k.config
+        k.config
+        self.assertEqual(1, calls["n"], "a good read was repeated on every call")
+
+
+class AnEmptyAnswerIsNotADeadAgent(unittest.TestCase):
+    """B-3. `if reply:` sent an agent that returned "" down the unavailable branch, so the reader
+    was told the runtime was down and `agent_failures` counted it, with no journal line.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_ops", "title": "Ops Lead",
+           "minted_by": "kernel"}
+
+    def _bot(self, reply):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_ops", "name": "Ops Lead", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_ops", "name": "Ops Lead"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("empty"), surface="conversational")
+        bot.topic_employee = "emp_ops"
+        bot.conversational_agents = {"emp_ops"}
+        bot._acps = lambda: type("A", (), {
+            "forget_thread": lambda s, t: 0,
+            "session": lambda s, *a, **kw: type("S", (), {"turn": lambda s, t, **kw: reply})()})()
+        return bot, api
+
+    def _texts(self, api):
+        return [p["text"] for m, p in api.sent if m == "sendMessage"]
+
+    def test_an_empty_reply_says_nothing_was_said(self):
+        bot, api = self._bot("")
+        bot._answer_locked(42, "hi", 11)
+        text = " ".join(self._texts(api))
+        self.assertIn("nothing", text.lower(), f"the reader was not told: {text!r}")
+        self.assertNotIn("unavailable", text.lower(), "an empty answer read as a dead runtime")
+
+    def test_an_empty_reply_is_counted_separately(self):
+        bot, api = self._bot("")
+        bot._answer_locked(42, "hi", 11)
+        self.assertEqual(1, bot._agent_empty, "an empty answer was not counted")
+        self.assertEqual(0, bot._agent_failures, "an empty answer counted as a dead agent")
+
+    def test_a_dead_runtime_still_counts_as_a_failure(self):
+        bot, api = self._bot("x")
+        bot._acps = lambda: (_ for _ in ()).throw(RuntimeError("model not available"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual(1, bot._agent_failures)
+        self.assertEqual(0, bot._agent_empty)
+
+
 class ATransientFailureIsNotRememberedAsNobody(unittest.TestCase):
     """THE ROOT CAUSE OF THE OPERATOR'S REPORT. `conversational_agents` read the config through a
     subprocess; when that read failed it cached the EMPTY set, and the book did the same for a

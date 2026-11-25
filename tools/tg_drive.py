@@ -123,3 +123,29 @@ def _tap(bot, data: str) -> dict:
         "message": {"message_id": 7, "chat": {"id": 42}, "date": 0, "text": "screen",
                     "message_thread_id": 11},
         "chat_instance": "drv", "data": data}}
+
+def stale_units(units, adapter_path, now=None):
+    """B-2: a surface whose process predates the code is running old bytes.
+
+    MEASURED: the dashboard unit started 09:50 and the adapter was last modified 19:56, so the
+    operator's "the dashboard is non-functional" was a ten-hour-old process. `holon doctor`
+    reports it as `telegram.serve` and nothing acts on it. This is the check a deploy runs.
+
+    `units` is a list of `(name, started_epoch)`; `adapter_path` is the file the units run.
+    Returns one finding per stale unit. A unit with no start time is skipped, not failed.
+    """
+    import os
+
+    try:
+        code_mtime = os.path.getmtime(str(adapter_path))
+    except OSError:
+        return [f"{adapter_path}: cannot stat the adapter, so staleness is unknown"]
+    findings = []
+    for name, started in (units or []):
+        if not started:
+            continue
+        if float(started) < code_mtime:
+            findings.append(
+                f"{name}: started {int((now or __import__('time').time()) - float(started))}s "
+                f"ago, before the adapter changed -- it is running old bytes; restart it")
+    return findings
