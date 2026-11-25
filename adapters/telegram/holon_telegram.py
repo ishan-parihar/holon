@@ -1149,8 +1149,10 @@ class Bot:
             body = _escape_markdown(text) if escape else text
         ok = True
         # The same text cut the same way WITHOUT the mode, so a long reply's fallback pieces
-        # line up with the pieces that were refused (red team R-1).
-        plain_pieces = _render.fit(original, [], markdown=False) if markdown else []
+        # line up with the pieces that were refused (red team R-1). Cut LAZILY: the fallback is
+        # rare, and an eager second cut doubled the fitter's work on every reply that never
+        # needed it.
+        plain_pieces: list = []
         for index, (chunk, chunk_keys) in enumerate(
                 _render.fit(body, keys or [], markdown=bool(mode))):
             # A topic is addressed with `message_thread_id`; a private chat must NOT carry one
@@ -1187,6 +1189,8 @@ class Bot:
                 # THE ORIGINAL, NOT THE CONVERTED TEXT. `chunk` carries the MarkdownV2
                 # escapes, so resending it as plain delivered `1\. a\.b` -- the D-2 symptom
                 # the conversion existed to end (red team R-1, measured).
+                if not plain_pieces:
+                    plain_pieces = _render.fit(original, [], markdown=False)
                 plain = plain_pieces[index][0] if index < len(plain_pieces) else chunk
                 res = self.api.send("sendMessage", {
                     "chat_id": chat, "text": plain,
@@ -1554,9 +1558,9 @@ class Bot:
             # THE READER KNOWS THE AGENT IS WORKING. A turn can take 120 s; without this the chat
             # is silent for all of it, which is the complaint that started this work (G-2). The
             # keep-alive is a daemon thread and is never awaited.
+            self._last_tool = ""
             with _TypingKeepAlive(self, chat, topic):
-                self._last_tool = ""
-            reply = self._agent_turn(text, topic, self.topic_employee)
+                reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
                 tool = str(getattr(self, "_last_tool", "") or "")
                 body = f"🔧 {tool}\n\n{reply}" if tool else reply
@@ -1565,20 +1569,18 @@ class Bot:
                 if not delivered:
                     # A TURN THE KERNEL FILES MUST HAVE REACHED THE READER. The send's verdict was
                     # ignored, so a 403 or a 5xx lost the answer while `_record_turn` wrote it
-                    # down as delivered (G-5). Say it in the journal, and retry once when the
-                    # failure is not permanent -- a blocked bot cannot be told anything, so the
-                    # journal is the only channel a permanent failure has.
+                    # down as delivered (G-5). Say it in the journal.
+                    #
+                    # NO RETRY HERE, AND THAT IS THE FIX FOR A DOUBLE-POST. `_send` already
+                    # retries the ONE piece that was refused; retrying the whole body from here
+                    # re-sent every piece that had arrived, so a 429 on the last piece of a
+                    # three-piece reply delivered pieces 1 and 2 twice (measured). A 5xx or a
+                    # timeout is not retryable at all -- the request may have been accepted and
+                    # the answer lost on the way back (hermes keeps MAY_HAVE_DELIVERED for the
+                    # same reason).
                     who = self._agent_name(self.topic_employee) or self.topic_employee
                     print(f"holon-telegram: the answer for {who} did not reach Telegram "
                           f"(code {self._last_send_code})", file=sys.stderr)
-                    if self._last_send_code == 429:
-                        # A 429 IS CERTAIN NON-DELIVERY: Telegram refused the piece, so it is
-                        # safe to send again. A 5xx or a timeout is NOT -- the request may have
-                        # been accepted and the answer lost on the way back, and resending it
-                        # posts the reply twice (red team R-2; hermes keeps MAY_HAVE_DELIVERED
-                        # for the same reason).
-                        self._send(chat, body, _render._nav_rows(), escape=False,
-                                   topic=topic, markdown=True)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
                 # swallowed: a turn the kernel could not file is still a turn the operator saw,
                 # and the reverse order would lose the answer to a locked database.
