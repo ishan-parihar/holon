@@ -1484,6 +1484,16 @@ def binding_resolves(binding: str, declared) -> bool:
             return True
     if "." in rel and not rel.endswith(".py"):
         return (DIST / (rel.replace(".", "/") + ".py")).is_file()
+    # A falsifier that lives in THIS distribution. The instance's `[checks.class]` entry names a
+    # command path, and that mapping is not in the repo -- so before this, deleting
+    # `tools/invariants/gate-closed.sh` disabled AD-001's bound check and lint stayed green: the
+    # class still resolved, in a config the repo cannot read. MEASURED 2026-11-25 (the owner's
+    # finding). A class-named binding now resolves to its script here, by extension.
+    inv = DIST / "tools" / "invariants"
+    if inv.is_dir():
+        for cand in inv.glob(f"{rel}.*"):
+            if cand.is_file():
+                return True
     return False
 
 
