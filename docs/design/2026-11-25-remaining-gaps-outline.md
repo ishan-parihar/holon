@@ -123,3 +123,18 @@ was the grant re-route.
 
 **Verdict: no defect. The 113 G3 stay (nobody holds G3 on that class); the rest are at the Chair
 because a class row says so.**
+
+---
+
+## Grilling round 2 (2026-11-25) — the rulings
+
+| # | ruling | note |
+|---|---|---|
+| 1 | **Release the 79 `gated` gates** | one probe run each, re-locking on failure. The 2 `probing` prove the binding; the 79 predate it. |
+| 2 | **Fix the conformance runner, then close H11** | H11 says 1/5, `adapters/jcode/README.md` says **5/5 since 2026-10-21**, and `holon adapter test jcode` **hangs past 400 s with no report** (exit 124). A runner that cannot finish cannot confirm either claim. |
+| 3 | **Add the `doctor` row for shadowing class rows** | six employees hold a class row below their wildcard (Tess G0 on `improvement` vs `*` G2), so their queues go to the Chair and read as stuck while the rule is working. |
+| 4 | Notion | **skipped** — stays deferred; the dashboard is canonical. |
+
+**Correction carried into this round:** H11's "1/5" is stale. The register entry was written
+2026-11-24 from a session note; the adapter's own README records 5/5 on 2026-10-21 with the four
+clauses that closed it. Neither is verifiable until the runner reports.
