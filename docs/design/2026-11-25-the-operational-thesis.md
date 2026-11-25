@@ -1698,6 +1698,45 @@ instance · the first mirror reconcile, after which the 17 stale Notion rows can
 
 ---
 
+## 7.47 · RE-DERIVED 2026-11-26 03:00 IST — THREE OF MY OWN CLOSING CLAIMS ARE STALE (round 41)
+
+§7.46 of this record, and the closing reply under it, said the debt was paid and left a six-item
+handover. Re-measured against the live estate 40 minutes after writing it:
+
+| claim | then | live now |
+|---|---|---|
+| the Chair's approval queue | (conversation only) 134 | **23** |
+| chair-side interventions | — | the peer's `outline-remaining-gaps` rulings 1–3 executed live: the CEO's row to G3, 79 gates released |
+| the mirror | "started after you fix probe4" | **`reconciled_at` is STILL 2026-11-06T10:34Z — it has never run, for 20 days** |
+| tasks / runs | 8,230 / 2,458 | **8,502 / 2,545** |
+| incidents open | 166 | **161** |
+
+**The 134 figure was mine and it was wrong by 5.8×.** It was spoken in conversation and never
+written into this record, so nothing downstream of it was corrupted — but it was the number behind
+the "134 decisions are stacked at your desk" case for fixing the mirror, and that case is now much
+weaker. **The mirror is not waiting on 23 decisions; it is waiting on nothing except being started.**
+
+**Two things I got wrong in the handover itself:**
+
+1. **`window_days` is not in the instance's `notion.json`.** The window is in the code (`window_sql`)
+   and in the default-free config schema, so starting the service now pushes **all 8,502 tasks over
+   hours** instead of the 90-day window I recommended. The code is right and the config is unset.
+2. **`probe4` is still in the instance** with `Due = "not-a-date"`, so the first push still meets it.
+   The writer now survives it, but the row is real junk.
+
+**The Goal I filed for Q2 is still in the Inbox** (inbox 61 → 62, verified by the report), so the
+systemic-impact leg still charters to *Reactivate my LifeOS*.
+
+**A fourth thing, and it is the peer's:** the Chair ruled 4 *"Fix the baseline first: record the 45,
+require no new reds"* — and `holon lint --strict` now reports **1 error**,
+`depth.doc docs/BASELINE.md: under 150 words`. That is a new red, introduced by the baseline fix,
+on a tree the Chair's own finish line (ruling 12: *zero unexplained interventions*) and rule 4 both
+forbid. It is committed and clean in git, so it is not mine and not the peer's working-tree state.
+
+`genome lint` 0 errors · `holon lint --strict` **1 error (the peer's, committed)**.
+
+---
+
 ## 8 · Resume here
 
 Wave 1 is done. **Wave 2 next** (genome axis reading + E514 + the A5 slope rule). Wave 0's four
