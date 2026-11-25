@@ -82,8 +82,17 @@ probe runs** (the 9 `retrying` rows hold nothing and `release` refuses them by d
 
 ### 1.5 23 stages have no performer, and 69 wakes are refused
 
-- `graph.unstaffed` ×23: no **active** employee performs `plan`; the message names *Remy is
-  paused* each time. One paused body, twenty-three blocked stages.
+- `graph.unstaffed` ×23: no **active** employee performs `plan`; 22 of them name *Remy is
+  paused*, and the 23rd is an `execute` stage with no named body.
+
+> **RULED 2026-11-25 (the Chair): freelance-agency stays paused, and this is not a defect to
+> fix.** The department's objective is under scrutiny and has not been declared. Remy is its
+> only planner, so those 22 plan stages are unclaimable **by design** while the pause stands.
+> A note is written into the department's own `STATUS.md` so that no later session "fixes" the
+> doctor's message by reassigning the work, granting a role, or hiring — each of which is a
+> staffing decision reserved to the Chair. **The correction that produced this ruling:** `plan`
+> needs the `planner` role (`vocab.STAGE_ROLE`), so the four active heads cannot perform it; a
+> proposal to "reassign to an active head" was refused on that ground.
 - `schedule.skipping` ×69: breaker-held work, "no ready execute stage is free", or a previous
   instance open on a Chair-routed approve. The last group is §1.1 wearing a schedule's clothes.
 
