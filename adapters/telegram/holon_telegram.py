@@ -528,6 +528,25 @@ def _escape_markdown(text: str) -> str:
 
 # ── the session: what a press does ────────────────────────────────────────────
 
+# A FLOOD WAIT IS A NUMBER. Telegram answers 429 with `parameters.retry_after` in seconds; the
+# adapter used to read none of it, so a burst lost every piece after the first (G-6). The sleep is
+# bounded because a runtime that answers "retry in 3 hours" must not park the poll loop.
+MAX_RETRY_SLEEP_S = 30
+
+
+def _retry_after(res: dict) -> float | None:
+    """The seconds a 429 asks us to wait, or None when it did not say."""
+    if not isinstance(res, dict):
+        return None
+    params = res.get("parameters")
+    if not isinstance(params, dict):
+        return None
+    try:
+        return max(0.0, float(params.get("retry_after")))
+    except (TypeError, ValueError):
+        return None
+
+
 class _ChatActionBudget:
     """Telegram's per-peer allowance for `sendChatAction` (and drafts): 20 calls in 5 s, 40 in 30.
 
@@ -1126,6 +1145,22 @@ class Bot:
             self._last_send_permanent = bool((res or {}).get("ok") is False
                                              and int((res or {}).get("error_code") or 0) in (400, 403))
             self._last_send_code = int((res or {}).get("error_code") or 0)
+            if (res or {}).get("ok") is False and self._last_send_code == 429:
+                # A FLOOD WAIT IS A NUMBER, NOT A REFUSAL. Telegram answers 429 with
+                # `parameters.retry_after` -- the seconds to wait -- and the old code read none of
+                # it (G-6): a burst lost every piece after the first. Sleep once, bounded, and
+                # send the SAME piece again; a second 429 is reported, not retried forever.
+                wait = _retry_after(res)
+                if wait is not None:
+                    time.sleep(min(wait, MAX_RETRY_SLEEP_S))
+                    res = self.api.send("sendMessage", {
+                        "chat_id": chat, "text": chunk,
+                        **({"parse_mode": mode} if mode else {}),
+                        **({"message_thread_id": topic} if topic else {}),
+                        **({"reply_markup": {"inline_keyboard": chunk_keys}} if chunk_keys else {})})
+                    self._last_send_code = int((res or {}).get("error_code") or 0)
+                    self._last_send_permanent = bool((res or {}).get("ok") is False
+                                                     and self._last_send_code in (400, 403))
             ok = bool((res or {}).get("ok", True)) and ok
         return ok
 
@@ -1483,8 +1518,20 @@ class Bot:
             with _TypingKeepAlive(self, chat, topic):
                 reply = self._agent_turn(text, topic, self.topic_employee)
             if reply:
-                self._send(chat, reply, _render._nav_rows(), escape=False, topic=topic,
-                           mode=None)
+                delivered = self._send(chat, reply, _render._nav_rows(), escape=False,
+                                       topic=topic, mode=None)
+                if not delivered:
+                    # A TURN THE KERNEL FILES MUST HAVE REACHED THE READER. The send's verdict was
+                    # ignored, so a 403 or a 5xx lost the answer while `_record_turn` wrote it
+                    # down as delivered (G-5). Say it in the journal, and retry once when the
+                    # failure is not permanent -- a blocked bot cannot be told anything, so the
+                    # journal is the only channel a permanent failure has.
+                    who = self._agent_name(self.topic_employee) or self.topic_employee
+                    print(f"holon-telegram: the answer for {who} did not reach Telegram "
+                          f"(code {self._last_send_code})", file=sys.stderr)
+                    if not self._last_send_permanent:
+                        self._send(chat, reply, _render._nav_rows(), escape=False,
+                                   topic=topic, mode=None)
                 # C-7. The record is written AFTER the reader has the answer, and its failure is
                 # swallowed: a turn the kernel could not file is still a turn the operator saw,
                 # and the reverse order would lose the answer to a locked database.
