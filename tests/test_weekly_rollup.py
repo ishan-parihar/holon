@@ -254,3 +254,71 @@ class TestTheSection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestOneDefinitionPerName(unittest.TestCase):
+    """A4: a fix committed above the old body is overridden by it, silently.
+
+    `stream_of`, `week_bounds`, `cadence_week` and `rows_between` were each defined TWICE in this
+    one module (68/111, 76/119, 81/124, 90/133). Python keeps the last definition, so the first
+    block was dead -- and the dead copy was the CORRECT one: it delegated to
+    `lifeos_rules.week_rows`, which drops Sealed, Void AND unassigned, while the live copy at :133
+    was the older hand-rolled loop that drops only Sealed.
+
+    Its own docstring said "Sealed rows are excluded" while the dead copy's explained that dropping
+    only sealed "is how one week came to have two numbers, one on the Cadence page and one in the
+    reading." The fix was written, committed above the old body, and silently overridden by it.
+
+    WHY THE EXISTING GUARDS MISSED IT. `test_a_sealed_row_is_excluded` pins the ONE kind both
+    copies drop. A test that only covers the population where the two implementations agree passes
+    with the defect wide open -- so the guard below pins the other two kinds, and the AST check
+    pins the structural property no behavioural test can see.
+    """
+
+    def _rows(self):
+        rows = [
+            row("Sealed", "2026-09-08T10:00:00.000+05:30", access="Sealed", dim="A1"),
+            row("Kept", "2026-09-08T12:00:00.000+05:30", dim="A1"),
+        ]
+        # the `row` helper has no Status property, so the withdrawn row is built here
+        void = row("Void", "2026-09-08T10:30:00.000+05:30", dim="A1")
+        void["properties"]["Status"] = {"type": "select", "select": {"name": "Void"}}
+        rows.append(void)
+        # and "unassigned" is a formula returning nothing, which `text_of` reads as ""
+        unassigned = row("Unassigned", "2026-09-08T11:00:00.000+05:30")
+        unassigned["properties"]["Dimension"] = {
+            "type": "formula", "formula": {"type": "string", "string": ""}}
+        rows.append(unassigned)
+        return rows
+
+    def test_a_void_row_is_excluded(self):
+        with patch_client(self._rows()):
+            got = R.rows_between(dt.date(2026, 9, 7), dt.date(2026, 9, 13))
+        self.assertNotIn("Void", [r["id"] for r in got],
+                         "a withdrawn row is not in the week")
+
+    def test_an_unassigned_row_is_excluded(self):
+        with patch_client(self._rows()):
+            got = R.rows_between(dt.date(2026, 9, 7), dt.date(2026, 9, 13))
+        self.assertNotIn("Unassigned", [r["id"] for r in got],
+                         "a row with no dimension has nowhere to go")
+
+    def test_only_the_kept_row_survives(self):
+        with patch_client(self._rows()):
+            got = R.rows_between(dt.date(2026, 9, 7), dt.date(2026, 9, 13))
+        self.assertEqual([r["id"] for r in got], ["Kept"],
+                         "the rollup and the Cadence page must have ONE rule")
+
+    def test_no_name_is_defined_twice(self):
+        """The structural property: a duplicate definition is dead code that reads as live.
+
+        Asserted on the AST rather than on behaviour, because the two copies AGREE on the sealed
+        case -- which is why a behavioural suite stayed green through the defect.
+        """
+        import ast
+        names: dict[str, list[int]] = {}
+        for n in ast.parse(TOOL.read_text()).body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.setdefault(n.name, []).append(n.lineno)
+        dupes = {k: v for k, v in names.items() if len(v) > 1}
+        self.assertEqual({}, dupes, f"these names are defined more than once: {dupes}")
