@@ -66,13 +66,13 @@ It is enforced in CI by `tools/tests_first_gate.py`, which fails a change under 
 7. **Every org term binds to a mechanism** in the INTENT and BYLAWS tables.
 8. **Every command declares its actor class** in the registry.
 9. **Tests first** for any change to the graph, the contract, security or drivers.
-10. **Two stacks, never one system.** This repository — the `holon` kernel, this overlay and the
+10. **Two stacks, never one system.** This repository — the `holon` kernel and the
     `project-genome` skill — is **A**. The Chair's production venture runtime (Paperclip, ZeroClaw,
     the Hermes organism, the VPS) is **B**. They share vocabulary ("departments", "operations",
     "employees", "ventures") and **nothing else**. A finding about one is never evidence about the
     other: a gap in A is A's to close, an outage in B is B's, and A's work never waits on B. The
     bridge between them (the ventures import) is a **separate, Chair-gated program**, not A's
-    critical path. Read the dated `docs/design/` records in your own overlay — the operator's
+    critical path. Read the dated `docs/design/` records in this checkout — the operator's
     2026-10-20 A-side boundary record is where the scope statement and the gap list live — before
     reporting anything about "the organism", "the ventures" or "the migration".
 
@@ -105,8 +105,8 @@ release.
   conclude. Label each finding confirmed or plausible. The worked example, with its open work
   list, is `docs/design/2026-10-16-capability-layer-audit.md`.
 - **Read the dated design records before changing a mechanism they cover.** They live in
-  the operator's private overlay (`docs/design/` there; see the section below) — publish a record
-  here only when it is scrubbed of operator context. Its universal lessons belong where they are
+  `docs/design/` here, published (see the deprecated-overlay section below) — keep them scrubbed of
+  instance specifics. Its universal lessons belong where they are
   enforced: the ledger below, the adapter READMEs, BYLAWS and CONTRACT. A design record superseded
   by a later one is moved to `docs/archive/` with a tombstone at its original path — never edited
   past its status line.
@@ -125,52 +125,28 @@ release.
 - **Instance specifics stay out of the repo.** Hosts, paths, chat ids and keys live in the
   instance's `holon.toml` or the installer flags, never in code, skills or docs.
 
-## The universal repo and the personal overlay
+## The universal repo and the personal overlay — DEPRECATED
 
-This repository is the **universal Holon**: usable by anyone, free of every operator's context.
-Each operator — the Chair included — keeps a **private overlay repository**: a fork whose `main`
-tracks this repo, plus a `personal` branch that adds their own `docs/STATUS.md` (deployments,
-standing decisions, what is next) and dated `docs/design/` records. The overlay's `PERSONAL.md`
-holds the sync and publish runbooks.
+> **The two-repo split ended 2026-10-27.** `PERSONAL.md` in this checkout is a tombstone
+> (`status: deprecated`); the private `holon-personal` repository is the rollback copy and nothing
+> more. **Do not resume the split.** This section is kept because the history is full of it, not
+> because it is current.
 
-What that means for every change here:
+What is true now:
 
-- **Nothing personal lands in this repo**: no hosts, paths, chat ids, endpoints, model-gateway
-  names, deployment notes, or the operator's other systems. Ops logs and design records with
-  operator context live in the overlay; instance specifics in `$HOLON_HOME` (the law above).
-- **Design records may be published here only scrubbed** — mechanism, decision and evidence
-  without the operator's context.
-- **A pull request is checked for the above before merge**; instance specifics are asked to move
-  to the contributor's own overlay.
-- **Upstreaming flows one way**: universal work is committed here first and the overlay pulls it
-  by running `scripts/sync-public.sh` in the overlay checkout; nothing flows from an overlay into
-  this repo except deliberate, scrubbed cherry-picks.
-- **Instances move between machines with `holon backup` / `holon restore`**, never with git.
-- **Publishing this repo requires the history-squash runbook** (in the overlay's PERSONAL.md):
-  history that predates the split carries operator context and must never be pushed as-is.
+- **This checkout is the canonical source**, and it is **public**. `docs/STATUS.md`,
+  `docs/design/**` and `docs/RECORDS.md` are tracked here and published.
+- **Private facts live in `$HOLON_HOME`** — its `holon.toml`, its keys, its operator
+  context — instance state, which is where they always belonged.
+- **`scripts/sync-public.sh` is archived and tracked here**, not in an overlay. It hard-exits
+  unless the branch is `personal`, so it cannot run on `main`.
+- **The scrub law still applies to universal files** — no hosts, paths, chat ids or keys in code,
+  skills or docs — and `is_overlay()` no longer treats a deprecated tombstone as an overlay, so
+  `lint --strict` enforces it. The published design corpus is the one carve-out, and it is a
+  carve-out because a rewrite does not un-leak a repository that has been cloneable.
 
-### The two repos are synced by a script, never by hand
-
-The overlay's `scripts/sync-public.sh` is the only way work moves between this public repo
-and an overlay. It lives in the overlay, not here — run it from the overlay checkout, on
-the `personal` branch:
-
-```sh
-scripts/sync-public.sh              # sync, gate, and push
-scripts/sync-public.sh --no-push    # sync and gate, but do not push
-```
-
-What it does, in order: fast-forwards the overlay's `main` to this repo's `main`; merges
-`main` into `personal`; checks the invariant that outside the overlay's file set, `personal`
-equals `main`; runs the test suite and the strict lint; then pushes `main` and `personal`.
-A red gate or a drifted file stops it before anything is pushed.
-
-So the loop is: **make a universal change here, commit and push it, then run the script in
-the overlay.** Do not hand-merge the public repo into the overlay, and do not copy files
-between the two checkouts — the script is what keeps the branches, the invariant and the
-gates in agreement, and a hand merge skips all three. When the script reports a conflict,
-the rule is: overlay files keep the overlay's version, universal files take `main`'s, then
-commit and run it again.
+`PERSONAL.md` carries the full deprecation record, where each former overlay role went, and the
+rollback.
 
 ## Regression ledger
 
@@ -190,8 +166,8 @@ exists, so a guard cannot be deleted silently.
    real harness does.
 5. Any audit in `docs/design/` whose work list touches what you are changing: its §1 defects are
    yours to fix (tests first, guard + ledger row); its §2 changes wait on a decision.
-6. In the operator's overlay (not public): `docs/STATUS.md` and the dated `docs/design/` records — the
-   deployment, the standing decisions and the design history.
+6. `docs/STATUS.md` and the dated `docs/design/` records — the deployment, the standing
+   decisions and the design history. Both are published here since the 2026-10-27 consolidation.
 7. `TODO.md` (the register: what is open, what was decided, evidence for each verdict) and
    `docs/decisions/` (AD-NNN records of the Chair's ratified direction changes).
 
