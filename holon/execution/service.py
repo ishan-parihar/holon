@@ -6425,8 +6425,6 @@ class Kernel:
                 hours=float(h["backup_every_h"]))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")):
             return []
         from holon.integrity import backup
-        with write_txn(self.wconn):
-            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('backup_ts', ?)", (now(),))
         dest = h["backup_to"] or str(self.home.root / "backups")
         try:
             # THE REPAIR RUNS WHEN THE BACKUP NEEDS IT, not once at apply time.
@@ -6448,6 +6446,20 @@ class Kernel:
             # 0.36 s for 696 ACL commands and 67 agent repairs, and every backup paid it
             # twice.
             took = [{"backup": backup.backup(self, dest)["path"]}]
+            # THE STAMP GOES DOWN AFTER THE COPY, NOT BEFORE IT. It used to be written in its own
+            # transaction above, so a copy that failed -- disk, permissions, `shutil.Error` --
+            # left the stamp advanced and the gate at the top of this method suppressed every
+            # retry for `backup_every_h` (24 h by default). The incident was opened, so the
+            # operator heard, and the next attempt was a day away: on the one copy of the
+            # organisation that exists nowhere else. `_keys_gc` and `_lint_health` both stamp
+            # after the work; this was the odd one out.
+            #
+            # The doctor's `backup.stale` check reads the newest COMPLETE manifest rather than
+            # this stamp, which is a real compensation -- but it is a reader working around a
+            # writer that recorded the wrong fact, and the stamp is what gates the retry.
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('backup_ts', ?)",
+                                   (now(),))
             took.extend({"backup_pruned": f"{r['bytes'] / 1048576:.0f} MB in {Path(r['path']).name}"}
                         for r in backup.prune(dest, int(self.config["retention"]["backup_keep"])))
             # **WHAT THE PRUNE CANNOT SEE IS PART OF THE PRUNE'S ANSWER.** The retention record
