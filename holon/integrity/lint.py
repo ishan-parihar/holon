@@ -1455,6 +1455,32 @@ def _class_name(binding: str) -> str:
     return b.strip()
 
 
+_MANIFEST: dict | None = None
+
+
+def invariant_manifest() -> dict:
+    """The repo's own `[checks.class]` declarations: name -> entry path.
+
+    Parsed once. A missing or unparseable manifest is an empty dict rather than a raise, so a
+    distribution that ships without one lints the same way it did before -- but then no
+    class-named binding resolves, which is the honest answer.
+    """
+    global _MANIFEST
+    if _MANIFEST is None:
+        _MANIFEST = {}
+        mf = DIST / "docs" / "decisions" / "checks.toml"
+        if mf.is_file():
+            import tomllib
+            try:
+                data = tomllib.loads(mf.read_text())
+                for name, body in (data.get("checks", {}) or {}).get("class", {}).items():
+                    if isinstance(body, dict) and body.get("entry"):
+                        _MANIFEST[name] = body["entry"]
+            except Exception:
+                _MANIFEST = {}
+    return _MANIFEST
+
+
 def binding_resolves(binding: str, declared) -> bool:
     """Does a decision record's `binding` name something that enforces it?
 
@@ -1489,6 +1515,13 @@ def binding_resolves(binding: str, declared) -> bool:
     # `tools/invariants/gate-closed.sh` disabled AD-001's bound check and lint stayed green: the
     # class still resolved, in a config the repo cannot read. MEASURED 2026-11-25 (the owner's
     # finding). A class-named binding now resolves to its script here, by extension.
+    # The repo's own manifest, not the instance's. A class resolves when this distribution
+    # declares it AND the script it names is a file that can actually be run.
+    entry = invariant_manifest().get(rel)
+    if entry:
+        p = DIST / entry
+        if p.is_file() and p.stat().st_size > 0 and os.access(p, os.X_OK):
+            return True
     inv = DIST / "tools" / "invariants"
     if inv.is_dir():
         for cand in inv.glob(f"{rel}.*"):
