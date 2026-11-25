@@ -57,7 +57,7 @@ unconditionally at `service.py:4483`)
 |---|---|---|---|
 | A1 | 600-row population, exceeds the 2-min tick | **24 rows, 0 NULL**, 15 already settled | scale wrong, **risk latent** |
 | A6 | failed works' runs never reclaimed | 314 such runs, **0 inside any retention window** | **no disk leak today** |
-| A3 | 4 firings gate a working automation | **154 `result_landed` = 15.9% of failures**, 19 agent-mode gates | live, and larger than claimed |
+| A3 | 4 firings gate a working automation | **154 `result_landed` = 15.9% of failures**; **28** agent-mode gates live (not 19 -- corrected 2026-11-25) | live, and larger than claimed |
 
 **A2 · The arbiter reads a floors key the reading never produces, so Branch E is refused once
 integrity debt is non-zero** (`holon/integrity/balance.py:519`, producer `:450`)
@@ -272,7 +272,19 @@ not exist.
 7. Each row lands with a guard test and a `docs/REGRESSION.md` row in the same commit (law 9); the
    gate is `lint --strict` adding no finding plus the row's own test.
 
-## 9. Verification log
+## 9. The live gates, for the Chair (none released)
+
+**28 agent-mode gates** on the live instance (corrected from the 19 quoted earlier in this
+session), out of 96 total: 53 efficacy, 28 agent, 15 operational. By subject: 17 `work:`, 7
+`schedule:`, 4 `template:`. By cause: 23 `failed:`, 4 `timeout:`, 1 `TransitionError:`.
+
+**0 of the 96 carry a `check_id`**, so `enter_probing` refuses every one and only the Chair's
+`release()` clears them. The full list is in `research/gates-for-the-chair.txt`.
+
+None were released. The breaker's own contract makes release a Chair act, and a bookkeeping
+artefact is not a reason to spend that authority without a per-subject reading.
+
+## 10. Verification log
 
 | Row | Re-derived how | Verdict |
 |---|---|---|
