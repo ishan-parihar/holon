@@ -1,0 +1,66 @@
+# The repo's own declaration of its integrity falsifiers.
+#
+# An AD's `binding:` names a check. Until this file existed the only place that name resolved was
+# the LIVE INSTANCE's `[checks.class.<name>]` in `$HOLON_HOME/holon.toml` -- a file this
+# distribution cannot read. So deleting `tools/invariants/gate-closed.sh` disabled AD-001's bound
+# check and `holon lint` stayed green: the class still resolved, somewhere else.
+#
+# An instance may PARAMETERIZE or ENABLE a class. It may not define one this repo cannot see.
+# `holon integrity` runs every entry marked cadence = "tick"; lint proves each entry exists,
+# is executable, and parses.
+
+[checks.class.gate-closed]
+entry = "tools/invariants/gate-closed.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "nothing reaches a real person without the gate"
+
+[checks.class.no-organism-path]
+entry = "tools/invariants/no-organism-path.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "no live surface names the retired organism tree"
+
+[checks.class.four-axes-current]
+entry = "tools/invariants/four-axes-current.py"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "a superseded axis is not current again, and a ratified one is"
+
+[checks.class.units-answer]
+entry = "tools/invariants/units-answer.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "every capability answers its own contract"
+
+[checks.class.single-writer]
+entry = "tools/invariants/single-writer.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "one writer owns the work store, and the store is whole"
+
+[checks.class.memory-store]
+entry = "tools/invariants/memory-store.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "the memory store is whole and has one writer"
+
+[checks.class.forge-task-boundary]
+entry = "tools/invariants/forge-task-boundary.sh"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "a forge task never crosses into the work graph"
+
+[checks.class.agent-reach]
+entry = "tools/invariants/agent-reach.py"
+cadence = "tick"
+timeout_s = 120
+read_only = true
+why = "every agent reach is declared and current"

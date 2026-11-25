@@ -5139,3 +5139,28 @@ class AnInvariantScriptResolvesItsBinding(KernelCase):
         # AD-008 names `agent-uid`, which is a check in neither place: no instance class, no
         # script, no test. It must keep failing, or the rule above is vacuous.
         self.assertFalse(binding_resolves("agent-uid", {}))
+
+
+class AnInvariantIsBoundToARealScript(KernelCase):
+    """A class-named binding resolves through a REPO-OWNED manifest to a runnable falsifier.
+
+    MEASURED 2026-11-25 (Hydrogen round 4, CONFIRMED, then verified against the tree): the
+    instance's `[checks.class]` entries name command paths in `$HOLON_HOME/holon.toml`, which this
+    distribution cannot read. A binding that resolves only there is documentation. The manifest is
+    the repo's own declaration, so `holon lint` can prove the script exists, is executable, and
+    parses -- and a deleted falsifier is an error rather than a silent gap.
+    """
+
+    def test_every_manifest_entry_names_a_script_that_can_run(self):
+        from holon.integrity import lint
+        man = lint.invariant_manifest()
+        self.assertTrue(man, "the repo declares its falsifiers")
+        for name, entry in man.items():
+            p = lint.DIST / entry
+            self.assertTrue(p.is_file(), f"{name}: {entry} exists")
+            self.assertGreater(p.stat().st_size, 0, f"{name}: {entry} is not empty")
+            self.assertTrue(os.access(p, os.X_OK), f"{name}: {entry} is executable")
+
+    def test_a_class_bound_to_a_deleted_script_stops_resolving(self):
+        from holon.integrity import lint
+        self.assertFalse(lint.binding_resolves("no-such-invariant", {}))
