@@ -39,7 +39,7 @@ class TheWireIsWhatWasMeasured(unittest.TestCase):
     def test_the_notification_kinds_are_the_ones_jcode_sends(self):
         c = self._client()
         kinds = c.update_kinds
-        for k in ("agent_message_chunk", "tool_call_update", "available_commands_update"):
+        for k in ("agent_message_chunk", "tool_call_update"):
             self.assertIn(k, kinds, f"{k} is what jcode sends and is not parsed")
 
     def test_a_text_chunk_becomes_a_message(self):
@@ -160,6 +160,36 @@ class TheScopeAnswersTheRuntime(unittest.TestCase):
             "id": 8, "method": "session/request_permission",
             "params": {"sessionId": "nobody", "options": [{"optionId": "allow_once"}]}}))
         self.assertEqual([], answered)
+
+
+class TheCommandListIsEitherReadOrGone(unittest.TestCase):
+    """G-10. `available_commands_update` was parsed into nothing and no surface read it.
+
+    The agent's own command list is not actionable here: the reader types the ADAPTER's commands,
+    and the runtime's list (`/model`, `/clear`) has no path into this surface. A parsed update
+    nobody reads is a promise, so it is deleted rather than kept for a future that has no caller.
+    """
+
+    def test_the_constant_names_only_what_is_acted_on(self):
+        self.assertEqual(("agent_message_chunk", "tool_call_update"),
+                         _acp.UPDATE_KINDS,
+                         "a kind nothing acts on is a promise the code keeps making")
+
+    def test_the_parser_does_not_branch_on_the_deleted_kind(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "adapters" / "telegram" /
+               "acp_client.py").read_text()
+        # CODE, NOT PROSE: the comment that explains the deletion necessarily names it, so a
+        # whole-file assertion would fail on the explanation.
+        code = [line for line in src.splitlines()
+                if "available_commands_update" in line and "kind" in line]
+        self.assertEqual([], code, "the dead branch came back")
+
+    def test_an_agent_update_that_is_not_acted_on_is_ignored_not_raised(self):
+        """The runtime still SENDS it; ignoring one must not raise or wedge the turn."""
+        self.assertEqual([], _acp.parse_update(
+            {"sessionUpdate": "available_commands_update",
+             "availableCommands": [{"name": "model", "description": "switch model"}]}))
 
 
 class OneBadLineDoesNotKillTheReader(unittest.TestCase):

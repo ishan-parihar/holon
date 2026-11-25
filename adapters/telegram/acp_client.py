@@ -14,7 +14,7 @@ of this existed:
   model a turn actually runs on, not this file)
 - `session/prompt` → the turn, and the agent's output arrives as **`session/update`
   notifications**, not as the result: `agent_message_chunk` (text), `tool_call_update` (a tool
-  call, with its arguments and result), `available_commands_update` (the command list).
+  call, with its arguments and result). `available_commands_update` also arrives and is ignored.
 - `agent_thought_chunk` is **not sent by this build** (grepped the binary: 0 hits), which is why
   `UPDATE_KINDS` has three entries and not the four the design record guessed.
 
@@ -44,7 +44,7 @@ from holon.core.vocab import CHAIR, POSTURE, ROLE_STAGES
 
 # The update kinds jcode 1.1.0 actually emits. A kind outside this set is IGNORED rather than
 # raised on: an unknown update from a newer build is a log line, not a dead conversation.
-UPDATE_KINDS = ("agent_message_chunk", "tool_call_update", "available_commands_update")
+UPDATE_KINDS = ("agent_message_chunk", "tool_call_update")
 
 # The scope a role grants. `execute` is the only stage whose posture is `act` (vocab.POSTURE).
 ACT = "act"
@@ -164,9 +164,10 @@ def parse_update(params: dict) -> list:
     if not isinstance(params, dict):
         return []
     kind = params.get("sessionUpdate") or params.get("session_update")
-    if kind in (None, "", "available_commands_update"):
-        # `available_commands_update` is the agent's own command list. Parsed for a future
-        # `/model`, ignored today because no surface reads it yet.
+    if kind in (None, ""):
+        # `available_commands_update` arrives (the agent's own command list) and is ignored: the
+        # reader types THIS surface's commands, and the runtime's list has no path into it. It is
+        # deliberately absent from UPDATE_KINDS rather than parsed for a caller that never came.
         return []
     upd = params.get("update") or params
     if kind == "agent_message_chunk":
