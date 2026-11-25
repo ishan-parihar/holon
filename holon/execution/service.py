@@ -5641,11 +5641,15 @@ class Kernel:
         # DEFAULT 8, NOT 0. `0` is the operator's explicit "unbounded", so a default of 0 would
         # mean an instance that declares nothing silently loses the bound -- the fail-open
         # direction this must not go. The default is a real number.
-        cap = self.config.get("budget", {}).get("max_script_spawns_per_tick", 8)
+        default = 8
+        cap = self.config.get("budget", {}).get("max_script_spawns_per_tick", default)
         try:
             return max(0, int(cap))
         except (TypeError, ValueError):
-            return 0
+            # THE DEFAULT, NOT 0. `0` is the operator's explicit "unbounded", so a typo that
+            # returned 0 silently LIFTED the bound -- the fail-open direction this method exists
+            # to prevent. MEASURED 2026-11-25 (Hydrogen round 4): "eight" returned 0.
+            return default
 
     def over_budget(self) -> list[str]:
         """Departments at a cap: their stages wait on the board until the department is under it again.
