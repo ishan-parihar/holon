@@ -5005,9 +5005,16 @@ class Kernel:
             return None
         try:
             with write_txn(self.wconn):
+                # `outcome = 'dispatched'` IS A REFINEMENT, NOT A FINISHED ROW. `_dispatch`
+                # records `dispatched` BEFORE it runs the body, so a harness that then dies must be
+                # able to refine that row to `crashed` -- the crash handler is the second writer by
+                # design. What must not happen is a second writer replacing a row that already
+                # carries a CONCLUSION (`refused`, `spawn_failed`, or a reaper's `crashed`), which
+                # is the race this guard exists for.
                 cur = self.wconn.execute(
                     "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
-                    "run_id=COALESCE(?, run_id) WHERE id=? AND finished_at IS NULL",
+                    "run_id=COALESCE(?, run_id) WHERE id=? "
+                    "AND (finished_at IS NULL OR outcome = 'dispatched')",
                     (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
                 if not cur.rowcount:
                     # SOMEBODY ELSE ALREADY CLOSED THIS ROW. The reaper selects
