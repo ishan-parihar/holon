@@ -7,7 +7,7 @@ tags: [audit, plan, ponytail, telegram, surface, driver]
 
 # What is left, in the three buckets
 
-**Status:** proposed · **Date:** 2026-11-25
+**Status:** shipped · **Date:** 2026-11-25
 **Load assumed:** one operator, two long-poll processes, one turn per thread at a time.
 **Method:** `/ponytail-audit` over the surface layer and the seams the last two rows touched. Every
 finding below names a line and a case; none is a style preference.
@@ -142,3 +142,34 @@ touches.
 - R-1: the three screens render identically through one builder (the existing screen tests).
 - R-2: the doctor's line carries the uptime, or the key is gone from `_beat`.
 - U-1: `lint` runs the manifest and fails on a claim whose probe fails.
+
+---
+
+## §6 Execution record
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| B-1 | `c0933de` | 292 | `config` caches only a read that produced sections — the root cause one layer below row 290 |
+| B-3 | `c0933de` | 293 | three outcomes: answered, empty, unavailable; `agent_empty` counted apart |
+| R-2 | `c0933de` | 294 | `started` is read at last (`telegram.uptime` at 6 h) |
+| B-4 | `7c47053`-series | 295 | a 409 carries our own pid, so a refused long-poll reads as "another process holds it" |
+| U-1 | same | 296 | `tools/tg_claims.py` — buttons / binding / config, a probe each |
+| R-1 | `0362cfc` | 297 | `_agent_rows()` composes the picker's rows once |
+| U-2 | `0362cfc` | — | the README carries the end-to-end recipe, the manifest, and the rule |
+
+**Two findings withdrawn on execution.**
+
+- **R-1 was smaller than stated.** `_agents_door` is a redirect for the dashboard, not a third
+  copy of the picker; only `_picker` and `_switch_rows` shared rows. The merge is one function.
+- **B-2's check was right and my first reading of it was wrong.** `stale_units` takes an EPOCH.
+  I fed it `ActiveEnterTimestampMonotonic`, which is a duration, and it reported both fresh units
+  as ten-hour-old. Corrected with `ActiveEnterTimestamp` through `date -d … +%s`: both units are
+  132 s old and neither is stale. The trap is now written into the function's docstring.
+
+**Verified after the last commit:** 408 adapter tests green (the two failures are the
+pre-existing live-schema ones, reproduced on a clean tree at `HEAD~1`), `tests-first: ok`,
+strict lint 6 errors — all peers' `ref.guard` rows, identical at `HEAD~4` — and the README's own
+recipe run against the live instance: `buttons OK`, `binding OK`, `config OK`.
+
+**Deployed:** both units restarted; heartbeats carry `flood_waits`, `agent_failures` and
+`agent_empty`, all zero.
