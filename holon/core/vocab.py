@@ -206,6 +206,13 @@ BREAKER_BOUNDARIES = ("dispatch", "execution", "contract_rubric", "verification_
 # because the second attempt is the first approach again.
 BREAKER_THRESHOLDS = {"agent": 4, "operational": 1, "efficacy": 1, "rubric": 2}
 
+# The probe window for a BODY lane, in seconds. NOT a member of BREAKER_THRESHOLDS: that
+# dict is keyed by FAILURE_MODE and a test asserts the two sets are equal. A script that
+# has not reported in 900s is wedged; a body that has not reported in 900s is thinking.
+# Measured 2026-11-25: six released gates all reverted at exactly 900s while one body run
+# was still legitimately in flight with a 0-byte log.
+BODY_PROBE_WINDOW_S = 1800
+
 # THE AUTOMATION LIFECYCLE. An automation earns autonomy; it is not assumed it.
 #
 #   proposed   -- declared, never run

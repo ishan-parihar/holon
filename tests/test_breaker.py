@@ -1508,6 +1508,81 @@ class StuckProbingCase(unittest.TestCase):
         self.assertEqual(self.b.revert_stale_probes(), 0)
 
 
+class ProbeWindowIsTheLanes(unittest.TestCase):
+    """A script that has not reported in 900s is wedged; a body that has not is thinking.
+
+    Measured live 2026-11-25: six design-aesthetics gates were released and ALL SIX reverted
+    at exactly 900s, while one `full`-lane body run was still legitimately in flight with a
+    0-byte log. The one gate that cleared that day was a SCRIPT lane, which ran in seconds.
+    """
+
+    def setUp(self):
+        import sqlite3
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
+        self.conn.executescript("""
+        CREATE TABLE automation_gates (subject_key TEXT, stage TEXT, "state" TEXT, mode TEXT,
+          streak INT, gated_at TEXT, probe_at TEXT, check_id TEXT, note TEXT,
+          PRIMARY KEY(subject_key,stage));
+        CREATE TABLE tasks (id TEXT, parent_id TEXT, lane TEXT);
+        """)
+        self.b = breaker.Breaker(self.conn)
+        self.old = "2020-01-01T00:00:00.000000Z"
+
+    def _gate(self, subject, stage, lane):
+        self.conn.execute("INSERT INTO tasks VALUES (?,?,?)", (subject.split(":")[1], None, lane))
+        # `agent` allows one retry, so ONE failure leaves the row `retrying` and `release`
+        # refuses it -- it is not a gate yet. Reach the threshold first.
+        for _ in range(breaker.vocab.BREAKER_THRESHOLDS["agent"]):
+            self.b.record_failure(subject, stage, "agent", note="exit 1")
+        self.assertTrue(self.b.release(subject, stage, by="chair"),
+                        "the fixture must produce a released gate")
+        self.conn.execute("UPDATE automation_gates SET probe_at=? WHERE subject_key=?",
+                          (self.old, subject))
+
+    def test_a_stale_script_probe_reverts(self):
+        self._gate("work:w1", "execute", "script")
+        self.assertEqual(self.b.revert_stale_probes(), 1)
+        self.assertEqual(self.b.gate("work:w1", "execute")["state"], "gated")
+
+    def test_a_stale_body_probe_survives_the_script_window(self):
+        """The defect: a body still thinking is reverted as if it were wedged.
+
+        Aged past the SCRIPT window but inside the BODY one -- 2020 is past every window
+        and would revert correctly, proving nothing.
+        """
+        from datetime import datetime, timedelta, timezone
+        self._gate("work:w2", "plan", "full")
+        just_old = (datetime.now(timezone.utc) - timedelta(seconds=1000)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        self.conn.execute("UPDATE automation_gates SET probe_at=? WHERE subject_key='work:w2'",
+                          (just_old,))
+        self.assertEqual(self.b.revert_stale_probes(), 0,
+                         "1000s is past the script window but inside the body's 1800s")
+        self.assertEqual(self.b.gate("work:w2", "plan")["state"], "probing")
+
+    def test_a_body_past_its_own_window_does_revert(self):
+        self._gate("work:w3", "plan", "full")
+        long_ago = "2020-01-01T00:00:00.000000Z"
+        self.conn.execute("UPDATE automation_gates SET probe_at=?", (long_ago,))
+        self.b.body_window_s = 1          # a window that has certainly passed
+        self.assertEqual(self.b.revert_stale_probes(), 1)
+
+    def test_the_note_names_the_real_cause(self):
+        """It used to keep the ORIGINAL class, so an operator read 'failed again'."""
+        self._gate("work:w4", "execute", "script")
+        self.b.revert_stale_probes()
+        note = self.b.gate("work:w4", "execute")["note"]
+        self.assertIn("probe inconclusive", note)
+        self.assertIn("exit 1", note, "the original class is kept, not replaced")
+
+    def test_a_schedule_subject_keeps_the_short_window(self):
+        """A schedule-keyed gate is about a FIRING; one that does not happen is not coming."""
+        self.assertEqual(self.b._probe_lane("schedule:sch_1", "plan"), "script")
+        self.assertEqual(self.b._probe_lane("template:t1", "plan"), "script")
+
+
 class SweepWiringCase(unittest.TestCase):
     """Every mechanism the breaker offers must be reachable from the heartbeat.
 
@@ -1794,6 +1869,8 @@ class ASecondFailureMustNotUnlockCase(unittest.TestCase):
     def setUp(self):
         import sqlite3, pathlib
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             MIGRATION.read_text())
@@ -1854,6 +1931,8 @@ class SameDayProbeRevertsCase(unittest.TestCase):
     def setUp(self):
         import sqlite3, pathlib
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             MIGRATION.read_text())
@@ -1918,6 +1997,8 @@ class ARunFailureNamesItsCheckCase(unittest.TestCase):
     def setUp(self):
         import sqlite3, pathlib
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             MIGRATION.read_text())
@@ -2031,6 +2112,8 @@ class GatedAtAnyStageCase(unittest.TestCase):
     def setUp(self):
         import sqlite3, pathlib
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             MIGRATION.read_text())
@@ -2079,6 +2162,8 @@ class AnUnclassifiedFailureDoesNotFreezeCase(unittest.TestCase):
     def setUp(self):
         import sqlite3, pathlib
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(
             MIGRATION.read_text())
@@ -2158,6 +2243,8 @@ class AGateStopsTheWholeWorkCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
@@ -2220,6 +2307,8 @@ class TheWriterMatchesTheReaderCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
@@ -2361,6 +2450,8 @@ class SweepUsesTheTerminalStatusesCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
@@ -2498,6 +2589,8 @@ class SweepCoversEverySubjectPopulationCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
@@ -2581,6 +2674,8 @@ class AdoptedGatesMatchOnUnitCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,
@@ -2652,6 +2747,8 @@ class TheClaimPathStaysIndexedCase(unittest.TestCase):
     def setUp(self):
         import sqlite3
         self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row   # the kernel connection sets this; a
+        # tuple without it makes row["state"] a TypeError and hides the real result
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript("""
         CREATE TABLE tasks (id TEXT PRIMARY KEY, parent_id TEXT, stage TEXT, status TEXT,

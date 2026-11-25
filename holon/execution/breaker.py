@@ -134,6 +134,10 @@ class Breaker:
 
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        # A body lane thinks; a script lane runs. A probe in a body lane gets a window
+        # sized for thinking, or a slow body can never clear its own gate -- which is
+        # exactly what six design-aesthetics releases measured on 2026-11-25.
+        self.body_window_s = getattr(vocab, "BODY_PROBE_WINDOW_S", 1800)
 
     # ── reads ────────────────────────────────────────────────────────────────────
     def gate(self, subject: str, stage: str) -> sqlite3.Row | None:
@@ -241,15 +245,22 @@ class Breaker:
         return state
 
     def revert_stale_probes(self, older_than_s: int = 900) -> int:
-        """Return probes older than `older_than_s` to `gated`. Returns the count reverted.
+        """Return probes older than their lane's window to `gated`. Returns the count reverted.
 
         `probe_at` was written when a gate was released and cleared when it resolved, and nothing
         read it. This is the read: a probe opened fifteen minutes ago with no run behind it is not in
         flight, and a reader must not be told it is.
 
-        Fifteen minutes because the heartbeat is two minutes: a probe that has not resolved in seven
-        ticks was not going to. The row goes back to `gated`, which is the honest state -- it is
-        visible in `lifecycle gates` and the Chair can release it again.
+        THE WINDOW IS THE LANE'S, NOT ONE NUMBER. Measured live 2026-11-25: six design-aesthetics
+        gates were released and ALL SIX reverted at exactly 900s. One probe had started a `full`-lane
+        body run that was still running, 0-byte log, sixteen minutes in -- a body that thinks for
+        longer than fifteen minutes can never clear its own gate, so the release was correct and the
+        outcome was still nothing. The one gate that DID clear that day was a SCRIPT lane, which ran
+        in seconds. A script that has not reported in fifteen minutes is wedged; a body that has not
+        reported in fifteen minutes is thinking. One constant cannot tell those apart.
+
+        `older_than_s` stays the DEFAULT (the script window) so existing callers and tests are
+        unchanged; a row whose work is a body lane gets `body_window_s` instead.
 
         Called from the heartbeat beside `sweep_orphans`, which does the same job for a gate whose
         subject went away.
@@ -262,18 +273,48 @@ class Breaker:
         # un-excluded, until the next UTC day -- 24 hours, not the fifteen minutes this method
         # promises. Round 9 fixed this exact class of bug in `window.py`; round 15 reintroduced
         # it here.
-        cutoff = _utcnow() - timedelta(seconds=int(older_than_s))
-        cut = cutoff.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        n = self.conn.execute(
-            "SELECT count(*) FROM automation_gates WHERE state='probing' AND probe_at IS NOT NULL "
-            "AND probe_at < ?", (cut,)).fetchone()[0]
-        if not n:
+        now = _utcnow()
+        rows = self.conn.execute(
+            "SELECT subject_key, stage, probe_at FROM automation_gates "
+            "WHERE state='probing' AND probe_at IS NOT NULL").fetchall()
+        stale = []
+        for subject, stage, probe_at in rows:
+            window = self.body_window_s if self._probe_lane(subject, stage) == "body" \
+                else older_than_s
+            cut = (now - timedelta(seconds=int(window))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            if probe_at < cut:
+                stale.append((subject, stage))
+        if not stale:
             return 0
-        self.conn.execute(
-            "UPDATE automation_gates SET state='gated', probe_at=NULL, gated_at=? "
-            "WHERE state='probing' AND probe_at IS NOT NULL AND probe_at < ?",
-            (_now(), cut))
-        return int(n)
+        # A NOTE THAT NAMES THE REAL CAUSE. The row used to keep its original failure class
+        # (`failed: command_error released by chair`), so an operator read "it failed again"
+        # when the truth was "the probe never reported". `record_probe_failure` is a different
+        # event with a different meaning and must not be used here.
+        for subject, stage in stale:
+            self.conn.execute(
+                "UPDATE automation_gates SET state='gated', probe_at=NULL, gated_at=?, "
+                "note=coalesce(note,'')||' | probe inconclusive: no result within the lane window' "
+                "WHERE subject_key=? AND stage=?", (_now(), subject, stage))
+        return len(stale)
+
+    def _probe_lane(self, subject: str, stage: str) -> str:
+        """`body` when the gated work runs in a body lane, else `script`.
+
+        A `schedule:`/`template:` subject has no work of its own to read a lane from, so it
+        answers `script` and keeps the short window: those gates are about a FIRING, and a
+        firing that does not happen in fifteen minutes is not coming.
+        """
+        wid = subject.split(":", 1)[1] if ":" in subject else ""
+        if not wid:
+            return "script"
+        try:
+            row = self.conn.execute(
+                "SELECT t.lane FROM tasks t WHERE t.id=? OR t.parent_id=? LIMIT 1",
+                (wid, wid)).fetchone()
+        except sqlite3.OperationalError:
+            return "script"          # a fixture without `tasks` keeps the old behaviour
+        lane = (row[0] if row else None) or "script"
+        return "script" if lane == "script" else "body"
 
     def sweep_orphans(self) -> int:
         """Drop gates whose subject has no work left to gate. Returns the count dropped.
