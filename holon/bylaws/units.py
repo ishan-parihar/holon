@@ -283,8 +283,10 @@ def audit(k, days: int = 7) -> dict:
       exercised  which bricks were in scope for a run, and how often (the `run_capabilities` rows)
       redundant  which services share a `function` -- a candidate generator, NOT a verdict: the
                  reader opens the pairs and rules, because `govern x3` is three distinct verbs
-      missing    what exists and no unit declares (`capability.undeclared`), plus the stages refused for
-                 want of a route
+      missing    what exists and no unit declares (`capability.undeclared`). It does NOT
+                 count the stages refused for want of a route: no reader produces that
+                 number, and a docstring naming a producer that does not exist reads as
+                 the wiring proof -- which is how this line came to promise it
       stale      units nobody has had in scope for `days` -- the reader sees each unit's own
                  `updated_at`, because the table has no "added on" and a proxy for it is a lie
 
