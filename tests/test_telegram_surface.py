@@ -489,6 +489,139 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class AFloodWaitDoesNotParkThePoller(unittest.TestCase):
+    """Red team R-3. `_send` slept `min(retry_after, 30)` on the poll loop, so one rate-limited
+    chat stopped every other chat's updates for up to half a minute.
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        return Bot(api, k, _scratch("flood"), surface="conversational"), api
+
+    def test_the_sleep_is_bounded_to_a_few_seconds(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 30}}
+                return {"ok": True}
+
+        bot.api = _Api()
+        slept = []
+        with mock.patch.object(_adapter.time, "sleep", lambda s: slept.append(s)):
+            bot._send(42, "hello")
+        self.assertTrue(slept, "the flood wait was not honoured at all")
+        self.assertLessEqual(max(slept), _adapter.MAX_RETRY_SLEEP_S,
+                             "a flood wait parked the poll loop")
+
+    def test_the_wait_is_counted_for_the_heartbeat(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True}
+
+        bot.api = _Api()
+        before = bot._flood_waits
+        with mock.patch.object(_adapter.time, "sleep", lambda s: None):
+            bot._send(42, "hello")
+        self.assertEqual(before + 1, bot._flood_waits,
+                         "a rate-limited surface is invisible to the operator")
+
+
+class TheFallbackAndTheRetryAreHonest(unittest.TestCase):
+    """Red team R-1/R-2. The plain fallback re-sent the CONVERTED text, so the reader got the
+    escape characters; and a retry after a 5xx can post the answer twice, because a 5xx or a
+    timeout may already have been delivered (hermes keeps MAY_HAVE_DELIVERED for exactly this).
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, _scratch("fallback"), surface="conversational")
+        return bot, api
+
+    def test_the_plain_fallback_delivers_the_original_text(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                api.sent.append((method, payload))
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if payload.get("parse_mode") == "MarkdownV2":
+                    return {"ok": False, "error_code": 400,
+                            "description": "can't parse entities"}
+                return {"ok": True}
+
+        bot.api = _Api()
+        original = "1. a.b — c! (d) **bold**"
+        self.assertTrue(bot._send(42, original, markdown=True))
+        plain = [p for m, p in api.sent if m == "sendMessage"][-1]
+        self.assertEqual(original, plain["text"],
+                         "the fallback delivered the ESCAPED text, not the reply")
+        self.assertNotIn("\\", plain["text"])
+
+    def test_a_server_error_is_not_retried(self):
+        """A 5xx may have been delivered: resending it can answer twice."""
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "the answer"})()})()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                return {"ok": False, "error_code": 500}
+
+        bot.api = _Api()
+        bot.topic_employee = "emp_rook"
+        import io as _io
+        with contextlib.redirect_stderr(_io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual(1, calls["n"], "a may-have-delivered failure was resent")
+
+    def test_a_flood_wait_is_still_retried_once(self):
+        """The one failure Telegram says delivered nothing: the piece is resent."""
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                api.sent.append((method, payload))
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True}
+
+        bot.api = _Api()
+        with mock.patch.object(_adapter.time, "sleep", lambda s: None):
+            self.assertTrue(bot._send(42, "hello"))
+        self.assertEqual(2, calls["n"], "a flood wait was not retried")
+
+
 class AThreadCanBeStopped(unittest.TestCase):
     """G-8. `/cancel` cleared a pending confirmation; nothing interrupted a running turn.
 
@@ -690,7 +823,12 @@ class ARefusedSendIsReported(unittest.TestCase):
         self.assertIn("did not reach Telegram", err.getvalue(),
                       "the loss was silent and the record still says delivered")
 
-    def test_a_retryable_loss_is_retried_once(self):
+    def test_a_server_error_is_named_and_not_retried(self):
+        """R-2: a 5xx may have been delivered, so resending it can answer twice.
+
+        This test previously asserted the opposite -- that a 500 is retried once -- which was the
+        defect the red team found: the retry was written before the may-have-delivered rule.
+        """
         bot, api = self._bot()
         bot._acps = lambda: type("A", (), {
             "session": lambda s, *a, **kw: type("S", (), {
@@ -702,13 +840,294 @@ class ARefusedSendIsReported(unittest.TestCase):
                 if method != "sendMessage":
                     return {"ok": True}
                 calls["n"] += 1
-                return {"ok": False, "error_code": 500} if calls["n"] == 1 else {"ok": True}
+                return {"ok": False, "error_code": 500}
 
         bot.api = _Api()
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
             bot._answer_locked(42, "hi", 11)
-        self.assertEqual(2, calls["n"], "a retryable send was not retried")
+        self.assertEqual(1, calls["n"], "a may-have-delivered failure was resent")
+        self.assertIn("did not reach Telegram", err.getvalue())
 
+
+class TheFallbackAndTheRetryAreHonest(unittest.TestCase):
+    """Red team R-1/R-2. The plain fallback re-sent the CONVERTED text, so the reader got the
+    escape characters; and a retry after a 5xx can post the answer twice, because a 5xx or a
+    timeout may already have been delivered (hermes keeps MAY_HAVE_DELIVERED for exactly this).
+    """
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        bot = Bot(api, k, _scratch("fallback"), surface="conversational")
+        return bot, api
+
+    def test_the_plain_fallback_delivers_the_original_text(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                api.sent.append((method, payload))
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if payload.get("parse_mode") == "MarkdownV2":
+                    return {"ok": False, "error_code": 400,
+                            "description": "can't parse entities"}
+                return {"ok": True}
+
+        bot.api = _Api()
+        original = "1. a.b — c! (d) **bold**"
+        self.assertTrue(bot._send(42, original, markdown=True))
+        plain = [p for m, p in api.sent if m == "sendMessage"][-1]
+        self.assertEqual(original, plain["text"],
+                         "the fallback delivered the ESCAPED text, not the reply")
+        self.assertNotIn("\\", plain["text"])
+
+    def test_a_server_error_is_not_retried(self):
+        """A 5xx may have been delivered: resending it can answer twice."""
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "the answer"})()})()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                return {"ok": False, "error_code": 500}
+
+        bot.api = _Api()
+        bot.topic_employee = "emp_rook"
+        import io as _io
+        with contextlib.redirect_stderr(_io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual(1, calls["n"], "a may-have-delivered failure was resent")
+
+    def test_a_flood_wait_is_still_retried_once(self):
+        """The one failure Telegram says delivered nothing: the piece is resent."""
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                api.sent.append((method, payload))
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True}
+
+        bot.api = _Api()
+        with mock.patch.object(_adapter.time, "sleep", lambda s: None):
+            self.assertTrue(bot._send(42, "hello"))
+        self.assertEqual(2, calls["n"], "a flood wait was not retried")
+
+
+class AThreadCanBeStopped(unittest.TestCase):
+    """G-8. `/cancel` cleared a pending confirmation; nothing interrupted a running turn.
+
+    A true mid-turn interrupt needs the poll loop to read updates while a turn blocks, which it
+    does not. The honest version is a reset: `/stop` drops the thread's sessions (and sends the
+    runtime a best-effort `session/cancel`), so the NEXT sentence starts clean.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("stop"), surface="conversational")
+        bot.topic_employee = "emp_rook"
+        dropped = []
+        bot._acps = lambda: type("A", (), {
+            "forget_thread": lambda s, t: dropped.append(t) or 1,
+            "session": lambda s, *a, **kw: None})()
+        return bot, api, dropped
+
+    def test_stop_drops_the_threads_sessions(self):
+        bot, api, dropped = self._bot()
+        bot._command(42, "/stop", topic=11)
+        self.assertEqual([11], dropped, "the thread kept the session that was going nowhere")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertTrue(sent, "the reader was not told")
+
+    def test_stop_with_nothing_running_says_so(self):
+        bot, api, dropped = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "forget_thread": lambda s, t: 0,
+            "session": lambda s, *a, **kw: None})()
+        bot._command(42, "/stop", topic=11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("Nothing to stop", sent[-1]["text"],
+                      "an empty stop reads as a broken one")
+
+    def test_stop_outside_a_thread_is_refused(self):
+        bot, api, _dropped = self._bot()
+        bot._command(42, "/stop")
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("thread", sent[-1]["text"].lower())
+
+
+class TheToolTheAgentRanIsNamed(unittest.TestCase):
+    """G-4. `parse_update` built a `ToolCall` and `Session.turn` kept only the text, so the
+    reader never learned that the agent had read a file or run a command before answering.
+
+    Hermes shows these as a progress overlay while the turn runs; our turn is synchronous, so the
+    honest version is one line on the reply naming the last tool that ran.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self, updates):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("tool"), surface="conversational")
+
+        batches = [list(b) for b in updates]
+
+        class _Rpc:
+            primed = False
+
+            def request(self, method, params=None, timeout=None):
+                return {"ok": True}
+
+            def drain_notifications(self):
+                # `Session.turn` drains ONCE before the prompt (a previous turn's tail) and once
+                # after it. A fixture that answers both with the batch loses it to the first
+                # call -- which is how the first draft of this test measured an empty turn.
+                if not self.primed:
+                    self.primed = True
+                    return []
+                batch = batches.pop(0) if batches else []
+                return [{"method": "session/update", "params": u} for u in batch]
+
+        client = type("C", (), {"_rpc": _Rpc()})()
+        import adapters.telegram.acp_client as _acp
+        session = _acp.Session(client=client, session_id="s1", employee="emp_rook",
+                               roles=["hod"])
+        bot._acps = lambda: type("A", (), {"session": lambda s, *a, **kw: session})()
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_a_tool_call_is_named_in_the_reply(self):
+        bot, api = self._bot([[
+            {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Read",
+             "status": "running"},
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "three items"}}]])
+        bot._answer_locked(42, "hi", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertIn("Read", sent[-1]["text"],
+                      "the tool the agent ran was parsed and thrown away")
+
+    def test_a_turn_with_no_tool_says_nothing_extra(self):
+        bot, api = self._bot([[
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "three items"}}]])
+        bot._answer_locked(42, "hi", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertNotIn("🔧", sent[-1]["text"])
+
+    def test_the_line_does_not_follow_the_next_turn(self):
+        """A stale tool line is a claim about a turn that did not run it."""
+        bot, api = self._bot([
+            [{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Read",
+              "status": "completed"},
+             {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}],
+            [{"sessionUpdate": "agent_message_chunk", "content": {"text": "again"}}]])
+        bot._answer_locked(42, "hi", 11)
+        api.sent.clear()
+        bot._answer_locked(42, "again", 11)
+        sent = [p for m, p in api.sent if m == "sendMessage"]
+        self.assertNotIn("Read", sent[-1]["text"], "the previous turn's tool line was reused")
+
+
+class ARefusedSendIsReported(unittest.TestCase):
+    """G-5/G-6. `_send` returned a bool nobody read, and a 429's `retry_after` was ignored.
+
+    A turn that succeeded and a send that failed left the reader with nothing while
+    `_record_turn` filed the answer as delivered. A burst hit the per-chat flood limit and lost
+    every piece after the first.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("send"), surface="conversational")
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_a_flood_wait_is_slept_and_the_piece_is_resent(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True, "result": {"message_id": 1}}
+
+        bot.api = _Api()
+        slept = []
+        with mock.patch.object(_adapter.time, "sleep", lambda s: slept.append(s)):
+            ok = bot._send(42, "hello")
+        self.assertTrue(ok, "the piece was not resent after the flood wait")
+        self.assertEqual([0.01], slept, "the retry_after the runtime gave was ignored")
+        self.assertEqual(2, calls["n"])
+
+    def test_a_refusal_is_not_retried(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                calls["n"] += 1
+                return {"ok": False, "error_code": 403, "description": "Forbidden"}
+
+        bot.api = _Api()
+        self.assertFalse(bot._send(42, "hello"))
+        self.assertEqual(1, calls["n"], "a permanent refusal was retried")
+        self.assertTrue(bot._last_send_permanent)
+
+    def test_a_lost_answer_is_named_in_the_journal(self):
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "the answer"})()})()
+        bot.api = type("X", (), {"send": lambda s, m, p: {"ok": False, "error_code": 500}})()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            bot._answer_locked(42, "hi", 11)
+        self.assertIn("did not reach Telegram", err.getvalue(),
+                      "the loss was silent and the record still says delivered")
 
 class TheReaderSeesTheAgentWorking(unittest.TestCase):
     """G-2/G-3. A turn could take 120 s with nothing on the screen, and Telegram meters
