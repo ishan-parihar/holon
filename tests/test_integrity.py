@@ -5115,3 +5115,27 @@ class AMisTieredUnitRunsAHolonCommand(KernelCase):
         # NOT a source search for the old text: it appears in the predicate's own docstring, so
         # the absence assertion matched the explanation of the fix rather than the fix's absence.
         # The call-site assertion above is what catches the mutation.
+
+
+class AnInvariantScriptResolvesItsBinding(KernelCase):
+    """A class-named binding resolves to a falsifier IN THIS REPO, not only in the instance.
+
+    MEASURED 2026-11-25 (the owner's finding): `binding_resolves` resolves a binding by
+    `[checks.class]` name against the LIVE INSTANCE's `holon.toml`, or by test path. The seven
+    `tools/invariants/*` falsifiers for AD-001..AD-007 are bound in that instance config, which
+    this distribution cannot read -- so deleting `tools/invariants/gate-closed.sh` silently
+    disabled AD-001's bound check and lint stayed green. A binding that resolves nowhere in this
+    repo is documentation, which is the thing the owner asked to end.
+    """
+
+    def test_an_invariant_script_resolves_its_class_binding(self):
+        from holon.integrity.lint import binding_resolves
+        for name in ("gate-closed", "no-organism-path", "units-answer", "single-writer",
+                     "four-axes-current", "agent-reach"):
+            self.assertTrue(binding_resolves(name, {}), f"{name} has a falsifier in tools/")
+
+    def test_a_class_nothing_runs_does_not_resolve(self):
+        from holon.integrity.lint import binding_resolves
+        # AD-008 names `agent-uid`, which is a check in neither place: no instance class, no
+        # script, no test. It must keep failing, or the rule above is vacuous.
+        self.assertFalse(binding_resolves("agent-uid", {}))
