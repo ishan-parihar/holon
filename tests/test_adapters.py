@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
+import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -766,3 +767,37 @@ class ASlowClauseIsAReportNotAHang(KernelCase):
         row = {c["clause"]: c for c in self._run_with("stall", timeout_s=45)["clauses"]}["plan"]
         self.assertNotIn("read-only", row["detail"],
                          "a cutoff must not carry another clause's failure detail")
+
+
+class TheBudgetCoversTheDriverItMeasures(unittest.TestCase):
+    """A suite budget smaller than the driver's per-run ceiling can never score above 1/N.
+
+    MEASURED LIVE 2026-11-25: a driver declaring `timeout_s = 3600` against the suite's 3600 s
+    default budget had its FIRST clause eat the whole budget, and every later clause was reported
+    "out of time". That reads as a broken harness and is a broken measurement -- and it is why the
+    register's score for that adapter and the adapter README's disagreed.
+
+    Tested against the pure derivation rather than a real run: the suite is slow by construction,
+    and the rule is what needs pinning.
+    """
+
+    class _Drv:
+        def __init__(self, timeout_s):
+            self.timeout_s = timeout_s
+
+    def test_the_default_budget_covers_the_drivers_own_ceiling(self):
+        self.assertGreaterEqual(conformance.suite_budget(self._Drv(3600), ["plan"]), 3600,
+                                "the suite must be able to spend what the driver may take")
+
+    def test_the_default_scales_with_the_number_of_clauses(self):
+        two = conformance.suite_budget(self._Drv(600), ["driver", "plan"])
+        five = conformance.suite_budget(self._Drv(600), list(conformance.CLAUSES))
+        self.assertGreater(five, two, "more clauses need more room; a fixed ceiling cannot cover them")
+
+    def test_an_explicit_timeout_still_wins(self):
+        self.assertEqual(conformance.suite_budget(self._Drv(3600), ["plan"], timeout_s=120), 120,
+                         "the caller stating its patience is not asking for a verdict")
+
+    def test_a_driver_with_no_ceiling_falls_back_to_the_floor(self):
+        self.assertEqual(conformance.suite_budget(self._Drv(None), ["plan"]),
+                         conformance.DEFAULT_TIMEOUT_S)
