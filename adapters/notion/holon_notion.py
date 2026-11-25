@@ -39,6 +39,7 @@ import hmac
 import json
 import os
 import queue
+import re
 import secrets
 import socket
 import sqlite3
@@ -156,8 +157,23 @@ def _text(s: Any) -> list:
     return [{"type": "text", "text": {"content": s[:TEXT_MAX]}}] if s else []
 
 
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
+
+
 def _date(s: str | None) -> dict | None:
-    return {"start": s[:23] + "Z" if len(s) > 23 else s} if s else None
+    """A date Notion will accept, or None.
+
+    MEASURED LIVE 2026-11-25: one work row carried `Due = "not-a-date"` and Notion answered
+    `400 body.properties.Due.date.start should be a valid ISO 8601 date string`. The raise ended
+    the whole push, so 8,195 tasks and 2,407 runs never synced and the mirror sat dead for 19
+    days. A value the kernel cannot hold costs that row its date, never the sync.
+    """
+    if not s:
+        return None
+    s = s.strip()
+    if not _ISO_DATE.match(s):
+        return None
+    return {"start": s[:23] + "Z" if len(s) > 23 else s}
 
 
 def plain(prop: dict | None) -> str:
@@ -532,9 +548,27 @@ class Sync:
         return problems
 
     # outbound: Holon → Notion
+    def window_sql(self, e: Entity) -> str:
+        """The entity's SQL, narrowed to the mirror window when one is configured.
+
+        README: "Cost grows with history. Every work node, stage and run is a page, and the full
+        passes scan all of them; at scale this needs a mirror window (open work, plus terminal work
+        and runs from the last N days; older pages archived, never deleted from SQLite)." MEASURED
+        2026-11-25: 8,195 tasks and 2,407 runs against a paced API is hours per pass, so the window
+        is what makes the mirror a dashboard rather than an archive.
+        """
+        days = self.cfg.get("window_days")
+        if not days or e.key not in ("work", "runs"):
+            return e.sql
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+        if e.key == "work":
+            return (f"SELECT * FROM tasks WHERE status NOT IN ('done','failed','cancelled')"
+                    f" OR updated_at >= '{since}' ORDER BY depth, created_at, rowid")
+        return f"SELECT * FROM runs WHERE started_at >= '{since}' ORDER BY started_at"
+
     def rows(self, k) -> dict[str, list[dict]]:
         conn = k.wconn
-        out = {e.key: [dict(r) for r in conn.execute(e.sql)] for e in ENTITIES}
+        out = {e.key: [dict(r) for r in conn.execute(self.window_sql(e))] for e in ENTITIES}
         needs: dict[str, list[str]] = {}
         for r in conn.execute("SELECT task_id, needs_id FROM task_needs ORDER BY rowid"):
             needs.setdefault(r[0], []).append(r[1])
