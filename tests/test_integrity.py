@@ -4884,6 +4884,53 @@ class WhenNoEmployeeCanReachTheGradeTheQueueIsInvisibleCase(unittest.TestCase):
                       "and report only the grades that exceed every employee's ceiling")
 
 
+class TheUnreachableCeilingIsReadPerClassCase(KernelCase):
+    """The queue count must be compared against the class the work is in.
+
+    MEASURED LIVE 2026-11-25: 113 grade-3 `improvement` approvals sat above that class's G2
+    ceiling while the check stayed silent, because it computed `max(max_employee_grade(c) for c in
+    every class)` -- and the deciding row was the `*` G3 that `repair` re-imports through the `*`
+    fallback. The two source greps above pass on that code: the class-blind aggregation keeps every
+    string they look for. Only driving `doctor.run()` tells the two apart.
+    """
+
+    def _g3_on_improvement(self):
+        from holon.core import vocab
+        k = self.k
+        head = self.hod          # KernelCase's eng head, already active
+        # `*` G3 but `improvement` G2: the shadow that makes the class row the binding constraint.
+        k.set_authority(f"emp:{head}", "*", 3, "fixture", force=True)
+        k.set_authority(f"emp:{head}", "improvement", 2, "fixture", force=True)
+        w = k.work.add_work("novel", "do it", dept="eng", task_class="improvement")
+        a = k.work._add_stage(w, "approve", [])
+        k.wconn.execute("UPDATE tasks SET grade=3, approver=? WHERE id=?",
+                        (vocab.CHAIR, a["id"]))
+        k.wconn.commit()
+        return a["id"]
+
+    def _finding(self, k):
+        from holon.integrity import doctor
+        return [f for f in doctor.run(k) if f["check"] == "approvals.unreachable"]
+
+    def test_a_grade_above_the_class_ceiling_is_reported_with_its_class(self):
+        self._g3_on_improvement()
+        found = self._finding(self.k)
+        self.assertTrue(found, "a G3 approval above improvement's G2 ceiling must be reported")
+        self.assertIn("improvement", found[0]["message"],
+                      "and the finding names the class, because that is the row to widen")
+        self.assertIn("ceiling G2", found[0]["message"],
+                      "and the ceiling it compared against")
+
+    def test_raising_the_class_row_silences_it(self):
+        """The inverse, so a check that fires on every instance cannot pass."""
+        k = self.k
+        self._g3_on_improvement()
+        head = k.org.employees("eng")[0]["id"]
+        k.set_authority(f"emp:{head}", "improvement", 3, "fixture", force=True)
+        self.assertEqual(self._finding(k), [],
+                         "with the class row at G3 the queue is reachable and the check is quiet")
+
+
 class ASkippedScheduleNamesTheCauseItActuallyHasCase(unittest.TestCase):
     """A rule that names the wrong cause sends the operator somewhere else.
 
