@@ -16,6 +16,7 @@ statement about what the adapter WOULD send.
 """
 
 import contextlib
+import io
 import json
 import time
 import shutil
@@ -486,6 +487,96 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertLessEqual(params["limit"], 1,
                              "the probe asks for one update, not the whole inbox")
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
+
+
+class ARefusedSendIsReported(unittest.TestCase):
+    """G-5/G-6. `_send` returned a bool nobody read, and a 429's `retry_after` was ignored.
+
+    A turn that succeeded and a send that failed left the reader with nothing while
+    `_record_turn` filed the answer as delivered. A burst hit the per-chat flood limit and lost
+    every piece after the first.
+    """
+
+    ROW = {"chat_id": 42, "topic_id": 11, "employee_id": "emp_rook",
+           "title": "Rook", "minted_by": "kernel"}
+
+    def _bot(self):
+        api = FakeApi()
+        k = Holon(home="/tmp/does-not-matter", api=api)
+        k.actor = lambda i: vocab.CHAIR
+        k.run = lambda *a: "ok"
+        k.json = lambda *a: ([self.ROW] if a[:2] == ("topic", "list") else
+                             {"id": "emp_rook", "name": "Rook", "roles": ["hod"]}
+                             if a[:2] == ("emp", "show") else
+                             [{"id": "emp_rook", "name": "Rook"}] if a[:2] == ("emp", "list") else [])
+        bot = Bot(api, k, _scratch("send"), surface="conversational")
+        bot.topic_employee = "emp_rook"
+        return bot, api
+
+    def test_a_flood_wait_is_slept_and_the_piece_is_resent(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {"ok": False, "error_code": 429,
+                            "parameters": {"retry_after": 0.01}}
+                return {"ok": True, "result": {"message_id": 1}}
+
+        bot.api = _Api()
+        slept = []
+        with mock.patch.object(_adapter.time, "sleep", lambda s: slept.append(s)):
+            ok = bot._send(42, "hello")
+        self.assertTrue(ok, "the piece was not resent after the flood wait")
+        self.assertEqual([0.01], slept, "the retry_after the runtime gave was ignored")
+        self.assertEqual(2, calls["n"])
+
+    def test_a_refusal_is_not_retried(self):
+        bot, api = self._bot()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                calls["n"] += 1
+                return {"ok": False, "error_code": 403, "description": "Forbidden"}
+
+        bot.api = _Api()
+        self.assertFalse(bot._send(42, "hello"))
+        self.assertEqual(1, calls["n"], "a permanent refusal was retried")
+        self.assertTrue(bot._last_send_permanent)
+
+    def test_a_lost_answer_is_named_in_the_journal(self):
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "the answer"})()})()
+        bot.api = type("X", (), {"send": lambda s, m, p: {"ok": False, "error_code": 500}})()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            bot._answer_locked(42, "hi", 11)
+        self.assertIn("did not reach Telegram", err.getvalue(),
+                      "the loss was silent and the record still says delivered")
+
+    def test_a_retryable_loss_is_retried_once(self):
+        bot, api = self._bot()
+        bot._acps = lambda: type("A", (), {
+            "session": lambda s, *a, **kw: type("S", (), {
+                "turn": lambda s, text, **kw: "the answer"})()})()
+        calls = {"n": 0}
+
+        class _Api(FakeApi):
+            def send(self, method, payload):
+                if method != "sendMessage":
+                    return {"ok": True}
+                calls["n"] += 1
+                return {"ok": False, "error_code": 500} if calls["n"] == 1 else {"ok": True}
+
+        bot.api = _Api()
+        with contextlib.redirect_stderr(io.StringIO()):
+            bot._answer_locked(42, "hi", 11)
+        self.assertEqual(2, calls["n"], "a retryable send was not retried")
 
 
 class TheReaderSeesTheAgentWorking(unittest.TestCase):
