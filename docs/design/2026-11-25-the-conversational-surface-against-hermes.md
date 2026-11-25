@@ -7,7 +7,7 @@ tags: [audit, plan, ponytail, telegram, conversational, hermes]
 
 # The conversational surface against hermes: what is missing, in what order
 
-**Status:** proposed · **Date:** 2026-11-25
+**Status:** shipped · **Date:** 2026-11-25
 **Sources:** [`2026-11-25-the-two-surfaces-audited.md`](2026-11-25-the-two-surfaces-audited.md) (13 rows shipped),
 `agentic-harness/external-repos/hermes-agent` @ `ea405e49a5` (read-only reference, not a dependency).
 
@@ -185,3 +185,35 @@ Each row is one commit, tests first (law 9), with a ledger row naming its guards
 - G-7: `**x**`, `` `y` ``, a fence and a lone `*` all render, and a malformed reply falls back to
   plain rather than 400.
 - G-8: whatever is decided, a test fails if the affordance is absent while a turn is open.
+
+---
+
+## §8 Execution record
+
+All eight rows shipped, each one commit, tests first, with a ledger row naming its guards.
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| G-1 | `123d099` | 273 | `_entity_carry` closes an open entity at a piece's end and reopens it at the next; the last piece closes what it inherited |
+| G-3 + G-2 | `1271c91` | 274 | `_ChatActionBudget` (20/5 s, 40/30 s per chat) and `_TypingKeepAlive` (2 s, daemon, never awaited) |
+| G-5 + G-6 | `168c795` | 275 | `_send` reads `retry_after` and resends once; `_answer_locked` names a lost answer and retries once when it is not permanent |
+| G-4 | `043d5ce` | 277 | the last tool of a turn rides the reply as `🔧 …`, cleared per turn |
+| G-7 | `165786a` | 278 | `to_markdown_v2` converts fences, code, links, bold and italic; a 400 falls back to plain |
+| G-9 | `651474c` | 279 | a split message is numbered `(N/M)`; worst measured piece 3,508 of 4,096 bytes |
+| G-8 | `7575b38` | 280 | `/stop` drops the thread's sessions and says whether it stopped anything |
+| G-10 | `d98ba37` | 281 | `available_commands_update` deleted from `UPDATE_KINDS` and the parser |
+
+**Two rows the execution changed shape.** G-7's first converter returned its own input: the italic arm
+matched the OUTER two asterisks of `**bold**` and re-emitted the text, which no whole-string assertion
+could see because the input and the output were identical. G-4's first guard failed for the wrong reason
+(`ToolCall` has no `kind` attribute), and its fixture lost the batch to the pre-prompt drain.
+
+**Deliberately not done:** a true mid-turn interrupt. It needs the poll loop to read updates while a turn
+blocks; `/stop` is the honest reset and the help table says so.
+
+**Verified after the last commit:** 413 tests green, `tests-first: ok`, the conversational unit restarted
+on the new code (process 09:49:41, code 09:46:30) with a fresh pulse and no errors, and the live picker
+still resolving 10 agents.
+
+**Still open, not this plan's:** the dashboard token's long-poll has an external consumer (70 consecutive
+409s, begun before any of this work), and `code.dirty` is a peer's 14 uncommitted files.
