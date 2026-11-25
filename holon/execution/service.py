@@ -146,14 +146,35 @@ def _command_positions(cmd: str) -> list[tuple[list[str], str]]:
     A segment the splitter cannot read cleanly -- a redirection, a broken quote, a `$(...)` -- is
     dropped rather than guessed at. This gate DISABLES schedules, so anything ambiguous resolves to
     "the shell decides" instead of to a refusal.
+
+    THE SPLITTER RESPECTS QUOTES. Measured live 2026-11-24 (design-aesthetics gate
+    `work:tsk_01M82ZQVFC2NC3YY5HPN8SKAXG`): a script-lane command whose printf arguments contained
+    a markdown table's `|` characters was split at those pipes, and the fragments (`msg_id`,
+    `title`, `---`, ...) were then reported as command positions that do not resolve. The gate
+    refused a command that runs correctly -- `command_resolves` returned False for a body that
+    exits 0 -- and the error message named `mkdir`, which was never the offender. A `|` inside a
+    quoted string is data, not a pipe.
     """
     segments, buf, i = [], "", 0
+    quote = None
     while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            buf += ch
+            if ch == "\\" and i + 1 < len(cmd):
+                buf += cmd[i + 1]; i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch; buf += ch; i += 1
+            continue
         hit = next((t for t in _SEGMENT_SPLIT if cmd.startswith(t, i)), None)
         if hit:
             segments.append(buf); buf = ""; i += len(hit)
             continue
-        ch = cmd[i]
         buf += ch; i += 1
     segments.append(buf)
 
@@ -1453,23 +1474,11 @@ class Kernel:
         if change:
             change.update(self.set_authority(change["approver"], change["task_class"], change["to"], change["reason"],
                                              requested_by="kernel"))
-            # A NARROWED APPROVER MUST LOSE THE PLANS ALREADY WAITING ON THEM, for the same reason
-            # a widened one must gain them: `approver` is a snapshot written at mint, and the grant
-            # side has an explicit re-deriver (`reroute_approvals`) because a peer session measured
-            # 392 of 392 rows still naming the Chair after the widening. This call is the other half
-            # -- MEASURED LIVE 2026-11-24: an audit `disagree` demoted the CEO on `improvement`
-            # from G3 to G2, and the 108 grade-3 `improvement` approvals still named her with a
-            # ceiling of 2, so no one could give the signature the row was waiting for and nothing
-            # reported it. Re-route over the rows this change can affect, not the whole table: the
-            # demotion is one approver, and a full sweep would re-derive 350 rows on a judge step.
-            demoted = change["approver"]
-            rows = self.wconn.execute(
-                "SELECT id, parent_id, approver, grade FROM tasks "
-                "WHERE stage='approve' AND status='ready' AND approver=?", (demoted,)).fetchall()
-            if rows:
-                change["re_routed"] = self._reroute_ready(
-                    rows, "kernel",
-                    f"after {demoted} was narrowed to G{change['to']}")
+            # `set_authority` re-derives, so a demotion moves the rows it invalidated without a
+            # second call here. MEASURED LIVE 2026-11-24 (the reason this is not left to the
+            # caller): an audit `disagree` demoted the CEO on `improvement` from G3 to G2 and the
+            # 108 grade-3 `improvement` approvals still named her with a ceiling of 2, so no one
+            # could give the signature those rows waited for and nothing reported it.
         return change
 
     def _reroute_ready(self, rows: list, actor: str, why: str) -> list[dict]:

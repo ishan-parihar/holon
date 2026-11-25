@@ -129,5 +129,43 @@ class SweepRevisitsUnknownCase(KernelCase):
                       "the selection must name 'unknown', or those rows are never revisited")
 
 
+class RateLimitClassified(unittest.TestCase):
+    """The classifier half of the 2026-11-23 throttle defect."""
+
+    def _classify(self, log: str) -> str:
+        import tempfile
+        from holon.execution.failure import classify_log
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "run.log"
+            f.write_text(log)
+            return classify_log(f)[0]
+
+    def test_the_driers_429_line_is_rate_limit(self):
+        log = ('[exit] 1\n'
+               'dsh: RATE_LIMIT: 429: {"type":"rate_limit_error",'
+               '"reason":"chain_throttled","message":"every provider in the chain is throttled"}')
+        self.assertEqual(self._classify(log), "rate_limit")
+
+    def test_an_inner_exit_line_does_not_steal_it(self):
+        """The exact mechanism: the agent's probe printed [exit] 1 and command_error matched it."""
+        log = '[exit] 1\ndsh: RATE_LIMIT: 429: chain_throttled'
+        self.assertEqual(self._classify(log), "rate_limit",
+                         "the driver's terminal line outranks an inner probe's exit")
+
+    def test_agent_prose_quoting_a_429_is_not_a_throttle(self):
+        """The result_landed lesson: the agent writes prose, and prose quotes."""
+        self.assertNotEqual(
+            self._classify('I saw a 429 earlier and worked around it.\n[exit] 0'),
+            "rate_limit")
+
+    def test_a_plain_non_zero_exit_is_still_command_error(self):
+        self.assertEqual(self._classify('boom\n[exit] 3'), "command_error")
+
+    def test_rate_limit_is_in_the_vocabulary(self):
+        """A class outside vocab.FAILURE_CLASSES is rewritten to 'unknown' by _known()."""
+        from holon.core import vocab
+        self.assertIn("rate_limit", vocab.FAILURE_CLASSES)
+
+
 if __name__ == "__main__":
     unittest.main()
