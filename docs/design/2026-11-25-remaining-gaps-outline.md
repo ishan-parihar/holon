@@ -159,3 +159,20 @@ budget.** A full-length run is ~5 h (3600 s x 5 clauses) and is the only thing t
 **Recommendation:** close H11 as *unverifiable-by-budget* and record the real rule (a conformance
 score is only meaningful beside the budget it was measured with), rather than leaving a row that
 sends the next session to re-measure a number that cannot be wrong or right on its own.
+
+## Step 3-4 done (2026-11-25)
+
+**Step 3 — the shadowing check.** `doctor` check `authority.shadowed` (`6c1f17d`, ledger 270) names
+each person, class and both ceilings when a class row sits below their wildcard. A **warning**, never
+an error: the precedence rule is correct and the finding is the explanation, so it must not open an
+incident. Live: it names all six rows across five people.
+
+**Step 4 — the 78 gated gates released.** All 78 (`13` at the default `execute` stage, then `65` more
+at their own stages: `approve` 7, `plan` 13, `repair` 10, `research` 13, `retro` 12, `verify` 10).
+Two lessons in the doing: the gate carries its own stage, so a single `lifecycle release` without
+`--stage` refuses every row at another stage -- and the probe must run with `PYTHONPATH` pointing at
+the checkout, or `python3 -m holon` cannot find the module and the release reads as a refusal.
+
+Result after one tick: **72 probing, 7 re-locked with `failed: command_error`, 9 still retrying.**
+The 7 are real failures and the mechanism behaved correctly -- one probe run, then re-lock. That is
+the whole answer to "what do the gates cost": 78 subjects tested, 7 actually broken, 65 fine.
