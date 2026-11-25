@@ -80,27 +80,23 @@ def _tool_name(path: tuple[str, ...]) -> str:
     return "holon_" + "_".join(p.replace("-", "_") for p in path)
 
 
+# THE SCHEMA IS BUILT ONCE, IN `cli`, AND READ HERE. This module used to carry its own copy of the
+# builder -- two functions with one name and one job, one per transport -- and the two had already
+# drifted: `cli` maps `type is float` to `"number"` and this copy had no float branch at all, so it
+# fell through to `"string"`. `holon window` is actor `any` with `--hours` typed float and IS in
+# `agent_commands()`, so an MCP caller was being told to send text. The copies also disagreed on
+# what to hide: `cli` drops `as_` AND `intake_key`, this one dropped only `as_` -- latent today
+# (`task add` is actor `intake`, outside `AGENT_ACTORS`) but a second copy is a second place to
+# forget it. `cli`'s returns a flat dict, so the tuple form is derived here at the two call sites.
 def _arg_schema(a: tuple, kw: dict) -> tuple[str, dict, bool, bool] | None:
-    """(name, json-schema, required, positional) for one argparse argument; None for hidden ones."""
-    if kw.get("help") is argparse.SUPPRESS or kw.get("dest") == "as_":
+    from holon import cli          # lazy: cli imports this module for the command registry
+    spec = cli._arg_schema(a, kw)
+    if spec is None:
         return None
-    positional = not a[0].startswith("-")
-    name = kw.get("dest") or a[-1].lstrip("-").replace("-", "_")
-    action = kw.get("action")
-    if action == "store_true":
-        s: dict = {"type": "boolean"}
-    elif action == "append" or kw.get("nargs") == argparse.REMAINDER:
-        s = {"type": "array", "items": {"type": "string"}}
-    elif kw.get("type") is int:
-        s = {"type": "integer"}
-    else:
-        s = {"type": "string"}
-    if kw.get("choices"):
-        s["enum"] = list(kw["choices"])
-    if kw.get("help"):
-        s["description"] = kw["help"]
-    required = (positional and kw.get("nargs") not in ("?", argparse.REMAINDER)) or bool(kw.get("required"))
-    return name, s, required, positional
+    return (spec["name"], {"type": spec["kind"],
+                           **({"enum": spec["choices"]} if spec["choices"] else {}),
+                           **({"description": spec["help"]} if spec["help"] else {})},
+            bool(spec["required"]), bool(spec["positional"]))
 
 
 def _properties_of(stage: str) -> dict:
