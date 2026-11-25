@@ -728,3 +728,56 @@ class TheSkillsAnEmployeeLoadsNameOnlyCommandsItCanReach(unittest.TestCase):
                       "the curation verbs are chair-only and the skill must say so")
         for verb in ("memory promote", "memory pin", "memory retire", "memory state"):
             self.assertIn(verb, text, f"{verb} is still documented, marked as the Chair's")
+
+
+class OneArgSchemaNotTwo(KernelCase):
+    """B8: two `_arg_schema` implementations already disagreed over a reachable command.
+
+    `holon/mcp.py` declared its own `_arg_schema` beside `holon/cli.py`'s -- two functions with the
+    same name and the same job, one per transport. cli's maps `type is float` to `"number"`; mcp's
+    has no float branch and falls through to `"string"`. `holon window` is actor `any` with
+    `arg("--hours", type=float)`, and it IS in `agent_commands()` -- so an MCP caller was told
+    `--hours` was a string.
+
+    The copies also disagreed on what to hide: cli drops `as_` AND `intake_key`, mcp drops only
+    `as_`. That half is LATENT, not live -- `task add` is actor `intake`, which is not in
+    `AGENT_ACTORS`, so no agent-reachable command carries `--intake-key` today. But a second copy of
+    a schema is a second place to forget it.
+    """
+
+    def test_a_float_argument_is_not_published_as_a_string(self):
+        """The live half: `holon window --hours` is reachable and typed float."""
+        from holon import mcp
+        tools = {t["name"]: t for t in mcp.tools()}
+        self.assertIn("holon_window", tools, "window is agent-reachable")
+        hours = tools["holon_window"]["inputSchema"]["properties"].get("hours")
+        self.assertIsNotNone(hours, "the schema must publish --hours")
+        self.assertNotEqual("string", hours["type"],
+                            "a float published as a string tells a caller to send text")
+
+    def test_a_hidden_credential_argument_is_not_published(self):
+        """The latent half, pinned so the second copy cannot forget it."""
+        from holon import mcp
+        tools = {t["name"]: t for t in mcp.tools()}
+        for name, t in tools.items():
+            props = t["inputSchema"]["properties"]
+            self.assertNotIn("intake_key", props,
+                             f"{name} publishes a door credential to a remote caller")
+            self.assertNotIn("as_", props, f"{name} publishes --as")
+
+    def test_there_is_only_one_arg_schema(self):
+        """A source-level guard: mcp must DELEGATE, not carry a second copy of the builder.
+
+        The defect was two functions with one name and one job, each with its own type mapping, and
+        the two had already drifted. A thin adapter that calls `cli._arg_schema` and reshapes its
+        answer is one builder; a second `if kw.get("type") is int` chain is the defect returning.
+        """
+        import inspect
+        from holon import cli, mcp
+        src = inspect.getsource(mcp._arg_schema)
+        self.assertIn("cli._arg_schema(", src,
+                      "mcp must delegate to cli's builder")
+        self.assertNotIn('kw.get("type") is int', src,
+                         "a second type mapping is the drift this replaces")
+        self.assertIn('kw.get("type") is float', inspect.getsource(cli._arg_schema),
+                      "and cli's is the one that knows float")
