@@ -1433,3 +1433,70 @@ class ARefusalInTheChildWritesTheSkipCase(KernelCase):
             "SELECT count(*) FROM events WHERE entity='schedule' AND entity_id=? "
             "AND note LIKE 'skipped: %'", (sid,)).fetchone()[0]
         self.assertEqual(before, after, "a dispatch that happened is not a stall")
+
+
+class TheBackupStampsAfterItCopies(KernelCase):
+    """A5: `backup_ts` must record a COPY, not an attempt.
+
+    THE DEFECT. `_backup` writes `backup_ts` in its own transaction and only then calls
+    `backup.backup()`. A copy that fails -- disk, permissions, `shutil.Error` -- leaves the stamp
+    advanced, and the gate at the top of the method then suppresses every retry for
+    `backup_every_h`, which is 24 hours by default. The incident is opened, so the operator hears
+    about it, and the next attempt is a day away.
+
+    WHY THE EXISTING GUARD DID NOT CATCH IT. `test_the_doctor_says_when_the_last_copy_is_stale`
+    already documents that the stamp "records the last ATTEMPT, not the last COPY" -- and then
+    compensates for it downstream, by having the doctor read the newest COMPLETE manifest instead.
+    That is a reader working around a writer that records the wrong fact, which is the shape this
+    repository keeps finding: the compensation is real, and the writer is still wrong. Two
+    mechanisms now answer "when did we last copy", and the one that gates the retry is the wrong
+    one.
+
+    `_keys_gc` and `_lint_health` both stamp AFTER the work. This is the odd one out.
+    """
+
+    def _stamp(self):
+        row = self.k.wconn.execute(
+            "SELECT value FROM settings WHERE key='backup_ts'").fetchone()
+        return row["value"] if row else None
+
+    def test_a_failed_copy_does_not_advance_the_stamp(self):
+        """The whole defect in one assertion: the retry must not be suppressed."""
+        import holon.integrity.backup as backup_mod
+        self.k.config["healing"]["backup_every_h"] = 24
+        self.k.config["healing"]["backup_to"] = str(self.home.root / "backups")
+        before = self._stamp()
+        saved = backup_mod.backup
+        backup_mod.backup = lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            out = self.k._backup()
+        finally:
+            backup_mod.backup = saved
+        self.assertEqual(before, self._stamp(),
+                         "a copy that failed must leave the stamp where it was")
+        # the incident is opened, and the return value is its work row -- a dict with an id
+        self.assertTrue(any(r.get("incident") for r in out if isinstance(r, dict)),
+                        f"and it must still open the incident (got {out!r})")
+
+    def test_a_successful_copy_advances_the_stamp(self):
+        """The other direction: the gate must still see a real copy."""
+        self.k.config["healing"]["backup_every_h"] = 24
+        self.k.config["healing"]["backup_to"] = str(self.home.root / "backups")
+        self.k._backup()
+        self.assertIsNotNone(self._stamp(), "a copy that worked records that it did")
+
+    def test_the_stamp_is_written_after_the_copy(self):
+        """A source-level guard, because both orders pass when the copy succeeds.
+
+        The defect is only observable on the failure path, and a behavioural test that makes the
+        copy fail is at the mercy of the filesystem. The ORDER is the contract, so it is asserted
+        on the source: the stamp's INSERT must come after the call that copies.
+        """
+        import inspect
+        src = inspect.getsource(self.k._backup)
+        # the WRITE, not the gate's read at the top of the method -- the first `backup_ts` in the
+        # source is `_setting("backup_ts")`, which is the read that decides whether to run at all
+        stamp = src.index("INSERT OR REPLACE INTO settings VALUES ('backup_ts'")
+        copy = src.index("backup.backup(")
+        self.assertGreater(stamp, copy,
+                           "the stamp is written before the copy, so a failed copy looks fresh")
