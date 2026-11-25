@@ -23,6 +23,24 @@ git worktree add -q --detach /tmp/holon-head HEAD
 cd /tmp/holon-head && python3 -m unittest discover -s tests -t . 2>&1 | grep -E '^(FAIL|ERROR):' | sort
 ```
 
+## How to read the rows, not just count them
+
+The 44 are not one problem. Read by the family the test name belongs to, they cluster into five
+classes, and only two of them are load-bearing:
+
+| class | rows | what it means when it moves |
+|---|---|---|
+| **index / knowledge-base corpus** (`test_the_index_*`, `test_precedents_*`, `test_find_retrieves_*`, `test_the_build_*`, `test_a_brief_carries_the_precedent_*`) | 9 | a change to `holon/capabilities/memory.py` or its schema. |
+| **schema, authority and install** (`test_is_production_*`, `test_every_command_declares_*`, `test_planners_*`, `test_the_distribution_passes_*`, `test_the_bots_answerer_*`, the Chair-key rows) | 17 | the kernel's own contract. The largest class, and the one that gates a deploy. |
+| **agnosticism pack** (`test_a_literal_*`, `test_a_collision_word_*`, `test_prose_inside_an_fstring_*`, the flag and learning rows) | 8 | prose that reads as a literal it is not, and the memory flags. |
+| **memory lifecycle sweep** (`test_a_sweep_*`, `test_the_sweep_*`, `test_by_state_groups_rows`) | 6 | the retention sweep's behaviour, not its structure. |
+| **doctor / heartbeat** (`test_a_healthy_instance_*`, `test_a_stamp_younger_*`, `test_a_skipped_firing_*`) | 4 | what the heartbeat sees every two minutes. |
+
+**The two that matter:** `test_the_distribution_passes_its_own_rubric` and
+`test_every_command_declares_an_actor_class`. Neither can be waived by a scrub or a fixture fix,
+so if either appears in a new red, the change is yours to answer. The other 42 may be set aside
+until a real run makes them matter — which is the whole difference between a floor and a ceiling.
+
 ## The rows
 
 ```
