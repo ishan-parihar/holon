@@ -176,3 +176,48 @@ the checkout, or `python3 -m holon` cannot find the module and the release reads
 Result after one tick: **72 probing, 7 re-locked with `failed: command_error`, 9 still retrying.**
 The 7 are real failures and the mechanism behaved correctly -- one probe run, then re-lock. That is
 the whole answer to "what do the gates cost": 78 subjects tested, 7 actually broken, 65 fine.
+
+---
+
+## Round 3 audit (2026-11-25, after step 4) — one gap, no redundancy
+
+Re-ran the audit over MY OWN four commits rather than the inherited tree, per the rule that a
+recurrence is evidence the class is invisible to the audit.
+
+### Item 1 — the supervisor conformance path ignores `--timeout` (the one gap)
+
+`holon adapter test` has two suites. `cmd_adapter_test` passes `args.timeout` only to the harness
+branch (`cli.py:4777`); `run_supervisor(k, cmd, clauses)` has **no parameter for it**, and its
+per-clause `supervise(..., timeout=120)` is a fixed literal. So the same flag means two different
+things depending on which suite you invoked -- and a supervisor clause that overruns raises
+`subprocess.TimeoutExpired`, which `clause()`'s `except Exception` records as a **contract
+failure**, not a cutoff. That is the exact defect fixed for drivers in `f1f88f9`, one layer over.
+
+The sharpest part: the supervisor suite's fifth clause is literally named `timeout`. The one suite
+that exists to prove timeout handling is the one that cannot be told a timeout.
+
+**Fix:** thread `timeout_s` through `run_supervisor` into `supervise`, and report a cutoff as
+`out of time`. One parameter, no new mechanism.
+
+### Item 2 — lean: nothing to delete
+
+Counted, not assumed:
+
+| mechanism | def | callers |
+|---|---|---|
+| `_write_reach_manifest` | 1 | 2 |
+| `_class_check_triggers` | 1 | 2 |
+| `class_can_execute` | 1 | 2 |
+| `_reroute_ready` | 1 | 2 |
+
+- The budget rule has **one** derivation (`suite_budget`); `DEFAULT_TIMEOUT_S` has one reader.
+- The reach manifest has **one** reader (the probe). No second derivation survived.
+- The probe's declared-list fallback is **reachable** (a read-only invocation never writes the
+  manifest), so it is not dead code -- a previous round's deletion candidate, correctly kept.
+- `_reroute_for`, my first attempt at a second reader, was deleted the same day it was written.
+
+### Order
+
+1. **Item 1** -- autonomous, small, tests first.
+2. Nothing else executable: the 5-hour jcode run is the only thing that can close H11, and Notion
+   stays skipped by your ruling.
