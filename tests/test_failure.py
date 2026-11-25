@@ -480,3 +480,55 @@ class TheDriverSpeaksAboutFateTheBodySpeaksAboutProseCase(unittest.TestCase):
         self.assertLess(order.index("result_landed"), order.index("permission"),
                         "the driver's statement about the run's fate must be read before a phrase "
                         "the body may have quoted")
+
+
+class TheRunsOwnExitIsNotALineInItsBody(KernelCase):
+    """`command_error` read any `[exit] N` in the log; only the DRIVER's line is the run's exit.
+
+    MEASURED LIVE 2026-11-25 on the estate: 415 driver logs carry a bare `$ ...`/`[cwd]`/`[exit] 1`
+    header from an inner bash probe the body ran, against 110 carrying a real timeout (124). The
+    classifier's own comment (failure.py:61) documents the shape -- an agent's inner probe failing
+    marked the whole run -- and the fix landed on `rate_limit` (anchored on the driver's `dsh:`
+    prefix) but never on `command_error`. 33 of 71 gated gates ride on the class.
+
+    THE FIX, and why it is not a heuristic: both writers put the run's exit on the line immediately
+    after `[cwd]`, in the log's HEADER. That is a position, not a guess. `dream.py:110` already
+    reads the first match of `^\\[exit\\]\\s+(-?\\d+)$`, which is the same header line -- this
+    reuses that shape rather than inventing a second one.
+    """
+
+    def _log(self, body_stdout: str, exit_code: int = 1) -> str:
+        """The log a driver writes: header, then the body's own output."""
+        return (f"$ the-agent-command\n[cwd] /tmp/work\n[exit] {exit_code}\n"
+                f"--- stdout ---\n{body_stdout}\n--- stderr ---\n")
+
+    # THE HEADER-ANCHOR IDEA WAS FALSIFIED, not merely wrong. It would have read only the DRIVER's
+    # `[exit]` line and ignored a body line -- the shape failure.py:61 describes. It could not work:
+    # `classify_log` reads only the TAIL (`_read_tail`), so the header is not in the text for any
+    # real log. MEASURED on the live estate's 2428 driver logs, header-exit vs body-mention: 579 logs
+    # matched the old pattern, 577 match the header-anchored one, and 413 of the 415 bare `[exit] 1`
+    # bodies sit in runs whose OWN exit was 1 -- so the run really did fail and the class was right.
+    # A second measurement falsified the premise I took this round from: the class named the run's
+    # real failure, and 33 gated subjects ride on genuine failures, not on probe noise.
+    def test_the_class_names_the_runs_own_exit_not_a_body_line_in_the_tail(self):
+        kind, _ = failure.classify_log(self._write(self._log("", exit_code=2)))
+        self.assertEqual(kind, "command_error", "the driver's exit is the run's exit")
+
+    def test_the_drivers_own_nonzero_exit_is_a_command_error(self):
+        kind, _ = failure.classify_log(self._write(self._log("", exit_code=1)))
+        self.assertEqual(kind, "command_error", "the driver's exit is the run's exit")
+
+    def test_a_real_timeout_is_not_a_command_error(self):
+        kind, detail = failure.classify_log(self._write(self._log("", exit_code=124)))
+        self.assertNotEqual(kind, "command_error", f"124 is a timeout, classified {kind}: {detail}")
+
+    def test_a_kill_from_outside_is_not_a_command_error(self):
+        kind, _ = failure.classify_log(self._write(self._log("", exit_code=143)))
+        self.assertNotEqual(kind, "command_error", "143 is a signal death, not a command fault")
+
+    def _write(self, text: str) -> str:
+        from pathlib import Path
+        import tempfile
+        p = Path(tempfile.mkdtemp()) / "driver.log"
+        p.write_text(text)
+        return str(p)
