@@ -1295,9 +1295,15 @@ class Work:
         elif terminal:
             return
         else:
+            # A work that is done or cancelled leaves nothing claimable: every live stage goes
+            # with it. The sweep runs even when the work is already terminal, because a stage
+            # left `ready` there is still claimable -- and doctor's `graph.stage_dead` reports
+            # each one forever afterwards. Measured live 2026-11-14: 1,289 such stages (1,301
+            # ready research stages, 1,289 of them under 1,214 closed incidents), which is what
+            # turned doctor's error count into noise. The fix is the same sweep `cancelled`
+            # already performed -- one loop, both terminal statuses.
             for s in self._active_stages(work["id"]):
-                if s["stage"] != "retro":
-                    self._abandon(s, f"work {status}")
+                self._abandon(s, f"work {status}")
         self._set(work["id"], status, note, actor, **cols)
         work = self.get(work["id"])
         self.rules.on_finished(work)
