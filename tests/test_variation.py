@@ -272,6 +272,29 @@ class TheDifferentiaRecordsWhatWasTried(LedgerCase):
                                   "subject": "eng", "dept_id": self.dept, "statement": "s"})
         self.assertEqual(["unstated"], [r["key"] for r in variation.unexperimented(self.k)])
 
+    def test_a_retired_shortfall_is_not_exploration_debt(self):
+        """THE STATE FILTER. `unexperimented` read every shortfall regardless of its state and
+        filtered only on "has a differentia". A shortfall can be `open`, `experimented` or
+        `retired` (`vocab.SHORTFALL_STATES`), and a RETIRED one -- closed, no experiment needed --
+        was still counted as debt: the number grew with work nobody intends to do. The reader's own
+        docstring says it is "the exploration debt", and a closed item is not debt.
+
+        The filter belongs here rather than at the call site because there are two readers
+        (`readers.py` counts and its table), and a reader that must remember to filter is a reader
+        that will forget.
+        """
+        self.trial(key="stated")
+        variation.record(self.k, {"key": "closed", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        variation.record(self.k, {"key": "still open", "source": vocab.SHORTFALL_SOURCES[0],
+                                  "subject": "eng", "dept_id": self.dept, "statement": "s"})
+        self.k.wconn.execute("UPDATE shortfalls SET state=? WHERE key=?",
+                             (vocab.SHORTFALL_RETIRED, "closed"))
+        self.k.wconn.commit()
+        self.assertEqual(["still open"], [r["key"] for r in variation.unexperimented(self.k)],
+                         "a retired shortfall is closed work, not exploration debt: the count must "
+                         "not grow with items nobody intends to act on")
+
 
 class TheAssayMeasuresWhatTheKernelAlreadyComputes(LedgerCase):
     """Fitness before and after, in the windows either side, with both sample counts."""
