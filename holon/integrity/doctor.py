@@ -1732,7 +1732,12 @@ def run(k) -> list[dict]:
     # approval ready for 5.5 hours. Six hours is the line: past it the approver has had a working day.
     stale_after = int((k.config.get("healing") or {}).get("approval_stale_hours", 6))
     for r in q("SELECT a.id, a.approver, a.created_at FROM tasks a WHERE a.stage='approve' "
-               "AND a.status='ready' AND a.created_at < datetime('now', ?)",
+               # THE CUTOFF CARRIES THE WRITER'S MASK. `datetime('now', ?)` returns a
+            # space-separated timestamp while the kernel writes 'YYYY-MM-DDTHH:MM:SS.ffffffZ', and
+            # a cross-format string comparison never matches -- measured 0 rows against a row
+            # older than the threshold -- so this check was structurally unable to fire on the
+            # very population it exists to report.
+            "AND a.status='ready' AND a.created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)",
                f"-{stale_after} hours"):
         add("warning", "graph.approval_stale",
             f"approval {r[0]} has waited {stale_after}+h for {r[1] or 'an approver'}: a stalled work the "
