@@ -763,7 +763,7 @@ class Bot:
             # kernel says is gone -- the falsifier AD-007 exists to prevent, arriving through the
             # refresh that was supposed to close it. The topic then refuses, which is the safe
             # direction, rather than answering as somebody.
-            if r.get("retired"):
+            if r.get(vocab.EMPLOYEE_RETIRED):
                 continue
             try:
                 wanted[(int(r["chat_id"]), int(r["topic_id"]))] = r

@@ -243,6 +243,11 @@ DISPATCH_OUTCOMES = ("dispatched", "refused", "crashed", "spawn_failed")
 
 # ── people and authority ─────────────────────────────────────────────────
 EMPLOYEE_STATUSES = ("probation", "active", "paused", "retired")
+# Named, because an index is not a name: `EMPLOYEE_STATUSES[3]` says nothing about which status,
+# and a reader of a call site should not have to count the tuple to learn that a check is about
+# retirement. `surface.vocab` refuses the bare literal for exactly the reason it names -- a restated
+# string survives a rename and fails at run time instead of at lint.
+EMPLOYEE_RETIRED = "retired"
 CHAIR = "chair"
 EXECUTIVE = "executive"
 # who may run a command (the command registry declares one per command; R3 enforces it)
