@@ -156,3 +156,58 @@ class TheCeilingIsReadAtTheTasksOwnClass(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AWideningIsRefusedAtThePrimitive(KernelCase):
+    """A8: the "only the Chair may widen" rule belongs in the primitive, not at one caller.
+
+    `Org.set_authority` -- the shared primitive every authority write goes through -- enforced only
+    `-1 <= max_grade <= 4` and its docstring said so: *"Callers decide whether a widening needed
+    approval (service.Kernel)"*. The rule that a widening needs the Chair, and that nobody approves
+    their own widening, lived in `Kernel.set_authority`, a different function on a different class.
+    So every sibling entry point that constructed an `Org` skipped the gate, and one already did:
+    `holon/integrity/conformance.py:169` and `supervisor_conformance.py:173` called
+    `o.set_authority(f"emp:{ceo}", "*", 4, "conformance: the CEO approves everything here")` -- a G4
+    wildcard widen with no Chair route and no proposal.
+
+    A grant of authority checked at the edge is a grant the next entry point forgets. The rule moves
+    into the primitive, so a new caller inherits it instead of re-implementing it.
+    """
+
+    def _org_as(self, actor: str):
+        from holon.execution.org import Org
+        from holon.core.paths import Home
+        return Org(self.k.wconn, actor, self.k.config, Home(self.k.home.root))
+
+    def test_a_non_chair_cannot_widen_through_the_primitive(self):
+        before = self.k.org.authority_of(approver_ref(self.hod), "novel")
+        o = self._org_as(f"emp:{self.hod}")          # a body widening ITS OWN authority
+        with self.assertRaises(Exception) as caught:
+            o.set_authority(approver_ref(self.hod), "novel", before + 1,
+                            "the defect: a non-chair widening reached the table")
+        self.assertIn("widen", str(caught.exception).lower(),
+                      "the refusal must name the WIDENING, so the caller knows what to fix")
+        self.assertEqual(before, self.k.org.authority_of(approver_ref(self.hod), "novel"),
+                         "and the table must be unchanged")
+
+    def test_the_chair_can_still_widen_through_the_primitive(self):
+        before = self.k.org.authority_of(approver_ref(self.hod), "novel")
+        self._org_as("chair").set_authority(approver_ref(self.hod), "novel", before + 1,
+                                            "the Chair's own grant")
+        self.assertEqual(before + 1, self.k.org.authority_of(approver_ref(self.hod), "novel"))
+
+    def test_a_demotion_is_not_a_widening_and_goes_through(self):
+        """The rule is about the DIRECTION. A demotion must never be caught by it."""
+        ceo = approver_ref(self.hod)
+        self.k.org.set_authority(ceo, "novel", 3, "start high")
+        o = self._org_as(f"emp:{self.hod}")
+        o.set_authority(ceo, "novel", 1, "a demotion, which needs no widening approval")
+        self.assertEqual(1, self.k.org.authority_of(ceo, "novel"))
+
+    def test_the_kernel_still_routes_a_widening_to_a_proposal(self):
+        """The primitive refuses; the Kernel still offers the sanctioned policy route."""
+        before = self.k.org.authority_of(approver_ref(self.hod), "novel")
+        out = self.k.set_authority(approver_ref(self.hod), "novel", before + 1,
+                                   "a body asking to widen", requested_by=f"emp:{self.hod}")
+        self.assertFalse(out.get("applied"), "a non-chair widening must not apply directly")
+        self.assertIn("proposal", out, "it must become a proposal, which is the sanctioned route")

@@ -663,8 +663,40 @@ class Org:
             return rows[task_class]
         return rows.get("*", -1)
 
-    def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str) -> None:
-        """Write authority directly. Callers decide whether a widening needed approval (service.Kernel)."""
+    def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str,
+                      requested_by: str | None = None) -> None:
+        """Write authority. The widening rule lives HERE, in the primitive, so every caller inherits it.
+
+        A widening -- a ceiling moving UP -- needs the Chair, or a department whose autonomy policy
+        declares `widen_approver = "auto"`. That rule used to live in `service.Kernel.set_authority`
+        and this docstring said so: *"Callers decide whether a widening needed approval
+        (service.Kernel)"*. It was a rule about a state change, enforced in a different function on
+        a different class, so every sibling entry point that constructed an `Org` skipped it -- and
+        one already did: `integrity/conformance.py` and `integrity/supervisor_conformance.py` called
+        this with a G4 `*` wildcard and no Chair route at all. A grant of authority checked at the
+        edge is a grant the next entry point forgets.
+
+        `requested_by` defaults to this Org's own actor (a Kernel passes its caller's; a bare Org
+        defaults to the Chair, which is why the conformance paths read as Chair writes). It is not
+        optional in effect: omitting it does not widen what the caller may do, it only says who is
+        asking, and a body that omits it inherits the same rule as one that names itself.
+
+        THE PRIMITIVE REFUSES; IT DOES NOT PROPOSE. `Org` has no `work` to route through, so the
+        sanctioned alternative -- a proposal for the approver the policy names -- stays in
+        `Kernel.set_authority`, which has one. That is the division that survives audit: the rule
+        that cannot be bypassed lives at the write, and the convenience that can be offered lives
+        above it.
+        """
+        requested_by = requested_by or self.actor
+        current = self.authority_of(approver, None if task_class == "*" else task_class)
+        if max_grade > current and requested_by != CHAIR:
+            dept = self.employee(approver[4:])["dept"] if approver.startswith("emp:") else None
+            if self.policy(dept).get("widen_approver") != "auto":
+                raise OrgError(
+                    f"a widening needs the Chair: {approver} on {task_class} G{current} -> "
+                    f"G{max_grade}, requested by {requested_by}. Use the Kernel's set_authority, "
+                    f'which routes it as a proposal; or set the department\'s policy '
+                    f'`widen_approver = "auto"`.')
         with write_txn(self.conn):
             self.write_authority(approver, task_class, max_grade, reason)
 
