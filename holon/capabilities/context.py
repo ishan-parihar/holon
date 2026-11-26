@@ -443,7 +443,15 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             row = work.conn.execute("SELECT value FROM settings WHERE key='smoke'").fetchone()
             if row:
                 try:
-                    unhealthy = {r["name"] for r in (json.loads(row[0]).get("results") or []) if not r["ok"]}
+                    # A RETIRED CHECK IS NOT AN UNHEALTHY ONE. `run_smoke` marks a retired check
+                    # `ok=None, retired=True`, and `not r["ok"]` read that as a failure -- so an
+                    # agent's context bundle named a capability unhealthy because the operator had
+                    # retired one of its checks. The third consumer of this shape: `cli.py` was
+                    # fixed in `4904c03`, `doctor.py` in `873d5af`, `service.py`'s claim gate here,
+                    # and this is the fourth. `tests/test_retired_arm_census.py` walks the tree for
+                    # a fifth.
+                    unhealthy = {r["name"] for r in (json.loads(row[0]).get("results") or [])
+                                 if not r.get("retired") and r.get("ok") is False}
                 except ValueError:
                     unhealthy = set()
             blocks = []

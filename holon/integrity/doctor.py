@@ -1672,7 +1672,14 @@ def run(k) -> list[dict]:
     # exit-127 command. A surface keeps its historical `surface.down` key (operator tooling
     # matches it); every other category reports `unit.down`.
     try:
-        failed = {r["name"]: r for r in k.smoke_results() if not r["ok"]}
+        failed = {r["name"]: r for r in k.smoke_results()
+                      # A RETIRED CHECK IS NOT A DEAD UNIT. `run_smoke` marks one `ok=None,
+                      # retired=True` (shape: `exit_code=None, seconds=0.0`), and `not r["ok"]` read
+                      # that as a failing check -- so this unit-health sweep called a HEALTHY unit
+                      # dead and opened an incident for it. The fifth consumer of the shape:
+                      # `cli.py` (`4904c03`), the smoke arm (`873d5af`), the claim gate and the
+                      # capability posture -- the census found these two and now guards for more.
+                      if r.get("ok") is False and not r.get("retired")}
     except RuntimeError as e:   # the same dead-runner guard as the smoke loop: one finding, not a crash
         add("warning", "smoke.unreachable",
             f"the unit health probes could not run — the isolated runner does not answer ({e})")
