@@ -501,7 +501,16 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
 
     PORT = 18711
 
-    def _server(self, rows=(), argv=None):
+    def setUp(self):
+        """`READS` is a module-level global, so a stub one test installs leaks into the next. Reset
+        it from the real defaults before every test -- a shared mutable registry is the same defect
+        class as two copies of one rule, and the leak shows up as a test proving the stub against
+        itself. MEASURED 2026-11-26: the two `health` guards kept seeing the earlier test's stub."""
+        import adapters.web.holon_web as web
+        web.READS.clear()
+        web.READS.update(web._default_reads())
+
+    def _server(self, rows=(), argv=None, stub_health=True):
         import adapters.web.holon_web as web
         def approvals():
             """The stub must decorate its rows the way the real command does, or the test pins a
@@ -518,7 +527,10 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
 
         web.READS["approvals"] = approvals
         web.READS["needs"] = lambda: [{"id": "n1", "kind": "decision", "text": "choose"}]
-        web.READS["health"] = lambda: [{"check": "approve.age", "severity": "warning"}]
+        if stub_health:
+            # The two `health` guards below need the REAL pane, so the stub is opt-out. Stubbing it
+            # there would make the test prove the stub against itself.
+            web.READS["health"] = lambda: [{"check": "approve.age", "severity": "warning"}]
         web.ACTIONS["plan approve test"] = lambda a: {"ok": True, "argv": a}
         srv = web.Console(port=self.PORT, proof=web.ChairProof.from_env())
         srv.start()
@@ -554,6 +566,43 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
         status, _h, body = self._get("/")
         self.assertEqual(200, status)
         self.assertIn(b"Holon", body)
+
+    def test_a_failing_doctor_is_shown_not_hidden(self):
+        """THE SILENT-EMPTY SHAPE, FOUND BY RUNNING THE CONSOLE AGAINST THE LIVE INSTANCE. `holon
+        doctor` exits 1 BECAUSE it found errors -- and the health pane returned an empty list on any
+        nonzero code, so the one case the pane exists for was the one it hid.
+        """
+        import json
+        from unittest import mock
+        import adapters.web.holon_web as web
+
+        body = json.dumps({"errors": 3, "findings": [
+            {"severity": "error", "check": "heartbeat.stale", "message": "the pulse is dead"}]})
+
+        def fake_run(argv, mode_ro=True):
+            return 1, body            # a nonzero exit, WITH the findings
+
+        self._srv = self._server(stub_health=False)
+        _s, _h, session_body = self._get("/api/session")
+        token = json.loads(session_body)["token"]
+        with mock.patch.object(web, "_run", fake_run):
+            _s, _h, out = self._get("/api/health", {"X-Holon-Session": token})
+        rows = json.loads(out)
+        self.assertEqual("heartbeat.stale", rows[0]["check"],
+                         "a failing doctor was hidden by the pane that shows it")
+
+    def test_an_unreadable_doctor_is_said_not_swallowed(self):
+        import json
+        from unittest import mock
+        import adapters.web.holon_web as web
+        self._srv = self._server(stub_health=False)
+        _s, _h, session_body = self._get("/api/session")
+        token = json.loads(session_body)["token"]
+        with mock.patch.object(web, "_run", lambda a, mode_ro=True: (2, "not json at all")):
+            _s, _h, out = self._get("/api/health", {"X-Holon-Session": token})
+        rows = json.loads(out)
+        self.assertEqual("health.unreadable", rows[0]["check"])
+        self.assertIn("not json", rows[0]["message"])
 
     def test_the_session_endpoint_answers_only_for_the_loopback(self):
         """A rebinding attack makes the browser send a foreign `Host`. So the one endpoint that
