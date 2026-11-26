@@ -1,6 +1,6 @@
 ---
 status: living
-date: 2026-10-16
+date: 2026-11-26
 description: "The operator's live index: where Holon sits, deployments, standing decisions (do not re-open), rules, open decisions, what is next. Update in the same commit as any change it describes."
 tags: [status, index, living]
 ---
@@ -22,7 +22,26 @@ which decisions the Chair has already made (do not re-open them), and what comes
 in the same commit as any change it describes. Hosts, ids and keys stay out of it (AGENTS.md).
 The emitted decision/regression registry is [`docs/RECORDS.md`](RECORDS.md) (`scripts/genome`).
 
-Last updated: 2026-11-18 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
+Last updated: 2026-11-26 (**the remaining-gaps outline's rows are landing.** Fifteen rows of
+`docs/plans/2026-11-26-remaining-gaps-ponytail-audit.md` are executed, each tests-first with a
+guard, a ledger row and its own commit. Four corrections to that plan itself, measured rather than
+assumed: **the Eros ledger was a snapshot nothing reconciled** — the table held 582 rows from one
+2026-11-18 burst while the intake's own readers said 847, 390 stored rows no source stated (380 of
+386 proposals already ACKED), 655 stated and never recorded, and two of six sources that had never
+produced a row; the reconciliation landed and, measured against the live ledger read-only, would
+retire exactly 390. **A4's destructive cancel had a decorative dial** and substring guards that
+also matched their own comments. **A7's dead copy held the only guard** for the double-post rule,
+and the guard is now repo-wide against every test module. **A8's Chair-only-widening rule sat at the
+edge**, which the peer session had half-built — the call site landed without the parameter, so every
+authority write in the tree raised `TypeError`; the rule now lives in the primitive. Measurable
+wins: the `git rev-parse` storm is 126 spawns per doctor run down to 24 (the unique-root count), and
+`reach` fell to 0.086 s. **Two rows are NOT closed, deliberately:** arming `[cadence]
+evolution_intake_every_min` stays the Chair's — BYLAWS §6 says why, and every row here is the code
+and not the dial; and B6's isolation ACL guard remains unproven on any CI or sandbox run, because
+the sandbox refuses the write and only the operator can clear it. The full list, with what each row
+measured, is the ledger.
+
+Last updated before that: 2026-11-18 (**the Chair's four decisions, executed.** The 2026-10-31 outline's
 remaining rows were not kernel work — they were the Chair's own approve/reject, clock, hire and
 signed re-link. All four are now executed and measured, and the outline is archived with every row
 closed. **G9:** all 26 imported revenue operations approved on objectives, none rejected — every
@@ -265,6 +284,28 @@ The charter text was left exactly as written; the ruling is the Chair's.
 Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
 
 ## 6. What is next
+
+> **2026-11-26, the remaining-gaps outline's rows are landing; two things stay with the Chair** —
+> fifteen rows of `docs/plans/2026-11-26-remaining-gaps-ponytail-audit.md` executed, each
+> tests-first with a guard, a `docs/REGRESSION.md` row and its own commit. **The Eros ledger now
+> reconciles**: the table held 582 rows from a single 2026-11-18 burst while the intake's own
+> readers said 847, and the two disagreed in both directions — 390 stored rows no source stated any
+> more (380 of the 386 proposal rows were ALREADY ACKED), 655 stated today that were never recorded,
+> and two of six sources that had never once produced a row. The intake now retires what no source
+> states, and leaves alone anything carrying an experiment; measured against the live ledger
+> read-only it retires exactly 390, so it is targeted rather than a sweeper. **The Chair's dial is
+> still off** — `[cadence] evolution_intake_every_min` is 0, the only cadence in BYLAWS §6 that is,
+> and BYLAWS says why ("every other cadence here buys a reading, and this one buys bodies"). Every
+> row above is the CODE; arming it is the Chair's. **The guards now catch what they claim to**:
+> A7's dead copy held the only guard for the double-post rule and the guard is repo-wide against
+> every test module; A4's destructive cancel had a decorative dial and substring guards that also
+> matched their own comments; A5's pair of guards could not fail and now both are
+> mutation-verified; A8's Chair-only-widening rule sat at the edge, which the peer session had
+> half-built — the call site landed without the parameter and every authority write raised
+> `TypeError` — and the rule now lives in the primitive. **Two doors were opened**: `holon variation retire` (the `retired` state's only writer had no command, so the state was unreachable) and `holon variation reading` (the one reader that names a blind source had no surface). **One measurable
+> win**: the `git rev-parse` storm is 126 spawns per doctor run down to 24 — the unique-root count —
+> and `reach` fell to 0.086 s. **Still open, deliberately**: B6's isolation ACL guard is unproven on
+> any CI or sandbox run, because the sandbox refuses the write and only the operator can clear it.
 
 > **2026-11-18, the onboarding surface is audited and the `onboard` command plan is
 > grounded** — every load-bearing claim of the inherited Nod-parity proposal re-verified
