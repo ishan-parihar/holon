@@ -458,3 +458,50 @@ class ADreamRunsOffTheHeartbeat(KernelCase):
         finally:
             k.dream = saved
         self.assertNotIn("busy", out, "the tick survived the dream's failure")
+
+
+class AConfigKeyThatDoesNothingIsNotADial(KernelCase):
+    """`[dream] lease_s` is documented in BYLAWS §6 and read by nothing.
+
+    `DEFAULT_CONFIG["dream"]` carries `lease_s: 900`, BYLAWS §6 documents it as "how long a pass
+    holds its scope", and `Dream.run`/`reclaim_stale`/`_start` take it as a **parameter** that
+    falls back to the module constant `DEFAULT_LEASE_S = 900` -- the same number by coincidence.
+    `_dream_if_due` reads `enabled`, `auto_commit` and `limit` and never passes `lease_s`.
+
+    So `holon config set dream lease_s 60` has ZERO effect. The key is enforced as DOCUMENTED by
+    lint's `bind.config` -- AGENTS.md: "a new config key is documented in docs/BYLAWS.md §6 or lint
+    fails" -- so lint green-lights a dial that does nothing, which is the shape that reads as
+    operator error. BYLAWS even says what it is for: "a pass that dies is reclaimed after this, so a
+    crash costs one interval instead of the mechanism".
+    """
+
+    def test_a_declared_lease_is_the_one_the_pass_uses(self):
+        cfg = self.k.config["dream"]
+        cfg["lease_s"] = 37
+        cfg["enabled"] = True          # the pass ships OFF; this test is about the lease it holds
+        import holon.execution.service as service
+        seen = {}
+        real = self.k.dream.run
+
+        def spy(**kw):
+            seen.update(kw)
+            return real(**kw)
+        self.k.dream.run = spy
+        try:
+            self.k._dream_if_due()
+        finally:
+            self.k.dream.run = real
+        self.assertEqual(37, seen.get("lease_s"),
+                         f"the declared lease must REACH the pass: {seen} -- a documented key "
+                         f"nothing reads is a dial that does not move")
+
+    def test_the_key_is_not_evidence_by_default_only(self):
+        """If the config default and the module constant agree, a test that sets nothing proves
+        nothing: the same number arrives by either route. So the two are compared as NUMBERS, and
+        the declaration must be the one that decides."""
+        import holon.execution.service as service
+        from holon.capabilities import dream
+        self.assertEqual(service.DEFAULT_CONFIG["dream"]["lease_s"], dream.DEFAULT_LEASE_S,
+                         "if these stop agreeing, every lease in the code base changes meaning")
+        self.assertIn("lease_s", service.DEFAULT_CONFIG["dream"],
+                      "the key must stay declared, because BYLAWS documents it")
