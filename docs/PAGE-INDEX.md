@@ -22,6 +22,7 @@ the one it replaces, and the earlier record is left readable so the reasoning su
 | [`INTENT.md`](INTENT.md) | LIVE | Intent | — |
 | [`REGRESSION.md`](REGRESSION.md) | LIVE | The regression ledger: every defect a real run found, with the guard that catches it again | — |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | LIVE | How the kernel fits together, for an agent changing it | — |
+| [`lifeos/SCHEMA.md`](lifeos/SCHEMA.md) | LIVE | The Life-OS's eight databases: what each property is called, its type, its options, and where each relation points and what its twin is called | row contents — they belong to the store that owns them (canon R5) |
 | [`architecture/README.md`](architecture/README.md) | LIVE | The architecture map: which doc owns which question, and the whole system in one diagram | — |
 | [`architecture/against-a-task-runner.md`](architecture/against-a-task-runner.md) | LIVE | Why this is an organization, not a task runner with agents | — |
 | [`architecture/the-learning-organization.md`](architecture/the-learning-organization.md) | LIVE | The six feedback loops, joined into one system | — |
