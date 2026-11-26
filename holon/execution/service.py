@@ -6906,6 +6906,10 @@ class Kernel:
                 return True
         return False
 
+    def _incident_open_title(self, title: str) -> bool:
+        return bool(self.wconn.execute("SELECT 1 FROM tasks WHERE stage IS NULL AND title=? AND status IN "
+                                       "('blocked','open','waiting','needs_input')", (title,)).fetchone())
+
     def _resolve_failure_incidents(self) -> list[dict]:
         """Close a "runs keep failing on <task>" incident whose task stopped failing.
 
