@@ -144,3 +144,51 @@ instance's own setup (`holon isolation` reports them, and they are named in `$HO
 **Not a code defect.** Neither `isolation.py` nor `install.py` sets the databases' mode — the 640 is
 SQLite's default under the instance's umask, and `memory.db`'s 670 was set by hand. So the setup
 documented no expectation and the estate drifted into one.
+
+---
+
+## Grilling round 6 — the four rulings, and the verdict on the one I re-measured first
+
+**Rulings taken:** find the second writer (audit.chain); Remy stays paused; arm
+`evolution_intake_every_min` and measure; write the Notion repair plan without executing it.
+
+### `audit.chain` — the second writer is identified, the fix already exists, and the guard already exists
+
+Re-derived from the raw rows rather than from doctor's verdict: **65,111 events, exactly ONE
+broken link, at seq 1815**, dated 2026-10-27. The cause is a fork, and `db.log_event`'s own
+docstring already records it: "B1's first two wake-dispatched bodies ended within the same second,
+and both ran this read-then-insert in autocommit — two statements, two transactions — so each read
+the same chain head and each built its own branch." Events 1812–1816 all landed inside a **0.4 ms**
+window; seq 1815 carries an earlier `ts` than 1814 and a `prev_hash` pointing at an event that no
+longer exists. Two writers in the same 0.4 ms is **law 3 (one writer per database)** not holding.
+
+The fix is in the tree and the residual path is closed:
+
+- `log_event` opens `BEGIN IMMEDIATE` when the caller has not (`own = not conn.in_transaction`), so
+  the head it reads is the head it extends.
+- `write_txn` is `BEGIN IMMEDIATE` at every nesting depth, re-entrant by design.
+- An audit of every transaction opener in the kernel found **three `BEGIN IMMEDIATE` and zero
+  deferred** — there is no path left that reads a chain head inside a lock it never took.
+- The guard exists and races real threads with real connections (not a mock):
+  `tests/test_core.py::test_concurrent_log_event_writers_leave_one_unbroken_chain`, 40 writers × 2
+  threads, zero forks. **Verified passing: `tests/test_core.Migrations` 10 OK.**
+
+**Verdict: no code.** The one thing the ruling buys is the confirmation, and the confirmation is
+that the fork at 1815 predates the guard. The Chair's attestation stands; the event of 2026-10-27
+is not reachable to a repair that would not itself rewrite the chain.
+
+### H11, re-measured — my own recommendation was wrong, and the record had already said so
+
+The round-5 record named "bind an employee to jcode" as the highest-value next move, and I
+carried it into the grilling. **Register row H11 already carries the 2026-11-27 correction (round
+6, ruling 3): Juno IS bound to `jcode`, and 47 jcode runs have occurred, 35 succeeded.** So the
+binding is done and the empirical record the row asked for exists.
+
+What actually remains on H11 is not the binding: **one ready `plan` task has failed 7 times**, all
+`command_error`, and its driver log's cause is `Unknown provider profile 'holon'. Add
+[providers.holon] to config.toml.` The cause is NOT yet isolated to a repo-side defect: the live
+`JCODE_HOME/config.toml` does carry `[providers.holon]`, and the file that same config names as
+`env_file = "provider-holon.env"` exists — but at `config/jcode/provider-holon.env`, one directory
+from where the config names it. Two candidates, neither verified: jcode resolving `env_file`
+relative to a different root, or the installed driver's `JCODE_HOME` not reaching the run. This
+row stays open until that is measured, and it is **not** claimed as a defect before it is.
