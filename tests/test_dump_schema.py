@@ -167,5 +167,52 @@ class TheLiveArtefactIsTheOtherHalf(unittest.TestCase):
         self.assertNotIn("_kernel", str(M.DEFAULT_STRUCTURAL))
 
 
+class ATwinThatNoLongerResolvesIsAReportedDefect(unittest.TestCase):
+    """A dual relation is two properties. `Logbook.Evidences` was retired and its twin
+    `Trajectory.Logs` went with it, silently, because nothing checked the duality -- the
+    ledger's own row for it. `TWINS` is hand-maintained knowledge, so it drifts, and the
+    only thing that catches it is a check against the same read."""
+
+    def build(self, twins, labels, schemas, ids):
+        return M.twin_defects(labels, schemas, twins), ids
+
+    def test_a_twin_naming_a_property_that_is_gone_is_reported(self):
+        twins = {"Areas": {"Work": "Trajectory.Nonexistent"}}
+        defects, _ = self.build(twins, ["Areas", "Trajectory"],
+                                {"Areas": a_schema(), "Trajectory": {}}, {})
+        self.assertTrue(any("Trajectory has no `Nonexistent`" in d for d in defects), defects)
+
+    def test_a_twin_naming_a_database_that_is_not_read_is_reported(self):
+        twins = {"Areas": {"Work": "Ghost.Area"}}
+        defects, _ = self.build(twins, ["Areas"], {"Areas": a_schema()}, {})
+        self.assertTrue(any("Ghost is not one of the eight" in d for d in defects), defects)
+
+    def test_a_twin_whose_own_property_is_gone_is_reported(self):
+        twins = {"Areas": {"Missing": "Trajectory.Area"}}
+        defects, _ = self.build(twins, ["Areas", "Trajectory"],
+                                {"Areas": a_schema(), "Trajectory": {}}, {})
+        self.assertTrue(any("no such property" in d for d in defects), defects)
+
+    def test_a_twin_that_resolves_is_quiet(self):
+        twins = {"Areas": {"Work": "Trajectory.Area"}}
+        defects, _ = self.build(twins, ["Areas", "Trajectory"],
+                                {"Areas": a_schema(), "Trajectory": {"Area": prop("Area")}}, {})
+        self.assertEqual([], defects)
+
+    def test_the_relations_artefact_names_both_the_target_and_the_twin(self):
+        ids = {"Areas": "822de34f-9d0f-417d-a1f6-91970e27251c",
+               "Trajectory": "38dc18ce-5aab-80a9-8913-000b1ef8286a"}
+        text = M.relations(["Areas", "Trajectory"], {"Areas": a_schema(), "Trajectory": {}},
+                           ids, M.TWINS)
+        self.assertIn("`Work` → **Trajectory** — dual: `Trajectory.Area`", text)
+
+    def test_the_relations_artefact_carries_no_id_either(self):
+        ids = {"Areas": "822de34f-9d0f-417d-a1f6-91970e27251c",
+               "Trajectory": "38dc18ce-5aab-80a9-8913-000b1ef8286a"}
+        text = M.relations(["Areas", "Trajectory"], {"Areas": a_schema(), "Trajectory": {}},
+                           ids, M.TWINS)
+        self.assertEqual([], UUID.findall(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()
