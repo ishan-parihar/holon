@@ -485,16 +485,27 @@ class AFailedReadIsNotAGreenZeroCase(unittest.TestCase):
         self.assertIn("not evidence", text)
 
     def test_a_clean_reading_says_nothing(self):
-        """The warning must not cry wolf: on a real instance every read succeeds and the line is
-        unchanged, so a reader learns to trust the silence."""
-        import sys
-        from pathlib import Path
-        from holon.core.paths import Home
-        from holon.execution import service, window
-        k = service.Kernel(Home(Path.home() / "holon"))
-        reading = window.read(k, hours=24)
-        if reading["unmeasured"] == 0:
-            self.assertNotIn("UNMEASURED", window.brief(reading))
+        """The warning must not cry wolf: when every read succeeds the line is unchanged, so a
+        reader learns to trust the silence.
+
+        NOT THE OPERATOR'S INSTANCE. This built `service.Kernel(Home(Path.home() / "holon"))` --
+        the suite writing to the operator's LIVE `work.db`, which is red here whenever that file is
+        0 bytes (measured: `sqlite3.OperationalError: attempt to write a readonly database` from
+        `org.bootstrap`), so the operator's instance decided the test's outcome. And its only
+        assertion sat inside `if reading["unmeasured"] == 0:`, so any failing read made it assert
+        nothing and PASS -- a guard that certifies the very failure it exists to name.
+
+        The property is "a clean reading is quiet", and a clean reading needs an instance this test
+        owns: the same scratch kernel `tests/test_lifecycle_behaviour._instance` builds, where every
+        table exists so every read succeeds and `unmeasured` is 0 by construction.
+        """
+        from tests.test_lifecycle_behaviour import _instance
+        from holon.execution import window
+        reading = window.read(_instance(), hours=24)
+        self.assertEqual(0, reading["unmeasured"],
+                         "the fixture must be clean, or the assertion below certifies the failure "
+                         "it exists to name")
+        self.assertNotIn("UNMEASURED", window.brief(reading))
 
 
 class TheDigestNamesTheFlagThatShowsEverythingCase(unittest.TestCase):
