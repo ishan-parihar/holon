@@ -2180,9 +2180,18 @@ def cmd_smoke(args, k):
             rs = [r for r in rs if r.get("dept") == args.dept]
     else:
         rs = k.run_smoke(args.dept)
-    bad = [r for r in rs if not r["ok"]]
-    _out(args, rs, "\n".join(f"{'ok  ' if r['ok'] else ('FAIL' if r['critical'] else 'warn')} {r['dept'] or 'org':<12} "
-                             f"{r['name']} ({r['seconds']}s)" + ("" if r["ok"] else f"\n     {r['tail'][-300:]}")
+    # A RETIRED CHECK PRINTS AS RETIRED, NOT AS A FAILURE. `ok` is None for one the operator marked
+    # gone, and the old line tested `if r['ok']` -- so None read as falsy, printed `warn` or `FAIL`,
+    # and counted in `bad`. The operator's whole complaint was that dead checks and live faults were
+    # indistinguishable, and the printer was reproducing it on the very change meant to fix it.
+    def _verdict(r):
+        if r.get("retired"):
+            return "retrd"
+        return "ok  " if r["ok"] else ("FAIL" if r["critical"] else "warn")
+
+    bad = [r for r in rs if r["ok"] is False]
+    _out(args, rs, "\n".join(f"{_verdict(r)} {r['dept'] or 'org':<12} {r['name']} ({r['seconds']}s)"
+                             + ("" if r["ok"] else f"\n     {r['tail'][-300:]}")
                              for r in rs) or "no smoke checks ([smoke] in holon.toml)")
     return 1 if any(r["critical"] for r in bad) else 0
 
