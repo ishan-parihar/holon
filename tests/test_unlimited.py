@@ -284,10 +284,40 @@ class AWakeRefusalNamesTheGateCase(unittest.TestCase):
         return k
 
     def test_a_gate_caused_refusal_names_the_gate(self):
-        k = self._kernel()
+        """VACUOUS UNTIL NOW: `assertTrue(_gated_modes(backed) or not backed)` is true when
+        `backed_off()` returns `[]`, which a fresh fixture always does -- so `_gated_modes` was never
+        exercised and the guard passed whether the mode was named or not. A gate has to exist for a
+        refusal to be explained by one, so the fixture opens one.
+
+        THE GATE'S OWN SUBJECT KEY. `breaker.gated_task_ids` matches a gate to a task by resolving
+        the task's WORK to its subject -- `'work:' || w.id`, or `'template:'` when the work was
+        requested by a recurring schedule. So the fixture is exactly that triple: a work, a ready
+        stage task under it, and a `gated` row naming that work. A gate on a schedule subject alone
+        matches nothing here, which is the population measured live 2026-11-23 (1,682 refusals, every
+        one naming a stop the breaker had already made).
+        """
+        import holon.execution.breaker as bk
+        from tests.test_lifecycle_behaviour import _instance
+        k = _instance()
+        k.config["healing"]["breaker_enabled"] = True
+        k.work.breaker = bk.Breaker(k.wconn)
+        hod = [h for h in k.org.employees() if h["dept"] == "eng"][0]["id"]
+        # a work, its ready stage task, and the gate that stops it
+        w = k.work.add_work("gated thing", "do the gated thing", dept="eng",
+                            task_class="improvement", workdir="/tmp",
+                            acceptance="a file exists", requested_by="a recurring schedule firing")
+        k.work._add_stage(w, "plan", [])
+        # `operational` is the mode whose budget is 0 -- an environment fault gates on the FIRST
+        # failure, no retry ladder to spend. A `agent`-mode failure arrives `retrying` and only
+        # gates once its budget is spent, which would need four calls to reach the same state.
+        k.work.breaker.record_failure("work:" + w["id"], "plan", "operational",
+                                      note="a real failure on this subject")
         backed = k.backed_off()
-        self.assertTrue(k._gated_modes(backed) or not backed,
-                        "either a gate explains the backoff or there was nothing to back off")
+        self.assertTrue(backed, "the fixture must open a gate or the assertions below mean nothing")
+        modes = k._gated_modes(backed)
+        self.assertTrue(modes,
+                        "a gated subject must name its MODE: 'wait longer' and 'stopped' are "
+                        "different refusals, and a reader sent to wait for a stop waits forever")
 
     def test_the_wake_path_asks_for_the_modes(self):
         """A source-level guard: the wake refusal arm must reach the gate the way the claim arm
@@ -302,12 +332,21 @@ class AWakeRefusalNamesTheGateCase(unittest.TestCase):
         call chain, so that is what is asserted: the arm asks `_refusal_sentence`, and
         `_refusal_sentence` asks `_gate_holding_this_body`, which is the one place that consults
         `_gated_modes` and the only place that decides whether a gate held THIS body.
+
+        REWRITTEN 2026-11-26 AGAIN, BECAUSE THE COUNT WAS THE ONLY THING THAT COULD GO. `assertIn`
+        over `inspect.getsource(Kernel)` is satisfied by the claim arm alone: the call chain string
+        appears twice, so deleting the wake arm's call -- the exact defect round 271 fixed -- leaves
+        one occurrence and the guard still passes. "Both arms must finish through the one helper"
+        is a statement about a NUMBER, and per-member validation cannot make it. Count the
+        occurrences and require two.
         """
         import inspect
         from holon.execution.service import Kernel
         whole = inspect.getsource(Kernel)
-        self.assertIn("_refusal_sentence(emp, employee_id, stage, why)", whole,
-                      "the refusal arms must both finish through the one helper")
+        self.assertEqual(2, whole.count("_refusal_sentence(emp, employee_id, stage, why)"),
+                         "the refusal arms must BOTH finish through the one helper: the wake arm "
+                         "at `if task_id is None:` and the claim arm -- two occurrences, or one of "
+                         "them has drifted back into naming the estate's gated set")
         sentence = inspect.getsource(Kernel._refusal_sentence)
         self.assertIn("_gate_holding_this_body", sentence,
                       "and the sentence must ask the narrow question, not the estate's gated set")
