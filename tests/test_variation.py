@@ -1160,6 +1160,28 @@ class TheRetiredStateHasAWriter(LedgerCase):
         out = variation.retire(self.k, s["key"], why="the breach is fixed")
         self.assertEqual(out["state"], "retired")
 
+    def test_variation_retire_reaches_a_state(self):
+        """THE DOOR. `variation.retire` is the only writer of the `retired` state and no command
+        called it -- the census of `variation.retire` across `holon/`, `tests/` and `adapters/`
+        returned the test and nothing else, so the state was unreachable in production: a shortfall
+        whose breach had been fixed stayed `open` forever, `record` bumped its `occurrences` on
+        every cadence tick, and `unexperimented` counted it as permanent debt. MEASURED LIVE
+        2026-11-25: 582 stated shortfalls, 0 experiments, and no state any of them could leave.
+
+        The registry half is in `tests/test_command_catalogue.py`; this drives the command itself,
+        because a door that opens onto nothing is worse than no door.
+        """
+        from types import SimpleNamespace
+        import holon.cli as cli
+        from holon.execution import variation
+        s = self._stated()
+        fn = next(c.fn for c in cli.REGISTRY if c.path == ("variation", "retire"))
+        fn(SimpleNamespace(key=s["key"], why="the breach is fixed", json=False), self.k)
+        self.assertEqual(vocab.SHORTFALL_RETIRED,
+                         variation.get_shortfall(self.k, s["key"])["state"],
+                         "the command must move the row it names: a door onto nothing is worse "
+                         "than no door")
+
     def test_a_retired_shortfall_is_not_restated(self):
         """The point of the state: the intake must not re-open what was retired."""
         from holon.execution import variation
