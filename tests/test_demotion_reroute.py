@@ -28,7 +28,14 @@ from __future__ import annotations
 import unittest
 
 from holon.execution import service
+from datetime import datetime, timedelta, timezone
+
 from tests.helpers import KernelCase
+
+
+def _later() -> str:
+    """One minute in the future: strictly after the authority event the fixture just wrote."""
+    return (datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 JD = "Does host-layer work: plans and executes within the reach the department declares."
 
@@ -218,6 +225,101 @@ class AGrantMustMoveTheRowsItUnfreezes(KernelCase):
         k.set_authority(f"emp:{self.hod}", "*", 3, "four tiers", "chair", force=True)
         moved = k.reroute_approvals(actor="chair")
         self.assertEqual(moved, [], "the grant already moved it, so the sweep finds nothing")
+
+
+
+class AnUncorroboratedFailureDoesNotMoveAuthority(KernelCase):
+    """The demotion half, at the rule itself — it had no direct guard at all.
+
+    MEASURED LIVE 2026-11-26 by a red-team scan of the live estate: four HODs carry a demotion
+    written with the reason string `demoted: 1 failed verification(s), 0 audit disagreement(s)`.
+    A SINGLE failed verification, with the audit the reason quotes sitting at zero, dropped a
+    head's per-class ceiling below their wildcard. Those four departments (tools, platform-ops,
+    ops, opportunity-recon) produce almost entirely `improvement` work, so every approval left
+    the department and landed on one person: the CEO held **225 of 372** ready approvals (61%).
+
+    The rule's own reason string is the measurement: it names the corroboration and counts zero.
+    So the rule reads both counts and asks whether there is a second one — a second failure, or an
+    audit disagreement, which is an independent observer saying the same thing.
+
+    What this preserves: a head who fails twice, or fails once and is contradicted by an audit,
+    is still demoted at once. What it removes: a single uncorroborated verification.
+
+    The record the rule reads is `approver_track_record` — the outcomes of the plans THIS
+    approver APPROVED — so the fixture signs off a plan and then verifies its execute output, the
+    real path, and not a stub of the query.
+    """
+
+    def _signed_off_plan(self, verified: int | None = None, grade: int = 2) -> None:
+        """`_later` is strictly after this call's authority grant, because the record's window is
+        `decided_at > since` and `since` is the grant's own timestamp -- an equal one is excluded."""
+        self.k.set_authority(f"emp:{self.hod}", "*", grade, "fixture", "chair", force=True)
+        """A plan the head approved, whose execute output landed in the given verification state."""
+        k = self.k
+        # THE BOUNDARY IS SET BEFORE THE RECORD, OR THE RECORD IS INVISIBLE. The rule reads the
+        # approver's outcomes SINCE their authority last changed, so a fixture that grants
+        # authority after writing the record has placed every row behind its own window and
+        # gets an empty record back -- which reads as "nothing happened" and makes every guard
+        # pass for the wrong reason.
+        planner = k.org.hire(name="Pl", title="Planner", dept="eng", job_description=JD,
+                             roles=["planner"], driver="fake", reason="fixture")["id"]
+        w = k.work.add_work("chore", "demotion fixture", dept="eng")
+        plan = k.work._add_stage(w, "plan", [])
+        appr = k.work._add_stage(w, "approve", [plan["id"]])
+        exe = k.work._add_stage(w, "execute", [plan["id"]])
+        with k.wconn:
+            k.wconn.execute("UPDATE tasks SET decided_by=?, outcome='approve', decided_at=?, "
+                            "grade=? WHERE id=?",
+                            (f"emp:{self.hod}", _later(), grade, appr["id"]))
+            if verified is not None:
+                k.wconn.execute(
+                    # the insert carries every NOT NULL column the real writer sets: a stub with
+                    # half the columns is a fixture that fails for the wrong reason.
+                    "INSERT INTO outputs (id, task_id, kind, body, summary, documentation, "
+                    "created_at, verified) VALUES (?,?, 'execute', ?,?,?,?,?)",
+                    (f"out_{exe['id']}", exe["id"], "{}", "s", "d", _later(), verified))
+
+    def _rule(self, current: int = 2):
+        """The rule under test, on the record the fixture wrote. The authority grant already
+        happened inside the fixture, so the boundary sits before the rows."""
+        return self.k.org.earned_authority_change(f"emp:{self.hod}", None, 10, 2)
+
+    def test_one_failed_verification_alone_demotes_no_one(self):
+        self._signed_off_plan(verified=0)
+        self.assertIsNone(self._rule(),
+                          "a single failed verification, with no audit to corroborate it, "
+                          "must not move a head's authority")
+
+    def test_a_second_failure_is_corroboration(self):
+        self._signed_off_plan(verified=0)
+        self._signed_off_plan(verified=0)
+        change = self._rule()
+        self.assertIsNotNone(change, "two failures is a pattern, not an event")
+        self.assertEqual(change["to"], 1, "and it demotes, as the rule always could")
+
+    def test_an_audit_disagreement_is_corroboration(self):
+        self._signed_off_plan(verified=0)
+        k = self.k
+        w = k.work.add_work("chore", "audit row", dept="eng")
+        appr = k.work._add_stage(w, "approve", [k.work._add_stage(w, "plan", [])["id"]])
+        with k.wconn:
+            k.wconn.execute("INSERT INTO audit_samples (task_id, approver, sampled_at, verdict, "
+                            "judged_at) VALUES (?,?,?,?,?)",
+                            (appr["id"], f"emp:{self.hod}", _later(), "disagree", _later()))
+        change = self._rule()
+        self.assertIsNotNone(change,
+                             "one failure plus one audit disagreement is a second observer "
+                             "saying the same thing")
+        self.assertEqual(change["to"], 1, "and demotes")
+
+    def test_a_clean_record_promotes_as_before(self):
+        """The control: the gate must not make the earned loop inert."""
+        for _ in range(11):
+            self._signed_off_plan(verified=1, grade=1)
+        change = self._rule()
+        self.assertIsNotNone(change, "a clean record still promotes — the gate is on demotions only")
+        self.assertEqual(change["to"], 2, "and it promotes past the demotion floor")
+
 
 if __name__ == "__main__":
     unittest.main()
