@@ -5658,7 +5658,13 @@ class Kernel:
         # This is the reader an agent's claim goes through, which is why it cannot be the one
         # that assumes the most.
         _, rows = _smoke_payload(raw)
-        failed = [r for r in rows if r.get("critical") and not r.get("ok")]
+        # A RETIRED CHECK BLOCKS NOBODY. `run_smoke` marks one `ok=None, retired=True`, and this
+        # line tested `not r.get("ok")` -- so a check the operator had marked gone was read as a
+        # failing critical check, and THIS gate, the one an agent's claim goes through, refused
+        # the work. That is the same defect `cli.py`'s printer reproduced until `4904c03` and
+        # `doctor.py` reproduced until `873d5af`: the value's truthiness read as the item's state.
+        failed = [r for r in rows if r.get("critical") and not r.get("retired")
+                  and r.get("ok") is False]
         if not failed:
             return []
         everyone = any(r.get("dept") is None for r in failed)
