@@ -3201,3 +3201,43 @@ class AProbeAliveTestIsAboutTheProbesRun(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ADeclaredClassHasADeliberateDisposition(unittest.TestCase):
+    """`result_landed` is declared, and its disposition was the catch-all's.
+
+    `vocab.FAILURE_CLASSES` names `result_landed`; `disposition_for` never does. The coverage guard
+    above iterates every class asserting only that the tuple is WELL-FORMED -- `mode` in
+    `FAILURE_MODES`, `budget` a non-negative int -- and the catch-all satisfies both, so the guard
+    cannot tell a named arm from the default. "Every declared class returns something valid" is a
+    true statement about a table with an empty arm list, which is why it passed.
+
+    THE DISPOSITION ITSELF IS NOT A DANGER TODAY, and that is worth saying accurately. The previous
+    plan's A3 (`dbacca4`) made `_close_run` close a `result_landed` run as `succeeded`, and every
+    reader that classifies -- the sweep, the reaper, the brief's "Measured cause" -- selects
+    `status IN ('failed','timeout')`, so a succeeded run is excluded and no production path reaches
+    the table with this class. What remains is the inconsistency: a class declared with no arm, and
+    a coverage guard that cannot detect either way.
+    """
+
+    def test_result_landed_names_its_own_disposition(self):
+        import inspect
+        import holon.execution.breaker as breaker
+        src = inspect.getsource(breaker.disposition_for)
+        self.assertIn("result_landed", src,
+                      "a declared failure class with no arm is a disposition inherited from the "
+                      "catch-all, which is how a well-formed tuple hid the absence")
+
+    def test_the_class_does_not_share_the_catch_alls_answer(self):
+        """A named arm that returns what the catch-all returns is not a named arm.
+
+        "Every declared failure class has a disposition" (the guard above) is satisfied by a table
+        with no arms at all. This is the half that is NOT: the answer for `result_landed` must not be
+        derivable from "no arm matched", because then the class is still on the default and the
+        reader is back where it started.
+        """
+        import holon.execution.breaker as breaker
+        named = breaker.disposition_for("execution", "result_landed")
+        unclaimed = breaker.disposition_for("execution", "some_class_no_arm_names")
+        self.assertNotEqual(named, unclaimed,
+                            "result_landed shares the catch-all's answer, so no arm names it")

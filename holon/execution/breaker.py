@@ -95,6 +95,21 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
         # It ran, and reported failure. A second attempt is the same command failing the same way,
         # so this is efficacy: no retry, a rework.
         return "efficacy", 0
+    if cls == "result_landed":
+        # THE HARNESS REPORTED THAT THE RESULT WAS ALREADY THERE. The run was not a failure of the
+        # work -- the work was done before the body ran, and the body found it done. There is
+        # nothing to retry: a second attempt finds the same result and reports the same thing. It is
+        # EFFICACY (a rework, not a fault), budget 0, and it gets its own arm because the
+        # CATCH-ALL BELOW would have given it `agent` with the agent budget -- i.e. it would have
+        # been treated as a body that might succeed next time, which is the opposite of what it is.
+        #
+        # NO PRODUCTION PATH REACHES HERE TODAY, and the class says so. `_close_run` closes a
+        # `result_landed` run as `succeeded` (the previous plan's A3, `dbacca4`), and every reader
+        # that classifies -- the sweep, the reaper, the brief's "Measured cause" -- selects
+        # `status IN ('failed','timeout')`, so a succeeded run is excluded. The 154 historical rows
+        # carry the class and are already closed. This arm is not closing a live danger; it makes
+        # the table say what it means, so the coverage guard can tell a named arm from the default.
+        return "efficacy", 0
     if cls in ("route_timeout", "deadline", "no_output", "rate_limit"):
         # A throttle is the provider's, not the work's: it gets the transient budget and a retry,
         # exactly like a timeout. Before `rate_limit` existed these runs were classed
