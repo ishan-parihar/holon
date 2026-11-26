@@ -1183,11 +1183,20 @@ def cmd_hr_reroute(args, k):
 
 @command("hr authority", "chair", "set an employee's approval ceiling: the grade of plan they may sign off. "
          "The authority table is the approval system's only policy store — a head with no row reads as no authority, "
-         "so every approval escalates past them to the CEO and the Chair.",
+         "so every approval escalates past them to the CEO and the Chair. "
+         "THE TABLE IS PER-CLASS and this command was wildcard-only: `Org.authority_of` reads a `task_class` row "
+         "FIRST and falls back to `*`, so a per-class grant is the only way to say 'you may sign THIS KIND of plan' "
+         "— and the help text described a policy store the command could not write per key. Measured live "
+         "2026-11-26: 19 grants, `*` plus `repair`/`improvement`/`automation` rows, and no `incident`, "
+         "so ops' own infrastructure repair kept naming the Chair while its head held `* G2`.",
          arg("employee"), arg("grade", type=_grade,
                                help="0-" + str(max(vocab.GRADE_NAMES)) + " or g0-g" + str(max(vocab.GRADE_NAMES))
                                    + " (" + ", ".join(vocab.GRADE_NAMES[n] for n in sorted(vocab.GRADE_NAMES)) + ")"),
          arg("--reason", required=True),
+         arg("--class", dest="task_class", default="*", metavar="CLASS",
+             help="the task class this ceiling governs (default '*', every class). A class row beats the "
+                  "wildcard for that class and leaves every other class on the wildcard, so 'G3 on incident' "
+                  "is a ceiling on incidents only"),
          arg("--force", action="store_true",
              help="write the row directly, as an override, instead of proposing the widening"))
 def cmd_hr_authority(args, k):
@@ -1203,7 +1212,7 @@ def cmd_hr_authority(args, k):
     # themselves. What changes is that the override is now REQUESTED, and the event says who
     # asked -- so the one consequential table in the system has a trail like every other.
     asked = vocab.CHAIR
-    r = k.set_authority(ref, "*", args.grade, args.reason, requested_by=asked,
+    r = k.set_authority(ref, args.task_class, args.grade, args.reason, requested_by=asked,
                         force=args.force)
     if not r.get("applied"):
         _out(args, r, f"{r.get('proposal') or 'authority'}: {r.get('why') or 'not applied'}")
