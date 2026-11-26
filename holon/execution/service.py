@@ -1567,7 +1567,11 @@ class Kernel:
             note = reason + (f" (set directly by the Chair, {requested_by})" if direct
                               else f" (requested by {requested_by})" if requested_by != CHAIR
                               else f" (requested by {requested_by})")
-            self.org.set_authority(approver, task_class, max_grade, note)
+            # THE RULE NOW LIVES IN THE PRIMITIVE, SO THIS CALL CARRIES WHO ASKED.
+            # `Org.set_authority` refuses an unapproved widening on its own now; passing
+            # `requested_by` tells it which asker this is, and this branch is reached only when the
+            # widening was allowed -- Chair, or a department on the auto policy.
+            self.org.set_authority(approver, task_class, max_grade, note, requested_by=requested_by)
             # A GRANT INVALIDATES ROWS THAT NAME SOMEONE ELSE. The grantee's new ceiling means
             # queued work addressed to the Chair (or to a lower ceiling) should move -- so the
             # rows to re-derive are NOT the ones naming the grantee, and a targeted query cannot
@@ -5433,7 +5437,9 @@ class Kernel:
 
     # ── smoke: the infrastructure a department runs on, checked before its agents run ──
     def smoke_checks(self, dept: str | None = None) -> list[dict]:
-        """Every declared smoke check: {dept (None = everyone), name, cmd, critical, timeout, reason}."""
+        """Every declared smoke check, including a `retired` flag when the operator declares the
+        check's subject gone: {dept, name, cmd, critical, timeout, reason, retired, retired_reason}.
+        The runner honours it (it reports rather than executes), and `holon smoke` prints it."""
         sm = self.config.get("smoke", {})
         found: list[tuple] = [(None, c) for c in sm.get("checks") or []]
         # A unit's own declared `health` probe is a smoke check, named `<unit>:<service>`.
@@ -5494,6 +5500,10 @@ class Kernel:
         return [{"dept": d, "name": c.get("name") or c.get("cmd", "?"), "cmd": c.get("cmd", "false"),
                  "critical": bool(c.get("critical")), "timeout": int(c.get("timeout") or sm.get("timeout_s") or 60),
                  "reason": c.get("reason", ""),
+                 # `retired` survives the projection: the runner reads it above, and a field the
+                 # projection drops is a field the runner never sees, so the arm is dead code.
+                 "retired": bool(c.get("retired")),
+                 "retired_reason": c.get("retired_reason") or c.get("reason", ""),
                  "elsewhere": self._check_elsewhere(d, c.get("cmd", ""))} for d, c in found]
 
     def _check_elsewhere(self, dept: str | None, cmd: str) -> bool:
@@ -5550,6 +5560,21 @@ class Kernel:
         department's first scope root (else the instance), and remember the results for the gate."""
         results = []
         for c in self.smoke_checks(dept):
+            # A RETIRED CHECK IS NOT A FAILING CHECK, AND IT USED TO BE ONE. Twelve blocks in the
+            # live estate's own `holon.toml` declare themselves RETIRED or Demoted in their reason
+            # field -- "the organism genome contract governs organism pools; this department now
+            # lives in the Holon instance" -- and the runner had no concept of that state, so each
+            # one still EXECUTED, still failed on paths that no longer exist, and still opened a
+            # breaker. MEASURED 2026-11-26: 6 of the 10 failing checks are retired or superseded,
+            # and they hold **3,570 refusals** of real ready work. A check whose subject is gone is
+            # a row to delete, and until it is deleted it must REPORT as retired rather than
+            # execute against a deleted path -- the operator can then see "6 retired" instead of
+            # "6 failing" and tell a live fault from a dead check.
+            if c.get("retired"):
+                results.append({**c, "ok": None, "retired": True, "exit_code": None,
+                                "tail": c.get("retired_reason") or c.get("reason") or "",
+                                "seconds": 0.0})
+                continue
             # writable scope roots only: a department whose only reach is pooled has no root it may
             # write smoke artifacts into, so its checks run in the instance root (the explicit
             # decision R-06 asks for — a pooled root is read-only, never a smoke cwd)
