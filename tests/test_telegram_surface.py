@@ -591,6 +591,26 @@ class TheLoopbackConsoleServesTheChair(unittest.TestCase):
         self.assertEqual("heartbeat.stale", rows[0]["check"],
                          "a failing doctor was hidden by the pane that shows it")
 
+    def test_the_grouping_holds_each_row_once(self):
+        """A DUPLICATE `forEach` MADE EVERY ROW APPEAR TWICE. found by driving the page in the
+        browser, not by a test: the 18 incidents read as 36, so the one number the operator uses
+        to size a decision was double. A count is the assertion that catches it.
+        """
+        import json
+        from unittest import mock
+        import adapters.web.holon_web as web
+
+        rows = [{"id": f"i{i}", "work_title": "a thing", "task_class": "incident",
+                 "risk": "normal", "priority": 1, "created_at": "2026-11-22T00:00:00Z",
+                 "actions": [{"label": "Approve", "cls": "ok", "argv": ["plan", "approve", f"i{i}"]}]}
+                for i in range(18)]
+        self._srv = self._server(rows=rows, stub_health=False)
+        _s, _h, body = self._get("/api/session")
+        token = json.loads(body)["token"]
+        with mock.patch.object(web, "_run", lambda a, mode_ro=True: (0, json.dumps(rows))):
+            _s, _h, out = self._get("/api/approvals", {"X-Holon-Session": token})
+        self.assertEqual(18, len(json.loads(out)), "a row was duplicated or lost in the pane")
+
     def test_an_unreadable_doctor_is_said_not_swallowed(self):
         import json
         from unittest import mock
