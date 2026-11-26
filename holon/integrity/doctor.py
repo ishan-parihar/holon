@@ -701,6 +701,18 @@ def _smoke_findings(k, add):
                     "the checks. `holon smoke` re-runs them and dates the answer; `holon --mode ro "
                     "doctor` never will.")
     for r in results:
+        # A RETIRED CHECK IS REPORTED AS RETIRED. `run_smoke` marks one `ok=None, retired=True`
+        # (shape: `exit_code=None, seconds=0.0`), and the line below tested `if not r["ok"]` -- so
+        # None read as falsy and this arm emitted `smoke.critical`, an ERROR. The printer was fixed
+        # in `4904c03` and this arm was never touched: the same sibling gap this session has found
+        # five times, one arm wired and its mirror not.
+        # MEASURED LIVE 2026-11-26: 8 retired checks declared, one of them reported as
+        # "failed (exit None) after 0s of a 30s budget" -- an error that opens an incident and
+        # reaches the Chair on every tick, for a check the operator marked gone.
+        if r.get("retired"):
+            add("info", "smoke.retired",
+                f"{r['dept'] or 'org'}: {r['name']} is retired -- {(r.get('tail') or '')[:200]}")
+            continue
         if not r["ok"]:
             # How long it took, against the budget it was given. The smoke runner already
             # measures both (`run_smoke` records `seconds`; the check declares `timeout`), and the
@@ -1896,7 +1908,8 @@ def run(k) -> list[dict]:
                 f"class row, so the person reads as G{{wildcard}} everywhere and is refused it on this "
                 f"class. Approvals they would have signed route to the Chair instead, and the queue "
                 f"looks stuck while the rule is working. Widen the class row "
-                f"(`holon hr authority <emp> <class> <grade> <reason>`) if that is the intent; "
+                f"(`holon hr authority <emp> <grade> --class <class> --reason <why> --force`) if that "
+                f"is the intent; "
                 f"otherwise this is the measurement that explains the queue")
             parts["authority"] = parts.get("authority", 0) + 1
     except Exception as e:                                    # pragma: no cover - defensive
