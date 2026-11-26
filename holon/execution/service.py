@@ -7299,6 +7299,30 @@ class Kernel:
         with write_txn(self.wconn):
             for s in got["shortfalls"]:
                 rows.append(variation.record(self, s))
+            # AND TAKE AWAY WHAT NO SOURCE STATES. The intake only ever ADDED, so the table was a
+            # snapshot of every shortfall ever seen: MEASURED LIVE 2026-11-26, the ledger held 582
+            # rows written in a single 2026-11-18 burst (the cadence has been off since -- it is the
+            # only one in BYLAWS §6 that is), while the intake's own readers, run against the same
+            # live instance, said 862 -- and disagreed in BOTH directions. 390 rows no reader stated
+            # any more (380 of the 386 proposal rows are ALREADY ACKED: the body answered and the
+            # row still says the gap is open), and 651 rows the readers state that were never
+            # recorded. Two of the six sources had never once produced a row. The Chair reading
+            # `holon status` saw a number composed mostly of work that already happened.
+            #
+            # A RETIRED SHORTFALL IS NOT DELETED. It leaves `open` -- which is what
+            # `unexperimented` counts -- and keeps its history. A shortfall that already carries an
+            # EXPERIMENT is left alone entirely: an experiment is fact, and the reconciliation must
+            # not erase it by retiring the row around it. The reconciliation runs in the same
+            # transaction as the records, so a crash leaves the ledger exactly as it was.
+            stated = {s["key"] for s in got["shortfalls"]}
+            for old in variation.shortfalls(self, state=vocab.SHORTFALL_OPEN):
+                if old["key"] in stated:
+                    continue
+                if self.wconn.execute("SELECT 1 FROM differentia WHERE shortfall=? LIMIT 1",
+                                      (old["key"],)).fetchone():
+                    continue
+                self.wconn.execute("UPDATE shortfalls SET state=? WHERE key=?",
+                                   (vocab.SHORTFALL_RETIRED, old["key"]))
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('intake_ts', ?)", (now(),))
         adopted = [self._adopt_variations(r) for r in rows]
         opened = [self._open_experiment(r) for r in rows if self._experiment_due(r)]
