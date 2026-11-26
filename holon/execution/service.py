@@ -5612,7 +5612,21 @@ class Kernel:
     def budget(self, dept_slug: str | None) -> dict:
         b = {k: v for k, v in self.config.get("budget", {}).items() if k != "dept"}
         if dept_slug:
-            b.update(self.config.get("budget", {}).get("dept", {}).get(dept_slug, {}))
+            for k, v in self.config.get("budget", {}).get("dept", {}).get(dept_slug, {}).items():
+                # A CEILING may only be TIGHTENED by a department override. The merge was
+                # `dict.update`, so the department's value replaced the organization's, and
+                # "last write wins" meant the LAST of the two decided -- the department's. A
+                # per-target override that can only ever loosen a shared bound is not an override,
+                # it is an escape: the organization sets `[budget] max_running_per_dept = 2` to
+                # bound total load across the estate and one department declares 5, so the estate
+                # read 5. `min` makes the direction one-way, and `0` needs no special case -- it is
+                # the smallest value a ceiling can hold and is already what "no cap" means, so
+                # `min(2, 0)` is 0 and the documented escape survives.
+                # A SWITCH (`unlimited`, `results_cap_blocks`) is not a ceiling and is replaced
+                # outright. `bool` is a SUBCLASS of `int`, so `isinstance(v, bool)` has to be
+                # checked explicitly or `min(True, False)` would decide the estate's switches.
+                b[k] = v if isinstance(v, bool) or k not in b or isinstance(b[k], bool) \
+                    else min(b[k], v)
         return {k: int(v) for k, v in b.items()}
 
     def budget_usage(self, dept_id: str) -> dict:

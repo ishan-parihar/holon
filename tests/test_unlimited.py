@@ -130,6 +130,34 @@ max_runs_per_dept_per_day = 40
         self.k.config["budget"]["dept"]["eng"]["max_results_per_dept_per_day"] = 0
         self.assertEqual(self._over(), [])
 
+    def test_a_department_cannot_raise_the_organizations_ceiling(self):
+        """A department override may TIGHTEN a ceiling; it may never LOOSEN it.
+
+        THE DEFECT. `Kernel.budget` merged the department block with `dict.update`, so for a
+        ceiling "last write wins" meant the LAST of the two decided -- and the department's value
+        came last. The organization sets `[budget] max_running_per_dept = 2` to bound total load
+        across the estate; one department declares 5, and the estate reads 5. A per-target override
+        that can only ever loosen a shared bound is not an override, it is an escape.
+
+        WHAT THIS DOES NOT CLAIM: `0` still means no cap, and that is a documented decision this
+        test does not touch -- `test_a_zero_ceiling_means_no_cap_with_or_without_the_switch` pins
+        it and its comment records it as "the pre-existing rule, unchanged". The Chair's escape
+        hatch stays open; a department's ability to RAISE the org's number does not.
+        """
+        self.k.config["budget"]["unlimited"] = False
+        self.k.config["budget"]["max_runs_per_dept_per_day"] = 2
+        self.k.config["budget"]["dept"]["eng"]["max_runs_per_dept_per_day"] = 5
+        self.assertEqual(self.k.budget("eng")["max_runs_per_dept_per_day"], 2,
+                         "a department may not raise the organization's ceiling: min(global, dept)")
+
+    def test_a_department_can_still_tighten_the_organizations_ceiling(self):
+        """The other half, or the fix would simply disable the override entirely."""
+        self.k.config["budget"]["unlimited"] = False
+        self.k.config["budget"]["max_runs_per_dept_per_day"] = 40
+        self.k.config["budget"]["dept"]["eng"]["max_runs_per_dept_per_day"] = 1
+        self.assertEqual(self.k.budget("eng")["max_runs_per_dept_per_day"], 1,
+                         "a department may lower its own ceiling, which is what the override is for")
+
     def test_the_script_spawn_ceiling_is_disarmed_too(self):
         # It is a ceiling like the others (a burst bound), so the switch reaches it. Assert the
         # reader the TICK calls, not a restated rule: a helper the tick does not use is dead code,
