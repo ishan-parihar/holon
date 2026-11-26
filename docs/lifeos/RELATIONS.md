@@ -12,7 +12,7 @@ database knows it is being pointed at.
 - `Events` → **Logbook** — dual: `Logbook.Area`
 - `Knowledge` → **Synthesis** — dual: `Synthesis.Area`
 - `Skills` → **Skills** — dual: `Skills.Area`
-- `Streams` → **(outside the eight: cdda13f1…)** — **ONE-WAY**
+- `Streams` → **Streams** — **ONE-WAY**
 - `Work` → **Trajectory** — dual: `Trajectory.Area`
 
 ## Profile
@@ -27,13 +27,13 @@ database knows it is being pointed at.
 - `Anchor` → **Trajectory** — **ONE-WAY**
 - `Anchored` → **Trajectory** — **ONE-WAY**
 - `Area` → **Areas** — dual: `Areas.Work`
-- `Axis` → **(outside the eight: 574e86ab…)** — **ONE-WAY**
+- `Axis` → **Axes** — **ONE-WAY**
 - `Chartered` → **Areas** — **ONE-WAY**
 - `Children` → **Trajectory** — **ONE-WAY**
 - `Cycle` → **Cadence** — dual: `Cadence.Planned Work`
 - `Driven By` → **Synthesis** — dual: `Synthesis.Drives`
 - `Involves` → **Atlas** — dual: `Atlas.Involved In`
-- `Measures` → **(outside the eight: cdda13f1…)** — **ONE-WAY**
+- `Measures` → **Streams** — **ONE-WAY**
 - `Parent` → **Trajectory** — dual: `Trajectory.Children`
 - `Serves` → **Profile** — dual: `Profile.Served By`
 
@@ -42,7 +42,7 @@ database knows it is being pointed at.
 - `Area` → **Areas** — dual: `Areas.Events`
 - `Distilled Into` → **Synthesis** — **ONE-WAY**
 - `Involves` → **Atlas** — dual: `Atlas.Subject Of`
-- `Stream` → **(outside the eight: cdda13f1…)** — **ONE-WAY**
+- `Stream` → **Streams** — **ONE-WAY**
 
 ## Synthesis
 
@@ -74,4 +74,31 @@ database knows it is being pointed at.
 - `Parent` → **Skills** — **ONE-WAY**
 - `Used By` → **Skills** — **ONE-WAY**
 - `Uses` → **Skills** — **ONE-WAY**
+
+## Streams
+
+- `Children` → **Streams** — **ONE-WAY**
+- `Default Area` → **Areas** — **ONE-WAY**
+- `Events` → **Logbook** — **ONE-WAY**
+- `Measured By` → **Trajectory** — **ONE-WAY**
+- `Parent` → **Streams** — **ONE-WAY**
+
+## Axes
+
+- `Lines` → **Lines** — **ONE-WAY**
+- `Strategic Rows` → **Trajectory** — **ONE-WAY**
+
+## Lines
+
+- `Axis` → **Axes** — **ONE-WAY**
+- `Cells` → **Cells** — **ONE-WAY**
+
+## Cells
+
+- `Stage` → **Stage Ladder** — **ONE-WAY**
+- `Stage Line` → **Lines** — **ONE-WAY**
+
+## Stage Ladder
+
+- `Cells` → **Cells** — **ONE-WAY**
 

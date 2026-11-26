@@ -41,10 +41,12 @@ The seats it will eventually hold, named so a later session does not have to inv
 
 ## What it owns
 
-- **`docs/lifeos/SCHEMA.md`** — the eight databases' property contract, re-derivable on
+- **`docs/lifeos/SCHEMA.md`** — the Life-OS databases' property contract, re-derivable on
   demand by `tools/dump_schema.py`. Row counts carry the date they were taken.
 - **`docs/lifeos/RELATIONS.md`** — the relation graph: which relations are dual, what each
-  twin is called, which are one-way, what each points at.
+  twin is called, which are one-way, what each points at. **Thirteen stores now, and every
+  relation in it resolves** — which is how the two stores and four duplicate pairs below were
+  found.
 - **The twin map's honesty.** `TWINS` is hand-maintained knowledge and knowledge that is
   not checked has already drifted: the tool found `Trajectory.Logs` and `Logbook.Logs`
   stale on its first live run, which is the `Logbook.Evidences` defect class from the

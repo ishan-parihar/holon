@@ -1786,6 +1786,49 @@ Notion, the stage model and genome in files, **no mirroring***.
 
 ---
 
+## 7.49 · THE LIFE-OS IS NOT EIGHT DATABASES (2026-11-27, found by the tool's own propagation)
+
+The department is created (`lifeos`, `dept_01M8D1ZEW2EN6QYQ1KG2WPZDD9`, profile `light`,
+parent `executive`), the mandate is the operator's own words, and the schema import resolves
+**every relation in the graph across thirteen stores**. The way it got to thirteen is the
+finding, not the number.
+
+**"The eight" was never the whole Life-OS. It was the eight the tool was pointed at.**
+Extending the config to the stores the relations actually point at, one at a time, turned up:
+
+| store | rows | why it exists |
+|---|---|---|
+| Streams | 41 | `Areas.Streams`, `Logbook.Stream`, `Trajectory.Measures` |
+| Axes | **5** | `Trajectory.Axis` |
+| Lines (Stage Lines) | 48 | `Lines` |
+| Cells (Stage Cells) | **816** | `Cells` |
+| Stage Ladder | 17 | `Trajectory.Stage` |
+
+**Three findings the schema now carries:**
+
+1. **The live `Axes` store holds the SUPERSEDED FIVE.** `Systemic`, `Resourcefulness`, `Social`,
+   `Spiritual`, `Psychological` — the taxonomy AD-006 replaced. The genome ratified four
+   (`axis-physical`, `axis-immaterial-subjective`, `axis-material-systemic`, `axis-social`).
+   **One writer per database is being violated in the direction that matters: the workspace
+   asserts an old canon.** A row pointed at `Axes` is pointed at the retired model.
+2. **Four duplicate database pairs, none labelled.** `Axes` 5/0 · `Stage Lines` 48/48 ·
+   `Stage Cells` 100/37 · `Stage Ladder` 17/17. None carries a Status property, and the
+   relations point at the **A** copy of each. This is the genome's law 1 ("two documents
+   answering one question will drift") at the database level: the pairs have already drifted,
+   `Stage Cells` by 63 rows.
+3. **816 Stage Cells rows** against a canon of **four** drive cells. Either the store holds
+   something the four-cell model does not describe, or it holds something the genome no longer
+   models. Both need the operator.
+
+**And the tool's own propagation defect, in the same round:** `read_stores` iterated a fixed
+`LABELS` tuple, so a store added to the config was configured and never read — `Streams` and
+`Axes` were in the config while the row counts still showed eight. Absent from every artefact,
+which reads exactly like an empty store. Fixed by `store_labels`, and the guard was wrong the
+first time: it tested the computation, not the use, so mutation-verifying the use found nothing
+and the test was rewritten to drive `read_stores` itself.
+
+---
+
 ## 8 · Resume here
 
 Wave 1 is done. **Wave 2 next** (genome axis reading + E514 + the A5 slope rule). Wave 0's four

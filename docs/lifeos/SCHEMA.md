@@ -5,7 +5,7 @@ instance id and every description the workspace wrote about itself. This is the
 architecture: what each database's properties are called, what type each is, which
 options a select offers, and where each relation points and what its twin is called.
 
-**Row counts are a measurement taken 2026-11-26T21:11:04Z** — they drift (four of eight stores
+**Row counts are a measurement taken 2026-11-26T23:28:08Z** — they drift (four of eight stores
 moved between 2026-11-17 and 2026-11-26), and a stale count is a reader deciding on a
 number that is not there. The counts are the only live figure in this file; everything
 else is the contract.
@@ -104,7 +104,7 @@ else is the contract.
 - `Unit` : select — INR | USD | kcal | min | hours | score 1-5 | kg | mg | count
 - `Value` : number
 
-## Synthesis — 377 rows, 16 properties
+## Synthesis — 378 rows, 16 properties
 
 - `Access` : select — Shared | Private | Sealed
 - `Area` : relation (dual: Areas.Knowledge)
@@ -181,4 +181,80 @@ else is the contract.
 - `Used By` : relation (ONE-WAY)
 - `Uses` : relation (ONE-WAY)
 - `When to use` : rich_text
+
+## Streams — 41 rows, 20 properties
+
+- `Access` : select — Shared | Private | Sealed
+- `Children` : relation (ONE-WAY)
+- `Default Area` : relation (ONE-WAY)
+- `Dimension` : select — mind | spirit | body | resources | social | systems
+- `Events` : relation (ONE-WAY)
+- `Expected Every` : select — Daily | Weekly | Monthly | On demand
+- `ID` : unique_id
+- `Key` : rich_text
+- `Last Logged` : rollup
+- `Measured By` : relation (ONE-WAY)
+- `Money Class` : select — income | expense | transfer | balance
+- `Name` : title
+- `Needs Involves` : checkbox
+- `Parent` : relation (ONE-WAY)
+- `Shape` : select — Interval | Point
+- `Status` : status — Draft | Active | Retired — default: Draft
+- `Summary` : rich_text
+- `Type` : select — Body | Diet | Mind | Activity | Work | Money | Interaction | System | Resource | Spirit
+- `Unit` : select — INR | USD | kcal | min | hours | score 1-5 | kg | mg | count
+- `Value Means` : rich_text
+
+## Axes — 5 rows, 8 properties
+
+- `Current Stage` : number
+- `Key` : rich_text
+- `Lines` : relation (ONE-WAY)
+- `Name` : title
+- `Next Rung` : number
+- `Note` : rich_text
+- `Statement` : rich_text
+- `Strategic Rows` : relation (ONE-WAY)
+
+## Lines — 48 rows, 9 properties
+
+- `Axis` : relation (ONE-WAY)
+- `Cells` : relation (ONE-WAY)
+- `Key` : rich_text
+- `Kind` : rich_text
+- `Measures` : rich_text
+- `Name` : title
+- `Quadrant` : rich_text
+- `Ratified` : checkbox
+- `Status` : rich_text
+
+## Cells — 816 rows, 14 properties
+
+- `Altitude` : rich_text
+- `Depth Status` : rich_text
+- `Description` : rich_text
+- `Diagnostic Cues` : rich_text
+- `Expression` : rich_text
+- `Failure Mode` : rich_text
+- `Integrity Markers` : rich_text
+- `Key` : rich_text
+- `Name` : title
+- `Named Capacity` : rich_text
+- `Pathology Markers` : rich_text
+- `Stage` : relation (ONE-WAY)
+- `Stage #` : number
+- `Stage Line` : relation (ONE-WAY)
+
+## Stage Ladder — 17 rows, 10 properties
+
+- `Altitude` : rich_text
+- `Cells` : relation (ONE-WAY)
+- `Identity Band` : rich_text
+- `Kegan` : rich_text
+- `Key` : rich_text
+- `MHC Name` : rich_text
+- `MHC Order` : rich_text
+- `Name` : title
+- `Slug` : rich_text
+- `Stage` : number
 

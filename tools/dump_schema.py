@@ -1,6 +1,6 @@
 """Import the live Life-OS schema from Notion, as a scrub-safe structural reference.
 
-The Life-OS's eight databases are an architecture with a property contract each: what
+The Life-OS's databases are an architecture with a property contract each: what
 a property is called, what type it is, which options a select offers, where a relation
 points and what its reverse twin is called. That contract is what every agent, tool and
 design record must be checkable against -- and before this tool it existed in exactly
@@ -53,7 +53,7 @@ DEFAULT_LIVE = ROOT / "_kernel" / "lifeos_schema.md"
 DEFAULT_STRUCTURAL = ROOT / "docs" / "lifeos" / "SCHEMA.md"
 DEFAULT_RELATIONS = ROOT / "docs" / "lifeos" / "RELATIONS.md"
 
-# The eight databases, by the label every Life-OS document calls them. The ids are
+# The databases, by the label every Life-OS document calls them. The ids are
 # instance state and come from the config, never from this file.
 LABELS = ("Areas", "Profile", "Trajectory", "Logbook",
           "Synthesis", "Atlas", "Cadence", "Skills")
@@ -185,7 +185,7 @@ def relations(labels: list[str], schemas: dict, ids: dict, twins: dict) -> str:
             target_id = prop.get("relation", {}).get("data_source_id", "")
             target = by_id.get(target_id)
             if target is None:
-                # A relation leaving the eight databases is a real finding, not an
+                # A relation leaving the read set is a real finding, not an
                 # unknown. `?` is the silent-empty shape: a reader cannot tell a target
                 # outside the corpus from a target the read lost.
                 target = f"(not read: {str(target_id)[:8]}…)"
@@ -215,7 +215,7 @@ def twin_defects(labels: list[str], schemas: dict, twins: dict) -> list[str]:
     out: list[str] = []
     for lab, row in twins.items():
         if lab not in labels:
-            out.append(f"{lab}: not one of the eight databases read ({', '.join(labels)})")
+            out.append(f"{lab}: not one of the databases read ({', '.join(labels)})")
             continue
         for name, twin in row.items():
             if name not in schemas[lab]:
@@ -223,7 +223,7 @@ def twin_defects(labels: list[str], schemas: dict, twins: dict) -> list[str]:
                 continue
             db, _, prop = twin.partition(".")
             if db not in labels:
-                out.append(f"{lab}.{name} → {twin}: {db} is not one of the eight databases")
+                out.append(f"{lab}.{name} → {twin}: {db} is not one of the databases read")
             elif prop and prop not in schemas[db]:
                 out.append(f"{lab}.{name} → {twin}: {db} has no `{prop}` property")
     return out
@@ -237,7 +237,7 @@ def structural(labels: list[str], schemas: dict, rows: dict, taken: str) -> str:
              "architecture: what each database's properties are called, what type each is, which",
              "options a select offers, and where each relation points and what its twin is called.",
              "",
-             f"**Row counts are a measurement taken {taken}** — they drift (four of eight stores",
+             f"**Row counts are a measurement taken {taken}** — they drift (four of eight moved",
              "moved between 2026-11-17 and 2026-11-26), and a stale count is a reader deciding on a",
              "number that is not there. The counts are the only live figure in this file; everything",
              "else is the contract.",
@@ -287,7 +287,7 @@ def live_lines(labels: list[str], schemas: dict, dbs: dict, ds: dict, rows: dict
 
 
 def store_labels(ids: dict) -> list[str]:
-    """The labels to read: the eight canonic ones in order, then whatever else the config names.
+    """The labels to read: the eight the Life-OS core is usually named for, in order,
 
     A store the operator adds to the config must be READ. Iterating a fixed tuple instead would
     leave it configured and unread, which reads from the output exactly like a store with nothing
