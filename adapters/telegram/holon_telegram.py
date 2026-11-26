@@ -756,6 +756,15 @@ class Bot:
         for r in rows:
             if not isinstance(r, dict):
                 continue
+            # A RETIRED EMPLOYEE'S BINDING IS NOT LOADED. `Org.topic_bindings` computes
+            # `retired` on every row (`employee_status` not active/probation) and the kernel ships
+            # it, so the adapter does NOT have to decide: the person was fired, and their topic
+            # stops answering as them. Loading it anyway is a conversation naming somebody the
+            # kernel says is gone -- the falsifier AD-007 exists to prevent, arriving through the
+            # refresh that was supposed to close it. The topic then refuses, which is the safe
+            # direction, rather than answering as somebody.
+            if r.get("retired"):
+                continue
             try:
                 wanted[(int(r["chat_id"]), int(r["topic_id"]))] = r
             except (KeyError, ValueError, TypeError):
