@@ -34,7 +34,8 @@ from __future__ import annotations
 
 import secrets
 
-__all__ = ["ChairProof", "TOKEN_HEADER", "DESTRUCTIVE", "needs_confirm", "holds"]
+__all__ = ["ChairProof", "TOKEN_HEADER", "DESTRUCTIVE", "needs_confirm", "holds",
+           "host_name"]
 
 # The header a request carries the session token in. Lower-cased because `http.server` hands
 # headers to a handler as a `Message`, whose lookup is case-insensitive but whose storage is not.
@@ -55,6 +56,20 @@ _DESTRUCTIVE_GROUPS = {"plan", "msg", "task", "hr", "dream", "manifest", "audit"
 # The value a `Host` header must have. Loopback only, by the operator's ruling: the console binds
 # 127.0.0.1 and a LAN binding is a different decision with a different threat model.
 DEFAULT_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
+def host_name(header: str) -> str:
+    """THE ONE PLACE A `Host` IS NORMALISED, because two readers of one rule is the merge case.
+
+    A browser sends the port: `Host` on a loopback page is `127.0.0.1:8731`, not `127.0.0.1`. My
+    first draft compared the header literally in `holds` and stripped the port in `host_ok` -- so
+    the loopback the console exists to serve was refused by the very guard meant to admit it, and
+    only the endpoint that handes out the token worked. One function, both callers.
+    """
+    raw = str(header or "").strip()
+    if raw.startswith("["):                      # IPv6: [::1]:8731 -- the brackets hold the host
+        return raw[1:].split("]", 1)[0]
+    return raw.split(":", 1)[0]                  # IPv4 and a name: the port is after the colon
 
 
 def needs_confirm(argv) -> bool:
@@ -123,9 +138,28 @@ class ChairProof:
             host = headers.get("Host")
         except Exception:
             host = None
-        if host and str(host).strip() not in self.hosts:
+        if host and host_name(host) not in self.hosts:
             return False
         return True
+
+    def host_ok(self, headers) -> bool:
+        """MAY THIS ORIGIN BE HANDED A TOKEN? A DIFFERENT QUESTION FROM `holds`.
+
+        `holds` answers "does this request carry authority", which needs a token. The console's
+        session endpoint must answer "may this origin be given one" BEFORE there is a token to
+        check -- so it uses this, which reads only the `Host`. Asking `holds` there is asking a
+        token-holding question with no token to hold, which refuses every origin including the
+        loopback the whole console exists to serve.
+        """
+        if not headers:
+            return False
+        try:
+            host = headers.get("Host")
+        except Exception:
+            return False
+        if not host:
+            return False
+        return host_name(host) in self.hosts
 
     def needs_confirm(self, argv) -> bool:
         return needs_confirm(argv)
