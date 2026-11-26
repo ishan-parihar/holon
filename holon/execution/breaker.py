@@ -324,7 +324,8 @@ class Breaker:
         lane = (row[0] if row else None) or "script"
         return "script" if lane == "script" else "body"
 
-    def _probe_is_silent(self, subject: str, stage: str) -> bool:
+    def _probe_is_silent(self, subject: str, stage: str,
+                         probe_at: str | None = None) -> bool:
         """True when the probe's run has written NOTHING. A body that writes is alive.
 
         A missing log, an unreadable path, or a zero-byte file all count as silent: the
@@ -335,11 +336,24 @@ class Breaker:
         wid = subject.split(":", 1)[1] if ":" in subject else ""
         if not wid:
             return True
+        # ONLY A RUN THE PROBE PRODUCED COUNTS. The first version took the newest run for the
+        # subject, whatever its date -- and on the live estate that read a run started THREE
+        # HOURS BEFORE the release, with a 205-byte log, as "the body is writing". A run that
+        # predates the probe is the FAILURE the gate recorded, not the probe. Measured
+        # 2026-11-26: 27 probes sat 17 hours old and nothing reverted, because every one of
+        # them had such a run.
         try:
+            if probe_at is None:
+                row_at = self.conn.execute(
+                    "SELECT probe_at FROM automation_gates WHERE subject_key=? AND stage=?",
+                    (subject, stage)).fetchone()
+                probe_at = row_at[0] if row_at else None
+            since = probe_at
             row = self.conn.execute(
                 "SELECT r.log_path FROM runs r JOIN tasks t ON t.id = r.task_id "
                 "WHERE (t.id=? OR t.parent_id=?) AND r.log_path IS NOT NULL "
-                "ORDER BY r.started_at DESC LIMIT 1", (wid, wid)).fetchone()
+                "AND r.started_at >= ? ORDER BY r.started_at DESC LIMIT 1",
+                (wid, wid, since or "0")).fetchone()
         except sqlite3.OperationalError:
             return True          # a fixture without `runs` keeps the old behaviour
         if not row or not row[0]:
