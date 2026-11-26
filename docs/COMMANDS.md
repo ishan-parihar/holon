@@ -251,6 +251,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon variation assay` `--metric` `--days` <id> | any | measure fitness before and after one variation (the Assay) |
 | `holon variation list` `--shortfall` `--state` `--limit` | any | Branch E's ledger: stated shortfalls, and what was tried against them |
 | `holon variation promote` `--revert` <id> <rung> | chair | graft a retained variation onto the ladder (gates: N successes past a skill, and a reversal) |
+| `holon variation reading` `--limit` | any | what the ledger holds and what the intake could not read (the sensor's own failure modes) |
 | `holon variation retain` `--class` `--carrier` `--consumer` `--owner` `--surface` <id> | chair | retain a variation (gate: nothing is retained without a complete assay) |
 | `holon variation retire` `--why` <key> | chair | retire a stated shortfall: its breach is fixed, so it is no longer exploration debt |
 | `holon variation revert` <id> | chair | undo a graft, using the reversal it recorded |

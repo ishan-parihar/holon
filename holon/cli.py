@@ -3238,6 +3238,44 @@ def cmd_manifest_review(args, k):
         or "every declared class has an expiry condition")
 
 
+@command("variation reading", "any",
+         "what the ledger holds and what the intake could not read (the sensor's own failure modes)",
+         arg("--limit", type=int, default=200, help="rows to show in each list"))
+def cmd_variation_reading(args, k):
+    """THE READ SURFACE FOR A READER THAT HAD NONE.
+
+    `variation.readers.reading(k)` returns the ledger's counts AND the `unmeasured` list -- "each
+    entry names a source and why it has no number, so a reader can tell an empty ledger from a blind
+    sensor". Its only callers were tests: the census across `holon/`, `tests/` and `adapters/`
+    returned the module and the suite, and no surface. It was also the last remaining production path
+    that pays `collect()`'s capability-root walk -- measured 0.861 s against `brief()`'s 0.004 s.
+
+    THE ROW IS WIRING RATHER THAN DELETING, BECAUSE ROUND 310 MEASURED WHY. The exploration-debt
+    reading was wrong in BOTH directions for eight days and nothing said so: 390 rows no source
+    stated any more, 655 stated today that were never recorded, and two of six sources that had
+    never once produced a row. The one reader that could have named the blind sources was the one
+    with no surface. Deleting it would have removed the only place the sensor's blindness could be
+    SEEN -- the estate could not ask whether its debt number was measured or guessed.
+
+    `unmeasured` comes LAST in the text output deliberately: it is the line that says whether the
+    numbers above it are evidence.
+    """
+    from holon.execution import variation
+    got = variation.reading(k)
+    text = "\n".join(
+        [f"stated shortfalls   {got['shortfalls']} ({got['unexperimented']} with no experiment)",
+         f"variations          {got['variations']}"
+         f"  (assayed {got['assayed']}, retained {got['retained']}, "
+         f"grafted {got['grafted']}, reverted {got['reverted']})",
+         f"sources read        {got['sources_read']}"])
+    blind = got["unmeasured"]
+    text += "\n" + (f"UNMEASURED          {len(blind)}"
+                    f"{' (the numbers above are NOT evidence for these)' if blind else ''}")
+    for u in blind[:args.limit]:
+        text += f"\n  - {u['source']}: {u.get('reason') or u.get('state') or 'no reason given'}"
+    _out(args, got, text)
+
+
 @command("variation list", "any", "Branch E's ledger: stated shortfalls, and what was tried against them",
          arg("--shortfall", metavar="KEY", help="one shortfall's variations"),
          arg("--state", choices=list(vocab.DIFFERENTIA_STATES), help="only variations in this state"),
