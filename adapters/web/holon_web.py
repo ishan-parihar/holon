@@ -298,13 +298,26 @@ def _default_reads() -> dict:
     def health():
         # `doctor` is 4.5s. A pane that renders it per keystroke is a pane that feels broken, so the
         # page polls it on a timer and the server reads it on demand -- never cached, never fast.
-        code, out = _run(["doctor"])
-        if code:
-            return []
+        #
+        # A NONZERO EXIT CODE IS NOT "NO FINDINGS" -- IT IS THE FINDINGS. MEASURED 2026-11-26 on the
+        # live instance: `doctor` exits 1 with 27 errors and 4.1s of body, and this pane returned an
+        # empty list, so the one case the pane exists for was the one it hid. The silent-empty shape:
+        # a nonzero code reads as "nothing to show" when it means "something bad to show".
+        _code, out = _run(["doctor"])
         try:
-            return json.loads(out).get("findings", [])
+            payload = json.loads(out) if out.strip() else {}
         except ValueError:
-            return []
+            return [{"severity": "error", "check": "health.unreadable",
+                     "message": "the doctor answered something that is not JSON: "
+                                + out.strip()[:200]}]
+        rows = payload.get("findings") if isinstance(payload, dict) else None
+        if not rows:
+            # NO FINDINGS AND NO BODY. That is not "everything is fine" -- the doctor's own shape has
+            # `findings` as a list, so an absent one is a doctor that answered wrongly, and the pane
+            # says so rather than rendering an empty screen that reads as health.
+            return [{"severity": "error", "check": "health.unreadable",
+                     "message": "the doctor reported no findings: " + str(out).strip()[:200]}]
+        return list(rows)
 
     return {"approvals": approvals, "needs": needs, "health": health}
 
