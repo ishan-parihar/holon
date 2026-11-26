@@ -88,14 +88,23 @@ approves their own.
 
 ## 3. Class B — redundancy consolidation / cleanup
 
-**B1 · 90 wake rows where 33 would do** (`schedules WHERE kind='wake'`)
+**B1 · 90 wake rows where 33 would do** (`schedules WHERE kind='wake'`) — **BLOCKED ON A JUDGEMENT**
 - Tess has 6, Ava 5, seven other heads 4 each, and Remy — **paused by the Chair** — still has 2
   enabled. **Measured cost: 935 refusals in 24h are `already has 1 run(s) in flight (max 1)`**, the
   pure artefact of a duplicate wake against `max_concurrency=1`, on a flat ~204-refused/hour floor.
-- **Fix:** one wake row per employee (Q27). A wake is one row per (employee, stage) today, which is a
-  scheduling choice with no stated reason; the per-stage intent is preserved by the claim itself,
-  which already picks the highest-priority free stage.
-- **If we skip it:** the idle floor keeps growing with every head added.
+- **WHY IT IS NOT EXECUTABLE YET, and this measurement is the row's real content.** The existing
+  duplicate-resolution mechanism (`automations.duplicate_groups` → `retire`) groups by
+  **(employee, stage, clock)** and resolves what it can by merit. It DOES see the same-stage pairs —
+  e.g. `emp_...JN@retro` on `*/15` with two refs — but it does **not** see the six `*/15` wakes an
+  employee has across four different stages (approve, repair, retro, shape), because that is its
+  `same_purpose` case, whose own text says *"both may be wanted; which one survives is a judgement"*.
+- **So the question is the Chair's, not the code's:** is a per-stage wake a real scheduling choice
+  with a reason worth writing down, or an artefact of the hiring moment? A repair stage wants a
+  different urgency than a research stage, which is the strongest argument for keeping them; the
+  `max_concurrency=1` refusals are the strongest argument against. **What settles it:** whichever way
+  it is decided, the decision must be WRITTEN DOWN — if per-stage wakes stay, each needs its reason
+  in the row; if they go, one wake per employee replaces them and the claim's own priority order
+  picks the stage.
 
 **B2 · The `schedule.skipping` message asserts a cause it did not read**
 (`holon/integrity/doctor.py:2391`)
