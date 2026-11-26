@@ -6225,10 +6225,61 @@ class Kernel:
         return out
 
     # ── feedback loops (R5): sensors that post work when something needs attention ──
+    def _aged_approvals(self) -> list[dict]:
+        """An approval nobody has signed for a working day is a stalled work, and the estate said
+        nothing about it beyond a warning.
+
+        MEASURED 2026-11-26: the Chair's 23 ready approvals are all plans the CEO wrote, so the
+        self-approval rule sends them to the Chair and `hr reroute` moves NONE of them -- the rows
+        are not frozen, they are correctly addressed. What WAS missing: **0 of the 23 had a repair
+        stage behind the blocked approval**, so a blocked approval was a TERMINAL state. The work
+        sat `open`, no stage asked anything, and the estate re-raised the same "schedule X keeps
+        failing" incidents against it -- 18 of the 23 are exactly that incident, and they have
+        waited 1-4 days.
+
+        THE FIX IS TO ASK, NOT TO REPAIR. A repair stage for a blocked approval would route the same
+        dependency through a body instead of the approver, which is the wrong direction: the
+        information that unblocks it is the approver's decision, and that is the Chair's. A
+        `needs_input` work says "this needs a person and names what for" on the Board, where `open`
+        said nothing at all.
+
+        The threshold is the system's own: `healing.approval_stale_hours` (6h by default, the same
+        number `graph.approval_stale` already reports on), so this loop and that finding cannot
+        disagree about what "stalled" means -- and this loop is what ACTS on the number the finding
+        already computes.
+        """
+        hours = int((self.config.get("healing") or {}).get("approval_stale_hours", 6) or 6)
+        rows = [dict(r) for r in self.wconn.execute(
+            "SELECT a.id AS appr, w.id AS work, w.status AS wstatus, a.approver, a.grade, "
+            "       w.requested_by, a.created_at, w.title "
+            # THE CUTOFF IS FORMATTED THE WAY THE WRITER FORMATS, because `datetime('now', ?)`
+            # returns 'YYYY-MM-DD HH:MM:SS' with a SPACE and the kernel writes
+            # 'YYYY-MM-DDTHH:MM:SS.ffffffZ' with a T -- and a string comparison across the two
+            # formats never matches, because 'T' (0x54) sorts after ' ' (0x20). MEASURED: the
+            # comparison returned 0 rows against a 9-hour-old row. `strftime` with the writer's own
+            # mask returns 1. Both readers of this population shipped with the silent form.
+            "FROM tasks a JOIN tasks w ON w.id=a.parent_id "
+            "WHERE a.stage='approve' AND a.status='ready' AND a.created_at < "
+            "      strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)", (f"-{hours} hours",))]
+        asked = []
+        for r in rows:
+            if r["wstatus"] in ("done", "cancelled", "needs_input"):
+                continue          # already answered or already asking: one ask per work
+            self.work._set(r["work"], "needs_input",
+                           f"an approval has waited {hours}h+ for {r['approver']}", "kernel",
+                           blocked_reason=(
+                               f"an approval has waited {hours}h+ for {r['approver']} "
+                               f"(G{r['grade']}, raised by {r['requested_by'] or 'nobody'}); "
+                               f"nobody approves their own plan, so this reaches {r['approver']} "
+                               f"by rule and no autonomous path can finish it"))
+            asked.append({"approval": r["appr"], "work": r["work"], "approver": r["approver"],
+                          "grade": r["grade"]})
+        return asked
+
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         """Every feedback loop, one at a time, each contained (2026-11-15).
 
-        This was a bare chain of sixteen calls, and eight of them had no error handling of their own.
+        This was a bare chain of seventeen calls, and eight of them had no error handling of their own.
         A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
         backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
         So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
@@ -6271,6 +6322,11 @@ class Kernel:
                          ("department retros", self._department_retros),
                          ("evolution intake", self._evolution_intake),
                          ("doctor", self._doctor),
+                         # AN AGED APPROVAL ASKS, rather than sitting `open` with no stage that
+                         # says anything. Hooked AFTER `_doctor` so the chain keeps its order and
+                         # this loop acts on the number `graph.approval_stale` already reports --
+                         # one threshold, one reader that acts, so they cannot disagree.
+                         ("aged approvals", self._aged_approvals),
                          ("backup", self._backup),
                          ("keys gc", self._keys_gc),
                          ("expiry", self._memory_expiry),
