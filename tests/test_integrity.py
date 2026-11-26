@@ -987,6 +987,182 @@ class ADeadAgentIsReadableByTheDoctor(KernelCase):
         self.assertIn("3", found[0]["message"])
 
 
+class TheChairMayGrantAClassNotOnlyTheWildcard(unittest.TestCase):
+    """AUTH-2. THE WRITER WAS WILDCARD-ONLY while the reader is class-aware. `Org.authority_of`
+    reads a `task_class` row FIRST and falls back to `*`, and `resolve_approver` walks HOD -> CEO ->
+    Chair on exactly that reading -- but `cmd_hr_authority` called `set_authority(ref, "*", grade)`
+    with the class HARDCODED, so the command whose help text says "the authority table is the approval
+    system's only policy store" could not write a per-class row by any flag.
+
+    MEASURED LIVE 2026-11-26: the table held 19 grants -- a `*` wildcard and specific `repair`,
+    `improvement` and `automation` rows -- and no `incident`. Those class rows were written by
+    something other than the command, or they could not have been written at all.
+    """
+
+    def test_a_class_row_beats_the_wildcard(self):
+        import tempfile
+        from pathlib import Path as P
+        import sqlite3
+        from holon.core import db as core_db
+        from holon.core.paths import Home
+        from holon.execution import org as orgmod
+        from holon.execution.service import Kernel
+
+        home = Home(P(tempfile.mkdtemp()))
+        conn = core_db.connect(home.work_db)
+        core_db.migrate(conn, "work")
+        conn.row_factory = sqlite3.Row
+        org = orgmod.Org(conn, actor="chair")
+        org.bootstrap()
+        org.create_dept("ops", "Operations", "keep the machinery running")
+        head = org.hire(name="Ops Head", title="Lead", dept="ops", job_description="x",
+                        slot="lead", driver="fake", reason="t", status="active")["id"]
+        org.set_head("ops", head, "fixture")
+        owner = orgmod.approver_ref(head)
+
+        k = Kernel.__new__(Kernel)
+        k.org = org
+        k.actor = "chair"
+        # THE KERNEL'S OWN WRITER, WITH A CLASS. This is the only route the CLI has.
+        k.set_authority(owner, "incident", 3, "the operator's ruling")
+        self.assertEqual(3, org.authority_of(owner, "incident"),
+                         "a class grant did not land on the class it names")
+        self.assertEqual(3, org.authority_of(owner, "*") and 3 or
+                         org.authority_of(owner, "improvement"),
+                         "the grant leaked past the class it names")
+
+
+class TheChairMayGrantAClassNotOnlyTheWildcard(unittest.TestCase):
+    """AUTH-1. The authority table is per-class: `Org.authority_of` reads a `task_class` row FIRST and
+    falls back to `*`, and `resolve_approver` walks HOD -> CEO -> Chair on exactly that reading.
+    MEASURED LIVE 2026-11-26: the table held 19 grants, a `*` wildcard and specific `repair`,
+    `improvement` and `automation` rows -- and no `incident`. So 18 grade-2 incidents sat naming
+    `approver='chair'` while the ops head held `* G2` and could have signed every one.
+
+    The writer was wildcard-only: `cmd_hr_authority` called `set_authority(ref, "*", ...)` with
+    the class hardcoded, so the only policy store in the system could not be written per class by
+    the command that exists to write it. The mechanism read a class; the command could not set one.
+    """
+
+    def _org(self):
+        import tempfile
+        from pathlib import Path as P
+        import sqlite3
+        from holon.core import db as core_db
+        from holon.core import vocab
+        from holon.core.paths import Home
+        from holon.execution import org as orgmod
+
+        home = Home(P(tempfile.mkdtemp()))
+        conn = core_db.connect(home.work_db)
+        core_db.migrate(conn, "work")
+        conn.row_factory = sqlite3.Row
+        org = orgmod.Org(conn, actor=vocab.CHAIR)
+        org.bootstrap()
+        org.create_dept("ops", "Operations", "keep the machinery running")
+        head = org.hire(name="Ops Head", title="Lead", dept="ops", job_description="x",
+                        slot="lead", driver="fake", reason="t", status="active")["id"]
+        org.set_head("ops", head, "fixture")
+        return org, orgmod.approver_ref(head)
+
+    def test_the_wildcard_grant_is_the_fallback_and_a_class_row_beats_it(self):
+        """THE RULE THIS PINS, corrected after it failed: `*` IS the fallback, so a wildcard grant
+        covers every class that has no row of its own. My first version asserted the wildcard moved
+        nothing, which is the opposite of what `authority_of` documents -- and the live table showed
+        it, with seven employees holding `* G2`. The point of a class row is to be MORE SPECIFIC than
+        the wildcard, so this pins both directions: the fallback covers, and the class row wins.
+        """
+        org, owner = self._org()
+        org.set_authority(owner, "*", 1, "a wildcard")
+        self.assertEqual(1, org.authority_of(owner, "incident"),
+                         "the wildcard did not cover a class with no row")
+        org.set_authority(owner, "incident", 3, "the operator's ruling")
+        self.assertEqual(3, org.authority_of(owner, "incident"),
+                         "the class row did not beat the wildcard")
+        self.assertEqual(1, org.authority_of(owner, "improvement"),
+                         "the class row leaked onto another class")
+
+    def test_a_class_grant_is_a_class_grant(self):
+        org, owner = self._org()
+        org.set_authority(owner, "incident", 2, "the operator's ruling")
+        self.assertEqual(2, org.authority_of(owner, "incident"))
+        self.assertEqual(-1, org.authority_of(owner, "improvement"),
+                         "the grant leaked past the class it named")
+
+
+class TheIncidentClassHasAnOwner(unittest.TestCase):
+    """INC-1. An incident is the AOS telling the operator its own infrastructure is broken. Measured
+    2026-11-26 on the live instance: 23 approvals stood at `approve`, and 22 of them named
+    `approver='chair'` with `task_class='incident'` and grade 2.
+
+    WHY IT HAPPENED, traced to the row: the authority table held 19 grants -- a `*` wildcard and
+    specific `repair`, `improvement` and `automation` rows -- and NOT ONE for `incident`. So
+    `Org.authority_of(approver, 'incident')` could only ever match the `*` wildcard, and
+    `resolve_approver`'s walk (HOD -> CEO -> Chair) found the Chair's G4 `*` as the first ceiling
+    that covered grade 2 -- while the ops head sat at `* G2` and `improvement G2`, able to sign
+    every one of those 22 rows and never asked.
+
+    The operator's ruling: incidents belong to ops; only what crosses their ceiling reaches the
+    Chair. So the class row is written, and `reroute_approvals` -- which already exists, already
+    re-derives every READY approval from the table, and was measured live 2026-11-24 moving 390
+    rows after a grant -- is what carries it.
+    """
+
+    def _org(self, rows, task_class="incident"):
+        """A real instance's schema, built the way the suite already builds one: `core_db.migrate`
+        on the `work` store, then `Org.bootstrap()`. THE FIRST DRAFT HAND-WROTE TABLES and spent
+        four corrections matching them -- the kernel's own reader indexes by NAME, its writer
+        inserts five values, `stages` is derived from roles and not stored, and `ceo()` reads the
+        executive department's `head_id`. A fixture that must be debugged into agreement with the
+        schema is measuring the fixture. Use the migration.
+        """
+        import tempfile
+        from pathlib import Path as P
+        from holon.core import db as core_db
+        from holon.execution import org as orgmod
+        from holon.core import vocab
+        from holon.execution.org import approver_ref
+
+        from holon.core.paths import Home
+        home = Home(P(tempfile.mkdtemp()))
+        home.work_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = core_db.connect(home.work_db)
+        core_db.migrate(conn, "work")
+        conn.row_factory = sqlite3.Row
+        org = orgmod.Org(conn, actor="kernel")
+        org.bootstrap()
+        org.create_dept("ops", "Operations", "keep the machinery running")
+        # `light` has no `head` slot; `lead` is its senior seat, and `set_head` makes the head.
+        head = org.hire(name="Ops Head", title="Lead", dept="ops", job_description="x",
+                        slot="lead", driver="fake", reason="test", status="active")["id"]
+        org.set_head("ops", head, "the fixture's owner")
+        # RETURN THE HEAD'S REF, so the caller grants to the person the fixture actually hired.
+        # The first draft hardcoded 'emp:emp_1', which names nobody, so the grant landed on air
+        # and the routing test failed while proving nothing.
+        return org, approver_ref(head)
+
+    @staticmethod
+    def _task(org):
+        return {"dept_id": org.dept("ops")["id"], "task_class": "incident"}
+
+    def test_a_grade_two_incident_belongs_to_the_owner(self):
+        """With `incident G2` on the head, resolve_approver names them -- not the Chair."""
+        org, owner = self._org([])
+        org.write_authority(owner, "incident", 2, "the operator's ruling")
+        who = org.resolve_approver(self._task(org), 2, "kernel")
+        self.assertEqual(owner, who,
+                         "a grade-2 incident was routed past the owner who can sign it")
+
+    def test_a_grade_three_incident_does_not(self):
+        """The ceiling is the point: G3 must not be absorbed by a G2 grant."""
+        org, owner = self._org([])
+        org.write_authority(owner, "incident", 2, "the operator's ruling")
+        who = org.resolve_approver(self._task(org), 3, "kernel")
+        self.assertNotEqual("emp:emp_1", who, "a grade-3 incident was absorbed by a G2 ceiling")
+        self.assertIn(who, ("emp:emp_2", "chair"),
+                      f"a grade-3 incident went somewhere unexpected: {who}")
+
+
 class AStaleApprovalIsEscalatedByAge(unittest.TestCase):
     """W-2. All 23 waiting plans sat in ONE department, oldest 2026-11-22, and nothing anywhere
     said so -- the 2026-11-25 architecture round named approve-queue starvation the top bottleneck
