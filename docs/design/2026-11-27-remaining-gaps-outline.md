@@ -94,3 +94,13 @@ If the Chair wants more, the highest-value next move is **not** more audit: it i
 that would close a long-open row — binding an employee to `jcode` (H11's real content, and the row
 the register has carried since 2026-10-20 with a stale 1/5 score that a 5-hour full-length run
 already disproved).
+---
+
+## Grilling round 6 (2026-11-27) — the rulings
+
+| # | ruling | note |
+|---|---|---|
+| 1 | **Group the 63 re-locked gates by root cause** | the release's honest yield: 23 of 87 cleared, 26 are schedule/template gates waiting on their own cadence (not defects), 12 sit on terminal work, and the rest are still dispatching — re-locked mostly on `command_error` (41) and `no_output` (9). The question is whether they share one root. |
+| 2 | **Leave Remy paused** | a pause is a deliberate stop with a required reason, not a probation to activate. The last 10 `graph.unstaffed` rows stay. |
+| 3 | **Bind one employee to jcode** | H11's real content. The 5 h run proved 5/5, so the seam works; the register's 1/5 headline is already corrected (`2b44143`). |
+| 4 | **Write an explicit caller-census guard** | the recurring class: a mechanism whose one arm is wired and its mirror not. Five instances this session. Each arm passes every test that exercises it alone, so the defect is invisible to a per-arm test — the census must enumerate the arms. |
