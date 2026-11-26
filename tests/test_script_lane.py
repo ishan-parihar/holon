@@ -1533,10 +1533,28 @@ class TheOperatorGrantCannotBreakADispatchCase(unittest.TestCase):
             stderr = "Operation not supported"
             stdout = ""
 
+        class Succeeded:
+            returncode = 0
+            stderr = ""
+            stdout = ""
+
         def fake(cmd, **kw):
-            # Fail ONLY the operator's default grant, exactly the new command.
-            if isinstance(cmd, list) and cmd and cmd[0] == "setfacl" and "d:u:" in " ".join(cmd):
-                return Failed()
+            # THE AGENT GRANT IS MOCKED TOO, AND THAT IS THE POINT. This test used to mock ONLY
+            # the operator's default grant (`d:u:`), so the strict agent-grant loop ran FOR REAL --
+            # and in a sandbox where `setfacl -m u:<other-uid>:rwx` returns "Invalid argument"
+            # (only uid 1000 is mappable) the strict loop raised FIRST, before the mocked operator
+            # failure was ever reached. The test was red for an ENVIRONMENT reason and the property
+            # it names was unproven: "a failed operator grant must not abort a dispatch".
+            #
+            # So the agent grant is now stubbed as SUCCEEDING, and the operator grant as failing:
+            # the operator failure is what decides the outcome, which is the property under test.
+            # The other half -- the agent grant staying STRICT -- is its own test below, so nothing
+            # is lost: one case per assertion, and neither depends on the sandbox's ACL support.
+            if isinstance(cmd, list) and cmd and cmd[0] == "setfacl":
+                joined = " ".join(cmd)
+                if "d:u:" in joined:
+                    return Failed()
+                return Succeeded()
             return real(cmd, **kw)
 
         d = tempfile.mkdtemp(prefix="srd_guard_")
