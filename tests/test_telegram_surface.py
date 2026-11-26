@@ -3713,6 +3713,26 @@ class TheConversationalHalfHasLiveCallers(unittest.TestCase):
         who = bot._who_is_speaking(4242, 11)
         self.assertEqual(who, "emp_rook")
 
+    def test_a_retired_employees_topic_refuses_rather_than_answering_as_them(self):
+        """THE FLAG WITH NO READER. `Org.topic_bindings` computes `d["retired"]` on every row --
+        `employee_status not in ('active','probation')` -- and `cmd_topic_list` ships it in the JSON
+        the adapter reads. Nothing read it: `_load_bindings` bound every row it was handed, so a
+        topic bound to a body the kernel had FIRED kept answering as that body. The kernel says the
+        employee does not exist; the conversation said otherwise, and the conversation is what a
+        person talks to.
+
+        The adapter is a renderer and the kernel is the source of truth -- so a retired binding is
+        not loaded. The topic then refuses, which is AD-007's safe direction: unbound refuses,
+        rather than answering as somebody.
+        """
+        bot, _api = self._bot(bindings=[{"chat_id": 4242, "topic_id": 11,
+                                         "employee_id": "emp_fired", "title": "Fired",
+                                         "minted_by": "kernel", "retired": True}])
+        bot._load_bindings(force=True)
+        self.assertIsNone(bot._who_is_speaking(4242, 11),
+                          "a retired employee's topic must REFUSE: the kernel has fired them, so "
+                          "answering as them is the falsifier AD-007 exists to prevent")
+
     def test_an_unbound_topic_refuses_and_does_not_default(self):
         """AD-007 consequence 1: the adapter may not decide who is speaking. Silence, not a guess."""
         bot, _api = self._bot()
