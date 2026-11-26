@@ -82,3 +82,16 @@ departments. Releasing into an unstaffed estate re-locks on the same stage for t
 | 5 | `audit.chain` | me, investigate | the hash chain may be reporting a peer's re-org |
 | 6 | `notion.mirror` | **Chair** | dead 14 days; skipped by ruling twice |
 | 7 | `isolation.reach` other-repo path | **Chair** | instance config; the scrub law keeps it in `holon.toml` |
+---
+
+## Grilling round 5 (2026-11-27) — the rulings
+
+| # | ruling | what it means |
+|---|---|---|
+| 1 | **Activate probation → active** for `ops` and `community-loo` | the root of 22 of 32 errors is that both departments have complete 7-person rosters with **every** member at `probation`, so 61 ready tasks have no claimable stage. Not a hire — an activation. `hr activate`, Chair-only, needs `--reason`. |
+| 2 | **Release the 87 gates after activating**, not before | doctor's own remedy for `breaker.unreleasable`. Releasing before the staffing lands re-locks every probe on the same unstaffed stage — which is what happened to 7 of last round's 78. |
+| 3 | **Restart the broker** | ~18 h on an older tree, so agents submit behaviour from before the last two fixes. `Restart=always`, 1 live run. |
+| 4 | **Skip Notion a third time** | dead ~14 days; the handoff doc is ready if the ruling changes. |
+
+**Order matters and it is the whole point:** staffing first, then the schedules can close their previous
+instances, then the gates' probes have something to dispatch to. Doing 2 before 1 re-locks.
