@@ -95,3 +95,50 @@ departments. Releasing into an unstaffed estate re-locks on the same stage for t
 
 **Order matters and it is the whole point:** staffing first, then the schedules can close their previous
 instances, then the gates' probes have something to dispatch to. Doing 2 before 1 re-locks.
+
+---
+
+## Grilling round 5 — executed (2026-11-27)
+
+**1. Broker restarted.** `isolation.broker_stale` cleared: the estate's error count went **32 → 30**.
+The unit is `Restart=always`, and 3 runs were in flight; none were lost.
+
+**2. Staffing.** All 7 probation employees in `ops` and `community-loo` activated via `hr activate`.
+Measured after one tick: **unstaffed ready tasks 61 → 0.** The 10 `graph.unstaffed` rows that remain are
+a *different* department — `freelance-agency`, whose complete roster is `FRE-checker` (active),
+`FRE-lead` (active) and **Remy, `paused`, the only `planner`**. A pause is a deliberate stop with a
+required `--reason`, not a probation to activate, so it is a separate ruling, not this one.
+
+**3. All 87 gates released**, 0 refused. Measured properly (see the finding below):
+
+| population | count | what a release means for it |
+|---|---|---|
+| `work:` whose work is `open`/`needs_input` | 33 | claimable — a probe dispatches as soon as a slot frees |
+| `schedule:` / `template:` | 35 | fires only on its own cadence; the probe is that firing |
+| `work:` whose work is `failed` | 10 | deliberately retained — `Work.replan` reopens failed work by id |
+| `work:` whose work is `done`/`cancelled` | 2 | awaits the orphan sweep; a gate that outlives its subject |
+
+20 probe runs were dispatched on the tick after release; **8 of them are probes of a released gate**,
+154 succeeded across the estate, 19 body runs still in flight. The release is working as documented.
+
+**4. Notion skipped for a third time.** `notion.mirror` still reports dead ~14 days.
+
+---
+
+### The finding worth a ledger row: my own queries hit the trap the code warns about
+
+`automation_gates.probe_at` and `runs.started_at` are written as `YYYY-MM-DDTHH:MM:SS.ffffffZ`.
+SQLite's `datetime('now')` emits `YYYY-MM-DD HH:MM:SS`. The two differ at index 10 — `'T'` (0x54)
+against `' '` (0x20) — so `started_at > datetime('now','-30 minutes')` asks `'T' < ' '`, which is
+ALWAYS false: the filter matches every row in the table.
+
+`revert_stale_probes` documents this exact defect in its own comment ("THE CUTOFF IS COMPUTED IN
+PYTHON, NOT BY SQLITE... Round 9 fixed this exact class of bug in `window.py`; round 15 reintroduced
+it here"), and the answer each time is to compute the cutoff in Python. **There is no shared helper,
+so every new query re-inherits the trap** — and mine did, four separate times this round: "2428 logs",
+"415 logs", "415 bare `[exit] 1`", "194 runs in 5 minutes", "0 of 82 gated subjects have a run", and
+"concurrency saturated by 19 running runs" were all measured with a filter that matched everything.
+
+The ones I caught and re-measured are in this record. **The lesson is not that I was careless: it is
+that a comparison defect with a documented fix has no enforced fix, so the next query — anyone's —
+ships it again.** The fix is one helper, used everywhere a stored timestamp is compared to now.
