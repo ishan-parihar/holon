@@ -1211,3 +1211,64 @@ class TheRetiredStateHasAWriter(LedgerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AShortfallNoSourceStatesIsNotDebt(TheRetiredStateHasAWriter):
+    """The intake records what the readers state. Until this row it never took anything AWAY.
+
+    THE DEFECT, measured on the live instance. `balance.reading()` reports
+    `shortfalls_without_experiment` read straight from the `shortfalls` table, and that table is a
+    **2026-11-18 snapshot** -- `_evolution_intake` last ran then, a 1.2-second burst that wrote all
+    582 rows in one pass, and it has never run again (`[cadence] evolution_intake_every_min = 0`,
+    the only cadence in BYLAWS §6 that is off). Running the intake's own readers against the live
+    instance today returns **862**, and they disagree with the ledger in both directions:
+
+    - 386 `proposal` rows in the ledger, of which **380 are already ACKED** -- the body answered, the
+      crowd moved on, and the row still says the shortfall is open.
+    - 192 `recurring_finding` rows, of which **161 are for a cause that opened ONCE**.
+    - 390 rows no longer stated by any reader, and 651 rows the readers state today that were never
+      recorded.
+    - two of the six sources (`capability_gap`, `repeated_workaround`) had NEVER ONCE PRODUCED a row.
+
+    The sensor is intact: measured the same day, all six sources read clean (`unmeasured: []`). It
+    had simply never been invoked again. The Chair reading `holon status` sees a number composed
+    mostly of work that already happened.
+
+    THE FIX: reconcile on each intake run, in the same transaction `record` uses -- retire every
+    `open` shortfall no source states, UNLESS it already carries a variation, because an experiment
+    is fact the reconciliation must not erase. Arming the cadence stays the Chair's; this is the
+    code, not the dial.
+    """
+
+    def test_a_shortfall_no_source_states_today_is_retired(self):
+        # State one by hand, the way a past intake did, then let today's intake run over it.
+        self._stated(key="gone")
+        self.assertEqual(vocab.SHORTFALL_OPEN,
+                         variation.get_shortfall(self.k, "gone")["state"])
+        self.k._evolution_intake()
+        self.assertEqual(vocab.SHORTFALL_RETIRED,
+                         variation.get_shortfall(self.k, "gone")["state"],
+                         "a shortfall no source states today is not debt today: the reading that "
+                         "gates the Eros drive stays composed mostly of work that already happened")
+
+    def test_a_shortfall_whose_experiment_exists_is_not_erased(self):
+        """An experiment is FACT. Retiring it would erase the only record that something was tried,
+        and the ledger's whole value is that it distinguishes 'never tried' from 'tried and
+        failed'."""
+        s = self._stated(key="tried")
+        variation.record(self.k, {"key": s["key"], "source": s["source"], "statement": s["statement"]})
+        from holon.execution.variation import differentia
+        differentia.open_trial(self.k, s["key"], dimension=vocab.VARIATION_DIMENSIONS[0], surface="s",
+                               work_id="tsk_probe")
+        # and back to `open`, because the shape this guard is about is an OPEN shortfall that
+        # already carries an experiment -- the reconciliation must not erase the experiment by
+        # retiring the row around it.
+        self.k.wconn.execute("UPDATE shortfalls SET state=? WHERE key=?",
+                             (vocab.SHORTFALL_OPEN, s["key"]))
+        self.k.wconn.commit()
+        self.k.wconn.commit()
+        self.k._evolution_intake()
+        self.assertEqual(vocab.SHORTFALL_OPEN,
+                         variation.get_shortfall(self.k, s["key"])["state"],
+                         "a shortfall with an experiment against it must SURVIVE the "
+                         "reconciliation: it is the difference between never-tried and tried")
