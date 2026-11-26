@@ -5014,8 +5014,16 @@ class ASkippedScheduleNamesTheCauseItActuallyHasCase(unittest.TestCase):
         import inspect
         src = inspect.getsource(doctor)
         self.assertIn('status=\'ready\'', src)
-        self.assertIn("APPROVE stage routed to the Chair", src,
-                      "and name the approval case, which no autonomous path claims")
+        # THE APPROVER IS READ, NOT ASSERTED. This guard used to pin the literal
+        # "APPROVE stage routed to the Chair", which is exactly what the doctor printed for every
+        # row -- and measuring that sentence against the live estate on 2026-11-26 found it FALSE:
+        # the blocked approve stages behind ~7 of the 10 rows named ACTIVE employees. A guard
+        # asserting the source carries the wrong constant is the same defect one layer up, so the
+        # assertion now requires the rule to READ the row's approver.
+        self.assertIn('parent_id=? AND stage=\'approve\'', src,
+                      "the rule must read the blocking stage's approver, not hardcode one")
+        self.assertIn("APPROVE stage the Chair must sign", src,
+                      "and the Chair case still has its own sentence")
 
     def test_the_rule_does_not_claim_nowake_without_an_instance(self):
         from holon.integrity import doctor

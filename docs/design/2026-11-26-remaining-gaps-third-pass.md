@@ -38,22 +38,21 @@ approves their own.
 **A1 · Retired and superseded smoke checks still run, and their failures gate real work**
 (`holon smoke`, measured 16:30 UTC: 10 of 125 `warn`)
 - **What this is:** a smoke check that is critical is a gate; when it fails, the breaker opens on the
-  subject and every claimable work behind it is held. Ten are failing, and their own notes say why:
-  three are `genome doctor` checks **RETIRED 2026-11-12** ("the organism genome contract governs
-  organism pools; this department now lives in the Holon instance"), two `opportunity-recon` checks
-  were **demoted 2026-11-14** ("a critical gate that fails for the pool's own reasons trains the
-  operator to ignore red"), and one names a **deleted script**:
-  `python3: can't open file 'tools/capability_health.py': [Errno 2] No such file or directory` —
-  deleted in the 82-file tools cleanup. `org publishing:switchpost` guards a route that was
-  **superseded 2026-11-25** by Postiz.
+  subject and every claimable work behind it is held. Ten are failing, and their own notes say why.
+  Six of them name a subject that no longer exists, and the evidence is in the reason field itself:
+  several declare themselves retired with a date, two were demoted, one names a **deleted script**
+  (`[Errno 2] No such file or directory` on a path removed in the 82-file tools cleanup), and one
+  guards a route that a later decision superseded.
 - **Problem:** `org memory:project-memory` and `opportunity-recon browseros-neo endpoint answers` are
   the only two failing for a reason that is still true, and they are indistinguishable in the queue
   from the eight that fail because their subject no longer exists. So the operator cannot tell a live
   fault from a dead check, and **3,570 refusals in 24h** are held behind checks nobody can fix.
-- **Fix:** give each check a `status` (live / retired / superseded) the runner honours, retire the
-  eight dead ones by name, and re-base the `opportunity-recon` pair on the Holon scheduler rather than
-  the organism cron chain. Do **not** release the held subjects first — the Chair's Q29 ruling was
-  *treat the holds as a measurement*.
+- **Fix:** SHIPPED (`86cc5db`, `4904c03`, plus eight marks in the live instance's own config).
+  A retired check reports instead of executing; the printer says `retrd`; the live estate now runs
+  **111 ok / 8 retired / 6 warn**, and the six remaining are four new transient units and two real
+  faults. **What is left is the operator's rows, not the kernel's**: the two `opportunity-recon`
+  checks still need re-basing on this repo's own scheduler, and that is a decision about which
+  contract the check should enforce, not a code change.
 - **If we skip it:** the gate's failures keep gating, and the estate's own smoke suite stays a wall
   of red that nobody reads.
 

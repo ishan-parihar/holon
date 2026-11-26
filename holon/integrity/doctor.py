@@ -2460,8 +2460,29 @@ def run(k) -> list[dict]:
                         "no instance of this schedule is open and no `skipped:` event says why "
                         "-- read the schedule's own last events")
             elif _stage == "approve":
-                _why = ("its previous instance is open on an APPROVE stage routed to the Chair, "
-                        "which no autonomous path claims -- it will finish when the Chair signs it")
+                # READ THE APPROVER, DO NOT ASSERT IT. This arm hardcoded "routed to the Chair,
+                # which no autonomous path claims", and measured live 2026-11-26 that was FALSE for
+                # the rows it fired on: their blocked approve stages named `emp:Ava` and
+                # `emp:OPP-lead`, both ACTIVE and both claimable. The rule read the blocking STAGE
+                # but not the blocking APPROVER -- the same "read the cause, do not assume it"
+                # failure this arm was itself rewritten for in round 86, stopping one field short.
+                # A message that names the wrong cause sends the operator to a queue that is not
+                # blocked, and it is the false cause they then trust.
+                _ap = (q("SELECT approver FROM tasks WHERE parent_id=? AND stage='approve' "
+                         "AND status='ready' ORDER BY rowid LIMIT 1", _prev) or [[None]])[0][0]
+                if _ap == vocab.CHAIR:
+                    _why = ("its previous instance is open on an APPROVE stage the Chair must sign, "
+                            "and no autonomous path can -- it finishes when you do")
+                elif _ap:
+                    _who = (q("SELECT name FROM employees WHERE id=?",
+                              (_ap.split(":", 1)[1] if _ap.startswith("emp:") else None))
+                            or [[_ap]])[0][0]
+                    _why = (f"its previous instance is open on an APPROVE stage routed to "
+                            f"{_ap} ({_who}), who is active and may claim it -- the firing is "
+                            f"waiting on a live approver, not on you")
+                else:
+                    _why = ("its previous instance is open on an APPROVE stage with no approver "
+                            "named at all (mint wrote no one): read the stage's row")
             else:
                 _why = ("the previous instance is still open "
                         f"{'on stage ' + _stage if _stage else ''} (schedule.nowake), so the "
