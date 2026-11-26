@@ -489,6 +489,61 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class ALoopbackSurfaceProvesItsChairPerRequest(unittest.TestCase):
+    """W-0. `Auth.principal()` hashes one key and gives every chair command `return True`, so any
+    process running as this OS user IS the Chair with nothing to prove. MEASURED 2026-11-26 with
+    every token env var unset: `whoami` -> `{"principal":"chair"}`, and `plan approve <bogus ref>`
+    cleared the actor gate and died on ref lookup, not on auth.
+
+    A loopback console is the first surface where that becomes dangerous rather than merely
+    untested, because it is the first place a REMOTE input reaches a Chair-holding process. So the
+    console carries its own per-request proof, and this is the guard that it does.
+    """
+
+    def _server(self, **kw):
+        from tools import web_console as wc
+        return wc.ChairProof(**kw)
+
+    def test_a_request_without_the_session_token_is_refused(self):
+        proof = self._server()
+        self.assertFalse(proof.holds({}), "an anonymous request held Chair authority")
+
+    def test_a_request_with_headers_but_no_token_is_refused(self):
+        """THE PATH THE FIRST MUTATION SURVIVED. `holds({})` is caught by the empty-dict check one
+        line above, so a request that carries SOME header and no token never reached the token
+        compare at all -- and a mutation that accepted an absent token passed the whole suite.
+        """
+        proof = self._server()
+        proof.mint()
+        self.assertFalse(proof.holds({"Host": "127.0.0.1", "Accept": "*/*"}),
+                         "a request with headers and no token held Chair authority")
+
+    def test_a_request_with_the_session_token_is_held(self):
+        from tools import web_console as wc
+        proof = self._server()
+        proof.mint()
+        self.assertTrue(proof.holds({wc.TOKEN_HEADER: proof.token}), "the minted token was refused")
+
+    def test_a_foreign_host_is_refused_even_with_the_token(self):
+        from tools import web_console as wc
+        proof = self._server(hosts=("127.0.0.1",))
+        proof.mint()
+        self.assertFalse(proof.holds({wc.TOKEN_HEADER: proof.token, "Host": "evil.example"}),
+                         "a borrowed token worked from another origin")
+
+    def test_a_destructive_verb_needs_the_confirm_step(self):
+        proof = self._server()
+        self.assertTrue(proof.needs_confirm("plan approve 42"), "a destructive verb needed no confirm")
+        self.assertFalse(proof.needs_confirm("plan queue"), "a read was gated")
+
+    def test_the_session_token_is_not_guessable(self):
+        from tools import web_console as wc
+        a, b = wc.ChairProof(), wc.ChairProof()
+        a.mint(); b.mint()
+        self.assertNotEqual(a.token, b.token, "two sessions share a token")
+        self.assertGreaterEqual(len(a.token), 32, "the token is too short to be a proof")
+
+
 class ThePickerHasOneBuilder(unittest.TestCase):
     """R-1. The `bind:<employee>` rows were composed twice -- the unbound dialog and the bound
     thread's header -- so a change to the label, the namespace or the empty case landed in one
