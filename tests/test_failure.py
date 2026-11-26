@@ -533,3 +533,61 @@ class TheRunsOwnExitIsNotALineInItsBody(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheClassifierTableHasOneEntryPerClass(unittest.TestCase):
+    """Six classes were listed twice, and the copy with the fix never ran.
+
+    `failure._PATTERNS` listed `route_timeout`, `permission`, `missing_dependency`,
+    `invalid_configuration`, `tools_refused` and `command_error` TWICE — 14 entries for 8 classes.
+    `classify_log` walks the tuple in order and returns on the FIRST match, so the second copy was
+    unreachable dead code. That is not a cosmetic duplication: the two `command_error` entries
+    carry DIFFERENT patterns.
+
+      the FIRST entry, which ran:  `^\[exit\] ... (?!0|12[4-6]|1[2-9][0-9]) ...`
+      the SECOND entry, which did not: `^\[cwd\] [^\n]*\n\[exit\] ... (?!124|125|126) ...`
+
+    The second is the one BOTH fixes landed in — the `[cwd]` header anchor, so a body's own inner
+    bash probe that printed `[exit] 1` cannot mark the whole run, and the bounded exit range, so a
+    signal death (143/137/139) is not read as a command fault. MEASURED LIVE on the historical
+    corpus: 415 driver logs carry the inner-probe shape against 110 real timeouts, and 33 of 71
+    gated gates rode on it. The fix was written and then never executed.
+
+    MEASURED ON THIS ESTATE BEFORE THE FIX: of 1,080 failed/timeout runs, **0** matched the
+    unanchored pattern alone and 573 matched both — so the historical hazard is not live TODAY (the
+    driver's current format always writes the `[cwd]` header before its own `[exit]`). The defect is
+    latent, which is why this row is a duplication fix and not an incident.
+    """
+
+    def test_one_entry_per_class_in_the_order_of_specificity(self):
+        from holon.execution.failure import _PATTERNS
+        names = [c for c, _ in _PATTERNS]
+        dupes = sorted(n for n in set(names) if names.count(n) > 1)
+        self.assertEqual([], dupes,
+                         f"a class listed twice is a class whose second entry never runs: "
+                         f"{dupes}")
+
+    def test_the_surviving_command_error_pattern_is_anchored_on_the_header(self):
+        """The anchored pattern is the one both fixes landed in, so it is the one that must
+        survive. If this ever reverts, the inner-probe hazard returns silently."""
+        from holon.execution.failure import _PATTERNS
+        pat = next(p for c, p in _PATTERNS if c == "command_error").pattern
+        self.assertIn("\\[cwd\\]", pat,
+                      "the command_error signature must be anchored on the driver's own "
+                      "[cwd] header line, so a body's inner `[exit] N` probe cannot mark the run")
+
+    def test_a_multiline_pattern_still_quotes_its_own_line(self):
+        """The reason the anchored entry could not be landed: `_evidence` searched the log LINE by
+        line, so a pattern spanning `[cwd]` and `[exit]` matched the class and quoted NOTHING.
+        A classification with no evidence is a failure the operator cannot diagnose."""
+        from holon.execution.failure import classify_log
+        from tests.helpers import KernelCase
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as d:
+            log = pathlib.Path(d) / "driver.log"
+            log.write_text("$ bash dept/scripts/x.sh\n[cwd] /x\n[exit] 1\n"
+                           "x.sh: line 12: HOME: unbound variable\n")
+            cls, ev = classify_log(str(log))
+        self.assertEqual("command_error", cls)
+        self.assertIn("[exit] 1", ev,
+                      "the evidence must quote the line that decided the class")

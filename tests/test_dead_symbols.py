@@ -145,3 +145,104 @@ class ATimestampWriterIsNotWrittenFourTimes(unittest.TestCase):
         self.assertEqual(27, len(stamp),
                          f"the canonical writer's format changed: {stamp} -- and a format change "
                          f"is exactly what this row says must be a one-place edit")
+
+
+class ACommentIsNotWrittenTwice(unittest.TestCase):
+    """A paragraph duplicated verbatim is a paragraph that will be edited in one place.
+
+    `holon/execution/isolation.py` carried the same ten-line block TWICE -- a copy-paste that left
+    the two halves free to drift, which is the whole hazard of a comment explaining a measurement:
+    the day one half is updated, the file says two different things about the same event, and a
+    reader cannot tell which is live.
+
+    THE FIRST TWO VERSIONS OF THIS GUARD WERE BLIND, and both are recorded here because that is the
+    defect this row exists to catch, arriving in the guard itself. (1) `ast.walk` looking for
+    repeated string constants -- a `#` comment is not a node in the tree, so the duplicate stayed
+    green. (2) Whole-run comparison -- a comment "run" is terminated only by a line that is not a
+    comment, and the two copies are separated by their own blank comment separator, so they merged
+    into ONE run and matched nothing. The detector is now a repeated SUBSEQUENCE: any prose comment
+    line that appears twice, with the next five lines matching too, is a duplicated paragraph.
+    """
+
+    def _comment_lines(self, text: str) -> list[str]:
+        out = []
+        for line in text.splitlines():
+            s = line.strip()
+            out.append(s if s.startswith("#") else "")
+        return out
+
+    def test_no_comment_paragraph_is_repeated_in_one_module(self):
+        import pathlib
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        offenders = []
+        for path in sorted((repo / "holon").rglob("*.py")):
+            lines = self._comment_lines(path.read_text(encoding="utf-8"))
+            # every prose comment line, with the line it starts on
+            seen: dict[str, list[int]] = {}
+            for n, text in enumerate(lines):
+                stripped = text.lstrip("#").strip()
+                if len(stripped) >= 40 and not stripped.startswith("noqa"):
+                    seen.setdefault(stripped, []).append(n)
+            for stripped, at in seen.items():
+                if len(at) < 2:
+                    continue
+                # duplicated, and the five lines after each occurrence match too -> a PARAGRAPH
+                first = at[0]
+                for later in at[1:]:
+                    if all(lines[first + k] == lines[later + k]
+                           for k in range(1, 6) if first + k < len(lines) and later + k < len(lines)):
+                        offenders.append(
+                            f"{path.relative_to(repo)}: lines {first + 1}-{later + 1} "
+                            f"({stripped[:58]}...)")
+                        break
+        self.assertEqual([], offenders,
+                         "a comment paragraph written twice is a paragraph that will be edited "
+                         "in one place and read as two truths")
+
+
+class TheReferenceChecksRunOnce(unittest.TestCase):
+    """Two lint packs carried the same fourteen lines, so three checks ran twice.
+
+    `pack_reference` and `pack_ad` both held the whole COMMANDS.md block verbatim -- the `doc.exists`
+    guard, the `stale` list, the `by_family` sweep. Both packs are in `PACKS`, so every
+    `holon lint` ran all three checks TWICE and would have emitted their findings twice.
+
+    The second copy also drifted out of view: `pack_ad`'s version ends in an early `return` when the
+    reference is missing, which -- inside `pack_ad` -- abandons the rest of the pack's own AD checks,
+    while `pack_reference`'s copy keeps going. One shared helper, so there is one behaviour to keep.
+
+    MEASURED TODAY the duplicated emission is HARMLESS: no `unclassified:` family exists, so the
+    pair reports nothing. That is exactly why a duplicated block survived -- a defect that costs
+    nothing today is a defect nobody's red test sees.
+    """
+
+    def test_both_packs_share_the_one_helper(self):
+        import ast
+        import pathlib
+        from holon.integrity import lint
+        src = pathlib.Path(lint.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        calls = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            if node.func.id == "_reference_checks":
+                # the enclosing function's name
+                enclosing = next(
+                    (n.name for n in ast.walk(tree)
+                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and n.lineno <= node.lineno <= (n.end_lineno or n.lineno)), None)
+                calls.append(enclosing)
+        self.assertIn("pack_reference", calls,
+                      "pack_reference must run the shared reference checks")
+        self.assertIn("pack_ad", calls,
+                      "pack_ad must run the shared reference checks, not a second copy of them")
+
+    def test_the_helper_body_is_written_once(self):
+        """If the block ever comes back, the census above cannot tell a CALL from a copy -- only
+        that the source text appears once."""
+        import inspect
+        from holon.integrity import lint
+        body = inspect.getsource(lint._reference_checks)
+        self.assertEqual(1, body.count("reference.stale"),
+                         "the stale-command check is written once, in the helper")
