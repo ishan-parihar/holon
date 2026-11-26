@@ -1825,12 +1825,24 @@ class GrantingAuthorityReroutesTheQueueCase(KernelCase):
         k, a = self._queued_at_g2("Planner One")
         self.assertEqual(a["approver"], "chair",
                          "at grade 2 nobody but the Chair can sign, so the Chair is right at mint")
-        # now the head gets the grade the plan needs
-        k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
-        moved = k.reroute_approvals(actor="chair")
-        self.assertEqual(len(moved), 1, f"the queued plan must move: {moved}")
-        self.assertEqual(moved[0]["to"], f"emp:{self.hod}")
+        # THE GRANT MOVES THE QUEUE. This test called `reroute_approvals` itself and expected one
+        # entry back, and it was stale the day `Kernel.set_authority` started returning its own
+        # re-route: the grant moves the queue in ONE call, so the sweep below finds nothing left.
+        # Measured on the fixture: `set_authority(...)` returns
+        # `re_routed=[{... 'from': 'chair', 'to': 'emp:emp_...'}]` and the row's approver is the
+        # head already. Asserting the count from a SECOND sweep reads as "the grant did not work"
+        # when the truth is the opposite -- and a guard that reports a working mechanism as broken
+        # is how a real break gets waved through.
+        out = k.set_authority(f"emp:{self.hod}", "*", 2, "four tiers", "chair", force=True)
+        self.assertEqual(1, len(out.get("re_routed") or []),
+                         "the grant itself moves the queued plan: one call, one move")
+        self.assertEqual(out["re_routed"][0]["from"], "chair")
+        self.assertEqual(out["re_routed"][0]["to"], f"emp:{self.hod}")
         self.assertEqual(k.work.get(a["id"])["approver"], f"emp:{self.hod}")
+        # AND THE SECOND SWEEP IS A NO-OP, which is what "only ready rows move" means in practice.
+        self.assertEqual([], k.reroute_approvals(actor="chair"),
+                         "nothing is left to move: the sweep is idempotent, so a second call finds "
+                         "nothing -- which is why counting it was the wrong assertion")
 
     def test_the_reroute_is_logged_on_the_row(self):
         k, a = self._queued_at_g2("Planner Two")
