@@ -2599,12 +2599,22 @@ class Kernel:
         cfg = self.config["dream"]
         if self.dream is None:
             return None
+        from holon.capabilities import dream
         # `Dream.run` reclaims stale leases itself, so there is nothing to do here but decide
         # whether the pass is on and hand it its budget.
         if not cfg.get("enabled"):
             return None
+        # AND THE LEASE IS A KEY, NOT A CONSTANT. `[dream] lease_s` was in `DEFAULT_CONFIG`,
+        # documented in BYLAWS §6 as "how long a pass holds its scope -- a pass that dies is
+        # reclaimed after this, so a crash costs one interval instead of the mechanism" -- and
+        # nothing read it: `Dream.run` takes it as a parameter falling back to
+        # `dream.DEFAULT_LEASE_S = 900`, and this call never passed it. So
+        # `holon config set dream lease_s 60` had ZERO effect, while lint's `bind.config`
+        # green-lights the key precisely BECAUSE it is documented -- a dial that does not move,
+        # certified as present.
         return self.dream.run(auto_commit=bool(cfg.get("auto_commit")),
-                              limit=int(cfg.get("limit") or 200))
+                              limit=int(cfg.get("limit") or 200),
+                              lease_s=int(cfg.get("lease_s") or dream.DEFAULT_LEASE_S))
 
     def _sweep_dossiers(self, limit: int = 2, *, refresh_probed: bool = False) -> list[dict]:
         """Give every automation that has no dossier one, a few per tick.
