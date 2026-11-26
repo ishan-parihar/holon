@@ -188,7 +188,7 @@ def relations(labels: list[str], schemas: dict, ids: dict, twins: dict) -> str:
                 # A relation leaving the eight databases is a real finding, not an
                 # unknown. `?` is the silent-empty shape: a reader cannot tell a target
                 # outside the corpus from a target the read lost.
-                target = f"(outside the eight: {str(target_id)[:8]}…)"
+                target = f"(not read: {str(target_id)[:8]}…)"
             twin = twins.get(lab, {}).get(name)
             if twin:
                 out.append(f"- `{name}` → **{target}** — dual: `{twin}`")
@@ -286,10 +286,20 @@ def live_lines(labels: list[str], schemas: dict, dbs: dict, ds: dict, rows: dict
     return "\n".join(lines) + "\n"
 
 
+def store_labels(ids: dict) -> list[str]:
+    """The labels to read: the eight canonic ones in order, then whatever else the config names.
+
+    A store the operator adds to the config must be READ. Iterating a fixed tuple instead would
+    leave it configured and unread, which reads from the output exactly like a store with nothing
+    in it: absent from every artefact, and silent.
+    """
+    return list(LABELS) + [k for k in ids if k not in LABELS]
+
+
 def read_stores(ids: dict) -> tuple[dict, dict, dict, dict]:
-    """One paced read of the eight data sources: schema, database id, rows, description."""
+    """One paced read of every configured data source: schema, database id, rows, description."""
     schemas, dbs, rows, descs = {}, {}, {}, {}
-    for lab in LABELS:
+    for lab in store_labels(ids):
         ds = ids[lab]
         source = nc.get(f"/v1/data_sources/{ds}")
         schemas[lab] = source.get("properties", {})
@@ -335,12 +345,13 @@ def main(argv=None) -> int:
     ids = read_config(a.config)
     taken = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     schemas, dbs, rows, descs = read_stores(ids)
+    labels = store_labels(ids)
     if not a.no_live:
-        n = write(a.live, live_lines(LABELS, schemas, dbs, ids, rows, descs, taken))
+        n = write(a.live, live_lines(labels, schemas, dbs, ids, rows, descs, taken))
         print(f"wrote {a.live} ({n} lines) — instance state, never tracked")
-    n = write(a.structural, structural(LABELS, schemas, rows, taken))
+    n = write(a.structural, structural(labels, schemas, rows, taken))
     print(f"wrote {a.structural} ({n} lines) — the tracked schema")
-    m = write(a.relations, relations(LABELS, schemas, ids, TWINS))
+    m = write(a.relations, relations(labels, schemas, ids, TWINS))
     print(f"wrote {a.relations} ({m} lines) — the relation graph")
     print(f"row counts: {rows}")
     return 0
