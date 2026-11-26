@@ -29,7 +29,7 @@ from holon.execution import service
 from holon.execution.service import now, write_txn
 from holon.integrity import balance
 
-from .helpers import KernelCase
+from tests.helpers import KernelCase
 
 REPO = Path(__file__).resolve().parents[1]
 BALANCE_SRC = REPO / "holon" / "integrity" / "balance.py"

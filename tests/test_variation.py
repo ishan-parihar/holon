@@ -30,7 +30,7 @@ from holon.core.db import now, write_txn
 from holon.execution import variation
 from holon.execution.service import Kernel
 
-from .helpers import KernelCase
+from tests.helpers import KernelCase
 
 def _iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -641,10 +641,6 @@ class TheSurfaceReadsTheLedger(KernelCase):
         self.assertNotEqual(0, self._run("variation", "promote", str(vid), vocab.SKILL_RUNG,
                                          "--revert", ""),
                             "a graft with no reversal must fail")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 class TheLadderHasRungsYouCanClimb(LedgerCase):
     """Item #6: the promotion ladder (docs/design/2026-11-18-the-two-drives-in-tandem.md §4.3).

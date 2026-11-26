@@ -26,7 +26,7 @@ import unittest
 from holon.capabilities.skills import Library, SkillError
 from holon.core.paths import Home
 
-from .helpers import KernelCase
+from tests.helpers import KernelCase
 
 
 class ADepartmentSkillCanBePromoted(KernelCase):

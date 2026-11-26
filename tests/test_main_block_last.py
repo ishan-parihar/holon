@@ -23,12 +23,21 @@ class TheMainBlockIsTheLastThingInTheFile(unittest.TestCase):
     MAIN = 'if __name__ == "__main__":'
 
     def _dropped_below_main(self, p):
-        """The line numbers of every definition that a direct run of `p` never reaches."""
+        """The line numbers of every definition that a direct run of `p` never reaches.
+
+        THE FIRST `__main__` BLOCK IS THE ONE THAT EXITS. `unittest.main()` calls
+        `sys.exit()`, so a direct run stops at the first one and everything below it --
+        including any later `__main__` block -- never executes. My first version read the
+        LAST block, and MEASURED on `tests/test_variation.py` it was blind: the file carried
+        two blocks (lines 646 and 1171) with 9 classes between them, and the guard reported
+        clean on a file where 21 of 71 tests were unreachable. Fixing the population made
+        direct run 71 against discovery's 71.
+        """
         lines = p.read_text().split("\n")
         hits = [i for i, l in enumerate(lines) if self.MAIN in l]
         if not hits:
             return []
-        j = hits[-1] + 1
+        j = hits[0] + 1
         while j < len(lines) and not lines[j].strip():
             j += 1
         if lines[j].strip() == "import unittest":
