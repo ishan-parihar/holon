@@ -402,3 +402,37 @@ class AWriterWithNoCommandIsNotReachable(unittest.TestCase):
         cmd = next(c for c in cli.REGISTRY if c.path == ("variation", "retire"))
         self.assertEqual("chair", cmd.actor,
                          "retiring a shortfall is the Chair's call, not a body's")
+
+
+class AReaderWithNoSurfaceIsNotASurface(unittest.TestCase):
+    """A public reader whose docstring calls itself "the read surface's payload", read by nothing.
+
+    THE DEFECT. `variation.readers.reading(k)` returns the ledger's counts AND the `unmeasured` list
+    -- "each entry names a source and why it has no number, so a reader can tell an empty ledger
+    from a blind sensor". Its only callers were tests: the census of `readers.reading` across
+    `holon/`, `tests/` and `adapters/` returned the module and the suite, and no surface. It is also
+    the last remaining production path that pays `collect()`'s capability-root walk -- measured at
+    **0.861 s**, against `brief()`'s 0.004 s.
+
+    THE ROW IS WIRING, NOT DELETING, BECAUSE A1 MEASURED WHY. The exploration-debt reading was
+    wrong in BOTH directions for eight days and nothing said so: 390 rows no source stated any more,
+    655 stated today that were never recorded, and two of six sources that had never once produced
+    a row. The one reader that COULD have named the blind sources was the one with no surface. A
+    reader that cannot be asked cannot be missed, but it also cannot help.
+
+    So the command exists, and it prints `unmeasured` -- which is the whole reason the reader was
+    written. Deleting it would have removed the only place the sensor's blindness could be SEEN.
+    """
+
+    def test_the_reading_is_reachable_from_the_command_line(self):
+        import holon.cli as cli
+        paths = {c.path for c in cli.REGISTRY}
+        self.assertIn(("variation", "reading"), paths,
+                      "the only reader that names a blind source has no surface: the sensor's "
+                      "failure modes are the thing A1 could not see")
+
+    def test_the_command_declares_its_actor_class(self):
+        import holon.cli as cli
+        cmd = next(c for c in cli.REGISTRY if c.path == ("variation", "reading"))
+        self.assertIn(cmd.actor, ("any", "chair"),
+                      f"reading the ledger is a reading, not a mutation: {cmd.actor!r}")

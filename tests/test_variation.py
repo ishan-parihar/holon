@@ -1317,3 +1317,37 @@ class TheProposalReaderDoesNotSilentlyTruncate(TheRetiredStateHasAWriter):
                          f"`limit=500` dropped one WITHOUT A WORD, so the debt reading stopped "
                          f"corresponding to the queue and nothing distinguished a truncated read "
                          f"from a short queue")
+
+
+class TheReadingHasASurface(TheRetiredStateHasAWriter):
+    """The reader that names a blind source now has a surface that prints it.
+
+    `variation.readers.reading(k)` returned the ledger's counts AND the `unmeasured` list -- "each
+    entry names a source and why it has no number, so a reader can tell an empty ledger from a blind
+    sensor" -- and its only callers were tests. ROUND 310 measured why that mattered: the
+    exploration-debt reading was wrong in BOTH directions for eight days and nothing said so.
+    """
+
+    def test_the_command_prints_the_unmeasured_sources(self):
+        """`unmeasured` is the WHOLE reason the reader exists, so the command's text output must
+        carry it -- a reader that computes a blind spot and does not show it is the defect again."""
+        from types import SimpleNamespace
+        import io
+        import contextlib
+        import holon.cli as cli
+        from holon.execution import variation
+        got = {"shortfalls": 1, "unexperimented": 0, "variations": 0, "assayed": 0, "retained": 0,
+               "grafted": 0, "reverted": 0, "sources_read": 1,
+               "unmeasured": [{"source": "capability_gap", "state": "unmeasured",
+                               "reason": "the capability root does not exist"}]}
+        real = variation.reading
+        variation.reading = lambda k: got
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                cli.cmd_variation_reading(SimpleNamespace(json=False, limit=50), self.k)
+        finally:
+            variation.reading = real
+        text = buf.getvalue()
+        self.assertIn("UNMEASURED", text, "the command must say that a source was blind")
+        self.assertIn("capability_gap", text, "and name WHICH source was blind")
