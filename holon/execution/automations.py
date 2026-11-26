@@ -124,6 +124,13 @@ def _adopted(conn) -> list[dict]:
             "cadence": r[6], "state": r[10] or "unknown",
             "next": None, "last": None, "missed": 0, "streak": 0,
             "last_seen_at": r[11], "health": r[7], "kind": "adopted",
+            # WHO ADOPTED IT AND WHEN. The SELECT above already fetches `adopted_at` and
+            # `adopted_by` -- they are columns 8 and 9 of the row -- and the mapper read `r[10]`
+            # and `r[11]` and never them, so both were fetched on every read and thrown away on
+            # every read. "Which automation did the Chair adopt, and when" is the question the
+            # adoption record exists to answer, and it was stored at adoption (`:280` writes both)
+            # and unreadable from every reader. Two columns the query had already paid for.
+            "adopted_at": r[8], "adopted_by": r[9],
             "lane": None, "command": None,
             # Named, not read: journald is outside the kernel's reach, and a registry that claimed
             # to have the contents would be inventing a fact.

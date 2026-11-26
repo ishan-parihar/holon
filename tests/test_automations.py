@@ -290,3 +290,44 @@ class TheDoctorsEstateChecks(Recurring):
 
 if __name__ == "__main__":
     unittest.main()
+
+class AnAdoptedAutomationSaysWhoAdoptedItAndWhen(unittest.TestCase):
+    """The registry stores who adopted an automation and when, and its own reader drops both.
+
+    `automations._adopted` SELECTs `adopted_at` and `adopted_by` explicitly -- they are columns 8
+    and 9 of the row -- and the mapper that follows reads `r[10]` and `r[11]` (`state`,
+    `last_seen_at`) and never `r[8]` or `r[9]`. So the two columns are fetched on every read and
+    thrown away on every read.
+
+    WHY IT MATTERS, NOT JUST COSMETICALLY: "which automation did the Chair adopt, and when" is the
+    question the adoption record exists to answer. It is stored at adoption (`:280` writes both),
+    and it is unrecoverable from every reader. An operator asking when a thing entered the registry
+    gets nothing, because the answer was in the SELECT the reader already made.
+    """
+
+    def _adopted_row(self):
+        import sqlite3
+        from holon.execution import automations
+        from holon.core.db import now
+        # the registry's own shape, adopted through its own writer
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE adopted_automations (id TEXT, backend TEXT, unit TEXT, "
+                     "purpose TEXT, dept_id TEXT, owner TEXT, cadence TEXT, health TEXT, "
+                     "adopted_at TEXT, adopted_by TEXT, last_seen TEXT, last_seen_at TEXT, "
+                     "notes TEXT)")
+        conn.execute("INSERT INTO adopted_automations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     ("auto1", "systemd-user", "u1", "the purpose", None, None, "* * * * *",
+                      "healthy", "2026-11-19T00:00:00.000000Z", "emp:chair", "healthy",
+                      "2026-11-19T00:00:00.000000Z", ""))
+        rows = automations._adopted(conn)
+        self.assertTrue(rows, "the fixture must adopt something")
+        return rows[0]
+
+    def test_the_row_carries_who_and_when(self):
+        row = self._adopted_row()
+        self.assertIn("adopted_at", row,
+                      "the reader fetches `adopted_at` and drops it: the column is in the SELECT "
+                      "and not in the row, so the answer is thrown away on every read")
+        self.assertIn("adopted_by", row,
+                      "the reader fetches `adopted_by` and drops it: which automation did the "
+                      "Chair adopt is stored at adoption and unreadable ever since")
