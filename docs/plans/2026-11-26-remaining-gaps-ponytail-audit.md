@@ -505,3 +505,37 @@ goes red on the bytes it fixes — which for A7 means the guard's absence is pro
 `test_a_server_error_is_named_and_not_retried` before the fix, and contain it after. The suite stays
 red at HEAD (H16, 56 pre-existing names), so it is not the gate — which is why A3, A5, A4, A6 and
 A7 exist as rows at all.
+## 9. Verdicts, recorded 2026-11-26
+
+**Landed — 22 rows, each tests-first with a guard, a ledger row and its own commit.**
+A1, A2, A3, A4, A5, A6, A7, A8, A9, B1, B2, B3, B4, B5, B6, B7, B8, B9, B10, B11, B13, C3.
+B12 was closed by the peer session (`64b4eda`) before this pass reached it.
+
+**Four corrections this pass made to the plan itself, measured rather than assumed:**
+
+- **A1 was nearly destructive.** The reconciliation retires every `open` shortfall no source states.
+  The first measurement of "390 dead rows" could equally have been "the keys do not match". They do:
+  the overlap between the ledger's 582 keys and the readers' 847 is **192**, so it retires exactly
+  390. A sweeper would have emptied the table and read as cleanup.
+- **B4's honest number is 6, not 940.** The live instance's 940 "unacked" proposals are almost all
+  already-answered ones; with A1's state filter the actionable count is 6.
+- **B6 was latent, not live — and its sibling B14 was not.** The isolation ACL guard could not run
+  for an environment reason; one of the 56 pre-existing names. Landed, and one of those 56 is closed.
+- **C1's performance rationale is gone.** B3 removed the cost: the live doctor's 4.9 s was ~4 s of
+  `git rev-parse` spawns, now 24 spawns for 24 unique roots and `reach` at 0.086 s. What remains of
+  C1 is the readability of a 1,772-line function, which is a different row than the one written.
+
+**Three rows this pass did NOT land, and why:**
+
+- **C2 (`_lint_health` at 8.6 s / 30 min) — the Chair's dial.** `[healing] lint_every_min` is
+  documented in BYLAWS §6 and re-verified present at `service.py:7478`; the dial is the Chair's, and
+  this pass is not who sets it.
+- **C4 (`genome_slope_problems` has no caller) — the Chair's decision.** Re-verified: the function
+  is defined at `lint.py:2109` and has zero production callers, exactly as the row says. The residual
+  decision is build the lens's reading pass, or drop the rule and its tests so the ledger stops
+  implying coverage.
+- **C1 (`doctor.run` is 1,772 lines) — a dedicated hand pass, not a row.** The oracle is kept at
+  `research/doctor-before.txt` and the method (`_ctx` threading `w`/`q`/`r`, one probe at a time with
+  the oracle re-diffed after each) is the right one. It is not a row this pass can land in one
+  commit without a half-finished refactor, and a half-finished refactor of the doctor is the one
+  change the heartbeat cannot survive.
