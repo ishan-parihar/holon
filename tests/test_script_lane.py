@@ -1609,17 +1609,105 @@ class AnOpenInstanceNothingCanMoveIsAbandonedCase(unittest.TestCase):
     nothing is happening": no live run, and no stage ready or running for anyone to pick up.
     """
 
+    # ── the fixtures the behavioural guards need ───────────────────────────────
+    def _instance(self, days: int):
+        """A work old by `days` with no stage and no run -- the jammed-instance shape.
+
+        The org is `tests/test_lifecycle_behaviour._instance`'s: a scratch home with executive and
+        eng bootstrapped, which is the only way `add_work(dept="eng")` resolves. A bare Kernel has
+        no departments and `add_work` raises `NotFound: no department eng` on the first call.
+
+        AND `add_work` CREATES ITS FIRST STAGE ALREADY READY -- measured here, one `plan` task at
+        `status='ready'` -- so a fixture meant to be "nothing anyone can pick up" must close it
+        first. Leaving it ready is the case `test_a_queued_instance_is_never_abandoned` pins, and
+        conflating the two is how a destructive sensor starts cancelling live work.
+        """
+        import datetime as dt
+        from tests.test_lifecycle_behaviour import _instance as _bi
+        k = _bi()
+        w = k.work.add_work("the jammed instance", "recur it", dept="eng",
+                            task_class="improvement", workdir="/tmp",
+                            acceptance="a file exists", requested_by="a recurring schedule firing")
+        stamp = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+        k.wconn.execute("UPDATE tasks SET created_at=? WHERE id=?", (stamp, w["id"]))
+        for st in k.wconn.execute("SELECT id FROM tasks WHERE parent_id=? AND stage IS NOT NULL",
+                                  (w["id"],)).fetchall():
+            k.work._set(st["id"], "done", "the fixture closes this stage so the work is childless",
+                        actor="chair")
+        k.wconn.commit()
+        return k, w["id"]
+
+    def _add_stage(self, k, work_id: str, stage: str, status: str = "ready") -> None:
+        k.work._add_stage(k.work.get(work_id), stage, [])
+        k.wconn.execute("UPDATE tasks SET status=? WHERE parent_id=? AND stage IS NOT NULL",
+                        (status, work_id))
+        k.wconn.commit()
+
+    def _add_running(self, k, work_id: str) -> None:
+        """A live run on one of the work's stages -- what `busy` means, with `queued` still empty.
+
+        The run points at a stage the fixture already closed to `done`, so `queued` (which asks for
+        a stage at `ready`/`running`) finds nothing and the `busy` arm is the only one that can
+        answer. Two arms, one case each: a test that leaves the stage ready exercises `queued` and
+        proves nothing about `busy`.
+        """
+        stage = k.wconn.execute("SELECT id, stage FROM tasks WHERE parent_id=? AND stage IS NOT NULL",
+                                (work_id,)).fetchone()
+        k.wconn.execute("INSERT INTO runs (id, task_id, kind, employee_id, status, started_at) "
+                        "VALUES (?, ?, ?, ?, 'running', '2026-01-01T00:00:00.000000Z')",
+                        ("run_jam", stage["id"], stage["stage"], k.org.employees()[0]["id"]))
+        k.wconn.commit()
+
     def test_a_queued_instance_is_never_abandoned(self):
         """The load-bearing case: a work with a ready stage is skipped for the RIGHT reason (one
         instance at a time). Its real problem is that nobody claims the stage -- a different defect
-        in a different place -- and cancelling it here would be destroying work to quiet a sensor."""
-        import inspect
+        in a different place -- and cancelling it here would be destroying work to quiet a sensor.
+
+        BEHAVIOURAL, NOT SUBSTRING. This read `assertIn("queued", inspect.getsource(...))` -- and
+        both words appear as the variable names at `busy`/`queued` and in the docstring above, so
+        deleting the two queries and the `if busy or queued: return False` guard while keeping the
+        comment passed. Drive the function with a row that has a ready child and require False.
+        """
         from holon.execution.service import Kernel
-        src = inspect.getsource(Kernel._recurring_instance_abandoned)
-        self.assertIn("queued", src,
-                      "a work with a stage ready or running must be protected from abandonment")
-        self.assertIn("busy", src,
-                      "and so must a work with a live run")
+        k, w = self._instance(30)
+        self._add_stage(k, w, "plan", "ready")
+        self.assertFalse(k._recurring_instance_abandoned(w, "*/5 * * * *"),
+                         "an instance with a ready stage is queued, not abandoned: cancelling it "
+                         "destroys legitimate work to quiet a sensor")
+
+    def test_an_instance_with_a_live_run_is_never_abandoned(self):
+        """The other half of the guard, driven rather than asserted by substring."""
+        from holon.execution.service import Kernel
+        k, w = self._instance(30)
+        self._add_running(k, w)
+        self.assertFalse(k._recurring_instance_abandoned(w, "*/5 * * * *"),
+                         "a live run means the body is working; age alone is not abandonment")
+
+    def test_an_old_childless_instance_is_abandoned(self):
+        """And the positive case, or the two above would pass on a function that refuses everything."""
+        from holon.execution.service import Kernel
+        k, w = self._instance(30)
+        self.assertTrue(k._recurring_instance_abandoned(w, "*/5 * * * *"),
+                        "old, no live run, no stage anyone can pick up: this is the jam the sensor "
+                        "exists to find")
+
+    def test_the_interval_is_the_class_constant_not_a_literal(self):
+        """`ABANDON_INTERVALS` was DECORATIVE: the arithmetic used the literal `10.0` and the
+        constant at the class level was read by nothing, so the Chair tuning it changed no
+        behaviour and no test could tell."""
+        from holon.execution.service import Kernel
+        k, w = self._instance(30)
+        self.assertTrue(k._recurring_instance_abandoned(w, "*/5 * * * *"))
+        try:
+            # 9000 intervals of a 5-minute schedule is 750h, so the SAME 30-day-old work (720h) must
+            # now survive. With the literal `10.0` in the arithmetic it stayed abandoned forever,
+            # which is what "decorative constant" means.
+            Kernel.ABANDON_INTERVALS = 9000
+            self.assertFalse(k._recurring_instance_abandoned(w, "*/5 * * * *"),
+                             "the constant must MOVE the threshold: 9000 intervals of a 5-minute "
+                             "schedule is 750h and a 30-day-old work is 720h, so it survives")
+        finally:
+            Kernel.ABANDON_INTERVALS = 10
 
     def test_the_interval_scales_with_the_cadence(self):
         """Not a constant: ten intervals means ten days for a daily job and ten hours for an hourly
