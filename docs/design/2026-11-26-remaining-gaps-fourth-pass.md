@@ -1,0 +1,84 @@
+# Fourth pass — the estate's 32 doctor errors, triaged (2026-11-26)
+
+Load assumed: one operator, one live instance, one tick at a time (flock-serialised), broker serving
+MCP submissions. Nothing below is a scale finding — the empty-instance tick measures 145 ms.
+
+Companion to `2026-11-26-remaining-gaps-outline.md` (the round-3 audit) and distinct from
+`2026-11-26-remaining-gaps-third-pass.md` (the concurrent session's record).
+
+---
+
+## What changed since the round-4 outline
+
+**The 5-hour jcode conformance run finished: 5/5.** `holon adapter test jcode` reported
+`pass driver / plan / approve / execute / verify`, exit 0. H11's headline said 1/5 and is now
+corrected (`2b44143`); the row stays open because its real content is that **0 of 33 employees are
+bound to jcode**.
+
+**`_probe_is_silent` was judged alive by a run that predated the probe.** Measured on the live
+estate: 27 gates sat in `probing` 17 hours past release, and all 27 were counted alive because their
+newest run began hours before the release — 85 of 85 (subject, run) rows had
+`runs.started_at < automation_gates.probe_at`. The probe had no run of its own, so nothing reverted
+and the rows read `probing`, a state `is_gated` rejects: the subject was un-excluded while the
+operator's surface said a probe was in flight. Fixed in `16aac8b`; the estate's `probing` count fell
+28 → 4 and the notes now read "probe inconclusive".
+
+**A merge conflict marker sat in the live kernel file** (`holon/execution/service.py`, `UU`), which
+made `Kernel` unimportable and left the whole suite unable to load. Resolved by the concurrent
+session.
+
+---
+
+## The 32 doctor errors, triaged by root cause
+
+| check | n | root cause | mine to fix? |
+|---|---|---|---|
+| `graph.unstaffed` | 10 | `ops` (56 ready tasks) and `community-loo` (22) have **no active employee in the department** | no — a hire |
+| `schedule.skipping` | 10 | the previous instance never closes, because its stage is unstaffed | no — follows from the hire |
+| `isolation.reach` | 4 | the agent user cannot read three paths, one of which is in **another repository** | no — instance config; the scrub law keeps it in `holon.toml` |
+| `isolation.broker_stale` | 1 | the broker has been up **17h59m** against a tree that has since changed | would be, but 6 runs are live — a restart drops in-flight submissions |
+| `code.dirty` | 1 | 2 kernel files uncommitted, and the heartbeat runs the tree | no — the concurrent session's in-flight work |
+| `smoke.critical` | 1 | career-pipeline's `apply-job-import-scripts` failed in 0s of a 30s budget | yes — investigate |
+| `notion.mirror` | 1 | failing on every pass, newest error 20038 minutes (~14 days) ago | no — skipped twice by ruling |
+| `breaker.unreleasable` | 1 | 79 gates carry no `check_id` | see the correction below |
+| `schedule.nowake` | 1 | one schedule has never woken | no — follows from the hire |
+| `audit.chain` | 1 | the hash chain reports a gap | yes — investigate |
+
+**The chain is one thing.** Unstaffed departments → their stages unclaimable → their schedules'
+previous instances never close → the schedules skip → gates accumulate. Staffing `ops` and
+`community-loo` dissolves 22 of the 32 errors, and everything downstream becomes mechanical.
+
+---
+
+## The correction that matters: `breaker.unreleasable` is already answered
+
+My round-4 outline asked the Chair to "bind a repair for the four unmapped failure classes." Doctor
+already asks the right question and answers it, and my framing was wrong in a way that would have
+sent the next session to do the wrong work:
+
+> A gate carries the check name only at the moment it opens, so rows that **PREDATE** a binding keep
+> a NULL `check_id` — the binding fixes future gates, not the ones already open. Check first whether
+> the class is bound (yes); if it is, these 79 predate it and need `holon lifecycle release`, not
+> another binding.
+
+`class_checks = { permission = "agent-reach" }` — the class IS bound. So the 79 are pre-existing rows
+and the remedy is **release**, exactly as the Chair already authorised in round 4. Binding more
+classes would change nothing about them.
+
+**And release is not safe to blanket.** Last round's 78 releases put 7 back (genuine
+`command_error` failures) and released 65 probes into an estate that now cannot staff two
+departments. Releasing into an unstaffed estate re-locks on the same stage for the same reason.
+
+---
+
+## The outline-plan
+
+| # | Item | Owner | Note |
+|---|---|---|---|
+| 1 | Staff `ops` and `community-loo` | **Chair** | dissolves 22 of 32 errors; the root of the chain |
+| 2 | Restart the broker | me, in a quiet window | 6 live runs now; needs a moment with none |
+| 3 | Release the 79 gates | me, after 1 | doctor's own remedy; releasing before 1 re-locks |
+| 4 | `smoke.critical` career-pipeline | me, investigate | a concrete failing check, 0s of a 30s budget |
+| 5 | `audit.chain` | me, investigate | the hash chain may be reporting a peer's re-org |
+| 6 | `notion.mirror` | **Chair** | dead 14 days; skipped by ruling twice |
+| 7 | `isolation.reach` other-repo path | **Chair** | instance config; the scrub law keeps it in `holon.toml` |
