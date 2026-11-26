@@ -3319,6 +3319,31 @@ def cmd_variation_revert(args, k):
          f"{row['id']} reverted from {row['rung']}. Undo was: {row['revert']}")
 
 
+@command("variation retire", "chair",
+         "retire a stated shortfall: its breach is fixed, so it is no longer exploration debt",
+         arg("key", metavar="KEY", help="the shortfall's key (`holon variation list` shows them)"),
+         arg("--why", default=None, help="what fixed it -- travels with the audit event"))
+def cmd_variation_retire(args, k):
+    """THE DOOR THE ONLY WRITER LACKED.
+
+    `variation.retire` is the sole writer of a shortfall's `retired` state, and until this command
+    no path reached it: the census of `variation.retire` across `holon/`, `tests/` and `adapters/`
+    returned the test and nothing else. So the state was unreachable in production, a shortfall
+    whose breach had been fixed stayed `open` forever, `record` bumped its `occurrences` on every
+    cadence tick, and `unexperimented` counted it as permanent debt. MEASURED LIVE 2026-11-25: 582
+    stated shortfalls, 0 experiments, and no state any of them could leave.
+
+    A Chair call, like every other gate in this family: retiring says the breach is GONE, and a body
+    must not be able to retire its own stated gap.
+    """
+    from holon.execution import variation
+
+    row = variation.retire(k, args.key, why=args.why or "")
+    _out(args, {"shortfall": row},
+         f"{args.key} retired{': ' + args.why if args.why else ''}. "
+         f"`variation list --state retired` shows it; a later restatement reopens it as NEW debt")
+
+
 @command("memory review", "chair", "what memory is due for review: decaying items past their review date",
          arg("--limit", type=int, default=50, help="rows to show, oldest first"))
 def cmd_memory_review(args, k):

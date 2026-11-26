@@ -369,3 +369,36 @@ class SkillForkTraversalTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AWriterWithNoCommandIsNotReachable(unittest.TestCase):
+    """A state the kernel can reach but no operator can is a state nobody can leave.
+
+    THE DEFECT. `variation.retire(k, key, why)` is the ONLY writer of a shortfall's `retired`
+    state -- `_experiment_due` has always opened with `if row["state"] == SHORTFALL_RETIRED`, and
+    `record`/`link_experiment`/`open_trial` write `open` and `experimented` and nothing else. But no
+    command called it: the census of `variation.retire` across `holon/`, `tests/` and `adapters/`
+    returned one hit, and it was the test. So the `retired` state was unreachable in production,
+    a shortfall whose breach had since been fixed stayed `open` forever, `record` bumped its
+    `occurrences` on every cadence tick, and `unexperimented` counted it as permanent debt.
+    MEASURED LIVE 2026-11-25: 582 stated shortfalls, 0 experiments, and no state any of them could
+    leave.
+
+    The writer existed; the DOOR did not. The behavioural half -- that the door reaches the writer
+    -- lives beside the writer, in `tests/test_variation.py::test_variation_retire_reaches_a_state`.
+    """
+
+    def test_retiring_a_shortfall_is_reachable_from_the_command_line(self):
+        import holon.cli as cli
+        paths = {c.path for c in cli.REGISTRY}
+        self.assertIn(("variation", "retire"), paths,
+                      "the `retired` state's only writer has no command: a shortfall whose breach "
+                      "is fixed cannot leave `open`, and the debt grows on every tick")
+
+    def test_the_command_declares_its_actor_class(self):
+        """Law 8: every command declares its actor class. Retiring a shortfall is a Chair call --
+        it says a breach is gone, and only the Chair can say that."""
+        import holon.cli as cli
+        cmd = next(c for c in cli.REGISTRY if c.path == ("variation", "retire"))
+        self.assertEqual("chair", cmd.actor,
+                         "retiring a shortfall is the Chair's call, not a body's")
