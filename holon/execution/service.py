@@ -2778,9 +2778,12 @@ class Kernel:
         if busy or queued:
             return False
         per_day = self._per_day(cron) if cron else 1
-        # 24h / firings-per-day = the interval; ten of them; never less than a day, so a schedule
-        # that fires once a day still gets its ten days rather than ten minutes.
-        interval_h = max(24.0, 10.0 * (24.0 / max(1, per_day)))
+        # 24h / firings-per-day = the interval; ABANDON_INTERVALS of them; never less than a day, so
+        # a schedule that fires once a day still gets its ten days rather than ten minutes. The
+        # constant is READ here, not restated: the arithmetic carried the literal `10.0` and the
+        # class-level constant above was decoration nothing consulted, so a Chair tuning it changed
+        # no behaviour and no test could tell.
+        interval_h = max(24.0, self.ABANDON_INTERVALS * (24.0 / max(1, per_day)))
         age_h = (datetime.now(timezone.utc) - created).total_seconds() / 3600.0
         return age_h >= interval_h
 
