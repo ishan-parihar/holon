@@ -192,3 +192,38 @@ What actually remains on H11 is not the binding: **one ready `plan` task has fai
 from where the config names it. Two candidates, neither verified: jcode resolving `env_file`
 relative to a different root, or the installed driver's `JCODE_HOME` not reaching the run. This
 row stays open until that is measured, and it is **not** claimed as a defect before it is.
+
+---
+
+## Grilling round 6 — ruling 4 executed: the census found what per-consumer fixing could not
+
+The census (`tests/test_retired_arm_census.py`) flags a line whose **own** comprehension iterates a
+smoke read while its body tests `ok` truthiness. Written to find the "next" readers of the retired
+mark, it found **two more in one pass** — both live, both blocking:
+
+| reader | consequence of reading `None` as failure |
+|---|---|
+| `service.py`'s **claim gate** | a retired critical check refused an agent's work. The one reader an agent cannot route around |
+| `doctor.py`'s **unit-health sweep** | a healthy unit reported dead, and an incident opened for it |
+
+### Why a source census and not a test
+
+A missing guard is a property of the **call site**, so no behavioural test can ask "does every
+consumer of this shape test the mark". Each consumer passes every test that exercises it alone — which
+is exactly why four rounds of per-consumer fixing over two days left two in place. The printer
+(`4904c03`), the smoke arm (`873d5af`), the claim gate and the posture were each found one at a time;
+the census found the last two together and now guards for more.
+
+### The rule took four attempts, and each wrong one passed while the defect was live
+
+1. **Whole-file search** — a comment naming the shape satisfied it, so the mutation the guard was
+   built to catch slipped straight past.
+2. **One line** — this tree wraps its comprehensions, so the `for r in k.smoke_results()` and the
+   `if not r["ok"]}` were two lines apart and never both matched.
+3. **Per-file scope** — `ok` is also a slot's and a guard's field, so it flagged working code
+   (`post_execute`'s machine checks, the slot completeness).
+4. **The line's own comprehension, searched across lines, comments stripped** — precise. It caught
+   both real consumers and nothing else.
+
+Both limits were rehearsed by mutation before being recorded, which is the only way to know a guard
+is worth having.
