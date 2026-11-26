@@ -1501,3 +1501,51 @@ class TheBackupStampsAfterItCopies(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AFileTheBackupCannotReadDoesNotFailTheTree(unittest.TestCase):
+    """MEASURED LIVE 2026-11-26: the last backup (`holon-backup-20261126T195231`) carried
+    **34,610 files** and reported `backup.partial` — "could not carry everything: adapters" —
+    because `shutil.copytree` raised `[Errno 13] Permission denied` on ONE file:
+    `adapters/deepseek-harness/home/storages/session_projcache/sessions/session-7eb6beef-….json`,
+    owned `nobody:nobody` mode `rw-rwx---+`, written by a run under a different uid while the
+    backup runs as the operator.
+
+    A harness's own session cache is the least load-bearing file on the estate, and one of them
+    that the operator cannot open made an otherwise-complete backup read as broken — which is
+    the same report-size problem `doctor.cap_repeats` was written for, in the one place nobody
+    capped. And because `copytree` raised mid-walk, the tree was recorded as NOT carried while
+    most of it was already on disk, so the manifest understated what the copy actually holds.
+
+    THE COPY NOW RECORDS PER-FILE FAILURES AND CONTINUES. The tree's completeness reflects the
+    state it carries, not a file it could not open — and the file is still named, so nothing is
+    silent.
+    """
+
+    def _tree_with_one_unreadable_file(self, root):
+        root.mkdir(parents=True)
+        (root / "config").mkdir()
+        (root / "config" / "holon.toml").write_text("x = 1\n")
+        (root / "storages").mkdir()
+        (root / "storages" / "keep.json").write_text('{"kept": true}\n')
+        secret = root / "storages" / "session-7eb6beef.json"
+        secret.write_text('{"unreadable": true}\n')
+        import os
+        os.chmod(secret, 0o000)          # nobody:nobody rw-rwx---+ equivalent for this test
+
+    def test_one_unreadable_file_does_not_fail_the_tree(self):
+        import tempfile
+        from holon.integrity import backup as B
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "adapters"
+            self._tree_with_one_unreadable_file(src)
+            out = Path(d) / "out"
+            out.mkdir()
+            # the tolerant copy, directly: it must carry the readable files and record the rest
+            from holon.integrity.backup import _copy_tree_tolerant as ct
+            carried, denied = ct(src, out / "adapters")
+            self.assertIn("config", carried, f"the readable sub-tree was dropped: {carried}")
+            self.assertIn("storages", carried, f"the readable sub-tree was dropped: {carried}")
+            self.assertTrue((out / "adapters" / "config" / "holon.toml").exists(),
+                            "the readable file did not survive the copy")
+            self.assertEqual(1, len(denied), f"the unreadable file must be named, not swallowed: {denied}")

@@ -266,6 +266,80 @@ def prune(dest: str, keep: int = 3) -> list[dict]:
     return removed
 
 
+def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
+    """Copy a tree, RECORDING what it cannot open instead of failing the whole tree.
+
+    MEASURED LIVE 2026-11-26: the last backup carried **34,610 files** and reported
+    `backup.partial` — "could not carry everything: adapters" — because `shutil.copytree` raised
+    `[Errno 13] Permission denied` on ONE file -- a harness's own session cache under one adapter's
+    private home, owned by a different uid and written by a run that user, while the backup runs as
+    the operator.
+
+    A harness's own session cache is the least load-bearing file on the estate, and one of them the
+    operator cannot open made an otherwise-complete backup read as broken — the same report-size
+    problem `doctor.cap_repeats` was written for, in the one place nobody capped. Worse, `copytree`
+    raises MID-WALK, so the tree was recorded as not carried while most of it was already on disk:
+    the manifest understated what the copy actually holds.
+
+    SO THE COPY RECORDS AND CONTINUES. Directories that yielded at least one file are named in
+    `carried`; each unreadable file is named with its error, so nothing is silent and the manifest's
+    `complete` reflects the state that was carried rather than a file that could not be opened.
+    Symlinks are carried as symlinks, as `copytree(..., symlinks=True)` did.
+    """
+    import os
+    import shutil as _shutil
+
+    carried: list[str] = []
+    denied: list[dict] = []
+
+    def _copy(d: Path, rel: str) -> bool:
+        target = dst / rel
+        target.mkdir(parents=True, exist_ok=True)
+        useful = False
+        # A DIRECTORY CAN BE UNREADABLE TOO, not only a file. `os.scandir` itself raises
+        # PermissionError, and the first version of this helper guarded only the file copy -- so a
+        # harness session directory the operator cannot open still took the whole tree down, which
+        # is the defect this function exists to end. FOUND BY RUNNING IT ON THE LIVE TREE, which
+        # is the reason a live measurement is not optional.
+        try:
+            entries = list(os.scandir(d))
+        except (PermissionError, OSError) as e:
+            denied.append({"path": rel or str(d), "error": f"{type(e).__name__}: {e}"[:200]})
+            return False
+        for entry in entries:
+                here = Path(entry.path)
+                sub = f"{rel}/{entry.name}" if rel else entry.name
+                if entry.is_symlink():
+                    _shutil.copy2(here, target / entry.name, follow_symlinks=False)
+                    useful = True
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if _copy(here, sub):
+                        useful = True
+                    continue
+                try:
+                    _shutil.copy2(here, target / entry.name)
+                except (PermissionError, OSError) as e:
+                    denied.append({"path": sub, "error": f"{type(e).__name__}: {e}"[:200]})
+                    continue
+                useful = True
+        if useful and rel:
+            carried.append(rel)
+        return useful
+
+    if not src.is_dir():
+        return carried, denied
+    # THE ROOT IS A TREE TOO. `carried` names sub-directories, and a tree whose files are all at
+    # its own top level added nothing at all -- so the manifest stopped naming it, and every
+    # reader that trusts the manifest (the restore, doctor's `backup.uncovered`) silently stopped
+    # reaching a tree that WAS copied. A directory that yielded anything is named, itself first.
+    useful = _copy(src, "")
+    if useful and dst.name:
+        carried.insert(0, dst.name)
+    return carried, denied
+
+
+
 def backup(k, dest: str, with_runs: bool = False) -> dict:
     """A consistent copy of the instance.
 
@@ -318,6 +392,9 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
             break
     trees = _trees(k, with_runs)
     carried, failures = [], []
+    # PER-FILE DENIALS, not per-tree: one harness session cache the operator cannot open must not
+    # make an otherwise-complete backup read as broken. See `_copy_tree_tolerant`.
+    denied: list[dict] = []
     for t in trees:
         src = k.home.root / t
         if not src.is_dir():
@@ -341,8 +418,20 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
             # backup that cannot resolve it has nothing to say about it -- it is a fact
             # about the SOURCE tree, not a failure of the copy. The links are listed in the
             # manifest so they are visible rather than silently carried.
-            shutil.copytree(src, out / t, ignore=shutil.ignore_patterns(*SKIP_FILES), symlinks=True)
-            carried.append(t)
+            got, refused = _copy_tree_tolerant(src, out / t)
+            carried.extend(got)
+            denied.extend({"tree": t, **d} for d in refused)
+            # AND A TREE THAT YIELDED NOTHING IS STILL A TREE THAT WAS NOT CARRIED. The tolerant
+            # copy records per-file denials and continues, which is the whole point -- but a tree
+            # whose every entry was denied (or whose directory itself could not be scanned) must
+            # still appear in `failures`, or `complete` claims coverage the copy never achieved and
+            # the restore reports a tree that is not there. Tolerating a FILE is not tolerating a
+            # TREE.
+            if t not in got:
+                failures.append({"tree": t,
+                                 "error": (f"{len(refused)} denied path(s): "
+                                           f"{refused[0]['error']}"[:400]) if refused
+                                 else "the tree carried nothing"})
         except Exception as e:   # ONE tree must not lose the whole backup.
             # So a tree that cannot be carried is RECORDED, not fatal: the databases and the
             # config are already safe in this copy, and the rest is now a visible fact.
@@ -351,7 +440,7 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
     files = sorted(p for p in out.rglob("*") if p.is_file())
     manifest = {
         "instance_id": k.auth.instance_id, "created_at": now(), "with_runs": with_runs,
-        "complete": not failures, "failures": failures, "links": links,
+        "complete": not failures, "failures": failures, "denied": denied, "links": links,
         "migrations": {db: [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
                        for db, conn in (("work", k.wconn), ("memory", k.mconn))},
         "trees": carried,
