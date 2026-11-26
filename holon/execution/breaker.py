@@ -33,7 +33,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from holon.core import vocab
-from holon.core.db import now
+from holon.core.db import ago as db_ago, now
 
 # The subject kinds a breaker row may name. A dispatch that failed before it claimed work has no
 # work to key on, so the dispatch target is the subject -- which is why this is not simply
@@ -295,7 +295,12 @@ class Breaker:
         for subject, stage, probe_at in rows:
             window = self.body_window_s if self._probe_lane(subject, stage) == "body" \
                 else older_than_s
-            cut = (moment - timedelta(seconds=int(window))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            # THROUGH `db.ago`, THE ONE COPY OF THE STORAGE-FORMAT CUTOFF. This line used to build the
+            # string itself, which is the same helper inline -- and the reason `ago` now exists is that
+            # six sites each rebuilt it while nothing told a QUERY author that a stored column compared
+            # against `datetime('now', ...)` matches every row. The bug is not the arithmetic; it is
+            # that the arithmetic lived in prose instead of in one importable place.
+            cut = db_ago(int(window))
             if probe_at >= cut:
                 continue
             # A BODY THAT IS WRITING IS ALIVE. Measured live 2026-11-25: three body probes

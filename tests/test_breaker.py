@@ -3240,5 +3240,52 @@ class ADeclaredClassHasADeliberateDisposition(unittest.TestCase):
 
 
 
+class TheWindowCutoffCannotBeBuiltInSQL(KernelCase):
+    """`db.ago` closes the trap that `revert_stale_probes` documents but nothing enforced.
+
+    Stored timestamps are `YYYY-MM-DDTHH:MM:SS.ffffffZ`. SQLite's `datetime('now')` emits
+    `YYYY-MM-DD HH:MM:SS`. The two differ at index 10 -- `'T'` (0x54) against `' '` (0x20) -- so
+    `stored > datetime('now','-N minutes')` asks `'T' < ' '`, which is ALWAYS false: the filter
+    matches EVERY row. `revert_stale_probes`'s own comment says so ("Round 9 fixed this exact class
+    of bug in `window.py`; round 15 reintroduced it here"), and both answers computed the cutoff in
+    Python -- but nothing provided that, so every new query re-inherited it. MEASURED 2026-11-27:
+    four of my own ad-hoc queries this round shipped the broken comparison, including one that
+    reported "0 of 82 gated subjects have a run" against a filter that matched all of them.
+
+    THE GUARD PINS THE HELPER'S OUTPUT against the stored format and against SQLite's, so the
+    defect is visible at the seam rather than in prose.
+    """
+
+    def test_the_cutoff_is_in_the_stored_format_not_sqlites(self):
+        from holon.core import db
+        cut = db.ago(1800)
+        self.assertRegex(cut, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z$",
+                         "a stored-format cutoff, so a stored column compares correctly against it")
+
+    def test_a_stored_column_can_be_compared_against_it(self):
+        """The whole point: the comparison that silently matched everything now discriminates."""
+        from datetime import datetime
+        from holon.core import db
+        fresh = db.now()                      # a row written just now
+        old = db.iso(datetime(2026, 1, 1))    # a row written long ago
+        cut = db.ago(1800)
+        self.assertGreater(fresh, cut, "a fresh row is after the cutoff")
+        self.assertLess(old, cut, "an old row is before the cutoff")
+        # and the discriminator that fails under SQLite's own datetime(): same value, wrong shape
+        self.assertNotIn(" ", cut, "the stored format has no space, so a direct compare cannot be read by eye")
+
+    def test_ago_matches_what_the_sites_built_by_hand(self):
+        """Every hand-built copy agreed by luck; this pins them to the one function.
+
+        Compared as INSTANTS, not as strings: two independent `now()` calls differ by the
+        microseconds between them, so a byte comparison asserts that the clock stood still.
+        """
+        from datetime import datetime, timedelta, timezone
+        from holon.core import db
+        got = datetime.strptime(db.ago(900), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        drift = abs((datetime.now(timezone.utc) - timedelta(seconds=900) - got).total_seconds())
+        self.assertLess(drift, 0.01, f"ago(900) is 900s before now, not {drift}s")
+
+
 if __name__ == "__main__":
     unittest.main()
