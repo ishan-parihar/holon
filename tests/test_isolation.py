@@ -10,6 +10,7 @@ import os
 import secrets
 import sqlite3
 import subprocess
+import unittest
 import sys
 import threading
 import types
@@ -1324,3 +1325,53 @@ class PreparedUnderIsolation(Isolated):
         with contextlib.redirect_stdout(buf):
             holon_cli.cmd_dispatch(args, self.k)
         self.assertIn("isolation", buf.getvalue(), "the supervisor sees what it must run the body as")
+
+
+class AReachThatSpawnsOncePerRootIsNotPerScope(unittest.TestCase):
+    """The reach asks git one question per root. It was asking it once per SCOPE TIMES root.
+
+    MEASURED 2026-11-26: a `holon doctor` run made **126** `git rev-parse --git-dir` spawns -- 42
+    root-iterations over **24 unique roots** -- and the spawns cost about 4 of the doctor's 4.9
+    seconds. The loop walked `(s.get("roots") or []) + (s.get("read_roots") or [])` for every scope,
+    so the same directory was asked about once per scope that named it, and the same answer was
+    computed again and again. A subprocess per duplicate is the costliest possible way to ask a
+    question whose answer is a property of the directory.
+
+    The fix is to collect the roots FIRST and ask about each once. This guard counts the spawns.
+    """
+
+    def _instance(self):
+        from tests.test_lifecycle_behaviour import _instance
+        return _instance()
+
+    def test_a_root_named_by_two_scopes_is_asked_about_once(self):
+        import subprocess as sp
+        from holon.execution import isolation
+        k = self._instance()
+        calls = []
+        real = sp.run
+
+        def counting(argv, **kw):
+            calls.append(argv)
+            return real(argv, **kw)
+
+        # two scopes naming the SAME root, plus one root only the second names
+        root = str(k.home.root)
+        other = str(k.home.root / "other")
+        (k.home.root / "other").mkdir(parents=True, exist_ok=True)
+        k.config["isolation"] = dict(k.config.get("isolation") or {})
+        k.config["isolation"]["grants"] = []
+        k.config["isolation"]["reads"] = []
+        scopes = [{"roots": [root], "read_roots": [other]},
+                  {"roots": [root], "read_roots": []}]
+        k.scopes = lambda: scopes
+
+        sp.run = counting
+        try:
+            isolation.reach(k)
+        finally:
+            sp.run = real
+        rev = [c for c in calls if c and c[0] == "git" and "rev-parse" in c]
+        self.assertLessEqual(len(rev), 2,
+                             f"two unique roots must cost at most two spawns, not one per scope: "
+                             f"{len(rev)} `git rev-parse` calls for {len(rev)} iterations")

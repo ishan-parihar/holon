@@ -788,24 +788,37 @@ def reach(k) -> dict:
     # filter drivers here, and any file that names a secret is a separate decision the operator
     # makes. A root with no repository on its parent chain grants nothing (the walk stops at the
     # filesystem root, and `rev-parse` returns nothing), which the second guard measures.
+    # ASK ABOUT EACH ROOT ONCE. The loop used to walk every scope's roots in turn, so a directory
+    # named by three scopes was asked about three times and the same answer was recomputed each
+    # time. MEASURED 2026-11-26: a `holon doctor` run made 126 `git rev-parse --git-dir` spawns --
+    # 42 root-iterations over 24 UNIQUE roots -- and the spawns cost about 4 of the doctor's 4.9
+    # seconds. A subprocess per duplicate is the costliest possible way to ask a question whose
+    # answer is a property of the directory, and `reach` runs three times per doctor.
+    git_roots: list[Path] = []
+    seen_roots: set[Path] = set()
     for s in k.scopes():
         for raw_root in (s.get("roots") or []) + (s.get("read_roots") or []):
             root = Path(raw_root).expanduser()
-            if not root.is_dir():
+            if root in seen_roots:
                 continue
-            found = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=str(root),
-                                   capture_output=True, text=True)
-            if found.returncode != 0:
-                continue
-            git_dir = Path(found.stdout.strip())
-            if not git_dir.is_absolute():
-                git_dir = (root / git_dir).resolve()
-            if git_dir.is_dir() and (git_dir / "HEAD").exists():
-                reads.add(git_dir)
-                for cfg in (Path("~/.gitconfig").expanduser(),
-                            Path("~/.config/git/config").expanduser()):
-                    if cfg.is_file():
-                        reads.add(cfg)
+            seen_roots.add(root)
+            git_roots.append(root)
+    for root in git_roots:
+        if not root.is_dir():
+            continue
+        found = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=str(root),
+                               capture_output=True, text=True)
+        if found.returncode != 0:
+            continue
+        git_dir = Path(found.stdout.strip())
+        if not git_dir.is_absolute():
+            git_dir = (root / git_dir).resolve()
+        if git_dir.is_dir() and (git_dir / "HEAD").exists():
+            reads.add(git_dir)
+            for cfg in (Path("~/.gitconfig").expanduser(),
+                        Path("~/.config/git/config").expanduser()):
+                if cfg.is_file():
+                    reads.add(cfg)
 
     for d in drivers.available(k.home).values():
         writes |= {Path(v) for v in d.env.values() if v.startswith("/") and Path(v).is_dir()}
