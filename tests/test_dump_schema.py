@@ -185,7 +185,7 @@ class ATwinThatNoLongerResolvesIsAReportedDefect(unittest.TestCase):
     def test_a_twin_naming_a_database_that_is_not_read_is_reported(self):
         twins = {"Areas": {"Work": "Ghost.Area"}}
         defects, _ = self.build(twins, ["Areas"], {"Areas": a_schema()}, {})
-        self.assertTrue(any("Ghost is not one of the eight" in d for d in defects), defects)
+        self.assertTrue(any("Ghost is not one of the databases" in d for d in defects), defects)
 
     def test_a_twin_whose_own_property_is_gone_is_reported(self):
         twins = {"Areas": {"Missing": "Trajectory.Area"}}
@@ -212,6 +212,59 @@ class ATwinThatNoLongerResolvesIsAReportedDefect(unittest.TestCase):
         text = M.relations(["Areas", "Trajectory"], {"Areas": a_schema(), "Trajectory": {}},
                            ids, M.TWINS)
         self.assertEqual([], UUID.findall(text), text)
+
+
+class EveryConfiguredStoreIsActuallyRead(unittest.TestCase):
+    """The first run of this tool read 8 of the 10 stores the config named: `read_stores` iterated
+    a fixed LABELS tuple, so `Streams` and `Axes` were configured, present in the row counts'
+    absence, and absent from every artefact. A guard over `store_labels` alone proves the
+    computation, not the use -- and the defect was in the use."""
+
+    def build(self, ids):
+        read = []
+
+        class Fake:
+            def get(self, path):
+                read.append(path)
+                return {"properties": {"Name": prop("Name", "title")},
+                        "parent": {"database_id": "dbdbdbdb-1111-4222-8333-444444444444"},
+                        "description": []}
+            def plain_text(self, x):
+                return ""
+            def query_data_source(self, ds_id, page_size=100):
+                read.append(ds_id)
+                return iter([])
+        M.nc = Fake()
+        try:
+            schemas, dbs, rows, descs = M.read_stores(ids)
+        finally:
+            M.nc = __import__("tools.notion_client", fromlist=["x"])
+        return read, schemas, rows
+
+    def test_every_configured_store_reaches_the_api(self):
+        ids = {lab: f"{i:08d}-1111-4111-8111-111111111111" for i, lab in enumerate(M.LABELS)}
+        ids["Streams"] = "aaaa1111-2222-4333-8444-555555555555"
+        read, schemas, rows = self.build(ids)
+        self.assertIn("aaaa1111-2222-4333-8444-555555555555", read,
+                      "a configured store must reach the API, not sit in the config unread")
+        self.assertIn("Streams", schemas)
+        self.assertIn("Streams", rows)
+
+
+class AStoreTheConfigNamesIsRead(unittest.TestCase):
+    """A configured store that is never read is silent in the exact way an empty store is: absent
+    from every artefact. The first run of this tool did it -- the operator added Streams and Axes
+    to the config and the row counts still showed eight."""
+
+    def test_a_store_beyond_the_eight_is_read(self):
+        ids = {lab: f"{i:08d}-1111-4111-8111-111111111111" for i, lab in enumerate(M.LABELS)}
+        ids["Streams"] = "aaaa1111-2222-4333-8444-555555555555"
+        self.assertIn("Streams", M.store_labels(ids))
+        self.assertEqual(M.store_labels(ids)[:8], list(M.LABELS), "the eight keep their order")
+
+    def test_the_eight_keep_their_order_when_nothing_else_is_named(self):
+        ids = {lab: f"{i:08d}-1111-4111-8111-111111111111" for i, lab in enumerate(M.LABELS)}
+        self.assertEqual(M.store_labels(ids), list(M.LABELS))
 
 
 if __name__ == "__main__":
