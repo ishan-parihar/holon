@@ -227,3 +227,56 @@ the census found the last two together and now guards for more.
 
 Both limits were rehearsed by mutation before being recorded, which is the only way to know a guard
 is worth having.
+
+---
+
+## Round 6, executed — the two investigations, and a third finding the first one found
+
+### The 7× jcode failure: a CLOSED transient, and I could not reproduce it
+
+The seven failures on `tsk_01M879BYS0AE21ZBZVNXC5HTMM` (a ready `plan` stage in `platform-ops`,
+"Re-scope the cap-audit fix onto the Kernel open site") all carry `command_error`, and all seven
+driver logs end with `Error: Unknown provider profile 'holon'. Add [providers.holon] to
+config.toml.`
+
+**Ordered against every jcode run on the estate, the failures are one closed window:**
+
+| window | runs | outcome |
+|---|---|---|
+| 2026-11-24 03:46 – 09:16 | 10 | 9 succeeded, 1 `permission` |
+| **2026-11-25 14:31 – 2026-11-26 19:30** | **7** | **7 `command_error`, "Unknown provider profile"** |
+| 2026-11-26 20:16 – 22:31 | 5 | 5 succeeded |
+
+**Four reproductions, all negative** — which is the answer, not a gap:
+
+1. The kernel DOES pass the driver's env: `drivers.driver_env` on the installed driver resolves
+   `JCODE_HOME=/home/ishanp/holon/adapters/jcode/home` into the run environment.
+2. The installed `JCODE_HOME/config.toml` DOES carry `[providers.holon]` (21 lines, `openai-compatible`,
+   `default_model = "large-stack"`).
+3. The **pinned** binary the driver runs (`adapters/jcode/bin/jcode`, wrapper from 2026-11-20)
+   resolves the profile with that env: `resolved_provider holon, selected_model large-stack`.
+4. So does the newer `~/.local/bin/jcode` (1.1.2, installed 2026-11-23).
+
+Nothing in `JCODE_HOME` was modified between 19:00 and 21:00 on 2026-11-26 — the boundary at which
+the failures stop — and jcode's own log last wrote 2026-11-25 23:50 with `prv:holon|mod:large`,
+i.e. the profile resolving mid-window.
+
+**Verdict: the defect is closed, not live, and not reachable from the current tree.** The task is
+still `ready` and staffed, so the heartbeat re-dispatches it and it succeeds. This row closes as
+"measured and not reproduced" rather than as a fix, which is the honest disposition for a transient
+whose cause I could not name.
+
+### `backup.partial` — the backup carries 751 MB of REBUILDABLE binaries as if they were state
+
+The finding is real and its cause is one measurement: `adapters/` is **751 MB** on this estate —
+`deepseek-harness` 278 MB, `operant` 235 MB, `jcode` 221 MB (its pinned
+`jcode-linux-x86_64.bin` alone is 191 MB), `notion` 18 MB. `backup.TREES` names `"adapters"` and
+`RUNTIME_TREES` does not exclude it, so the backup tries to carry all of it and reports partial.
+
+**Every one of those large bytes is rebuildable, and the tree already says so about one of them.**
+`RUNTIME_TREES` excludes `venv` with the reason "rebuildable, not state", and `adapters/jcode/install.py`
+pins its binary from PATH through `install_lib.pin_binary(...)` — so re-running the installer rebuilds
+exactly what the backup was carrying. The adapter tree mixes two things: the pinned harness
+executables (rebuildable) and each adapter's per-instance config and JCODE_HOME state (not).
+
+The disposition is a policy call, not a measurement, so it is put to the Chair rather than assumed.
