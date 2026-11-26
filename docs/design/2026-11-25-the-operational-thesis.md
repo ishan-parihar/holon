@@ -1737,6 +1737,55 @@ forbid. It is committed and clean in git, so it is not mine and not the peer's w
 
 ---
 
+## 7.48 · THE LIFE-OS HAS NO DOCUMENTATION HOME, AND ITS "GROUND TRUTH" IS GITIGNORED AND STALE
+
+The operator asked on 2026-11-26: *"In which directory do we manage the documentation, and current
+status of the lifeos architecture?"* MEASURED — there is none.
+
+**Where the pieces actually are:**
+
+| what | where | tracked? |
+|---|---|---|
+| the live schema dump, 293 lines | `_kernel/lifeos_schema.md` | **NO — `_kernel/` is gitignored (`.gitignore:24`)** |
+| the script that generates it | `_kernel/redteam-2026-11-12/scratch/tools/dump_schema.py`, 121 lines | **NO — same ignore; `tools/dump_schema.py` was never created** |
+| ~40 Life-OS design records | `docs/design/2026-11-1x-*.md` | yes, published |
+| the report/capture/review/act commands + 117 guards | `scripts/lifeos_*.py`, `tests/test_lifeos_*.py` | yes (`b0ba132`) |
+| the KB spine | `docs/kb/ASKS.md`, `docs/kb/WORKLOG.md` only | yes — **that is the genome's operator spine, not an architecture KB** |
+| a department | **none of the eight** | — |
+
+**The three copies of the dump script are byte-identical** (md5 `8aac92f6`), so there is no drift to
+repair — but the script is *unreachable*, and its output path is hardcoded to a gitignored
+directory. The ignore is correct and load-bearing: the dump carries live database ids, data-source
+ids, parent block ids and the workspace's own ~1,700-character descriptions, and `.gitignore:24`
+records the measured reason (145 MB of the operator's dumps sat in the tree invisible to every gate).
+
+**The dump is stale and undated.** It calls itself *"what the workspace holds right now"* and
+carries no date. Measured 2026-11-26 against the live API, four of eight stores have moved:
+
+| store | dump asserts | live | delta |
+|---|---|---|---|
+| Trajectory | 1076 | **1081** | +5 |
+| Logbook | 7984 | **8008** | +24 |
+| Synthesis | 365 | **377** | +12 |
+| Atlas | 77 | **79** | +2 |
+| Areas · Profile · Cadence · Skills | 13 · 22 · 79 · 23 | same | 0 |
+
+`docs/design/2026-11-17-command-centres.md:941` already named the remedy — *"refresh
+`_kernel/lifeos_schema.md` or date-stamp it"* — and it was never done, which is what an unowned
+action looks like.
+
+**The eight departments:** executive · career-pipeline · community-loo · design-aesthetics ·
+freelance-agency · oss-growth · platform-ops · tools. None owns the Life-OS. `platform-ops` is the
+nearest neighbour — its mandate is *"the capability layer's truth and liveness: the unit manifests"* —
+but manifests are not the Life-OS's eight databases.
+
+**The genome is already wired to the Life-OS by key, not by copy.** `initiative.lifeos_key` holds
+`traj-reactivate-my-lifeos` and three siblings, referencing rows rather than mirroring them. That is
+the precedent any KB must follow, because canon ruling R5 is explicit: *Logbook/Trajectory/Atlas in
+Notion, the stage model and genome in files, **no mirroring***.
+
+---
+
 ## 8 · Resume here
 
 Wave 1 is done. **Wave 2 next** (genome axis reading + E514 + the A5 slope rule). Wave 0's four
