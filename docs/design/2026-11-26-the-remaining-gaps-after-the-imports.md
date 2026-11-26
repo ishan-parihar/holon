@@ -7,7 +7,7 @@ tags: [audit, plan, ponytail, surface, web, imports]
 
 # What is left, in the three buckets
 
-**Status:** proposed · **Date:** 2026-11-26
+**Status:** shipped · **Date:** 2026-11-26
 **Load assumed:** one operator, one loopback console, one Chair approving a queue that is 23 deep,
 not 134. Process model: one process at a time per surface, two surfaces.
 
@@ -198,3 +198,35 @@ in this plan's order.
 - W-3: `holon adapter test jcode` run against the live binary's version, recorded.
 - U-1/U-2: the schema rejects a row whose verb names no command; the envelope's patch applier turns
   a `STATE_DELTA` into the same document a `STATE_SNAPSHOT` produced.
+
+---
+
+## §6 Execution record
+
+| row | commit | ledger | what changed |
+|---|---|---|---|
+| W-0 | `9779369` | 299 | `tools/web_console.py` — the per-session Chair proof: token, Host allowlist, confirm |
+| W-2 | `b798c37` | 300 | `_approve_age` in the doctor, gated on `[work] approve_sla_hours`, documented in BYLAWS §6 |
+| W-1 | `3ae7bb2` | 301, 302 | `adapters/web/holon_web.py` — the loopback console, plus its README |
+
+**Two defects found while building W-1, both now guarded.**
+
+- **Every POST hung forever.** `do_POST` called `self._body()` twice, and the second call blocked on
+  `rfile.read(Content-Length)` with the body already consumed. A hang, not an error, and one only the
+  write path reaches — so every GET was green while every POST died. Read the body once.
+- **The pane carried its own literal `chair`.** It is the kernel's first actor class, so the surface
+  held a copy of a word the kernel owns; `surface.vocab` refused it and the fix imports
+  `ACTOR_CLASSES`.
+
+**A process failure worth recording.** While mutation-verifying the pane guard I restored the mutated
+file with `git checkout` — on a file git had never tracked, so the command did nothing — and the
+next test run read the mutant as a clean failure. The restore had never happened. The right move is
+a `cp` from a backup taken before the mutation, and the backups are now explicit.
+
+**Verified after the last commit:** 421 adapter tests green (the two failures are the pre-existing
+live-schema pair, reproduced on a clean tree), `tests-first: ok`, strict lint **0 errors**, and the
+console booted for real on a scratch port: page 200, session 200, and the four mutation probes all
+fail as they should.
+
+**What is NOT yet proved:** the console has not been driven against the live instance, and its Health
+pane's 4.5-second `doctor` poll has not been measured in the browser. Both are ours to run next.
