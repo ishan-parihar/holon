@@ -503,3 +503,72 @@ class SkipSensorCase(KernelCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheSkippingCauseNamesTheApproverItRead(KernelCase):
+    """`schedule.skipping` asserted a cause it did not read, and the asserted one was false live.
+
+    The arm read the blocking STAGE (`approve`) and then printed a constant:
+    "routed to the Chair, which no autonomous path claims". MEASURED 2026-11-26 on the live estate:
+    the blocked approve stages behind ~7 of the 10 rows named `emp:Ava` and `emp:OPP-lead` -- both
+    ACTIVE, both claimable. The rule was rewritten in round 86 to stop assuming a cause and stopped
+    one field short of the one it needed.
+
+    So this guard drives the real `doctor.run()` with a blocked approve naming an ACTIVE employee and
+    requires the sentence to name them, plus the Chair case that the old text was written for.
+    """
+
+    SID = "sch_skipapprover"
+
+    def _blocked(self, approver):
+        from holon.execution.org import approver_ref as _ar  # noqa: F401
+        from holon.core.db import now, write_txn
+        k = self.k
+        tpl = k.work.add_work("Operation: nightly", "run it", dept="eng", requested_by="chair")
+        with write_txn(k.wconn):
+            k.wconn.execute("INSERT INTO schedules (id, kind, cron, template_id, created_at, enabled) "
+                            "VALUES (?, 'recurring', '0 6 * * *', ?, ?, 1)", (self.SID, tpl["id"], now()))
+        child = k.work.add_work("nightly", "run it", dept="eng",
+                               requested_by=f"recurring:{tpl['id']}")
+        # the blocking STAGE is a child of the instance work, not the work itself: the doctor reads
+        # `tasks WHERE parent_id=<instance>` and my first version set `stage` on the instance row,
+        # so it found no stage and fell through to the generic wording -- the guard was vacuous.
+        stage = k.work._add_stage(child, "approve", [])
+        with write_txn(k.wconn):
+            # the doctor takes the FIRST ready stage by rowid, so the plan stage `add_work`
+            # already raised must be closed or it is the one that answers
+            k.wconn.execute("UPDATE tasks SET status='done' WHERE parent_id=? AND stage='plan'",
+                            (child["id"],))
+            k.wconn.execute("UPDATE tasks SET status='ready', approver=? WHERE id=?",
+                            (approver, stage["id"]))
+            # the finding's own threshold is two `skipped:` events -- one is a slow job, not a
+            # stopped one -- so this fixture writes three
+            for _ in range(3):
+                k.wconn.execute(
+                    "INSERT INTO events (ts, entity, entity_id, actor, note) VALUES (?,?,?,?,?)",
+                    (now(), "schedule", self.SID, "kernel", "skipped: the previous instance is open"))
+        return k
+
+    def _findings(self, k):
+        from holon.integrity import doctor
+        return [f for f in doctor.run(k) if f["check"] == "schedule.skipping"]
+
+    def test_an_active_approver_is_named_not_asserted_away(self):
+        from holon.execution.org import approver_ref
+        k = self._blocked(approver_ref(self.hod))
+        msgs = [f["message"] for f in self._findings(k)]
+        self.assertTrue(any(self.hod in m for m in msgs),
+                        f"a live approver must be named: {msgs}")
+        self.assertFalse(any("no autonomous path claims" in m for m in msgs),
+                         "and the false constant must be gone")
+
+    def test_the_chair_case_still_says_the_chair(self):
+        from holon.core.vocab import CHAIR
+        k = self._blocked(CHAIR)
+        msgs = [f["message"] for f in self._findings(k)]
+        self.assertTrue(any("the Chair must sign" in m for m in msgs),
+                        f"the Chair's own queue is still named as such: {msgs}")
+
+
+if __name__ == "__main__":
+    unittest.main()
