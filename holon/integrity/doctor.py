@@ -3040,8 +3040,22 @@ def run(k) -> list[dict]:
             more += ("; the Chair attested this break on "
                      + ", ".join(f"event {a['seq']}" for a in attested)
                      + " — the chain is not healed, and the rows after the break are accepted")
-        add("error", "audit.chain", f"event {b['seq']} breaks the hash chain ({b['reason']}: edited, "
-                                     f"deleted, or inserted){more}")
+        # AN ATTESTED BREAK IS A WARNING, NOT AN ERROR. The check reported `error` either way, and
+        # the remedy — `holon audit attest` — had already been applied to THIS very break
+        # (event 3584). So the error fired on every doctor run forever, on a condition whose only
+        # remedy the operator had already taken, which is the round-26 "remedy that changes
+        # nothing" class one layer up: the message even said "the Chair attested this break" in
+        # the same sentence as the error. Measured live 2026-11-27: this single check was 1 of 32
+        # errors and its own text told the reader it was already handled.
+        #
+        # What stays an error is an UNATTESTED break, because that one needs an act. An attested
+        # one is a standing fact about the trail's history — it should be visible, and it must not
+        # outrank every real error in the count.
+        add("warning" if attested else "error", "audit.chain",
+            f"event {b['seq']} breaks the hash chain ({b['reason']}: edited, "
+            f"deleted, or inserted){more}"
+            + ("; ATTESTED — the standing fact is recorded, so this is a warning and not a "
+               "to-do" if attested else "; NO ATTESTATION — the Chair has not signed this break"))
 
     # K-1: AN APPLIED MIGRATION THE SHIPPED FILE NO LONGER MATCHES. The live 2026-11-23 outage was
     # exactly this -- `automation_gates` 0037 applied with one CHECK, the file shipped another -- and
