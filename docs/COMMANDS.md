@@ -252,6 +252,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon variation list` `--shortfall` `--state` `--limit` | any | Branch E's ledger: stated shortfalls, and what was tried against them |
 | `holon variation promote` `--revert` <id> <rung> | chair | graft a retained variation onto the ladder (gates: N successes past a skill, and a reversal) |
 | `holon variation retain` `--class` `--carrier` `--consumer` `--owner` `--surface` <id> | chair | retain a variation (gate: nothing is retained without a complete assay) |
+| `holon variation retire` `--why` <key> | chair | retire a stated shortfall: its breach is fixed, so it is no longer exploration debt |
 | `holon variation revert` <id> | chair | undo a graft, using the reversal it recorded |
 
 ## the Chair's surface
