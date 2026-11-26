@@ -95,10 +95,6 @@ class TheVentureWrapperStaysDeleted(unittest.TestCase):
         self.assertNotIn("cli.venture_import(", src)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ATimestampWriterIsNotWrittenFourTimes(unittest.TestCase):
     """The ledger already records this class of defect, and it is here again.
 
@@ -246,3 +242,8 @@ class TheReferenceChecksRunOnce(unittest.TestCase):
         body = inspect.getsource(lint._reference_checks)
         self.assertEqual(1, body.count("reference.stale"),
                          "the stale-command check is written once, in the helper")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1208,11 +1208,6 @@ class TheRetiredStateHasAWriter(LedgerCase):
         self.assertIn(vocab.SHORTFALL_RETIRED, vocab.SHORTFALL_STATES)
 
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AShortfallNoSourceStatesIsNotDebt(TheRetiredStateHasAWriter):
     """The intake records what the readers state. Until this row it never took anything AWAY.
 
@@ -1351,3 +1346,9 @@ class TheReadingHasASurface(TheRetiredStateHasAWriter):
         text = buf.getvalue()
         self.assertIn("UNMEASURED", text, "the command must say that a source was blind")
         self.assertIn("capability_gap", text, "and name WHICH source was blind")
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -367,10 +367,6 @@ class SkillForkTraversalTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AWriterWithNoCommandIsNotReachable(unittest.TestCase):
     """A state the kernel can reach but no operator can is a state nobody can leave.
 
@@ -436,3 +432,8 @@ class AReaderWithNoSurfaceIsNotASurface(unittest.TestCase):
         cmd = next(c for c in cli.REGISTRY if c.path == ("variation", "reading"))
         self.assertIn(cmd.actor, ("any", "chair"),
                       f"reading the ledger is a reading, not a mutation: {cmd.actor!r}")
+
+
+
+if __name__ == "__main__":
+    unittest.main()

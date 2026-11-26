@@ -287,10 +287,6 @@ class TheDoctorsEstateChecks(Recurring):
             timer.unlink(missing_ok=True)
             service.unlink(missing_ok=True)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class AnAdoptedAutomationSaysWhoAdoptedItAndWhen(unittest.TestCase):
     """The registry stores who adopted an automation and when, and its own reader drops both.
 
@@ -331,3 +327,8 @@ class AnAdoptedAutomationSaysWhoAdoptedItAndWhen(unittest.TestCase):
         self.assertIn("adopted_by", row,
                       "the reader fetches `adopted_by` and drops it: which automation did the "
                       "Chair adopt is stored at adoption and unreadable ever since")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
