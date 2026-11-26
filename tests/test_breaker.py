@@ -3123,5 +3123,81 @@ class TheLadderIsTheFallbackWhenTheBreakerIsUnarmedCase(TheBreakerReplacesTheCla
 
 
 
+class AProbeAliveTestIsAboutTheProbesRun(KernelCase):
+    """`_probe_is_silent` read the subject's NEWEST run and asked nothing about WHEN it started.
+
+    MEASURED LIVE 2026-11-26: 27 gates sat in `probing`, 17 hours past their release, and all 27
+    were judged "alive" by a run that began HOURS BEFORE the probe was released -- every one of
+    the 85 (subject, run) rows has `runs.started_at < automation_gates.probe_at`. So the liveness
+    test never once looked at the probe's own run, because the probe had none: nothing dispatched
+    it. The row reads `probing`, which `is_gated` rejects, so the subject is un-excluded while the
+    operator's surface says a probe is in flight.
+
+    The rule: a run that predates the release is not this probe's run. It is evidence about the
+    failure, not about the repair.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.conn = self.k.wconn
+        self.b = breaker.Breaker(self.conn)
+        # The estate's oldest log: the timestamp the defect was measured at.
+        self.old = "2020-01-01T00:00:00.000000Z"
+
+    def _gate(self, subject, stage, lane, probe_at):
+        # The kernel's `tasks` has 38 columns, so positional INSERTs cannot be used; the
+        # three this fixture sets are named explicitly.
+        self.conn.execute(
+            "INSERT INTO tasks (id, parent_id, lane, root_id, source, title, intent, "
+            "status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (subject.split(":")[1], None, lane, "root1", "kernel", "t", "i",
+             "open", "2026-11-26T00:00:00Z", "2026-11-26T00:00:00Z"))
+        for _ in range(breaker.vocab.BREAKER_THRESHOLDS["agent"]):
+            self.b.record_failure(subject, stage, "agent", note="exit 1")
+        self.assertTrue(self.b.release(subject, stage, by="chair"), "fixture must release")
+        self.conn.execute("UPDATE automation_gates SET probe_at=? WHERE subject_key=?",
+                          (probe_at, subject))
+
+    def test_a_run_that_predates_the_release_is_not_the_probes_run(self):
+        """The whole defect: the oldest log in the estate answers 'alive' for a probe that never ran."""
+        from datetime import datetime, timedelta, timezone
+        self._gate("work:w1", "execute", "script", self.old)
+        self.conn.execute("INSERT INTO runs (id, task_id, kind, status, exit_code, started_at, log_path) "
+                          "VALUES (?,?,?,?,?,?,?)",
+                          ("r1", "w1", "body", "succeeded", 0, self.old,
+                           "/nonexistent-but-nonempty.log"))
+        self.assertTrue(self.b._probe_is_silent("work:w1", "execute"),
+                        "the probe has no run OF ITS OWN: the pre-release run is not evidence")
+        # with the fix, the release timestamp decides
+        self.assertTrue(self.b._probe_is_silent("work:w1", "execute", probe_at=self.old),
+                        "a run that predates the release cannot be this probe's run")
+
+    def test_a_run_that_started_after_the_release_is_the_probes_run(self):
+        from datetime import datetime, timedelta, timezone
+        released = (datetime.now(timezone.utc) - timedelta(seconds=500)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        self._gate("work:w2", "plan", "full", released)
+        self.conn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, exit_code, started_at, log_path) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("r2", "w2", "body", "running", None,
+             (datetime.now(timezone.utc) - timedelta(seconds=60)).strftime(
+                 "%Y-%m-%dT%H:%M:%S.%fZ"), str(self._log_with_bytes(9090))))
+        self.assertFalse(self.b._probe_is_silent("work:w2", "plan", probe_at=released),
+                         "a run the probe started is the probe's run, and its log keeps it alive")
+
+    def _log_with_bytes(self, n: int):
+        """A real file: an unreadable path answers 'silent', which is a different claim."""
+        import tempfile
+        path = Path(self.tmp) / "probe.log"
+        path.write_bytes(b"x" * n)
+        return path
+
+    def test_a_stale_probe_with_no_run_after_it_reverts(self):
+        """The estate-visible consequence: 17 hours in `probing`, nothing dispatched, still not reverted."""
+        self._gate("work:w3", "execute", "script", self.old)
+        self.assertEqual(self.b.revert_stale_probes(), 1,
+                         "no probe run exists, so the probe reported nothing and must revert")
+
+
 if __name__ == "__main__":
     unittest.main()
