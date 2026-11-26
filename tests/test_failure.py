@@ -530,11 +530,6 @@ class TheRunsOwnExitIsNotALineInItsBody(KernelCase):
         return str(p)
 
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheClassifierTableHasOneEntryPerClass(unittest.TestCase):
     """Six classes were listed twice, and the copy with the fix never ran.
 
@@ -544,8 +539,10 @@ class TheClassifierTableHasOneEntryPerClass(unittest.TestCase):
     unreachable dead code. That is not a cosmetic duplication: the two `command_error` entries
     carry DIFFERENT patterns.
 
-      the FIRST entry, which ran:  `^\[exit\] ... (?!0|12[4-6]|1[2-9][0-9]) ...`
-      the SECOND entry, which did not: `^\[cwd\] [^\n]*\n\[exit\] ... (?!124|125|126) ...`
+      the FIRST entry, which ran: unanchored, ``^[exit] ...``, exit range bounded
+      (?!0|12[4-6]|1[2-9][0-9]).
+      the SECOND entry, which did not: anchored on the driver's own header line,
+      ``[cwd]`` then ``[exit]``, and excluding only 124/125/126
 
     The second is the one BOTH fixes landed in — the `[cwd]` header anchor, so a body's own inner
     bash probe that printed `[exit] 1` cannot mark the whole run, and the bounded exit range, so a
@@ -591,3 +588,9 @@ class TheClassifierTableHasOneEntryPerClass(unittest.TestCase):
         self.assertEqual("command_error", cls)
         self.assertIn("[exit] 1", ev,
                       "the evidence must quote the line that decided the class")
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()

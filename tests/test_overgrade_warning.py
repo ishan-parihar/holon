@@ -153,11 +153,6 @@ class TheCeilingIsReadAtTheTasksOwnClass(KernelCase):
                              f"the SQL and Python ceilings disagree at {cls!r}")
 
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AWideningIsRefusedAtThePrimitive(KernelCase):
     """A8: the "only the Chair may widen" rule belongs in the primitive, not at one caller.
 
@@ -211,3 +206,9 @@ class AWideningIsRefusedAtThePrimitive(KernelCase):
                                    "a body asking to widen", requested_by=f"emp:{self.hod}")
         self.assertFalse(out.get("applied"), "a non-chair widening must not apply directly")
         self.assertIn("proposal", out, "it must become a proposal, which is the sanctioned route")
+
+
+
+
+if __name__ == "__main__":
+    unittest.main()

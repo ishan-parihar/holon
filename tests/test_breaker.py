@@ -3199,10 +3199,6 @@ class AProbeAliveTestIsAboutTheProbesRun(KernelCase):
                          "no probe run exists, so the probe reported nothing and must revert")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ADeclaredClassHasADeliberateDisposition(unittest.TestCase):
     """`result_landed` is declared, and its disposition was the catch-all's.
 
@@ -3241,3 +3237,8 @@ class ADeclaredClassHasADeliberateDisposition(unittest.TestCase):
         unclaimed = breaker.disposition_for("execution", "some_class_no_arm_names")
         self.assertNotEqual(named, unclaimed,
                             "result_landed shares the catch-all's answer, so no arm names it")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
