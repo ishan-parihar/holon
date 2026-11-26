@@ -1425,11 +1425,21 @@ def pack_dry(k, f: Findings) -> None:
                         f.add("error", "dry.vocab", f"{_rel(py)}:{node.lineno}", f"a copy of holon.core.vocab.{name}")
 
 
-def pack_reference(k, f: Findings) -> None:
-    """docs/COMMANDS.md is generated from the registry (`python3 -m holon.tools.commands`), and
-    every command it holds must appear there. A command added without regenerating the reference
-    is an error, not a reader's surprise: the reference is the one document a new agent reads to
-    learn the surface, and 119 commands is past what a person keeps current by hand."""
+def _reference_checks(k, f: Findings) -> None:
+    """THE COMMAND REFERENCE AND ITS FAMILY ORDER, IN ONE PLACE.
+
+    `docs/COMMANDS.md` is generated from the registry (`python3 -m holon.tools.commands`), and every
+    command it holds must appear there. A command added without regenerating the reference is an
+    error, not a reader's surprise: the reference is the one document a new agent reads to learn the
+    surface, and 119 commands is past what a person keeps current by hand. Every family a future
+    agent adds must be classified, so the reference stays ordered rather than growing an
+    "unclassified" tail nobody reads.
+
+    THIS WAS TWO COPIES. `pack_ad` carried this whole block verbatim inside itself, so the three
+    checks ran TWICE on every `holon lint` and their findings were emitted twice. Measured today the
+    second emission is harmless (no `unclassified:` family exists, so the pair produces nothing),
+    which is why a duplicated fourteen-line block lived this long without tripping anything.
+    """
     from holon import cli
     from holon.tools import commands
     doc = DIST / "docs" / "COMMANDS.md"
@@ -1441,14 +1451,16 @@ def pack_reference(k, f: Findings) -> None:
     stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
     if stale:
         f.add("error", "reference.stale", "docs/COMMANDS.md",
-              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}…); regenerate it "
+              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}" + E + "); regenerate it "
               "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
-    # every family a future agent adds is classified, so the reference stays ordered rather
-    # than growing an "unclassified" tail nobody reads
     for family, _ in commands.by_family():
         if family.startswith("unclassified:"):
             f.add("warning", "reference.unclassified", "holon/tools/commands.py",
                   f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
+
+
+def pack_reference(k, f: Findings) -> None:
+    _reference_checks(k, f)
 
 
 def _class_name(binding: str) -> str:
@@ -1614,25 +1626,7 @@ def pack_ad(k, f: Findings) -> None:
     every command it holds must appear there. A command added without regenerating the reference
     is an error, not a reader's surprise: the reference is the one document a new agent reads to
     learn the surface, and 119 commands is past what a person keeps current by hand."""
-    from holon import cli
-    from holon.tools import commands
-    doc = DIST / "docs" / "COMMANDS.md"
-    if not doc.exists():
-        f.add("error", "reference.missing", "docs/COMMANDS.md",
-              "the command reference does not exist; generate it: python3 -m holon.tools.commands > docs/COMMANDS.md")
-        return
-    text = doc.read_text()
-    stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
-    if stale:
-        f.add("error", "reference.stale", "docs/COMMANDS.md",
-              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}…); regenerate it "
-              "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
-    # every family a future agent adds is classified, so the reference stays ordered rather
-    # than growing an "unclassified" tail nobody reads
-    for family, _ in commands.by_family():
-        if family.startswith("unclassified:"):
-            f.add("warning", "reference.unclassified", "holon/tools/commands.py",
-                  f"{family} has no place in FAMILY_ORDER; a reader cannot find it")
+    _reference_checks(k, f)
 
 
 def pack_adapters(k, f: Findings) -> None:

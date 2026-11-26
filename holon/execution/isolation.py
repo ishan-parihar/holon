@@ -714,32 +714,6 @@ def reach(k) -> dict:
                     bin_path = Path(found).resolve()
                     reads.add(bin_path.parent)
                     reads.add(bin_path)
-    # A department's own fence: `[scope.dept.<slug>] commands` names the entry points its bodies
-    # may invoke, and every one of them is executable code sitting outside the department's
-    # roots. The fence half consumed it (`execution/service.py:1946`) and the reach half did not,
-    # so a declared command was a grant nobody could run. Measured 2026-10-27 on the live
-    # instance: career-pipeline's `genome doctor` contract probe executes
-    # `organism/swarm/task-grid/bin/genome`, the department declares it in `commands`, and
-    # `reach()` returned it nowhere — `getfacl` on the binary showed no agent-user entry after
-    # `isolation apply --force` while the venture roots beside it were granted, and the probe
-    # failed for the agent user only. The grant is a read for the same reason a harness binary
-    # is (`:367-374`): executable code the agent runs, not a place to be selective. An absolute
-    # path is granted as its own file and its directory (a launcher execs siblings); a bare
-    # token is resolved through PATH first and skipped when it does not resolve, exactly as the
-    # unit-services arm above does — a name that resolves to nothing must not widen the reach.
-    # A department's own fence: `[scope.dept.<slug>] commands` names the entry points its bodies
-    # may invoke, and every one of them is executable code sitting outside the department's
-    # roots. The fence half consumed it (`execution/service.py:1946`) and the reach half did not,
-    # so a declared command was a grant nobody could run. Measured 2026-10-27 on the live
-    # instance: career-pipeline's `genome doctor` contract probe executes
-    # `organism/swarm/task-grid/bin/genome`, the department declares it in `commands`, and
-    # `reach()` returned it nowhere — `getfacl` on the binary showed no agent-user entry after
-    # `isolation apply --force` while the venture roots beside it were granted, and the probe
-    # failed for the agent user only. The grant is a read for the same reason a harness binary
-    # is (`:367-374`): executable code the agent runs, not a place to be selective. An absolute
-    # path is granted as its own file and its directory (a launcher execs siblings); a bare
-    # token is resolved through PATH first and skipped when it does not resolve, exactly as the
-    # unit-services arm above does — a name that resolves to nothing must not widen the reach.
     for s in k.scopes():
         for raw_token in s.get("commands") or []:
             token = (raw_token or "").strip().split()
@@ -752,16 +726,6 @@ def reach(k) -> dict:
             if bin_path.exists():
                 reads.add(bin_path.parent)
                 reads.add(bin_path)
-    # A granted tree's history: `git rev-parse HEAD` reads the repository that OWNS the tree, and
-    # on this deployment that repository sits one or more levels ABOVE every venture directory —
-    # the ventures live at `$HOME/organism/organism/ventures/<dept>` and the git dir is at
-    # `$HOME/organism/.git`, so no root on the list reaches it. Measured 2026-10-27: the venture
-    # roots all carried `user:<agent>:r-x` and `getfacl` on `$HOME/organism/.git` carried no agent
-    # entry at all, so the `genome doctor` contract probe scored `healthy:true` for the operator
-    # and reported `not a git repo — append-only and staleness checks need history` for the agent
-    # user. The check's message names the wrong object (the repo is right there, readable by the
-    # operator), and the real denial is two directories up.
-    #
     # A granted tree's history: `git rev-parse HEAD` reads the repository that OWNS the tree, and
     # on this deployment that repository sits one or more levels ABOVE every venture directory —
     # the ventures live at `$HOME/organism/organism/ventures/<dept>` and the git dir is at

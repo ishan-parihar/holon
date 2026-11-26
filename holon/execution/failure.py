@@ -111,56 +111,6 @@ _PATTERNS = (
     # 124 is the SHELL's own "timed out after Ns" exit, and 125/126 are its own invocation
     # failures: those are the deadline arm's, and stealing them here would classify a timed-out
     # BODY as a broken command, which sends the operator to a different half of the codebase.
-    # THE RANGE IS BOUNDED, and that is the whole fix. `[1-9]` matched the FIRST DIGIT of 143, 137
-    # and 139, so a signal death was read as a command fault. 1..127 is the command-fault range:
-    # 124/125/126 are the shell's own timeouts and 128+ is a signal death, neither the command's
-    # fault. MEASURED LIVE 2026-11-25: 0 signal deaths on the estate today, so this is
-    # preventive -- and an earlier attempt to also anchor this on the log's `[cwd]` header line was
-    # WRONG and was reverted: `classify_log` reads only the TAIL (`_read_tail`), so the header is
-    # not in the text for any real log and the anchor could never match. It changed 2 logs of 2428.
-    ("command_error", re.compile(
-        r"^\[exit\][ \t]+(?!0|12[4-6]|1[2-9][0-9])"
-        r"(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])[ \t]*$", re.M)),
-    ("route_timeout", re.compile(
-        r"upstream_timeout|HTTP\s*50[234]|produced no response within|request timed out", re.I)),
-    # The process was refused a path it needed. Measured: 230 runs whose log ends
-    # "Operation not permitted (os error 1)" (the harness could not open its own state under the
-    # agent user's reach), 30 whose shell says "Permission denied" (the binary was not executable
-    # for that user) and 3 carrying EACCES. One class, because one fix covers all three: the
-    # trust boundary's grants, not the harness.
-    ("permission", re.compile(
-        r"permission denied|operation not permitted|EACCES|EPERM", re.I)),
-    # A library the harness needs is not installed. Measured: 23 runs dying at the loader with
-    # "error while loading shared libraries". The harness's own packaging, not the kernel's.
-    # A library the harness needs is not installed. Measured: 23 runs dying at the loader with
-    # "error while loading shared libraries". The harness's own packaging, not the kernel's.
-    #
-    # AND THE KERNEL'S OWN REFUSAL, which is the same shape: the command does not resolve on this
-    # machine, so nothing ran. Measured 2026-11-24: 13 failed runs whose entire 222-byte log was
-    # "REFUSED: its command does not resolve on this machine" read as unclassifiable, because the
-    # classifier did not know the kernel's own words. The kernel wrote that evidence itself.
-    ("missing_dependency", re.compile(
-        r"error while loading shared libraries|cannot open shared object file"
-        r"|REFUSED: its command does not resolve", re.I)),
-    # The harness's own configuration did not parse. Measured: 2 runs refusing to start on an
-    # invalid TOML file.
-    ("invalid_configuration", re.compile(
-        r"invalid TOML|configuration error|failed to parse", re.I)),
-    # The seat refused the harness's calls: the policy names a command vocabulary and the harness
-    # asked for something else, so every native call was refused. Measured on the 2026-11-06
-    # corpus as the refusals file beside the log (33 runs carry one) and in 5 logs directly.
-    ("tools_refused", re.compile(
-        r"neither an allow entry nor a standing grant|lockdown", re.I)),
-    # A COMMAND THE KERNEL RAN EXITED NON-ZERO. `_close_run` sets this from the exit code it holds,
-    # but a run that ended before that rule existed has no class and the SWEEP had no way to reach
-    # it: every other pattern here models a harness, and a script lane has no harness. Measured
-    # live 2026-11-22: 207 failed runs whose log is present, short, and ends with the kernel's own
-    # `[exit] N` line and a shell diagnostic -- e.g. `company-kb-regrade.sh: line 12: HOME:
-    # unbound variable` -- classified `unknown` forever, which earns an agent's retries for what is
-    # a deterministic script failure.
-    # 124 is the SHELL's own "timed out after Ns" exit, and 125/126 are its own invocation
-    # failures: those are the deadline arm's, and stealing them here would classify a timed-out
-    # BODY as a broken command, which sends the operator to a different half of the codebase.
     # ANCHORED IN THE HEADER, and the code range is bounded. Two defects, both measured live
     # 2026-11-25: (a) the pattern matched ANY `[exit] N` line, so an inner bash probe the body ran
     # marked the whole run -- 415 driver logs carry that shape against 110 real timeouts, and 33 of
@@ -169,9 +119,21 @@ _PATTERNS = (
     # `[cwd]`, in the header -- a position, not a guess, and the same line `dream.py:110` reads.
     # 1..127 is the command-fault range: 124/125/126 are the shell's own timeouts and 128+ is a
     # signal death, neither of which is the command's fault.
+    # BOTH HALVES OF THE FIX, IN ONE PATTERN, AND THAT IS THE WHOLE DEFECT. `_PATTERNS` listed
+    # `command_error` twice and each copy carried ONE half:
+    #
+    #     the copy that RAN:  the `[cwd]` anchor MISSING,  exit range bounded `(?!0|12[4-6]|1[2-9][0-9])`
+    #     the copy that did not: the `[cwd]` anchor PRESENT, exit range `(?!124|125|126)` ONLY
+    #
+    # `classify_log` returns on the first match, so the second copy was unreachable and the anchor
+    # never applied -- while the survivor's own comment already claimed the anchor was there. The
+    # survivor was ALSO wrong the other way: its range excluded only 124/125/126, so a SIGNAL
+    # death (128+) read as a command fault, which the comment two lines above says it must not.
+    # MERGED: the anchor (defect (a) -- a body's own inner bash probe printing `[exit] 1` cannot
+    # mark the run) AND the bounded range (defect (b) -- a signal death is not a command fault).
     ("command_error", re.compile(
         r"^\[cwd\] [^\n]*\n\[exit\][ \t]+"
-        r"(?!124|125|126)(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])[ \t]*$", re.M)),
+        r"(?!0|12[4-6]|1[2-9][0-9])(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])[ \t]*$", re.M)),
 )
 
 # The driver's own sections. A harness that was stopped at its deadline says so in stderr; whether
@@ -187,10 +149,26 @@ def _evidence(lines: list[str], pattern: re.Pattern) -> str:
     The deciding signature, and not "the last line that looks like a problem": a run whose log
     holds both a permission fault and a refused tool call must quote the fault that decided its
     class, or the operator reads the evidence and fixes the wrong thing.
+
+    A PATTERN THAT SPANS LINES IS MATCHED AGAINST THE WHOLE TEXT. `command_error`'s signature is
+    the driver's own `[cwd]` header followed by its `[exit]` line -- two lines -- and searching each
+    line separately can never match it, so the evidence came back EMPTY for every run the anchored
+    pattern classified. That is why the anchored pattern sat in the file as an unused second copy:
+    it could not have been landed without this, and the author left it rather than change the
+    helper. The whole-text pass runs only when the line-by-line pass found nothing, so the common
+    case is unchanged.
     """
     for line in reversed(lines):
         if pattern.search(line):
             return line.strip()[:240]
+    # `\n` in a PATTERN SOURCE is the two characters backslash+n, not a newline, so the test is for
+    # that escape and not for the character -- the first version of this check looked for the
+    # character, which is never present, so the whole-text branch never ran.
+    if len(lines) > 1 and "\\n" in getattr(pattern, "pattern", ""):
+        joined = "\n".join(lines)
+        m = pattern.search(joined)
+        if m:
+            return m.group(0).strip().splitlines()[-1][:240]
     return ""
 
 
