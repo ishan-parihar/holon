@@ -40,3 +40,6 @@ adapters/telegram/offset
 .count.py
 .pushlog.txt
 .suite-run.txt
+
+# the Life-OS data-source ids: instance state the schema tool reads from its config
+.instance/
