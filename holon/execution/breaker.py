@@ -33,6 +33,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from holon.core import vocab
+from holon.core.db import now
 
 # The subject kinds a breaker row may name. A dispatch that failed before it claimed work has no
 # work to key on, so the dispatch target is the subject -- which is why this is not simply
@@ -136,9 +137,6 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class Breaker:
@@ -257,7 +255,7 @@ class Breaker:
             "gated_at=excluded.gated_at, check_id=excluded.check_id, note=excluded.note, "
             "probe_at=NULL",
             (subject, stage, state, mode, n,
-             _now() if gated else (row["gated_at"] if row else None), bound, note))
+             now() if gated else (row["gated_at"] if row else None), bound, note))
         return state
 
     def revert_stale_probes(self, older_than_s: int = 900) -> int:
@@ -281,7 +279,7 @@ class Breaker:
         Called from the heartbeat beside `sweep_orphans`, which does the same job for a gate whose
         subject went away.
         """
-        # THE CUTOFF IS COMPUTED IN PYTHON, NOT BY SQLITE. `probe_at` is written by `_now()` as
+        # THE CUTOFF IS COMPUTED IN PYTHON, NOT BY SQLITE. `probe_at` is written by `now()` as
         # `YYYY-MM-DDTHH:MM:SS.ffffffZ`; SQLite's `datetime('now', ?)` emits
         # `YYYY-MM-DD HH:MM:SS`. The two differ at index 10 -- 'T' (0x54) against ' ' (0x20) --
         # so whenever both fall on the same UTC date the comparison asks `'T' < ' '`, which is
@@ -289,7 +287,7 @@ class Breaker:
         # un-excluded, until the next UTC day -- 24 hours, not the fifteen minutes this method
         # promises. Round 9 fixed this exact class of bug in `window.py`; round 15 reintroduced
         # it here.
-        now = _utcnow()
+        moment = _utcnow()
         rows = self.conn.execute(
             "SELECT subject_key, stage, probe_at FROM automation_gates "
             "WHERE state='probing' AND probe_at IS NOT NULL").fetchall()
@@ -297,7 +295,7 @@ class Breaker:
         for subject, stage, probe_at in rows:
             window = self.body_window_s if self._probe_lane(subject, stage) == "body" \
                 else older_than_s
-            cut = (now - timedelta(seconds=int(window))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            cut = (moment - timedelta(seconds=int(window))).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             if probe_at >= cut:
                 continue
             # A BODY THAT IS WRITING IS ALIVE. Measured live 2026-11-25: three body probes
@@ -317,7 +315,7 @@ class Breaker:
             self.conn.execute(
                 "UPDATE automation_gates SET state='gated', probe_at=NULL, gated_at=?, "
                 "note=coalesce(note,'')||' | probe inconclusive: no result within the lane window' "
-                "WHERE subject_key=? AND stage=?", (_now(), subject, stage))
+                "WHERE subject_key=? AND stage=?", (now(), subject, stage))
         return len(stale)
 
     def _probe_lane(self, subject: str, stage: str) -> str:
@@ -495,7 +493,7 @@ class Breaker:
             return False
         self.conn.execute(
             "UPDATE automation_gates SET state='probing', probe_at=? WHERE subject_key=? AND stage=?",
-            (_now(), subject, stage))
+            (now(), subject, stage))
         return True
 
     def release(self, subject: str, stage: str, *, by: str = "chair") -> bool:
@@ -517,7 +515,7 @@ class Breaker:
         self.conn.execute(
             "UPDATE automation_gates SET state='probing', probe_at=?, note=? "
             "WHERE subject_key=? AND stage=?",
-            (_now(), f"{head} | released by {by}", subject, stage))
+            (now(), f"{head} | released by {by}", subject, stage))
         return True
 
     def record_probe_failure(self, subject: str, stage: str) -> None:
@@ -528,7 +526,7 @@ class Breaker:
         """
         self.conn.execute(
             "UPDATE automation_gates SET state='gated', probe_at=NULL, gated_at=? "
-            "WHERE subject_key=? AND stage=?", (_now(), subject, stage))
+            "WHERE subject_key=? AND stage=?", (now(), subject, stage))
 
 # ── the join from a run to its subject ────────────────────────────────────────
 #

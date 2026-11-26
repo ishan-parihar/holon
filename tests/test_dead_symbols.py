@@ -97,3 +97,51 @@ class TheVentureWrapperStaysDeleted(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ATimestampWriterIsNotWrittenFourTimes(unittest.TestCase):
+    """The ledger already records this class of defect, and it is here again.
+
+    ROUND 32 recorded it: "compared Python's `_utcnow()` ('T') against SQLite's
+    `datetime('now')` (' '), so every comparison was false and no probe was ever reverted". A
+    stored timestamp's FORMAT is a contract between a writer and every reader that compares it, and
+    a contract that lives in four places is a contract that can drift.
+
+    `holon.core.db.now()` is already the canonical writer, and three modules each define a private
+    `_now()` that is BYTE-IDENTICAL to it: `dossier.py:36`, `breaker.py:140`, `lifecycle.py:271`. The
+    `service.py` sites are the same shape with a `timedelta` applied -- an offset from the same
+    clock, not a second definition of it.
+
+    The fix is deletion, not a new helper: the canonical writer already exists and is already
+    imported by half the code base.
+    """
+
+    #: modules that must not carry a private copy of the timestamp writer
+    COPIES = ("holon/execution/dossier.py", "holon/execution/breaker.py",
+              "holon/execution/lifecycle.py")
+
+    def test_no_module_redefines_the_timestamp_writer(self):
+        import ast
+        import pathlib
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        offenders = []
+        for rel in self.COPIES:
+            tree = ast.parse((repo / rel).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "_now":
+                    body = ast.dump(ast.Module(body=node.body, type_ignores=[]))
+                    if "%Y-%m-%dT%H:%M:%S.%fZ" in body:
+                        offenders.append(f"{rel}:{node.lineno}")
+        self.assertEqual([], offenders,
+                         "a byte-identical copy of `holon.core.db.now()` -- the canonical writer "
+                         "already exists, so the copies are duplication, not a second convention")
+
+    def test_the_canonical_writer_has_the_shape_the_copies_had(self):
+        """The copies are removed only if the thing they replace is exactly what they made."""
+        from holon.core.db import now
+        stamp = now()
+        self.assertTrue(stamp.endswith("Z"), stamp)
+        self.assertIn("T", stamp, f"the canonical writer's format changed: {stamp}")
+        self.assertEqual(27, len(stamp),
+                         f"the canonical writer's format changed: {stamp} -- and a format change "
+                         f"is exactly what this row says must be a one-place edit")

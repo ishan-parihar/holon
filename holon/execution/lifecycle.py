@@ -27,7 +27,7 @@ from __future__ import annotations
 import sqlite3
 
 from holon.core import vocab
-from holon.core.db import log_event
+from holon.core.db import log_event, now
 from holon.execution import breaker
 
 CHAIR = vocab.CHAIR
@@ -107,7 +107,7 @@ class Lifecycle:
         self.conn.execute(
             "INSERT INTO automation_lifecycle (kind, ref, state, since, changed_by, note) "
             "VALUES (?,?,?,?,?,?)",
-            (kind, ref, "proposed", _now(), actor, note))
+            (kind, ref, "proposed", now(), actor, note))
         return "proposed"
 
     def set_state(self, kind: str, ref: str, state: str, *, actor: str,
@@ -180,7 +180,7 @@ class Lifecycle:
         self.conn.execute(
             "UPDATE automation_lifecycle SET state=?, since=?, changed_by=?, note=COALESCE(?, note), "
             "dossier=COALESCE(?, dossier), probed=MAX(probed, ?) WHERE kind=? AND ref=?",
-            (state, _now(), actor, note, (dossier or None), 1 if probed else 0, kind, ref))
+            (state, now(), actor, note, (dossier or None), 1 if probed else 0, kind, ref))
         # THE GRANT OF AUTONOMY GETS A HASH-CHAINED EVENT, NOT JUST A COLUMN. This module wrote no
         # event at all -- MEASURED 2026-11-24: `SELECT count(*) FROM events WHERE entity='lifecycle'`
         # returned 0 while the table held 187 rows and 61 of them carried `changed_by='chair'`. The
@@ -266,8 +266,3 @@ def subject_key_for(conn, kind: str, ref: str) -> str:
             f"adopted automation {ref!r} is not in the registry: there is no row to name a subject "
             f"key by, and a key built from the id alone would name nothing")
     return breaker.subject_key("adopted", row["unit"])
-
-
-def _now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
