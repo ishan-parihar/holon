@@ -61,17 +61,36 @@ class TheMainBlockIsTheLastThingInTheFile(unittest.TestCase):
                          + "; ".join(offenders))
 
     def test_the_file_that_was_hit_runs_both_modes_alike(self):
-        """The behavioural half, on the file the defect was measured in."""
+        """The behavioural half, on the file the defect was measured in.
+
+        THE INVARIANT IS THE COUNT, NOT THE COUNT'S VALUE. This asserted `"Ran 8 tests"`, the
+        number measured when the defect was found -- and a hardcoded expectation is a guard that
+        goes RED THE DAY THE DEFECT IS FIXED, which is exactly what happened: the mid-file block
+        was moved out of `tests/test_demotion_reroute.py`, direct runs went 8 -> 12, and this guard
+        failed on a healthy tree. Self-derive both counts and compare them, because "direct runs
+        everything discovery runs" is the property and 8 was only ever a sample of it.
+        """
         p = REPO / "tests" / "test_demotion_reroute.py"
         import os
+        import re
         env = dict(os.environ, PYTHONPATH=str(REPO))
         direct = subprocess.run([sys.executable, str(p)], capture_output=True, text=True,
                                 cwd=str(REPO), env=env)
         # unittest writes its results to STDERR by default, so the count is on the wrong stream
         # unless you know that -- and a guard that reads the wrong stream fails on a green run.
         got = [l for l in (direct.stdout + direct.stderr).split("\n") if l.startswith("Ran ")]
-        self.assertIn("Ran 8 tests", "\n".join(got),
-                      f"direct invocation must run every test: {got}")
+        listed = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(REPO / "tests"),
+                                 "-t", str(REPO), "-p", p.name], capture_output=True, text=True,
+                                cwd=str(REPO), env=env)
+        found = [l for l in (listed.stdout + listed.stderr).split("\n") if l.startswith("Ran ")]
+
+        def _n(lines):
+            m = re.search(r"Ran (\d+) test", "\n".join(lines))
+            self.assertIsNotNone(m, f"no test count in the run's own output: {lines}")
+            return int(m.group(1))
+        self.assertGreater(_n(found), 0, "the file has tests, so discovery must report some")
+        self.assertEqual(_n(got), _n(found),
+                         f"direct invocation must run every test discovery runs: {got} vs {found}")
 
 
 if __name__ == "__main__":
