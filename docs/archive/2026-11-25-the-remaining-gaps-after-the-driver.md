@@ -1,9 +1,12 @@
 ---
-status: proposed
+status: superseded
 date: 2026-11-25
+superseded_by: "2026-11-26-the-remaining-gaps-after-the-imports"
 description: "The remaining gaps after the driver landed: one must-fix that re-opens the operator's own bug one layer down, a stale process that explains the dashboard, and the consolidation the surface has been carrying."
 tags: [audit, plan, ponytail, telegram, surface, driver]
 ---
+
+
 
 # What is left, in the three buckets
 

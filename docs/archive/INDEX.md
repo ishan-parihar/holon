@@ -15,3 +15,4 @@
 | 2026-11-05 | `docs/archive/2026-10-30-remaining-implementation-gaps.md` | the plan the 2026-10-31 outline superseded and re-measured row by row; archived beside it, with its own tombstone at `docs/plans/2026-10-30-remaining-implementation-gaps.md` |
 | 2026-10-16 | `docs/archive/2026-10-16-platform-ops-capability-system.md` | the platform-ops capability system's design record; its body was archived on 2026-11-12 by the build record and the superseded copy followed on 2026-11-17 (G4) |
 | 2026-10-22 | `docs/archive/2026-10-22-what-remains-yours.md` | the Chair's own remaining-work list; superseded, and the copy in docs/design was archived on 2026-11-17 (G4) |
+| 2026-11-25 | `docs/archive/2026-11-25-the-remaining-gaps-after-the-driver.md` | its own `record.topic` (W006) reported it against the 2026-11-26 successor as two records answering one question; the successor carries the full execution record, so this body is history |
