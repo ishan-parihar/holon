@@ -4,6 +4,7 @@ import pathlib
 
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.integrity import doctor
@@ -2168,12 +2169,17 @@ class AJobDeadForDaysIsNotFailingNowCase(KernelCase):
         k = self.k
         w = self.add("dying now", dept="eng", task_class="demo")
         stage = k.work._add_stage(w, "execute", [])
+        # A TIMESTAMP RELATIVE TO NOW, NOT A LITERAL DATE. This fixture wrote `2026-11-23` runs,
+        # and `_incidents` requires the job to have a run inside `_since_days(3)` -- so the test
+        # was green only until the calendar crossed 2026-11-26, and then failed at clean HEAD with
+        # no code change at all. A guard whose fixture decays with the wall clock is a guard that
+        # goes red on a schedule nobody set, and it did exactly that.
         for i in range(4):
+            at = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             k.wconn.execute(
                 "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at, failure_class) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (f"run_now_{i}", stage["id"], "execute", "failed",
-                 f"2026-11-23T02:0{i}:00.000000Z", f"2026-11-23T02:0{i}:30.000000Z", "command_error"))
+                (f"run_now_{i}", stage["id"], "execute", "failed", at, at, "command_error"))
         k.wconn.commit()
         # `_incidents` runs from `triggers()`, not from `tick()` -- the heartbeat calls both.
         k.triggers()

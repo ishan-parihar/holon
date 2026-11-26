@@ -772,7 +772,21 @@ class Org:
         key = task_class or "*"
         current = self.authority_of(approver, task_class)
         rec = self.approver_track_record(approver, task_class)
-        if rec["verification_failed"] or rec["audit_disagreements"]:
+        # ONE FAILURE IS AN EVENT; TWO ARE A PATTERN. The rule demoted on a single failed
+        # verification -- with the audit the reason string itself quotes sitting at zero -- which
+        # dropped a head's per-class ceiling below their wildcard. MEASURED LIVE 2026-11-26: four
+        # HODs carry exactly that demotion, and because those departments produce almost entirely
+        # `improvement` work their approvals left the department and the CEO held **225 of 372**
+        # ready approvals. The reason string is the measurement: it names the corroboration and
+        # counts none.
+        #
+        # TWO INDEPENDENT SIGNALS DEMOTE, AND ONLY THOSE. An audit disagreement is the Chair
+        # re-judging a plan this approver signed and finding it wrong -- that is an observer whose
+        # whole job is the second opinion, so it demotes on its own and always did. What needed a
+        # second voice was the verifier's failed check: one of them is an event, two are a pattern.
+        # So: two failures, or any disagreement, or both. What this removes is the ONE failure with
+        # the audit at zero.
+        if rec["verification_failed"] >= 2 or rec["audit_disagreements"] >= 1:
             new = max(-1, current - 1)
             reason = (f"demoted: {rec['verification_failed']} failed verification(s), "
                       f"{rec['audit_disagreements']} audit disagreement(s) since last change")

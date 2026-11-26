@@ -1531,9 +1531,20 @@ class Kernel:
         agent already working it, and moving the approver under a live claim would leave the claim
         pointing at someone who cannot sign it.
         """
+        # A GRADE-NULL READY ROW IS NOT ROUTABLE, AND IT USED TO CRASH EVERY AUTHORITY CHANGE.
+        # `resolve_approver` compares `grade` against every per-class ceiling, so a row raised
+        # without one returns None and the comparison raises `TypeError: '>=' not supported between
+        # instances of 'int' and 'NoneType'` -- from inside `set_authority`, which means the Chair's
+        # grant, the kernel's earned loop and the audit judge's demotion all fail together on a row
+        # whose grade was never written. The comparison is the caller's job, so the caller does not
+        # offer it a row it cannot route: `doctor grade.unset` is the finding for such a row, and
+        # leaving it out of the sweep is strictly better than crashing the whole sweep on it.
+        # MEASURED 2026-11-26: the audit path (`judge_sample` -> `_earned_authority` ->
+        # `set_authority`) raised this on a fixture whose sampled approval carried no grade, i.e.
+        # a real code path was unreachable behind a crash that only a grade-less row can trigger.
         rows = self.wconn.execute(
             "SELECT id, parent_id, approver, grade FROM tasks "
-            "WHERE stage='approve' AND status='ready'").fetchall()
+            "WHERE stage='approve' AND status='ready' AND grade IS NOT NULL").fetchall()
         return self._reroute_ready(rows, actor, "after an authority change")
 
     def set_authority(self, approver: str, task_class: str, max_grade: int, reason: str,
