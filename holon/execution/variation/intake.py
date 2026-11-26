@@ -59,6 +59,20 @@ def _metric_shortfalls(k) -> list[dict]:
     return out
 
 
+def _unacked_proposals(k) -> int:
+    """How many proposal messages are waiting, counted without a page limit.
+
+    `_proposal_shortfalls` passed a fixed `limit=500`, so on an instance with 501 unacked proposals
+    the reader simply returned 500 and said nothing: the debt reading stopped corresponding to the
+    queue, and nothing distinguished "6 proposals" from "the cap silently truncated at 500". The
+    same "checked or unmeasured, never silent" rule the module already follows for a FAILED source
+    applies to a truncated one, and one query settles it -- `messages()`' `limit` is a page size,
+    not a budget, when the caller has already counted the rows.
+    """
+    return k.wconn.execute(
+        "SELECT count(*) FROM messages WHERE kind='proposal' AND acked_at IS NULL").fetchone()[0]
+
+
 def _proposal_shortfalls(k) -> list[dict]:
     """Proposals a body stated and routed to a steward (`work.messages`, kind `proposal`).
 
@@ -67,7 +81,8 @@ def _proposal_shortfalls(k) -> list[dict]:
     the organization STATED, in its own words -- not ones a reader inferred from the numbers.
     """
     out = []
-    for m in k.work.messages(kind="proposal", unacked=True, limit=500):
+    for m in k.work.messages(kind="proposal", unacked=True,
+                             limit=max(500, _unacked_proposals(k))):
         ref = m["to_ref"] or ""
         slug = ref.split(":", 1)[1] if ":" in ref else None
         dept = None

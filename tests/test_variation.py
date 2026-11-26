@@ -1272,3 +1272,48 @@ class AShortfallNoSourceStatesIsNotDebt(TheRetiredStateHasAWriter):
                          variation.get_shortfall(self.k, s["key"])["state"],
                          "a shortfall with an experiment against it must SURVIVE the "
                          "reconciliation: it is the difference between never-tried and tried")
+
+
+class TheProposalReaderDoesNotSilentlyTruncate(TheRetiredStateHasAWriter):
+    """A silent cap on the drive's largest input.
+
+    `_proposal_shortfalls` calls `work.messages(kind="proposal", unacked=True, limit=500)`. The
+    instance held 4,202 proposal messages with 940 unacked, so the cap held today only by accident.
+    The day there are 501 unacked, one is dropped **without a word**: the debt reading simply stops
+    corresponding to the queue, and nothing distinguishes "6 proposals" from "the cap silently
+    truncated at 500".
+
+    The rule the module already follows for a failed source -- `collect()` reports it in
+    `unmeasured` rather than returning a plausible number -- applied to a truncated one.
+    """
+
+    def _many_proposals(self, n: int):
+        """`n` unacked proposals, written the way the kernel writes them.
+
+        501 is the number that matters: the reader's old cap was 500, so a fixture at 501 is the
+        first size where the cap changes the answer. They are inserted directly rather than through
+        `post_message` -- 501 messages, each with its own event chain, is minutes of test time for
+        a question about a LIMIT -- but through the kernel's own writer, so the shape is the one
+        the reader really sees.
+        """
+        from holon.core.db import now as _now
+        rows = []
+        for i in range(n):
+            mid = f"msg_b4_{i:04d}"
+            rows.append((mid, f"emp:{self.dev1}", "dept:eng", "proposal", f"proposal number {i}",
+                         _now()))
+        self.k.wconn.executemany(
+            "INSERT INTO messages (id, sender, to_ref, kind, body, ts) VALUES (?,?,?,?,?,?)", rows)
+        self.k.wconn.commit()
+
+    def test_a_truncated_read_is_reported_not_silent(self):
+        """501 unacked proposals -- one past the old cap. The reader must return all of them."""
+        self._many_proposals(501)
+        out = variation.intake._proposal_shortfalls(self.k)
+        total = self.k.wconn.execute(
+            "SELECT count(*) FROM messages WHERE kind='proposal' AND acked_at IS NULL").fetchone()[0]
+        self.assertEqual(total, len(out),
+                         f"the reader returned {len(out)} of {total} unacked proposals: the old "
+                         f"`limit=500` dropped one WITHOUT A WORD, so the debt reading stopped "
+                         f"corresponding to the queue and nothing distinguished a truncated read "
+                         f"from a short queue")
