@@ -12,6 +12,24 @@ serving MCP submissions. Nothing below is a scale finding — the empty-instance
 
 Three rulings from grilling round 5, executed in the recommended order, each measured.
 
+> **RE-MEASURED 2026-11-27 01:45, before the next grilling round.** The tree kept moving, and four
+> of this document's own figures were wrong or measured on a different population. Corrected
+> before they could be handed to the Chair as current:
+>
+> | Claim above | Re-measured now |
+> |---|---|
+> | estate errors **32 → 30** | **33 errors**, 74 warnings, 116 findings |
+> | unstaffed ready tasks **61 → 0** | **845** ready tasks with no assignee; doctor reports **10** `graph.unstaffed` |
+> | gates **80 and falling** | **82 total, 72 gated** — it grew, it is not falling |
+> | `isolation.broker_stale` cleared | **back**, one error: the restart held ~18 h |
+>
+> And two findings the record did not carry at all: **`audit.chain`** — event 1815 breaks the hash
+> chain, re-linked, and the Chair attested it — and **`dispatch.crashed`** — one dispatch crashed in
+> the last two hours. A broken hash chain is the one finding that is not a backlog item.
+>
+> A1's reconciliation landed in this session and has **never run on the live estate**: the ledger
+> still reads 582 shortfalls, all 582 open, because `[cadence] evolution_intake_every_min` is still 0.
+
 ### Executed
 
 | # | Ruling | Outcome |
