@@ -28,7 +28,7 @@ import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
-from .helpers import KernelCase
+from tests.helpers import KernelCase
 
 
 class TheCapabilityCommandsReturnAnExitCode(KernelCase):
