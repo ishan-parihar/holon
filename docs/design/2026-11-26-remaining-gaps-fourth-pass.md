@@ -142,3 +142,31 @@ so every new query re-inherits the trap** — and mine did, four separate times 
 The ones I caught and re-measured are in this record. **The lesson is not that I was careless: it is
 that a comparison defect with a documented fix has no enforced fix, so the next query — anyone's —
 ships it again.** The fix is one helper, used everywhere a stored timestamp is compared to now.
+
+---
+
+## CORRECTION measured 2026-11-27T03:10 — the root cause above no longer holds, and the hire it
+prescribes fixes nothing
+
+The outline's triage said: *"Staffing `ops` and `community-loo` dissolves 22 of the 32 errors, and
+everything downstream becomes mechanical."* **Both departments are now staffed** — `ops` has Ops Lead
+/ Ops Maker / Ops Checker all active, `community-loo` has four active employees — and the error count
+went **31 → 32**, not down. The classification was right about the mechanism and wrong about the
+subject, which is the more expensive direction: it sends the operator to make a hire that no longer
+moves the number.
+
+**What the 32 actually are now**, re-derived on the live estate:
+
+| check | n | root cause, measured | whose |
+|---|---|---|---|
+| `graph.unstaffed` | 11 reported | **8 name Remy**, who the Chair paused by ruling in freelance-agency — the doctor's own text says "*Remy is paused could perform it*". **2 are genuinely unstaffed** execute stages, one of them assigned to an employee who is not active. | 8 by design; **2 real** |
+| `schedule.skipping` | 10 | `career-pipeline`'s critical smoke check refused the firing, and "no claimable work" | follows from freelance-agency's pause + 2 real |
+| `isolation.reach` | 4 | the agent user cannot read three paths, one in another repository | instance config |
+| `telegram.serve` | 2 | **new since the outline** | not triaged |
+| `backup.partial` | 1 | **new since the outline** | not triaged |
+| `schedule.nowake`, `notion.mirror`, `isolation.broker_stale`, `breaker.unreleasable`, `audit.chain` | 5 | as the outline had them | as recorded |
+
+**So the honest lever is not a hire.** It is: (a) 2 real unstaffed execute stages, (b) whatever made
+`telegram.serve` and `backup.partial` appear, and (c) the Chair's standing pause on freelance-agency,
+which is the single largest contributor to the count and is a ruling, not a defect. A round that acts
+on the old triage would spend the operator's decision on a hire that moves 0 rows.
