@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 from typing import Iterator
@@ -42,6 +42,27 @@ class _ReadWrite(sqlite3.Connection):
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def ago(seconds: float) -> str:
+    """`seconds` before now, in the STORAGE format -- the cutoff side of the trap `iso` closes.
+
+    THIS IS WHY THE HELPER EXISTS. Stored timestamps are `YYYY-MM-DDTHH:MM:SS.ffffffZ`; SQLite's
+    `datetime('now')` emits `YYYY-MM-DD HH:MM:SS`. The two differ at index 10 -- `'T'` (0x54) against
+    `' '` (0x20) -- so `stored_column > datetime('now','-30 minutes')` asks `'T' < ' '`, which is
+    ALWAYS false: the filter matches EVERY row, and a "recent" window silently means "all of them".
+
+    `revert_stale_probes` documents this in its own comment ("THE CUTOFF IS COMPUTED IN PYTHON, NOT BY
+    SQLITE... Round 9 fixed this exact class of bug in `window.py`; round 15 reintroduced it here") and
+    so does `window.py`. Both answers compute the cutoff in Python -- and nothing provides that, so
+    every new query re-inherits the trap. MEASURED 2026-11-27: four of my own ad-hoc queries this round
+    shipped it ("194 runs in 5 minutes", "0 of 82 gated subjects have a run", "concurrency saturated",
+    "2428 logs") and each was re-measured the honest way before being recorded. The lesson is not
+    carelessness: a comparison defect with a documented fix and no enforced fix recurs by construction.
+
+    USE THIS, NOT `datetime('now', ...)`, wherever a stored time column is compared to a window.
+    """
+    return iso(datetime.now(timezone.utc) - timedelta(seconds=seconds))
 
 
 def iso(moment: datetime) -> str:
