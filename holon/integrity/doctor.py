@@ -734,6 +734,77 @@ def _smoke_findings(k, add):
                 + (" — its agents wait until it passes" if r["critical"] else ""))
 
 
+def _approve_sla_hours(k) -> int:
+    """`[work] approve_sla_hours`, the Chair's window. 0 is off, and off is the default."""
+    try:
+        return int((k.config.get("work") or {}).get("approve_sla_hours") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _plan_queue(k) -> list[dict]:
+    """Every plan waiting at `approve`, straight from the work store.
+
+    NOT `holon plan queue --json` through a subprocess: the doctor already holds the connection, and
+    a subprocess per check is how a 4.5-second doctor becomes a 20-second one. The rows the CLI
+    renders are the same rows this reads; the row shape is `_approve_age`'s own contract.
+    """
+    try:
+        rows = k.wconn.execute(
+            "SELECT t.id, t.title, t.stage, t.status, t.dept_id, t.created_at, "
+            "t.approver, t.requested_by, t.parent_id FROM tasks t "
+            "WHERE t.stage IN ('approve','plan','verify') AND t.status IN ('ready','waiting') "
+            "ORDER BY t.created_at").fetchall()
+    except Exception:
+        return []
+    return [dict(r) for r in rows]
+
+
+def _approve_age(k, add) -> None:
+    """W-2. A department's approvals that sit past their window are ESCALATED by age.
+
+    MEASURED 2026-11-26: all 23 waiting plans sat in ONE department, oldest 2026-11-22, and
+    nothing anywhere said so. The 2026-11-25 architecture round named approve-queue starvation the
+    top bottleneck and listed its causes: no criticality key, no parent walk, no authority scope,
+    no notification, no escalation SLA. This is the last of those five, and the cheapest.
+
+    THE WINDOW IS THE CHAIR'S, AS ALWAYS. `[work] approve_sla_hours` is off by default for the
+    same reason `[memory] review_days` is: the window is a judgment about how fast this
+    organization's world moves, so the machinery ships and a person names the number. An unset
+    window stays silent -- a check that fires on a zero nobody configured would fire on the backlog
+    the day it landed, which is the blast-radius trap in reverse.
+    """
+    hours = _approve_sla_hours(k)
+    if not hours:
+        return
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    rows = _plan_queue(k) or []
+    worst: dict[str, tuple[float, dict]] = {}
+    for row in rows:
+        raw = str(row.get("created_at") or "")
+        if not raw:
+            continue
+        try:
+            at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        age = (now - at).total_seconds() / 3600.0
+        if age < hours:
+            continue
+        key = str(row.get("dept_id") or "")
+        if key not in worst or age > worst[key][0]:
+            worst[key] = (age, row)
+    for key, (age, row) in sorted(worst.items(), key=lambda kv: -kv[1][0]):
+        add("warning", "approve.age",
+            f"dept:{key} has had an approval waiting for {age:.0f}h (the window is {hours}h): "
+            f"{row.get('title') or row.get('id') or 'a plan'}, requested by "
+            f"{row.get('requested_by') or 'the org'} — the row is in `holon plan queue --approver "
+            f"{row.get('approver') or 'chair'}`")
+
+
 def _telegram_surface(k, add) -> None:
     """Every configured Telegram surface: messages ARRIVE and buttons WORK, or this is an error.
 
@@ -1405,6 +1476,7 @@ def run(k) -> list[dict]:
     _smoke_findings(k, add)
     _notion_mirror(k, add)
     _telegram_surface(k, add)
+    _approve_age(k, add)
     # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
     # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
     # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are

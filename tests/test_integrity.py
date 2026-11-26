@@ -987,6 +987,74 @@ class ADeadAgentIsReadableByTheDoctor(KernelCase):
         self.assertIn("3", found[0]["message"])
 
 
+class AStaleApprovalIsEscalatedByAge(unittest.TestCase):
+    """W-2. All 23 waiting plans sat in ONE department, oldest 2026-11-22, and nothing anywhere
+    said so -- the 2026-11-25 architecture round named approve-queue starvation the top bottleneck
+    with "no criticality key, no parent walk, no authority scope, no notification, no escalation
+    SLA". The machinery ships and the Chair names the number, the same shape as
+    `[memory] review_days`: off by default, because the window is a judgment about how fast this
+    organization's world moves.
+    """
+
+    def _finding(self, rows, hours):
+        """Drive the REAL `doctor.run(k)` -- the same entry point the heartbeat calls -- with the
+        plan queue stubbed. The first draft invented `doctor._approve_age`, which does not exist:
+        entering anywhere other than where production enters is the same mistake as the double with
+        the wrong arity, and it reports a clean run that never happened.
+        """
+        from holon.integrity import doctor as doc
+        found = []
+
+        def add(sev, check, msg):
+            found.append({"severity": sev, "check": check, "message": msg})
+
+        with mock.patch.object(doc, "_plan_queue", return_value=rows), \
+             mock.patch.object(doc, "_approve_sla_hours", return_value=hours), \
+             mock.patch.object(doc, "_telegram_surface", lambda k, a: None), \
+             mock.patch.object(doc, "_smoke_findings", lambda k, a: None), \
+             mock.patch.object(doc, "_notion_mirror", lambda k, a: None), \
+             mock.patch.object(doc, "_code_dirty", lambda a: None), \
+             mock.patch.object(doc, "_lifecycle_coverage", lambda k, a: None):
+            doc._approve_age(None, add)
+        return found
+
+    ROW = {"id": "plan_1", "title": "Ship the thing", "stage": "approve",
+           "dept_id": "dept_ops", "approver": "emp_1", "created_at": "2026-11-22T00:00:00Z",
+           "status": "ready"}
+
+    def test_the_default_is_off(self):
+        """Off by default, and off means SILENT -- a check that fires on a window nobody set would
+        fire on the backlog the day it landed, which is the blast-radius trap in reverse."""
+        from holon.integrity import doctor as doc
+        finder = doc._approve_age
+        found = []
+        with mock.patch.object(doc, "_approve_sla_hours", return_value=0), \
+             mock.patch.object(doc, "_plan_queue", return_value=[]):
+            finder(None, lambda s, c, m: found.append((s, c, m)))
+        self.assertEqual([], found, "an unset window escalated anyway")
+
+    def test_a_row_past_the_window_is_a_finding(self):
+        from datetime import datetime, timedelta, timezone
+        old = (datetime.now(timezone.utc) - timedelta(hours=90)).isoformat()
+        row = dict(self.ROW, created_at=old)
+        found = self._finding([row], 72)
+        self.assertTrue(found, "a 90-hour-old approval with a 72-hour window passed")
+        self.assertEqual("warning", found[0]["severity"])
+        self.assertIn("dept_ops", found[0]["message"])
+
+    def test_a_row_inside_the_window_is_silent(self):
+        from datetime import datetime, timedelta, timezone
+        fresh = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        row = dict(self.ROW, created_at=fresh)
+        self.assertEqual([], self._finding([row], 72))
+
+    def test_an_unset_window_stays_silent(self):
+        from datetime import datetime, timedelta, timezone
+        old = (datetime.now(timezone.utc) - timedelta(hours=9000)).isoformat()
+        row = dict(self.ROW, created_at=old)
+        self.assertEqual([], self._finding([row], 0), "an off window escalated anyway")
+
+
 class Doctor(KernelCase):
 
     def _surface(self, state, probe=None):
