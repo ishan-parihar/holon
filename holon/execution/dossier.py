@@ -26,15 +26,13 @@ import subprocess
 from datetime import datetime, timezone
 
 from holon.core import vocab
+from holon.core.db import now
 from holon.execution import breaker
 
 # The probe's wall-clock bound. A probe that can hang takes the heartbeat down with it, so every
 # invocation is bounded rather than trusted.
 DEFAULT_PROBE_TIMEOUT_S = 30.0
 
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _subject_parts(subject: str) -> tuple[str, str]:
@@ -371,5 +369,5 @@ def build(k, subject: str, *, probe_command: str | None = None) -> dict:
         # verdict -- and without it no automation could ever leave `testing` (measured: 0 of 125).
         "probe": regression_probe(k, probe_command) if probe_command
                  else probe_from_own_runs(k, subject),
-        "generated_at": _now(),
+        "generated_at": now(),
     }
