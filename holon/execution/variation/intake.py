@@ -321,8 +321,15 @@ def unexperimented(k) -> list[dict]:
     This is the part `integrity/balance.py` reports as unmeasured ("there is no experiment ledger to
     join against"). The join is now two tables, and the direction of the old error was toward MORE
     debt -- so a reader comparing the two readings knows which way the number moved.
+
+    ONLY THE OPEN ONES ARE DEBT. A shortfall is `open`, `experimented` or `retired`
+    (`vocab.SHORTFALL_STATES`), and this filtered only on "has a differentia" -- so a RETIRED
+    shortfall, which is closed work nobody intends to act on, was counted as exploration debt
+    forever and the number grew with items the estate had finished with. The filter lives here,
+    not at the call site, because there are two readers (`readers.py`'s counts and its table) and a
+    reader that must remember to filter is a reader that will forget.
     """
-    return [r for r in shortfalls(k)
+    return [r for r in shortfalls(k, state=vocab.SHORTFALL_OPEN)
             if not k.wconn.execute("SELECT 1 FROM differentia WHERE shortfall=? LIMIT 1",
                                    (r["key"],)).fetchone()]
 

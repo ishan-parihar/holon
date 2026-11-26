@@ -3553,7 +3553,16 @@ class Kernel:
         # `_record_capabilities` lives in `claim()` -- and this path never goes through it, so every
         # script run was absent from the auditor's first question. Measured 2026-11-14: two
         # freelance-agency execute runs at 09:00, a department pooling 15 units, and no rows.
-        self._record_capabilities(run["id"], self._dept_slug(node["dept_id"]))
+        # AND IT IS IN THE SAME TRANSACTION AS THE RUN PATHS, LIKE THE BODY LANE. The body lane's
+        # closure moved into `write_txn(self.work.conn)` because a bare `executemany` on an
+        # autocommit connection took the WAL write lock once per row (~7.5 rows per claim, 18,000
+        # over 2,400 runs) and a crash between the insert and `set_run_paths` left a `running` run
+        # with a partial closure. The script lane's closure was still bare when that was fixed, so
+        # it carried the same cost and the same crash window. One transaction, through the same
+        # connection `Work.claim` already used -- two connections writing one SQLite file in WAL
+        # would take the lock twice.
+        with write_txn(self.work.conn):
+            self._record_capabilities(run["id"], self._dept_slug(node["dept_id"]))
         cmd = self.work.approved_plan(node["parent_id"])["output"]["body"]["command"]
         # And the same rule for the ONE-OFF form. Measured 2026-11-12: a script stage whose
         # command was `/home/ishanp/organism/.../scripts/inbox-scanner.py` — a file that no
