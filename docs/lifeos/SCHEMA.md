@@ -5,7 +5,7 @@ instance id and every description the workspace wrote about itself. This is the
 architecture: what each database's properties are called, what type each is, which
 options a select offers, and where each relation points and what its twin is called.
 
-**Row counts are a measurement taken 2026-11-26T21:05:07Z** — they drift (four of eight stores
+**Row counts are a measurement taken 2026-11-26T21:11:04Z** — they drift (four of eight stores
 moved between 2026-11-17 and 2026-11-26), and a stale count is a reader deciding on a
 number that is not there. The counts are the only live figure in this file; everything
 else is the contract.

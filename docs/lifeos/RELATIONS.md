@@ -75,11 +75,3 @@ database knows it is being pointed at.
 - `Used By` → **Skills** — **ONE-WAY**
 - `Uses` → **Skills** — **ONE-WAY**
 
-## A twin that no longer resolves
-
-Each of these names a property the read did not find on the database it
-claims. They are the half of a dual relation that has been retired or
-renamed, and the ledger records what that costs when nobody checks.
-- Trajectory.Logs: the TWINS map names it, the schema has no such property
-- Logbook.Logs: the TWINS map names it, the schema has no such property
-
