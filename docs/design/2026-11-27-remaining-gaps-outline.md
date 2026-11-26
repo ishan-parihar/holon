@@ -104,3 +104,43 @@ already disproved).
 | 2 | **Leave Remy paused** | a pause is a deliberate stop with a required reason, not a probation to activate. The last 10 `graph.unstaffed` rows stay. |
 | 3 | **Bind one employee to jcode** | H11's real content. The 5 h run proved 5/5, so the seam works; the register's 1/5 headline is already corrected (`2b44143`). |
 | 4 | **Write an explicit caller-census guard** | the recurring class: a mechanism whose one arm is wired and its mirror not. Five instances this session. Each arm passes every test that exercises it alone, so the defect is invisible to a per-arm test — the census must enumerate the arms. |
+
+---
+
+## Grilling round 6 — ruling 1 executed: the 63 re-locks have ONE root cause
+
+Grouping the 63 re-locked gates by their latest probe run's own failure class and log:
+
+| root cause | gates | what it is |
+|---|---|---|
+| **`command_error` + `OperationalError: unable to open database file`** | **25** | the agent process cannot write the instance's databases |
+| `schedule:`/`template:` with no run at all | 26 | no defect — their "probe" is their own firing cadence, which has not come round |
+| `result_landed` / `flush on a closed handle` | 5 | a duplicate-claim race, a different and smaller defect |
+| `no_output` / `[exit] 124` | 3 | timeouts |
+| `permission` on a department script | 1 | a reach problem |
+| `tools_refused` / `PI_AI_ERROR: malformed server-sent` | 1 | a driver fault |
+| work on terminal state | 2 | cannot clear by design |
+
+### The one root cause, and the fix
+
+**THE AGENT USER CANNOT WRITE THE INSTANCE'S DATABASES.** The runner isolates agent processes *as the
+agent user* (isolation.py), and those processes write the work graph and memory. Measured on the live
+instance: `work.db` is mode **640** `owner:group`, and `memory.db` is **670** — but the agent user is in
+**no shared group with either**, so `test -w` says *not writable* for both.
+
+- **98 driver logs carry the error, 323 times total** — every agent-side `holon` write fails.
+- It re-locks **25 of 87** released gates, and it is the dominant single cause in the estate.
+
+**The fix is two commands and needs root** (so it is the operator's, not mine):
+
+```sh
+sudo usermod -aG <instance-group> <agent-user>          # the user the isolation setup created
+sudo chmod 660 <instance>/execution/runtime/work.db     # memory.db is already 670
+```
+
+The account and instance names are instance specifics and stay out of this record; both are in the
+instance's own setup (`holon isolation` reports them, and they are named in `$HOLON_HOME`).
+
+**Not a code defect.** Neither `isolation.py` nor `install.py` sets the databases' mode — the 640 is
+SQLite's default under the instance's umask, and `memory.db`'s 670 was set by hand. So the setup
+documented no expectation and the estate drifted into one.
