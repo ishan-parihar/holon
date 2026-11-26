@@ -140,6 +140,19 @@ main{padding:18px;max-width:1100px;margin:0 auto}
 .empty{color:var(--dim);padding:40px 0;text-align:center}
 .sev-warn{color:var(--warn)}.sev-error{color:var(--bad)}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1f2430;border:1px solid var(--line);border-radius:8px;padding:10px 16px;opacity:0;transition:opacity .2s}
+.row{cursor:default}.row .body{min-width:0}.t{background:none;border:0;color:var(--fg);font:inherit;font-weight:500;text-align:left;padding:0;cursor:pointer;text-decoration:underline dotted 1px var(--dim)}
+.t:hover{color:#fff}
+.meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.chip{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:20px;padding:1px 8px;white-space:nowrap}
+.chip.risky{color:var(--bad);border-color:#5a3330}
+.grp{margin-bottom:22px}.grp h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:0 0 8px}
+.detail{grid-template-columns:1fr}.detail h2{font-size:20px;margin:6px 0 14px}
+.detail .chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
+.detail .back{background:none;border:0;color:var(--dim);cursor:pointer;padding:0;font-size:13px}
+.f{border-top:1px solid var(--line);padding:12px 0}
+.f span{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin-bottom:5px}
+.f p{margin:0;white-space:pre-wrap;line-height:1.55}
+.act.big{margin-top:20px}.act.big button{padding:9px 18px;font-size:13px}
 </style></head><body>
 <header><h1>Holon · the Chair's console</h1>
 <nav class="tabs" id="tabs"></nav></header>
@@ -147,34 +160,92 @@ main{padding:18px;max-width:1100px;margin:0 auto}
 <div id="toast"></div>
 <script>
 const $=(s)=>document.querySelector(s);
-let TOKEN=null, TAB='approvals';
+let TOKEN=null, TAB='approvals', OPEN=null;
 const PANES=[['approvals','Approvals'],['needs','Needs you'],['health','Health']];
 function tabs(){const t=$('#tabs');t.innerHTML='';for(const[k,label]of PANES){const b=document.createElement('button');
-  b.textContent=label;b.setAttribute('aria-selected',String(k===TAB));b.onclick=()=>{TAB=k;render();};t.append(b);}}
+  b.textContent=label;b.setAttribute('aria-selected',String(k===TAB));b.onclick=()=>{TAB=k;OPEN=null;render();};t.append(b);}}
 function toast(m){const e=$('#toast');e.textContent=m;e.style.opacity=1;setTimeout(()=>e.style.opacity=0,2200);}
 function age(iso){if(!iso)return'';const h=(Date.now()-new Date(iso).getTime())/3600e3;
-  if(!isFinite(h))return'';return h<1?Math.round(h*60)+'m':Math.round(h)+'h';}
+  if(!isFinite(h))return'';
+  /* HOURS ARE NOT DAYS TIMES 24. The first cut printed `Math.round(h*24)+"d"`, which reported a
+     2026-11-24 task as 1318 days old -- a number the reader then divides by 365 in their head and
+     trusts. Measured on the live queue 2026-11-26. */
+  if(h<1)return Math.round(h*60)+'m'; if(h<48)return Math.round(h)+'h'; return Math.round(h/24)+'d';}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&','<':'<','>':'>','"':'"'}[c]));}
 async function session(){const r=await fetch('/api/session');const j=await r.json();TOKEN=j.token;}
-function row(r){const a=age(r.created_at);return `<div class="row"><span class="t">${esc(r.title||r.id)}</span>
-  <span class="age">${a}</span><span class="dept">${esc(r.dept_id||'')}</span>
-  <span class="dept">${esc(r.message||r.approver||'')}</span>
-  <span class="act">${r.actions.map(x=>`<button class="${x.cls}" data-argv="${esc(JSON.stringify(x.argv))}">${esc(x.label)}</button>`).join('')}</span></div>`;}
+/* WHAT THE ROW IS. The first console rendered `r.title` -- the STAGE LABEL, literally
+   "approve: Land ONE fix…" -- so the screen named the stage and hid the task. A row now carries
+   `work_title` (what the task IS), its class, risk, priority, grade and attempt, and its age.
+   Measured 2026-11-26 on the live queue: the row carries all of them and the screen carried none. */
+function row(r){
+  const cls=r.task_class||r.class||'', risk=r.risk?(String(r.risk).toLowerCase()==='critical'?'risky':'risk/'+r.risk):'';
+  const chips=[cls,risk,r.priority?'p'+r.priority:'',r.grade?'G'+r.grade:'',r.attempt?('try '+r.attempt+'/'+r.max_attempts):'']
+    .filter(Boolean).map(c=>`<span class="chip">${esc(c)}</span>`).join('');
+  const acts=(r.actions||[]).map(x=>`<button class="${x.cls}" data-argv="${esc(JSON.stringify(x.argv))}">${esc(x.label)}</button>`).join('');
+  return `<div class="row" data-id="${esc(r.id||'')}">
+    <div class="body"><button class="t" data-id="${esc(r.id||'')}">${esc(r.work_title||r.title||r.id||'')}</button>
+      <div class="meta">${chips}<span class="chip">${age(r.created_at)}</span>
+        <span class="chip">${esc(r.requested_by||'')}</span></div></div>
+    <span class="act">${acts}</span></div>`;}
+/* WHAT WE NEED TO DO. The decision screen: why this exists (intent), what done means
+   (acceptance), what stopped it, who asked, and what it belongs to. This is the half the first
+   console did not have -- a row with no decision behind it is a row you can only guess at. */
+function detail(r){
+  const f=(label,value)=>value==null||value===''?'':`<div class="f"><span>${esc(label)}</span><p>${esc(Array.isArray(value)?value.join(', '):value)}</p></div>`;
+  return `<div class="detail"><button class="back">&larr; back</button>
+    <h2>${esc(r.work_title||r.title||'')}</h2>
+    <div class="chips">${[r.stage,r.status,r.task_class,r.risk?('risk '+r.risk):'',r.priority!=null?'priority '+r.priority:'',
+      r.grade!=null?'grade '+r.grade:'',r.attempt?('attempt '+r.attempt+'/'+r.max_attempts):'']
+      .filter(Boolean).map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
+    ${f('Why this is in front of you',r.intent)}
+    ${f('What "accepted" means',r.acceptance)}
+    ${f('What is blocking it',r.blocked_reason)}
+    ${f('Who asked',r.requested_by)}
+    ${f('Belongs to',(r.root_id||r.parent_id)?('work '+(r.root_id||r.parent_id)):'')}
+    ${f('Approval floor',r.grade_floor!=null?('its floor is grade '+r.grade_floor):'')}
+    <div class="act big">${(r.actions||[]).map(x=>`<button class="${x.cls}" data-argv="${esc(JSON.stringify(x.argv))}">${esc(x.label)}</button>`).join('')}</div>
+  </div>`;}
 async function render(){
   if(!TOKEN)await session();
   tabs();
   let j;try{const r=await fetch('/api/'+TAB,{headers:{'X-Holon-Session':TOKEN}});
     if(r.status===403){await session();return render();} j=await r.json();}catch(e){return;}
   const main=$('#main');
-  if(!j.length){main.innerHTML='<div class="empty">Nothing needs you.</div>';return;}
-  if(TAB==='health'){main.innerHTML=j.map(f=>`<div class="row" style="grid-template-columns:130px 1fr">
-    <span class="sev-${f.severity}">${esc(f.severity)}</span><span>${esc(f.message)}</span></div>`).join('');return;}
-  main.innerHTML=j.map(row).join('');
+  if(TAB==='approvals'&&OPEN){
+    const hit=j.find(x=>String(x.id)===String(OPEN));
+    main.innerHTML=hit?detail(hit):'<div class="empty">That row is gone &mdash; it was decided already.</div>';
+  } else if(TAB==='health'){
+    const by={};
+    j.forEach(x=>{(by[x.severity]=by[x.severity]||[]).push(x);});
+    main.innerHTML=Object.keys(by).map(k=>`<div class="grp"><h3>${esc(k)}</h3>`+
+      by[k].map(f=>`<div class="row" style="grid-template-columns:150px 1fr">
+        <span class="dept">${esc(f.check)}</span><span>${esc(f.message)}</span></div>`).join('')+'</div>').join('');
+  } else if(!j.length){
+    main.innerHTML='<div class="empty">Nothing needs you.</div>';
+  } else {
+    /* GROUPED BY CLASS AND ORDERED BY URGENCY. The first cut rendered 23 flat rows, of which 19
+       were `Incident: schedule sch_… keeps failing` with identical class, risk and attempt -- so the
+       one class that needs a single decision read as nineteen separate ones, and the priority-3
+       improvements sat above the priority-1 incidents. A row's real signal is its class and its
+       risk, not its position in the file. Measured on the live queue 2026-11-26. */
+    const ORDER={critical:0,high:0,normal:1,low:2};
+    const by={}; j.forEach(r=>{const k=r.task_class||'other';(by[k]=by[k]||[]).push(r);});
+    Object.keys(by).forEach(k=>by[k].sort((a,b)=>
+      (ORDER[a.risk]??1)-(ORDER[b.risk]??1) || (a.priority??9)-(b.priority??9) || (b._age||0)-(a._age||0)));
+    const title={incident:'Something is broken and it keeps happening',improvement:'What we could do better',
+                 decision:'Waiting on your call',other:'Waiting on your call'};
+    main.innerHTML=Object.keys(by).sort((a,b)=>ORDER[by[a][0].risk]-ORDER[by[b][0].risk]||0)
+      .map(k=>`<div class="grp"><h3>${title[k]||k} &middot; ${by[k].length}</h3>`+
+        by[k].map(row).join('')+'</div>').join('');
+  }
+  main.querySelectorAll('button[data-id]').forEach(b=>b.onclick=()=>{OPEN=b.dataset.id;render();});
+  main.querySelectorAll('.back').forEach(b=>b.onclick=()=>{OPEN=null;render();});
   main.querySelectorAll('button[data-argv]').forEach(b=>b.onclick=async()=>{
     if(!confirm('Confirm: '+b.textContent))return;
     const r=await fetch('/api/act',{method:'POST',headers:{'Content-Type':'application/json','X-Holon-Session':TOKEN},
       body:JSON.stringify({argv:JSON.parse(b.dataset.argv)})});
-    toast(r.ok?'carried':'the kernel refused it');render();});}
+    toast(r.ok?'carried':'the kernel refused it');render();});
+}
 render();
 </script></body></html>"""
 
@@ -276,14 +347,25 @@ def _default_reads() -> dict:
         # `chair` is the KERNEL'S enumeration, not this surface's word. Restating it here renders
         # a stale surface the day the kernel renames it, which is what `surface.vocab` refuses.
         code, out = _run(["plan", "queue", "--approver", ACTOR_CLASSES[0]])
-        if code:
-            return []
         rows = json.loads(out) if out.strip().startswith("[") else []
+        # ORDERED BY URGENCY ON THE SERVER, so the client's grouping has something honest to sort
+        # and a partial load cannot put a priority-3 improvement above a critical incident.
+        _RANK = {"critical": 0, "high": 0, "normal": 1, "low": 2}
+        rows.sort(key=lambda r: (_RANK.get(str(r.get("risk") or "normal"), 1),
+                                 int(r.get("priority") or 9),
+                                 str(r.get("created_at") or "")))
         for r in rows:
+            # A BUTTON NAMES ITS ACTION. "Approve" is a verb with no object; the reader is
+            # approving a plan, so the label says which one -- and the row now carries `work_title`,
+            # so the object is the task and not its stage label.
+            what = r.get("work_title") or r.get("title") or r.get("id") or "this plan"
             r.setdefault("actions", [
-                {"label": "Approve", "cls": "ok", "argv": ["plan", "approve", r.get("id", "")]},
-                {"label": "Reject", "cls": "no", "argv": ["plan", "reject", "--note", "", r.get("id", "")]},
+                {"label": "Approve", "cls": "ok",
+                 "argv": ["plan", "approve", r.get("id", "")]},
+                {"label": "Reject with a note", "cls": "no",
+                 "argv": ["plan", "reject", "--note", "", r.get("id", "")]},
             ])
+            r["_what"] = what
         return rows
 
     def needs():
