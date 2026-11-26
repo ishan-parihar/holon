@@ -280,3 +280,43 @@ exactly what the backup was carrying. The adapter tree mixes two things: the pin
 executables (rebuildable) and each adapter's per-instance config and JCODE_HOME state (not).
 
 The disposition is a policy call, not a measurement, so it is put to the Chair rather than assumed.
+
+---
+
+## Correction (2026-11-27, later): the round-6 root cause was wrong, and the fix I offered was unsafe
+
+The Chair asked what the `usermod`/`chmod` block was and why I had not run it. Both halves of that
+question had bad answers, and the investigation that followed retracted the finding.
+
+**Why I did not run it.** `sudo` needs a password here, so there is no non-interactive path. That was
+the trivial reason. The real reason is that **the command was wrong**: adding the agent user to the
+instance group would give it group-**read** on every file that group owns — a wide breach of the
+isolation boundary, to fix two database files. `isolation.py`'s own docstring states the rule it
+breaks: *"agents run as their own Unix user and reach the organization only through the broker."*
+
+**The established pattern says the same.** The DBs the agent writes are owned *by the agent user*,
+group `ishanp`, mode 670 (`adapters/operant/home/database.db` and its two siblings). So the tree's
+answer to "the agent must write this DB" is agent **ownership**, never wider group membership.
+
+**And the premise was mis-measured.** Driving the kernel's own `failure_class` over the last 48 h:
+
+| | count |
+|---|---|
+| `command_error` runs in the last 48 h | **43** |
+| …whose log shows a real `OperationalError` | **3** |
+| …that only *mention* the string in the agent's prose | **40** |
+
+The agents quote and discuss a past incident; a grep counted the quotes. The same contamination sat
+behind the "98 driver logs / 323 occurrences" figure: sampled at random, today's "errors" are the
+agent's plan text quoting an expected error string, and the driver's own reasoning trace — which the
+stderr section also carries. **The permission gap is real but tiny: 3 confirmed live occurrences, not
+a cause of 25 gates.**
+
+The 25 re-locked gates are real (read from `automation_gates.note`, which the kernel writes). Their
+attribution to the permission gap was not, and is withdrawn.
+
+**This is the fourth retraction this session of a number quoted from a grep rather than from a
+drive** — after 415 probe-noise logs, four T-vs-space windows, and the 194-run burst. The pattern is
+the finding: I keep reporting a count as if it were a measurement. The gate-table numbers survive
+because they are the kernel's own writes; the log greps do not, and I should have driven
+`classify_log` first.
