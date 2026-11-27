@@ -55,7 +55,7 @@ a pipeline's** — you propose with evidence, you do not reach around it.
 `references/moves.md` says what each move owes — read it before you perform one.
 
 **Cost decides the lane.** A body's repeated work becomes a command: `script` runs it with no body
-and no tokens.
+and no tokens. The brief carries the rule in full — this is the summary.
 
 ## Principles
 
