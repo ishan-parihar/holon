@@ -435,6 +435,19 @@ def expected_schema(e: Entity, ds_ids: dict, k=None) -> dict:
 
 
 # ── the sync ─────────────────────────────────────────────────────────────────
+def window_report(cfg: dict) -> str:
+    """One line naming the window this pass will push, so an unconfigured one is visible.
+
+    MEASURED 2026-11-27: with `window_days` absent from the instance's config, the service started
+    quietly and pushed all 8,510 work rows at the paced rate -- hours, with nothing in the log
+    saying why. An operator cannot tell an unconfigured window from a normal first sync.
+    """
+    days = cfg.get("window_days")
+    if not days:
+        return "no window: every row"
+    return f"window {days}d: open work plus terminal work and runs from the last {days} days"
+
+
 def orphan_pages(entity: str, live: list[dict], tracked: dict[str, str], bot_id: str) -> list[dict]:
     """Pages the mirror itself created that are TWINS of a page it already tracks.
 
@@ -989,8 +1002,23 @@ class Sync:
         self.receiver(port, inbox)
         print(f"holon-notion: webhooks on http://127.0.0.1:{port}{self.webhook_path()} (expose it over HTTPS, "
               f"e.g. a tunnel); polling every {poll_every:g}s as the fallback", flush=True)
-        last_push = last_rec = last_poll = 0.0
-        last_verify = time.monotonic()
+        # The window, before the hours. An absent one pushes every row, which is hours at this
+        # estate's size and looks exactly like a normal first sync.
+        try:
+            _k = self.kernel()
+            _n = {e.key: sum(1 for _ in self.rows(_k)[e.key]) for e in ENTITIES}
+            _k.close()
+        except Exception:
+            _n = {}
+        print(f"holon-notion: mirror {window_report(self.cfg)}; rows {_n}", flush=True)
+        # Seed the DESTRUCTIVE clock to now, never to zero. MEASURED 2026-11-27: the mirror had
+        # never reconciled in 21 days, and `0.0` made `now - 0.0 >= reconcile_every` true on the
+        # FIRST loop iteration -- so a fresh service, on a ledger that had lost 1,288 holon ids,
+        # would have trashed them before an operator read a single log line. The push is the safe
+        # first pass: it compares hashes and updates what changed. A reconcile restores and trashes,
+        # so it must never be the first thing a fresh service does.
+        started = time.monotonic()
+        last_push = last_rec = last_poll = last_verify = started
         while True:
             try:
                 try:

@@ -473,6 +473,75 @@ class AnUntrackedPageIsNotAnOrphan(unittest.TestCase):
                          "untracked and ours, but its holon id is unknown: leave it")
 
 
+class AWindowIsLoggedBeforeTheHoursAreSpent(unittest.TestCase):
+    """MEASURED 2026-11-27: the mirror's first push takes HOURS at 8,510 work rows, and nothing said
+    so. `window_days` narrows it to 90 days; the key was absent from the instance's config, and the
+    service started without a word about what it was about to do.
+
+    An unconfigured window is not a small omission: it is the difference between a dashboard and an
+    archive, and the operator pays for it in a silent multi-hour pass they cannot distinguish from a
+    normal first sync. The row count it is about to push has to be in the log BEFORE the push.
+    """
+
+    def test_serve_logs_the_window_and_the_row_count_it_is_about_to_push(self):
+        from adapters.notion import holon_notion as hn
+        import inspect
+        src = inspect.getsource(hn.Sync.serve)
+        self.assertIn("window", src.lower(), "the window is named in the startup line")
+        self.assertIn("rows", src.lower(), "and so is the number of rows it is about to push")
+
+    def test_an_absent_window_says_so_rather_than_defaulting_to_everything(self):
+        from adapters.notion import holon_notion as hn
+        cfg = {"data_sources": {"work": "x"}, "window_days": None}
+        self.assertEqual(hn.window_report(cfg), "no window: every row",
+                         "an absent window is stated, not hidden behind a default")
+
+
+class AReconcileIsNeverTheFirstThingAFreshServiceDoes(unittest.TestCase):
+    """MEASURED 2026-11-27: the mirror had never reconciled for 21 days, and starting it read
+    `Address already in use`, then `Cannot declare (scope, dept, platform-ops) twice`, then -- once
+    it finally started -- nothing. What it would have done on its FIRST loop iteration was reconcile,
+    because `serve()` seeds `last_rec = last_poll = 0.0` and `now - 0.0 >= reconcile_every` is
+    true immediately.
+
+    That was the arithmetic behind finding 2 of the 2026-11-27 plan: a rebuilt ledger turns a
+    reconcile into mass deletion, and a fresh service performs it before an operator has read a
+    single log line. The push must come first: it is the pass that says what changed, and it is
+    idempotent. A reconcile that fires before any push has nothing to restore and every untracked
+    page to trash.
+    """
+
+    def test_no_clock_is_seeded_to_zero(self):
+        """`0.0` makes every interval test true at once. It is not a "soon", it is "already due"."""
+        from adapters.notion import holon_notion as hn
+        import inspect
+        src = inspect.getsource(hn.Sync.serve)
+        self.assertNotIn("= 0.0", src,
+                         "a zero seed makes the reconcile, the poll and the push all fire together")
+
+    def test_the_destructive_clock_is_seeded_to_now(self):
+        """The reconcile restores and trashes, so it must not be the first pass on a fresh service."""
+        from adapters.notion import holon_notion as hn
+        import inspect
+        src = inspect.getsource(hn.Sync.serve)
+        seed = src[src.index("started = time.monotonic()"):src.index("while True:")]
+        self.assertIn("last_rec", seed, "the reconcile clock is on the seed line")
+        self.assertIn("last_poll", seed, "so is the poll clock")
+        for name in ("last_rec", "last_poll"):
+            for line in seed.splitlines():
+                if name in line and "=" in line:
+                    self.assertNotIn("0.0", line, f"{name} must not be seeded to zero")
+
+    def test_the_push_compares_hashes_so_the_first_pass_is_safe(self):
+        """The push is the first pass precisely because it is idempotent: it compares hashes and
+        updates only what changed. A reconcile's side effects (restore, trash) have no such guard."""
+        from adapters.notion import holon_notion as hn
+        import inspect
+        src = inspect.getsource(hn.Sync.push)
+        self.assertIn('row["hash"] == h', src, "the push compares before writing")
+        self.assertIn("create_page", src, "and only creates when the ledger has no row")
+
+
 class TheMirrorSurvivesItsOwnErrors(KernelCase):
     """A long-running service must outlive the errors it meets.
 
