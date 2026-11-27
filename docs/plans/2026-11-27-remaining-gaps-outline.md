@@ -191,6 +191,20 @@ spent.
 **If we skip it:** The first push is a multi-hour surprise, and the operator watches a log that says
 nothing about why.
 
+**MEASURED 2026-11-27T08:55 IST, live, with the fix on: the first push takes over ten minutes, and
+the liveness stamp does not move while it runs.** `serve()`'s `.clock/last_tick` is written at the
+*end* of the try block -- AFTER the push -- so a `push()` that takes an hour leaves the stamp frozen
+for an hour. `holon doctor` and the heartbeat would report the mirror as dead while it is doing the
+heaviest work it will ever do. Measured on the live instance: 2 seconds of CPU in 317, one
+established Notion connection, 7 rows hashed, three log lines, and `last_tick` unchanged over five
+seconds.
+
+**The mirror that is working reads exactly like the mirror that died.** This is round 18 of the
+ledger inverted -- `_notion_mirror` had two branches and a dead one read as an erroring one -- and
+it is the same class: a liveness signal that cannot distinguish the two states. **Fix:** stamp
+`last_tick` from the push's own progress (every N rows, or on every API call), not once per loop
+iteration.
+
 ---
 
 ### 8. The KB declares thirteen stores; nothing remembers why
