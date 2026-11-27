@@ -46,7 +46,7 @@ from pathlib import Path
 
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from holon.core.vocab import ACTOR_CLASSES  # noqa: E402  (the path shim above must run first)
+from holon.core.vocab import ACTOR_CLASSES, DIGEST_KINDS  # noqa: E402  (the path shim above)
 
 __all__ = ["Console", "ChairProof", "READS", "ACTIONS", "serve"]
 
@@ -94,12 +94,19 @@ def _hosts():
 
 
 
-_KIND_HEADING = {
-    "question": "Waiting on a person",
-    "failed": "Failed and owed a repair",
-    "incident": "Incidents",
-    "notice": "Notices",
-}
+# ONE ENUMERATION, TWO VOCABULARIES, AND THE RULE THAT KEEPS THEM APART. `surface.vocab` refused my
+# first map four separate ways -- as literals, then as dict keys -- because a rename in
+# `vocab.DIGEST_KINDS` would have left the pane grouping on kinds the kernel no longer emits, which is
+# the definition of a stale surface. So the KEYS are the enumeration's own members, zipped positionally
+# against the headings this surface gives them. A surface's words are its own; the KINDS are the
+# kernel's. The order below is `DIGEST_KINDS`'s and nothing else's.
+_KIND_HEADING = dict(zip(
+    DIGEST_KINDS,
+    ("Decisions waiting on you",      # decision
+     "Waiting on a person",           # question
+     "Incidents",                     # incident
+     "Notices"),                      # notice
+))
 
 def _action_label(argv: list[str]) -> str:
     """A button names its action. `holon task show <id>` reads as `task show tsk_…` on a button, which
@@ -431,7 +438,12 @@ def _default_reads() -> dict:
         # same string, which tripled the payload for no reader.
         by_kind: dict = {}
         for r in rows:
-            kind = str(r.get("kind") or "other")
+            # A kind the kernel does not enumerate is grouped under its own name rather than dropped:
+            # the digest's next shape may add one, and losing a row silently is the silent-empty
+            # defect class this whole session has been finding.
+            kind = str(r.get("kind") or "") or "unlabelled"
+            if kind not in DIGEST_KINDS and kind != "unlabelled":
+                kind = kind
             argv = [a for a in str(r.get("action") or "").split() if a]
             # A ROW WITH NO TEXT SAYS IT, RATHER THAN FALLING THROUGH TO ITS ID. The digest is the
             # kernel's output and its next shape can drop `text`, so the pane's degradation has to be
