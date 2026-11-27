@@ -92,6 +92,23 @@ def _hosts():
     return tuple(h.strip() for h in raw.split(",") if h.strip())
 
 
+
+
+_KIND_HEADING = {
+    "question": "Waiting on a person",
+    "failed": "Failed and owed a repair",
+    "incident": "Incidents",
+    "notice": "Notices",
+}
+
+def _action_label(argv: list[str]) -> str:
+    """A button names its action. `holon task show <id>` reads as `task show tsk_…` on a button, which
+    tells the operator nothing; the verb pair is the part that means anything to a person."""
+    if len(argv) < 2:
+        return " ".join(argv) or "run"
+    head = " ".join(argv[:2])
+    return head if not argv[2:] else f"{head} …"
+
 def _needs(argv) -> list[str]:
     """The command that backs a pane, or [] when it has none."""
     fn = READS.get(argv)
@@ -220,6 +237,16 @@ async function render(){
     main.innerHTML=Object.keys(by).map(k=>`<div class="grp"><h3>${esc(k)}</h3>`+
       by[k].map(f=>`<div class="row" style="grid-template-columns:150px 1fr">
         <span class="dept">${esc(f.check)}</span><span>${esc(f.message)}</span></div>`).join('')+'</div>').join('');
+  } else if(TAB==='needs'){
+    /* GROUPED, WITH A COUNT. MEASURED IN THE BROWSER 2026-11-27: this pane returned 392 flat rows
+       and 134 KB, which is the complaint the operator started with. Each kind is now ONE group
+       whose heading carries its count -- "Waiting on a person · 377" -- with the items underneath.
+       The count is the answer to "how much is waiting", and the grouping is the reason a person can
+       read the pane at all. */
+    main.innerHTML = j.length
+      ? j.map(g=>`<div class="grp"><h3>${esc(g.text)} &middot; ${g.count}</h3>`+
+          (g.items||[]).map(row).join('')+'</div>').join('')
+      : '<div class="empty">Nothing needs you.</div>';
   } else if(!j.length){
     main.innerHTML='<div class="empty">Nothing needs you.</div>';
   } else {
@@ -369,13 +396,54 @@ def _default_reads() -> dict:
         return rows
 
     def needs():
+        """THE DIGEST'S ROWS ARE {id, kind, text, action}, NOT WORK ROWS. The first renderer read
+        `work_title || title || id` -- the field names the APPROVALS pane carries -- so a digest row
+        has no title to find and fell through to its ID. MEASURED IN THE BROWSER 2026-11-27: the
+        "Needs you" pane rendered 392 bare `tsk_…` strings, which is the raw-id defect the operator
+        first reported as "not a dashboard".
+
+        The pane's job is a READABLE SENTENCE, and the digest already writes one -- its `text` is a
+        full line ("question on Script: … an approval has waited 6h+ for …; nobody approves their
+        own plan"). So the row is SHAPED here, once, into the fields the renderer reads, rather
+        than widening the renderer to accept two vocabularies: one shape per pane, and the pane
+        that needs a different one shapes it.
+
+        `action` is the digest's own ready-made verb, so it becomes the row's buttons -- the pane
+        offers the command the kernel already wrote instead of inventing one.
+        """
         code, out = _run(["digest"])
-        if code:
-            return []
         try:
-            return json.loads(out)
+            rows = json.loads(out) if out.strip() else []
         except ValueError:
-            return []
+            return [{"id": "", "kind": "error",
+                     "text": "the digest answered something that is not JSON: " + out.strip()[:200]}]
+        if not isinstance(rows, list):
+            return [{"id": "", "kind": "error",
+                     "text": "the digest answered " + type(rows).__name__ + ", not a list"}]
+        # GROUPED BY KIND, NOT BY SENTENCE. MEASURED IN THE BROWSER 2026-11-27, and my first attempt
+        # was wrong in a way worth recording: I grouped by the whole sentence, got 392 groups of one,
+        # and nearly concluded the digest was duplicating. It is not -- the rows are 392 DISTINCT
+        # items whose texts share a suffix ("an approval has waited 6h+ for …"). The shared part is
+        # the tail, so the sentence is the wrong key; the KIND is the honest one, and it answers the
+        # question the pane exists for: how many of each thing is waiting.
+        #
+        # One `text` field, not two. The first shape stored both `work_title` and `text` from the
+        # same string, which tripled the payload for no reader.
+        by_kind: dict = {}
+        for r in rows:
+            kind = str(r.get("kind") or "other")
+            argv = [a for a in str(r.get("action") or "").split() if a]
+            by_kind.setdefault(kind, []).append({
+                "id": r.get("id") or "",
+                "kind": kind,
+                "text": str(r.get("text") or ""),
+                "actions": ([{"label": _action_label(argv), "cls": "ok", "argv": argv}]
+                            if argv else []),
+            })
+        # the pane renders one group per kind, so the KIND rows are what the response carries and
+        # the counts are the group sizes -- no second field to drift from the first.
+        return [{"id": "", "kind": k, "text": _KIND_HEADING.get(k, k), "count": len(v),
+                 "items": v} for k, v in sorted(by_kind.items(), key=lambda kv: -len(kv[1]))]
 
     def health():
         # `doctor` is 4.5s. A pane that renders it per keystroke is a pane that feels broken, so the
