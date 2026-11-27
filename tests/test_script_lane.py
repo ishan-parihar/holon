@@ -885,6 +885,25 @@ class DoctorDoesNotCallAScriptWorkUnstaffed(ScriptWorkCase):
                          f"doctor reported a script work as unstaffed: {unstaffed} — and an "
                          f"unstaffed error opens an incident, which is a body-waking work")
 
+    def test_a_department_with_no_executor_is_not_unstaffed_either(self):
+        """The case the exemption EXISTS for. `eng` has two executors, so the ordinary staff check
+        passes there with or without the exemption — and a guard whose fixture can pass either way
+        cannot fail when the exemption is removed (measured: mutation M17 survived). A department
+        with nobody who performs `execute` is the department that would open the incident."""
+        from holon.integrity import doctor
+        self.k.org.create_dept("ops", "Operations", "Runs the standing jobs")
+        head = self.k.org.hire(name="Eve", title="Head of Operations", dept="ops",
+                               job_description=JD, roles=["head", "planner"], driver="fake",
+                               reason="founding HOD", status="active")["id"]
+        r = self.k.add_script_work("Nightly count", "count the lines", "wc -l < in.txt",
+                                   dept="ops", workdir=str(self.workdir), author="emp:" + head)
+        self.k.work.decide(r["approval"]["id"], "approve", "counting is fine")
+        findings = doctor.run(self.k)
+        unstaffed = [f for f in findings if f.get("check") == "graph.unstaffed"]
+        self.assertEqual(unstaffed, [],
+                         f"doctor reported a script work as unstaffed: {unstaffed} — the kernel "
+                         f"runs it, and an unstaffed error opens an incident")
+
 
 class ARetroMayNameACommand(ScriptWorkCase):
     """The terminal step of the loop: a body says "this repeated job should be a command" and THIS
@@ -1077,12 +1096,37 @@ class AScriptKeepsItsOwnResult(ScriptWorkCase):
     """
 
     def test_a_long_output_keeps_its_beginning_and_its_end(self):
-        from holon.execution.service import _keep_both_ends
-        text = "HEAD-MARKER\n" + ("x" * 20_000) + "\nTAIL-MARKER\n"
-        kept = _keep_both_ends(text, 2000)
-        self.assertIn("HEAD-MARKER", kept, "the beginning of the output was thrown away")
-        self.assertIn("TAIL-MARKER", kept, "the end of the output was thrown away")
-        self.assertIn("characters elided", kept, "the record must say how much it dropped")
+        """The guard is on the CALL SITE, not on the helper. A guard on `_keep_both_ends` alone
+        passes when the helper is right and `run_script` never calls it — which is exactly the
+        shape of the original defect (the last 8000 characters). Measured: reverting the call site
+        to `output[-SCRIPT_OUTPUT_CHARS:]` left the helper-only guard green."""
+        from holon.execution.service import SCRIPT_OUTPUT_CHARS
+        # LONGER than the cap, or nothing is elided and the guard cannot tell the two shapes apart
+        n = SCRIPT_OUTPUT_CHARS + 5000
+        long_run = ("python3 -c \"import sys; sys.stdout.write('HEAD-MARKER\\n');"
+                    "sys.stdout.write('x' * %d); sys.stdout.write('\\nTAIL-MARKER\\n')\"" % n)
+        r = self.script_work(command=long_run)
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        self.k.tick(foreground=True)
+        node = self.k.work.latest(r["work"]["id"], "execute")
+        doc = (self.k.work.output(node["id"]) or {}).get("documentation", "")
+        self.assertIn("HEAD-MARKER", doc, "the beginning of the command's output was thrown away")
+        self.assertIn("TAIL-MARKER", doc, "the end of the command's output was thrown away")
+
+    def test_the_kept_output_fits_the_contract_it_is_written_into(self):
+        """The truncation bound and the field it fills are one decision, and they were two.
+
+        `SCRIPT_OUTPUT_CHARS` was 262_144 while `contract.MAX_DOC_CHARS` is 200_000, so a command
+        that printed more than 200,000 characters produced a result the contract REFUSED —
+        measured, the work recorded "result contract breach: 'documentation' exceeds 200000
+        characters" and the command's output was lost entirely. Worse than the tail-only defect the
+        truncation was meant to fix. The bound now derives from the ceiling; this asserts they agree.
+        """
+        from holon.core import contract
+        from holon.execution.service import SCRIPT_OUTPUT_CHARS
+        self.assertLessEqual(SCRIPT_OUTPUT_CHARS + 8, contract.MAX_DOC_CHARS,
+                             "the kept output plus its ``` fences exceeds the contract's ceiling, "
+                             "so a long-running command's result is refused rather than recorded")
 
     def test_a_short_output_is_kept_whole(self):
         from holon.execution.service import _keep_both_ends
