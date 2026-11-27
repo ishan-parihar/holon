@@ -126,20 +126,32 @@ the other, and nothing names which.
 
 ## Should fix
 
-### 5. `816 Stage Cells` against a canon of four drive cells
+### 5. `816 Stage Cells` against a canon of four drive cells — ANSWERED, and my framing was wrong
 
 **What this is:** The `Stage Cells` data source holds **816 rows**. The genome's canon declares
 **four** drive cells.
 
-**Problem:** Either the store describes something the four-cell model does not (in which case the
-genome is incomplete), or it holds something the genome no longer models (in which case it is
-cruft). Both need the operator; neither is safe to assume.
+**Problem — and the correction first:** I framed this as a conflict between a store and a genome.
+Measured 2026-11-27T08:00 IST, the store is not describing drive cells at all. Its `Key` column
+names them `cell-<line>-<rung>`, and its `Stage #` column counts **1..17 with every rung present and
+48 rows at each**: **816 = 48 stage lines × 17 rungs**, each key unique.
 
-**Fix:** Read a sample of the 816 against the four cells, report the count per cell, and let the
-operator say which shape it is. Then either extend the genome or archive the rows.
+So the store holds one row per (line, rung) cell of the ladder the canon already describes — 48 lines
+against the genome's **15**, 17 rungs against its **17**, and 10 altitudes (Spiral:
+infrared…turquoise) against the genome's **4 drive cells**. **Three vocabularies are stacked in one
+property set**, and "4 drive cells" was my own conflation of a different axis of the same canon.
 
-**If we skip it:** The largest store in the canon is unexplained, and any aggregate over it (a
-count, a reading) silently mixes two models.
+**Fix:** not "extend or archive" — decide which of the three vocabularies the store carries, and name
+it. It is a `Stage Cells` table keyed by line and rung, and its `Altitude` column carries a Spiral
+reading the genome has no field for. The genome's 15 lines and 4 drive cells are a different cut of
+the same material, not a contradiction of it.
+
+**What is now settled:** the store is complete and self-consistent (48 × 17, unique keys, no gaps),
+so it is not cruft and it is not a stale excerpt. The B copy's 37 rows are the stale excerpt — they
+are 37 specific `(line, rung)` cells.
+
+**If we skip it:** The largest store in the canon is read with the wrong question, and the 15-vs-48
+and 4-vs-10 differences are the actual gaps — in the genome's own vocabulary, not in Notion.
 
 ---
 
