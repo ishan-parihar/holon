@@ -120,6 +120,8 @@ be safe. A move performed without these is a preference with a command on it.
   run, `$holon operation add "<title>" --intent "<what each firing does>" --dept <slug> --command
   "<cmd>"` for a recurring one. The kernel is the worker and no body is woken, so the job costs
   nothing per firing. A job that still needs judgment stays a body, and says why with `--why`.
+  Every stage's brief states the rule in full — this is the summary, not the second copy.
+
 - **A capability several departments keep running is a unit, not a copy.** `$holon bylaws draft
   <slug> --charter "<what it is for>" --service "<what it runs>" --command "<cmd>"` proposes it; it lands in `bylaws/drafts/` and seeds
   nothing until `$holon bylaws promote <slug>` (Chair) and `$holon bylaws sync` loads it. The draft

@@ -21,9 +21,9 @@ narrowest layer that fixes the problem, so other departments are not affected.
    one run) and `holon operation add` (the Chair's, recurring); name the ACTION and the kernel
    files it through the right one. A capability several departments should share is a unit:
    `holon bylaws draft` proposes it and `holon bylaws promote` (the Chair's) lands it, so name
-   that as an action too and the executor runs the draft. A body's repeated work becomes a
-   command: `script` runs it with no body and no tokens. Every stage's brief states the rule and
-   the measured price in full.
+    that as an action too and the executor runs the draft. A body's repeated work becomes a command:
+    `script` runs it with no body and no tokens. Every stage's brief states the rule and
+    the measured price in full.
 
 Changes that widen authority, or alter a bylaws profile used by every department, go to the
 approver the autonomy policy names: the Chair by default.
