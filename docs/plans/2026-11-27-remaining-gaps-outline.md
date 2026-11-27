@@ -51,6 +51,16 @@ an operator can see the push/reconcile order in the log. Then find the cause: is
 `holon backup`'s trees, and did a migration or a rebuild drop rows? Read `backup.py`'s TREES
 (`adapters` is in it) and the databases-ride-their-own-copy line against the actual file.
 
+**A second consequence, measured the same day, and it is the more dangerous one.** `push()` decides
+"new or update" by joining on `(entity, holon_id)`; a row the ledger does not have is a **create**.
+Measured 2026-11-27T07:30 IST: **1,676 live work pages, 1,144 of whose `Holon ID` is a live kernel
+task id and is absent from the ledger**. So the next push does not merely re-push those rows — it
+creates a *second* page for each, taking the Work database from 1,676 to **2,820** pages, with no
+way to tell the pairs apart except by title. **The mirror must not be started until the ledger is
+repaired or deliberately rebuilt.** This is now the blocking fact for the whole mirror row, and it
+is not a deletion risk but a duplication one: the ledger's loss is invisible in the data and
+corrupts every pass it touches.
+
 **If we skip it:** The next ledger loss restarts the same arithmetic, and the mirror that has never
 reconciled for 21 days is the one operator-visible surface for the Chair.
 
