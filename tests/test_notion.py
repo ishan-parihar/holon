@@ -410,6 +410,69 @@ class TheWindowNarrowsWhatReachesNotion(NotionMirror):
         self.assertNotIn("Long finished", titles)
 
 
+class AnUntrackedPageIsNotAnOrphan(unittest.TestCase):
+    """MEASURED 2026-11-27: the ledger in sync.db holds 806 pages against 2,094 live in Notion --
+    1,288 Work pages untracked, every one of them edited by us. `reconcile()` decided a page is
+    an orphan by ITS OWN page_id being absent from the ledger, so on the next reconcile all
+    1,288 would be trashed; the count had already fallen 2052 -> 1676 while the mirror ran.
+
+    The legitimate orphan is a create whose reply was lost and then retried, which leaves TWO
+    pages for ONE holon id. That is distinguishable, because every page carries `Holon ID`: a
+    page whose holon id the ledger knows is a drifted page_id -- ledger loss, or a recreated
+    page -- and re-tracking it is safe. Only a page whose holon id no ledger row holds is an
+    orphan.
+    """
+
+    BOT = "bot-123"
+
+    def page(self, pid, edit_by=None, hid=None):
+        return {"id": pid, "last_edited_by": {"id": edit_by} if edit_by else None,
+                "properties": {"Holon ID": {"type": "rich_text",
+                                           "rich_text": [{"plain_text": hid}] if hid else []}}}
+
+    def test_a_page_whose_holon_id_the_ledger_knows_is_never_trashed(self):
+        """A page whose holon id IS tracked -- even under a different page_id -- is ledger drift,
+        and re-tracking it is safe. Trashing it is what lost 1,288 pages' worth of intent."""
+        live = [self.page("p-new", self.BOT, "tsk_A")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-old"}, self.BOT), [],
+                         "its row exists; the page_id drifted, so re-track it -- never trash it")
+
+    def test_one_live_page_for_an_untracked_holon_id_is_left_alone(self):
+        """A ledger that lost 1,288 page_ids must not read as 1,288 orphans. One page for one
+        untracked holon id is ambiguous -- ledger loss, or a page this mirror never made."""
+        live = [self.page("p-lost", self.BOT, "tsk_GHOST")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-known"}, self.BOT), [])
+
+    def test_one_live_page_for_a_tracked_holon_id_under_a_new_page_id_is_left_alone(self):
+        """Ledger drift, not an orphan: the row exists and the page_id moved. Re-track it."""
+        live = [self.page("p-new", self.BOT, "tsk_A")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-old"}, self.BOT), [])
+
+    def test_a_page_a_human_edited_is_not_ours(self):
+        live = [self.page("p-human", "someone-else", "tsk_GHOST")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-known"}, self.BOT), [])
+
+    def test_a_page_with_no_holon_id_is_not_ours_to_decide(self):
+        live = [self.page("p-noid", self.BOT, None)]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-known"}, self.BOT), [],
+                         "no holon id means we cannot tell whose it is: leave it")
+
+    def test_a_twin_of_a_tracked_page_is_the_orphan(self):
+        """The legitimate orphan: a create whose reply was lost and was retried. Two pages, one
+        holon id, one tracked page_id -- and the tracked one is the one that stays."""
+        live = [self.page("p-kept", self.BOT, "tsk_A"), self.page("p-twin", self.BOT, "tsk_A")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-kept"}, self.BOT),
+                         [live[1]], "the twin goes; the tracked page stays")
+
+    def test_an_untracked_page_is_not_trashed_when_its_holon_id_is_unknown(self):
+        """This is the whole point: a ledger that lost 1,288 page_ids must not read as 1,288
+        orphans. A holon id no ledger row names is ambiguous, and ambiguity is not permission
+        to delete."""
+        live = [self.page("p-lost", self.BOT, "tsk_LOST")]
+        self.assertEqual(hn.orphan_pages("work", live, {"tsk_A": "p-other"}, self.BOT), [],
+                         "untracked and ours, but its holon id is unknown: leave it")
+
+
 class TheMirrorSurvivesItsOwnErrors(KernelCase):
     """A long-running service must outlive the errors it meets.
 

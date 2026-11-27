@@ -435,6 +435,44 @@ def expected_schema(e: Entity, ds_ids: dict, k=None) -> dict:
 
 
 # ── the sync ─────────────────────────────────────────────────────────────────
+def orphan_pages(entity: str, live: list[dict], tracked: dict[str, str], bot_id: str) -> list[dict]:
+    """Pages the mirror itself created that are TWINS of a page it already tracks.
+
+    An orphan is a create whose reply was lost and was then retried: TWO live pages sharing ONE
+    holon id, where one of them is the page the ledger tracks. The other is the orphan.
+
+    `reconcile()` decided this by the page's OWN id being absent from the ledger. Measured
+    2026-11-27, that reads 1,288 Work pages as orphans -- a rebuilt ledger lost their page_ids, and
+    every page the mirror could not account for by page_id qualified. On the holon id the two cases
+    are distinguishable, and only one of them is permission to delete:
+
+    * two live pages for one tracked holon id -> the one that is NOT the tracked page_id is a twin;
+    * one live page for a tracked holon id under a different page_id -> LEDGER DRIFT. Re-track it.
+    * one live page whose holon id the ledger never tracked -> AMBIGUOUS (a lost ledger, or a page
+      this mirror never made). Leave it. Ambiguity is not permission to delete.
+    * a page a human or another integration edited is not ours.
+    * a page with no holon id is not the mirror's to decide.
+
+    So this function must see the whole live set, not one page at a time: the twin is only a twin
+    because a sibling shares its holon id.
+    """
+    by_hid: dict[str, list[dict]] = {}
+    for pg in live:
+        hid = plain((pg.get("properties") or {}).get("Holon ID"))
+        if hid:
+            by_hid.setdefault(hid, []).append(pg)
+    out: list[dict] = []
+    for hid, pages in by_hid.items():
+        ours = [pg for pg in pages
+                if (pg.get("last_edited_by") or {}).get("id") == bot_id]
+        if len(pages) < 2:
+            continue                      # no sibling: drift or unknown, neither is an orphan
+        known_id = tracked.get(hid)
+        if known_id and any(pg["id"] == known_id for pg in pages):
+            out.extend(pg for pg in ours if pg["id"] != known_id)
+    return out
+
+
 class Sync:
     def __init__(self, home: Home, notion: Notion | None = None):
         self.home = home
@@ -797,12 +835,24 @@ class Sync:
                 live = self.notion.query(ds)
                 seen = {p["id"] for p in live}
                 known = {r[0] for r in self.db.execute("SELECT page_id FROM pages WHERE entity=?", (e.key,))}
+                tracked = {r[0]: r[1] for r in
+                           self.db.execute("SELECT holon_id, page_id FROM pages WHERE entity=?", (e.key,))}
+                for p in orphan_pages(e.key, live, tracked, self.cfg.get("bot_id")):
+                    self.notion.update_page(p["id"], in_trash=True)
+                    self.log("orphan", f"{e.key} page {p['id']} was ours and a twin of a tracked page; trashed")
+                    out["orphans"] += 1
                 for p in live:
                     by_us = (p.get("last_edited_by") or {}).get("id") == self.cfg.get("bot_id")
-                    if by_us and p["id"] not in known:  # a create whose reply was lost, then retried
-                        self.notion.update_page(p["id"], in_trash=True)
-                        self.log("orphan", f"{e.key} page {p['id']} was ours and untracked; trashed")
-                        out["orphans"] += 1
+                    hid = plain(p.get("properties", {}).get("Holon ID"))
+                    if hid and tracked.get(hid) and tracked[hid] != p["id"] and p["id"] not in known:
+                        # ledger drift (a lost sync.db, a recreated page): the row exists, the
+                        # page_id moved. Re-track it -- never trash it, or a mirrored database
+                        # loses 1,288 pages the next time its ledger is rebuilt.
+                        self.db.execute("UPDATE pages SET page_id=? WHERE entity=? AND holon_id=?",
+                                        (p["id"], e.key, hid))
+                        self.log("re_track", f"{e.key} page {p['id']} holds {hid}; the ledger's page_id had drifted")
+                        out["re_tracked"] = out.get("re_tracked", 0) + 1
+                        continue
                     elif p.get("last_edited_time", "") >= since and not by_us:
                         self.handle_page(p)
                         out["handled"] += 1
