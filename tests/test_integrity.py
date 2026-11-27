@@ -1891,6 +1891,18 @@ class Doctor(KernelCase):
         same file. Measured both directions: a stamp 2 minutes old is silent (one beat), and a
         10-minute-old one reports — the live cadence is 2 minutes, so 2 minutes old is the
         quietest a healthy clock can be and it must stay silent.
+
+        The clock is FROZEN while the check reads it, because the probe had become a
+        machine-load oracle. `heartbeat_age_minutes` re-measures the stamp against ITS OWN
+        `time.time()`, and the gap between the write and the read is `doctor.run`'s own cost up
+        to the heartbeat check — measured 2026-11-27 at 5.6 s of the 16 s the whole run takes.
+        A probe 0.1 minutes (6 s) inside the threshold therefore sat inside its own
+        instrument's cost: it passed on a quick run and failed on a slow one, measured
+        `age=6.0x` — past the threshold — in 5 of 8 consecutive runs of this same test on a
+        clean tree. Freezing the clock one second past the write makes the probe measure the
+        threshold and not how loaded the machine was. Only `doctor`'s reads are frozen (the
+        module's `time` name, not the global `time.time`), and the other readers of that name
+        on a live instance — uptime and the Notion mirror's stamp — are not this fixture's.
         """
         import time as _t
         clock = self.k.home.root / ".clock"
@@ -1899,11 +1911,17 @@ class Doctor(KernelCase):
 
         def findings(age_min: float):
             stamp.write_text(str(int(_t.time() - age_min * 60)))
-            return [f["check"] for f in doctor.run(self.k)]
+            one_second_on = int(_t.time()) + 1
+            with mock.patch.object(doctor, "time",
+                                   types.SimpleNamespace(time=lambda: one_second_on)):
+                return [f["check"] for f in doctor.run(self.k)]
 
         def stale_rows(age_min: float):
             stamp.write_text(str(int(_t.time() - age_min * 60)))
-            return [f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"]
+            one_second_on = int(_t.time()) + 1
+            with mock.patch.object(doctor, "time",
+                                   types.SimpleNamespace(time=lambda: one_second_on)):
+                return [f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"]
 
         self.assertNotIn("heartbeat.stale", findings(2),
                          "one cadence (2 min) old is the quietest a healthy clock can be and "

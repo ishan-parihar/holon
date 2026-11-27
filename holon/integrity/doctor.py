@@ -2069,7 +2069,7 @@ def run(k) -> list[dict]:
                     f"drifts the moment the autonomy profile changes. The employee will attempt work "
                     f"it may not sign off and read the refusal as a defect. Fix the card "
                     f"(`UPDATE employees SET job_description=...`) or the grant "
-                    f"(`holon hr authority`)")
+                    f"(`holon hr authority <emp> G{_claims} --reason <why> --force`)")
             parts["cards"] = parts.get("cards", 0) + 1
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "card.unreadable", f"a job description could not be checked: {e}")
