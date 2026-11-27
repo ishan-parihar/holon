@@ -31,6 +31,52 @@ def rules(findings, severity="error"):
     return {f["rule"] if "rule" in f else f["check"] for f in findings if f["severity"] == severity}
 
 
+class AConfigLintCannotReadIsItsOwnFinding(KernelCase):
+    """MEASURED 2026-11-27: the instance's `holon.toml` carried `[scope.dept.platform-ops]` TWICE,
+    and `tomllib` refused the file with `TOMLDecodeError: Cannot declare (scope, dept,
+    platform-ops) twice`. The lint called `tomllib.loads` with no handler around it, so the
+    exception escaped: `holon lint` died with a traceback instead of a finding.
+
+    A lint that CRASHES on a broken file is worse than one that fails it. It reports nothing, so
+    the operator has no row to act on, and the gate that is supposed to tell them the config is
+    wrong is the thing that cannot run. The same shape on the live instance: the mirror, the broker
+    and the heartbeat all call `load_config`, so one duplicated header took them all down.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.k.home.config_file
+
+    def write_cfg(self, text):
+        self.cfg.write_text(text, encoding="utf-8")
+
+    def test_a_duplicate_header_is_a_finding_not_a_crash(self):
+        self.write_cfg("[a]\nx = 1\n\n[a]\ny = 2\n")
+        from holon.integrity import lint
+        try:
+            findings = lint.run(self.k)
+        except Exception as e:  # noqa: BLE001 - the crash IS the defect
+            self.fail(f"lint died on a duplicate header: {type(e).__name__}: {e}")
+        codes = [f.get("code") or f.get("rule") for f in findings]
+        self.assertIn("schema.config", codes,
+                      "the duplicate header is reported, and it names the file")
+
+    def test_the_lint_reports_not_raises_on_any_bad_toml(self):
+        self.write_cfg("[a\nx = ")   # a syntax error, not a duplicate
+        from holon.integrity import lint
+        try:
+            lint.run(self.k)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"lint died on a syntax error: {type(e).__name__}: {e}")
+
+    def test_a_good_config_still_lints(self):
+        self.write_cfg("[healing]\ndoctor_every_min = 5\n")
+        from holon.integrity import lint
+        findings = lint.run(self.k)
+        self.assertNotIn("schema.config", [f.get("code") for f in findings],
+                         "a config that parses is not a finding")
+
+
 class Lint(KernelCase):
     def test_the_distribution_passes_its_own_rubric(self):
         self.k.auth.init_chair_key()

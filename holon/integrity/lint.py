@@ -350,7 +350,18 @@ def pack_schema(k, f: Findings) -> None:
     except ValueError as e:
         f.add("error", "schema.config", "holon.toml [autonomy]", str(e))
     if k.home.config_file.exists():
-        raw = tomllib.loads(k.home.config_file.read_text())
+        # A config the lint cannot READ is its own finding, never a crash. MEASURED 2026-11-27:
+        # the instance's holon.toml carried [scope.dept.platform-ops] twice and tomllib refused the
+        # file, so the lint died with a traceback instead of a row -- and the broker, the heartbeat
+        # and the mirror all call load_config, so one duplicated header took the estate down while
+        # the gate that would have named it could not run.
+        try:
+            raw = tomllib.loads(k.home.config_file.read_text())
+        except tomllib.TOMLDecodeError as e:
+            f.add("error", "schema.config", "holon.toml",
+                  f"cannot be parsed: {e}. A duplicated table or a syntax error here stops every "
+                  "command that reads the config, so this one is an error.")
+            raw = {}
         known = {*CONFIG_KEYS, "grading", "autonomy", "pipeline", "authority"}
         for section, values in raw.items():
             if section not in known:
