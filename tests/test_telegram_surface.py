@@ -489,6 +489,125 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
 
 
+class TheNeedsPaneReadsTheDigestNotTheWorkRow(unittest.TestCase):
+    """NEEDS-1. THE DIGEST IS NOT A WORK ROW, and reading it as one rendered 392 bare work ids.
+
+    MEASURED IN THE BROWSER 2026-11-27: `holon digest --json` returns `{id, kind, text, action}` per
+    row -- no `title`, no `work_title`, because it is not a task. The renderer read
+    `work_title || title || id`, the APPROVALS pane's field names, so a digest row had no title to
+    find and fell through to its id. The pane showed 392 `tsk_…` strings and 134 KB, which is the
+    raw-id defect the operator first reported as "not a dashboard".
+
+    The pane now SHAPES the digest's rows once, and groups them by KIND with a count.
+    """
+
+    PORT = 18712
+
+    def setUp(self):
+        import adapters.web.holon_web as web
+        web.READS.clear()
+        web.READS.update(web._default_reads())
+
+    def tearDown(self):
+        import adapters.web.holon_web as web
+        web.READS.clear()
+        web.READS.update(web._default_reads())
+
+    def _get(self, path, headers=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.PORT, timeout=10)
+        c.request("GET", path, headers=headers or {})
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, body
+
+    def test_a_digest_row_carries_its_own_sentence(self):
+        """A digest row renders the sentence the kernel wrote, never its id."""
+        from unittest import mock
+        import json
+        import adapters.web.holon_web as web
+
+        digest = [{"id": "tsk_01M8B3H7", "kind": "question",
+                   "text": "question on Script: read the failing wake's ledger evidence",
+                   "action": "task show tsk_01M8B3H7"}]
+        with mock.patch.object(web, "_run", lambda a, mode_ro=True: (0, json.dumps(digest))):
+            srv = web.Console(port=self.PORT, proof=web.ChairProof()).start()
+            try:
+                _s, body = self._get("/api/session")
+                token = json.loads(body)["token"]
+                status, body = self._get("/api/needs", {"X-Holon-Session": token})
+                self.assertEqual(200, status)
+                rows = json.loads(body)
+                # the pane now returns GROUPS, and the sentence lives inside one
+                flat = [i for g in rows for i in (g.get("items") or [])]
+                self.assertEqual(1, len(flat))
+                self.assertIn("failing wake", flat[0]["text"],
+                              "the digest's sentence was dropped")
+                self.assertFalse(flat[0]["text"].startswith("tsk_"),
+                                 "a digest row rendered a bare work id")
+            finally:
+                srv.stop()
+
+    def test_a_row_with_no_text_still_says_something_readable(self):
+        """THE PATH MUTATION 1 SURVIVED. My first two tests gave every row a `text`, so changing the
+        shape's fallback to the id changed nothing -- a mutation that survives is a finding about
+        the test, not a pass. THE DEFECT WAS EXACTLY THIS PATH: a row whose text is empty, or whose
+        shape is not the one the reader expects, falls through to its id.
+
+        Measured on the digest's real shape first: every live row carries a `text`. But the digest is
+        the kernel's output and its next shape can drop it, so the pane must degrade to a sentence
+        rather than to an id -- a reader who sees `tsk_01M8B3H7` has been told nothing.
+        """
+        from unittest import mock
+        import json
+        import adapters.web.holon_web as web
+
+        digest = [{"id": "tsk_01M8B3H7", "kind": "question", "action": "task show tsk_01M8B3H7"}]
+        with mock.patch.object(web, "_run", lambda a, mode_ro=True: (0, json.dumps(digest))):
+            srv = web.Console(port=self.PORT, proof=web.ChairProof()).start()
+            try:
+                _s, body = self._get("/api/session")
+                token = json.loads(body)["token"]
+                _status, body = self._get("/api/needs", {"X-Holon-Session": token})
+                rows = json.loads(body)
+                flat = [i for g in rows for i in (g.get("items") or [])]
+                self.assertEqual(1, len(flat))
+                text = flat[0]["text"]
+                self.assertTrue(text, "an empty row came back with no text at all")
+                self.assertFalse(text.startswith("tsk_"),
+                                 "a row with no text rendered a bare work id: %r" % text)
+            finally:
+                srv.stop()
+
+    def test_the_needs_pane_groups_by_kind(self):
+        """The pane says ONCE, with a count, what 392 rows said 392 times.
+        """
+        from unittest import mock
+        import json, collections
+        import adapters.web.holon_web as web
+
+        digest = [{"id": f"tsk_{i}", "kind": "question" if i % 3 else "incident",
+                   "text": f"question on Work {i}", "action": f"task show tsk_{i}"}
+                  for i in range(30)]
+        with mock.patch.object(web, "_run", lambda a, mode_ro=True: (0, json.dumps(digest))):
+            srv = web.Console(port=self.PORT, proof=web.ChairProof()).start()
+            try:
+                _s, body = self._get("/api/session")
+                token = json.loads(body)["token"]
+                _status, body = self._get("/api/needs", {"X-Holon-Session": token})
+                rows = json.loads(body)
+                counts = {g["kind"]: g["count"] for g in rows}
+                self.assertEqual(2, len(rows), "the pane did not group: %d groups" % len(rows))
+                self.assertEqual(10, counts["incident"])
+                self.assertEqual(20, counts["question"])
+                for g in rows:
+                    self.assertEqual(g["count"], len(g["items"]),
+                                     "a group's count disagrees with its items")
+            finally:
+                srv.stop()
+
+
 class TheLoopbackConsoleServesTheChair(unittest.TestCase):
     """W-1. Every pane already has a command, every button already exists, and the authority is
     ambient -- measured 2026-11-26 with every token env var unset, `whoami` says chair and

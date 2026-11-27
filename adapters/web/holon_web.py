@@ -433,10 +433,17 @@ def _default_reads() -> dict:
         for r in rows:
             kind = str(r.get("kind") or "other")
             argv = [a for a in str(r.get("action") or "").split() if a]
+            # A ROW WITH NO TEXT SAYS IT, RATHER THAN FALLING THROUGH TO ITS ID. The digest is the
+            # kernel's output and its next shape can drop `text`, so the pane's degradation has to be
+            # a sentence. The fallback being the id is the defect this row class exists for: a reader
+            # who sees `tsk_01M8B3H7` has been told nothing.
+            text = str(r.get("text") or "").strip()
+            if not text:
+                text = f"{kind or 'item'} from the digest, with no detail text"
             by_kind.setdefault(kind, []).append({
                 "id": r.get("id") or "",
                 "kind": kind,
-                "text": str(r.get("text") or ""),
+                "text": text,
                 "actions": ([{"label": _action_label(argv), "cls": "ok", "argv": argv}]
                             if argv else []),
             })
