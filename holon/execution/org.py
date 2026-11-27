@@ -748,7 +748,45 @@ class Org:
 
     def resolve_approver(self, task: dict, grade: int, author: str | None) -> str:
         """The lowest authority in the chain (HOD → CEO → Chair) whose ceiling covers the grade.
-        Nobody approves their own plan."""
+        Nobody approves their own plan -- with ONE exception, and it is the Chair's ruling of
+        2026-11-27.
+
+        THE EXEMPTION, AND WHY IT IS THIS SHAPE. The Chair ruled: *"We need only a single CEO and it
+        must have full autonomous execution capacity for managing the aos. If something is critical
+        to be gated, it must come to me through the tags of the work that needs to be approved."*
+
+        MEASURED against the live instance before writing this (2026-11-27): `executive` is a bench
+        of one. Ava is head+planner+steward and the ONLY holder of any authority row there; Uma
+        (`researcher`) and Vik (`verifier`) hold none, and NEITHER reaches the `approve` stage --
+        `executor`->execute, `planner`->plan, `researcher`->research, `steward`->retro/repair,
+        `verifier`->verify, and only `head`->[shape, approve] does. So this walk could find nobody
+        but the Chair for Ava's own work, and all 23 of the Chair's ready approvals were authored by
+        her. A second approving seat was considered and REJECTED, so the fix is an exception, not a
+        hire.
+
+        THREE BOUNDS, because an unbounded exemption is a self-granted throne:
+
+        1. **CEO-scoped.** `emp["id"] == author_id and emp is the CEO`. A second seat was refused, so
+           this may not become a general "the author signs their own work" rule every employee
+           inherits -- `test_another_employees_own_plan_still_falls_to_the_chair` holds that line.
+        2. **Capped by her own ceiling.** `authority_of(ceo, task_class) >= grade`, so a grade above
+           her grant still reaches the Chair. That is the tag gate the Chair named: `risk=irreversible`
+           floors a plan at G4 (`grading.RISK_FLOOR`), G4 is the Chair's reserve, and this exemption
+           cannot reach a grade she does not hold.
+        3. **A fallback, never a routing rule.** It fires AFTER the loop, so any seat that can sign
+           signs first -- an incident Ava diagnosed but `ops` performs is still signed by ops' head
+           (the Chair's QA3a ruling), not by her.
+
+        THE WIDENING BAR IS NOT TOUCHED. The Chair ruled it stays absolute, and it must: this
+        exemption plus "nobody approves their own widening" is what stops the CEO raising her own
+        ceiling to G4 and then signing everything here. The rule lives in `Org.set_authority`, a
+        different method, and it is not relaxed by this change.
+
+        OVERSIGHT IS NOT LOST. `Kernel.decide` routes a non-Chair decider's own approval into
+        `audit_samples` when `should_sample` fires, so the CEO's self-signed plans are still held
+        out for the Chair to re-judge in `judge_sample` -- a disagreement costs her authority through
+        `_earned_authority`. The Chair traded a blocking queue for an audit holdout, deliberately.
+        """
         chain = []
         hod = self.head_of(task.get("dept_id"))
         if hod and hod["status"] in ("active", "probation"):
@@ -762,11 +800,23 @@ class Org:
         # prefixed form never matched, so the rule quietly stopped applying to any path that
         # passed a principal: a department head could author a command and approve it themselves.
         author_id = (author or "").removeprefix("emp:") or None
+        ceo_id = ceo["id"] if ceo else None
         for emp in chain:
-            if emp["id"] == author_id or "approve" not in emp["stages"]:
+            if emp["id"] == author_id and emp["id"] != ceo_id:
+                continue          # nobody but the CEO may sign their own work
+            if "approve" not in emp["stages"]:
                 continue
             if self.authority_of(approver_ref(emp["id"]), task.get("task_class")) >= grade:
                 return approver_ref(emp["id"])
+        # THE EXEMPTION, as the last resort rather than a routing rule: the CEO's own plan, already
+        # walked past every seat that could have signed it, and still inside her own ceiling. Below
+        # her ceiling it is hers; at or above G4 it is the Chair's -- which is exactly the tag gate
+        # the Chair asked for, because a critical tag RAISES the grade and this comparison is the
+        # only thing standing behind it.
+        if ceo and ceo_id == author_id and ceo["status"] in ("active", "probation") \
+                and "approve" in ceo["stages"] \
+                and self.authority_of(approver_ref(ceo_id), task.get("task_class")) >= grade:
+            return approver_ref(ceo_id)
         return CHAIR
 
     def should_sample(self, plan_id: str, dept: str | None = None) -> bool:

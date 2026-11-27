@@ -1090,6 +1090,173 @@ class TheChairMayGrantAClassNotOnlyTheWildcard(unittest.TestCase):
                          "the grant leaked past the class it named")
 
 
+class TheCEOSignsHerOwnPlansUpToHerCeiling(unittest.TestCase):
+    """AUT-1. THE OPERATOR'S RULING, 2026-11-27: \"We need only a single CEO and it must have full
+    autonomous execution capacity for managing the aos. If something is critical to be gated, it
+    must come to me through the tags of the work that needs to be approved.\"
+
+    MEASURED against the live instance before writing this: `executive` is a bench of one. Ava is
+    head+planner+steward and the ONLY holder of any authority row (2 rows); Uma is `researcher` and
+    Vik is `verifier`, and NEITHER reaches the `approve` stage at all -- `executor`->execute,
+    `planner`->plan, `researcher`->research, `steward`->retro/repair, `verifier`->verify, and only
+    `head`->[shape, approve] reaches approve. So `resolve_approver`'s walk (HOD -> CEO -> Chair)
+    could find nobody but the Chair for Ava's own work, and all 23 of the Chair's ready approvals
+    were authored by her.
+
+    The exemption fires ONLY when the work would otherwise fall to the Chair: another seat that can
+    sign always signs first (an ops incident stays ops' work even though Ava wrote it). The ceiling
+    is her own `authority_of`, so it cannot exceed what she holds -- and the widening bar is not
+    touched, because "nobody approves their own widening" is what keeps G4 out of reach.
+    """
+
+    def _org(self):
+        import tempfile
+        from pathlib import Path as P
+        import sqlite3
+        from holon.core import db as core_db
+        from holon.core.paths import Home
+        from holon.execution import org as orgmod
+        from holon.core import vocab
+
+        home = Home(P(tempfile.mkdtemp()))
+        conn = core_db.connect(home.work_db)
+        core_db.migrate(conn, "work")
+        conn.row_factory = sqlite3.Row
+        from holon.execution import org as orgmod
+        org = orgmod.Org(conn, actor=vocab.CHAIR)
+        org.bootstrap()
+        org.create_dept("ops", "Operations", "keep the machinery running")
+        return org, orgmod
+
+    def _ceo(self, org, orgmod):
+        # the executive profile's real slots: ceo/strategy/audit/charter (no `head`, no `researcher`)
+        org.hire(name="Uma", title="Strategist", dept="executive", job_description="x",
+                 slot="strategy", driver="fake", reason="t", status="active")
+        ceo = org.hire(name="Ava", title="CEO", dept="executive", job_description="x",
+                       slot="ceo", driver="fake", reason="t", status="active")["id"]
+        org.set_head("executive", ceo, "the single CEO")
+        org.set_authority(orgmod.approver_ref(ceo), "*", 3, "the CEO's ceiling")
+        return orgmod.approver_ref(ceo)
+
+    def _ops_head(self, org, orgmod):
+        h = org.hire(name="Ops Head", title="Lead", dept="ops", job_description="x",
+                     slot="lead", driver="fake", reason="t", status="active")["id"]
+        org.set_head("ops", h, "ops owner")
+        org.set_authority(orgmod.approver_ref(h), "incident", 2, "ops owns incidents")
+        return orgmod.approver_ref(h)
+
+    def test_her_own_plan_below_her_ceiling_is_signed_by_her(self):
+        org, orgmod = self._org()
+        who = self._ceo(org, orgmod)
+        task = {"dept_id": org.dept("executive")["id"], "task_class": "improvement"}
+        self.assertEqual(who, org.resolve_approver(task, 2, "emp:" + who[4:]),
+                         "the CEO's own grade-2 plan still fell past her")
+
+    def test_a_plan_above_her_ceiling_still_reaches_the_chair(self):
+        """THE TAG GATE THE OPERATOR NAMED: `risk=irreversible` floors a plan at G4 (`RISK_FLOOR`),
+        and G4 is the Chair's reserve. The exemption is capped by `authority_of`, so it cannot
+        reach a grade she does not hold -- which is what makes critical work come to the operator
+        through the work's own tag rather than through who signed it."""
+        org, orgmod = self._org()
+        who = self._ceo(org, orgmod)
+        task = {"dept_id": org.dept("executive")["id"], "task_class": "improvement"}
+        self.assertEqual("chair", org.resolve_approver(task, 4, "emp:" + who[4:]),
+                         "a grade-4 self-authored plan was absorbed by a G3 ceiling")
+
+    def test_another_employees_own_plan_still_falls_to_the_chair(self):
+        """THE EXEMPTION IS CEO-SCOPED. A second approving seat was considered and REJECTED by the
+        operator -- `executive` is meant to have one CEO. So the exemption may not become a general
+        'the author signs their own work' rule, which every employee would inherit."""
+        org, orgmod = self._org()
+        self._ceo(org, orgmod)
+        uma = [e for e in org.employees(dept="executive") if e["name"] == "Uma"][0]
+        task = {"dept_id": org.dept("executive")["id"], "task_class": "improvement"}
+        # NOT the Chair, and NOT the author: it routes to the CEO, who can sign it. The invariant is
+        # that the AUTHOR does not sign her own work -- the Chair is only the last resort when
+        # nobody in the chain can. My first draft asserted `chair`, which conflated "the exemption
+        # did not fire" with "there is no other approver", and the live bench makes both true.
+        got = org.resolve_approver(task, 2, "emp:" + uma["id"])
+        self.assertNotEqual("emp:" + uma["id"], got, "an employee signed her own plan")
+        self.assertEqual("chair", org.resolve_approver(task, 4, "emp:" + uma["id"]),
+                         "a grade-4 plan authored by a non-CEO did not reach the Chair")
+
+    def test_a_seat_that_can_sign_signs_before_the_exemption_fires(self):
+        """QA3a: incidents belong in ops. So an incident Ava wrote but ops can perform is signed by
+        ops' head, and the exemption is a fallback rather than a routing rule -- otherwise every
+        incident Ava diagnosed would come back to her and ops would own nothing."""
+        org, orgmod = self._org()
+        ceo = self._ceo(org, orgmod)
+        ops = self._ops_head(org, orgmod)
+        task = {"dept_id": org.dept("ops")["id"], "task_class": "incident"}
+        # THE AUTHOR IS THE CEO. QA3a is about an incident she diagnosed but OPS performs: she
+        # writes the plan, ops' head signs it, and the exemption never fires because another seat
+        # signs first. My first draft passed the OPS HEAD as the author, which tested a
+        # self-approval bar in ops rather than the CEO's fallback.
+        self.assertEqual(ops, org.resolve_approver(task, 2, ceo),
+                         "the exemption preempted the department that can perform the work")
+
+    def test_a_department_head_may_not_sign_her_own_plan(self):
+        """THE BOUND MUTATION 1 SURVIVED, AND THIS IS THE GUARD FOR IT. Dropping `emp["id"] != ceo_id`
+        from the loop's skip -- which turns the exemption into "the author always signs their own
+        work" -- passed all five original tests. The earlier employee test does not catch it because
+        the CEO signs Uma's plan first, so the author-branch is never reached for her.
+
+        The leak it leaves open is a DEPARTMENT HEAD: with work in her own department and herself as
+        author, the walk's first hop is her, the scoping is gone, and her own ceiling covers the
+        grade. MEASURED: mutating the guard past this test failed the suite.
+        """
+        org, orgmod = self._org()
+        self._ceo(org, orgmod)
+        ops = self._ops_head(org, orgmod)
+        task = {"dept_id": org.dept("ops")["id"], "task_class": "incident"}
+        got = org.resolve_approver(task, 2, ops)
+        self.assertNotEqual(ops, got,
+                            "a department head signed her own plan: the exemption leaked past the CEO")
+        self.assertEqual("chair", got, "a head's own plan left her department unexpectedly")
+
+    def test_the_widening_bar_is_not_touched_by_the_exemption(self):
+        """Q10: the Chair ruled the widening bar stays ABSOLUTE. The exemption is plan-approval
+        only, because \"nobody approves their own widening\" is the one thing stopping a CEO from
+        raising her own ceiling to G4 and then signing everything under the exemption."""
+        org, orgmod = self._org()
+        who = self._ceo(org, orgmod)
+        # THE GUARD LIVES IN `Org.set_authority`, AND THE ACTOR IS THE WHOLE TEST. It raises only
+        # when `requested_by != CHAIR`, and the fixture's Org is built with actor=chair -- so the
+        # first three drafts all let the widening through for the right reason at the wrong layer.
+        # A SECOND Org, actor=the CEO, is the non-chair principal that must be refused.
+        #
+        # THIS ALSO CORRECTS THE PEER'S ROW A8, whose premise is that the primitive "validates only
+        # `-1 <= max_grade <= 4`". It gates: the `max_grade > current and requested_by != CHAIR`
+        # block in `org.py` raises unless the department's `widen_approver` is "auto". Its real and
+        # narrower finding is that the primitive does not refuse a widening with NO `requested_by`.
+        import tempfile
+        from pathlib import Path as P
+        import sqlite3
+        from holon.core import db as core_db
+        from holon.core.paths import Home
+        home = Home(P(tempfile.mkdtemp()))
+        home.work_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = core_db.connect(home.work_db)
+        core_db.migrate(conn, "work")
+        conn.row_factory = sqlite3.Row
+        org2 = orgmod.Org(conn, actor=who)
+        org2.bootstrap()
+        # THROUGH `hire`, NOT THROUGH SQL. The guard looks the grantee up as an EMPLOYEE, and my
+        # first three versions hand-inserted the row and died one NOT NULL column at a time
+        # (title, then job_description) -- the same trap this class's `_org` avoided by calling
+        # `core_db.migrate` + `org.hire`. A fixture that must be debugged into agreement with the
+        # schema is measuring the fixture.
+        ceo2 = org2.hire(name="Ava", title="CEO", dept="executive", job_description="x",
+                         slot="ceo", driver="fake", reason="t", status="active")["id"]
+        org2.set_head("executive", ceo2, "the single CEO")
+        # `write_authority` seeds the ceiling without the widening guard, so the row exists before
+        # the assertion. Then the SAME Org asks to widen -- and `requested_by` defaults to this
+        # Org's actor, which is the CEO, so it is a self-widening from G3 to G4 that must refuse.
+        org2.write_authority(orgmod.approver_ref(ceo2), "*", 3, "her ceiling")
+        with self.assertRaises(orgmod.OrgError):
+            org2.set_authority(orgmod.approver_ref(ceo2), "*", 4, "the CEO widens herself")
+
+
 class TheIncidentClassHasAnOwner(unittest.TestCase):
     """INC-1. An incident is the AOS telling the operator its own infrastructure is broken. Measured
     2026-11-26 on the live instance: 23 approvals stood at `approve`, and 22 of them named
