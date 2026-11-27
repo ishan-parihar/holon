@@ -81,6 +81,25 @@ relations silently bind the live KB to whichever copy someone picked.
 other with a tombstone, exactly as `docs/archive/` does for documents. Until then, the schema tool
 records the *A* copy and `RELATIONS.md` names the ambiguity.
 
+**Measured 2026-11-27T07:55 IST, and it settles three of the four pairs without a decision:**
+
+| pair | A rows | B rows | B ⊂ A? | verdict |
+|---|---|---|---|---|
+| `Axes` | 5 | **0** | trivially | **B is empty. Archive B.** |
+| `Stage Lines` | 48 | 48 | **exactly equal** | **B is a full duplicate. Archive B.** |
+| `Stage Ladder` | 17 | 17 | **exactly equal** | **B is a full duplicate. Archive B.** |
+| `Stage Cells` | **816** | 37 | **B ⊂ A (37 of 816)** | **uncertain — needs the operator** |
+
+B has a property A lacks in no case (`Axes` B lacks `Strategic Rows`), and in every case B's rows are
+a subset of A's. So A is a superset everywhere: **archiving B loses nothing, in all four pairs**, and
+three of the four need no decision at all — an empty database and two full duplicates are not
+contested authority, they are residue.
+
+`Stage Cells` is the exception worth an operator's eye: A holds 816 rows, B holds 37, and B's 37 are
+all in A. That is either A's 816 including 779 B never had (A is the real one), or A accumulated
+cruft around the 37 that matter. 816 against a canon of **four drive cells** is finding 5, and it is
+the same decision: count the 779 by cell before deciding.
+
 **If we skip it:** A KB is being built on four databases whose authoritative copy is whoever wrote
 the relation last.
 
