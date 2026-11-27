@@ -70,7 +70,14 @@ METRIC_ZERO_IS_OFF = ("cost_per_verified_result_max",)
 # How much of a command's own output the work record keeps. A command's output IS its result, and
 # the old tail-only 8000 characters threw away the beginning (what the command was doing) and left
 # the rest only in a log file the collector deletes.
-SCRIPT_OUTPUT_CHARS = 262_144
+#
+# It is DERIVED from the contract's ceiling, not chosen. It used to be a literal 262_144 while
+# `contract.MAX_DOC_CHARS` is 200_000 — so a command that printed more than 200,000 characters
+# produced a result the contract REJECTED: measured, the work recorded "result contract breach:
+# 'documentation' exceeds 200000 characters" and the command's output was lost entirely, which is
+# worse than the tail-only defect this replaced. The fences add 8 characters, so the margin keeps
+# the whole envelope inside the ceiling.
+SCRIPT_OUTPUT_CHARS = contract.MAX_DOC_CHARS - 64
 
 # How many filesystem entries a script's write measurement may read. The token-less lane must stay
 # cheap, so the scan is bounded and says so when it is skipped rather than reading forever.
