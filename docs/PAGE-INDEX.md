@@ -25,6 +25,7 @@ the one it replaces, and the earlier record is left readable so the reasoning su
 | [`lifeos/SCHEMA.md`](lifeos/SCHEMA.md) | LIVE | The Life-OS's eight databases: what each property is called, its type, its options, and where each relation points and what its twin is called | row contents — they belong to the store that owns them (canon R5) |
 | [`lifeos/RELATIONS.md`](lifeos/RELATIONS.md) | LIVE | The Life-OS relation graph: dual vs one-way, what each twin is called, what each relation points at | — |
 | [`lifeos/DEPARTMENT.md`](lifeos/DEPARTMENT.md) | PROPOSED | The `lifeos` department's mandate, shape, what it owns and does not, and the command that creates it | the owner's own rows until the department exists |
+| [`plans/2026-11-27-remaining-gaps-outline.md`](plans/2026-11-27-remaining-gaps-outline.md) | LIVE | The remaining gaps: the red gate, the mirror's ledger, the four duplicate Life-OS stores, the superseded Axes canon, and which rows are the repo's versus the operator's | — |
 | [`architecture/README.md`](architecture/README.md) | LIVE | The architecture map: which doc owns which question, and the whole system in one diagram | — |
 | [`architecture/against-a-task-runner.md`](architecture/against-a-task-runner.md) | LIVE | Why this is an organization, not a task runner with agents | — |
 | [`architecture/the-learning-organization.md`](architecture/the-learning-organization.md) | LIVE | The six feedback loops, joined into one system | — |
