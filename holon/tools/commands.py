@@ -21,7 +21,7 @@ from holon import cli
 FAMILY_ORDER = [
     ("getting started", "org", "hr", "emp", "intake", "whoami", "chair-channels", "drivers"),
     ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
-     "dispatches", "post-execute", "audit"),
+     "dispatches", "post-execute", "audit", "merge-audit"),
     # `topic` sits here because a topic binding IS a department-shaped thing -- it points a
     # conversation at the employee who holds it, and AD-007's whole point is that the kernel mints
     # that pointer rather than the adapter inferring it. A reader looking for "who owns this thread"
@@ -38,6 +38,10 @@ FAMILY_ORDER = [
     # here beside `capability`, and a command group with no family is the reader's surprise the
     # reference pack exists to prevent.
     ("capabilities", "capability", "cap"),
+    # `plugin` is the capabilities family's installation half: a plugin is a portable bundle of the
+    # five payload kinds the capability registries already load (W3-1), so its one door belongs
+    # beside the two readers of that registry rather than under a family of its own.
+    ("capabilities", "plugin"),
     # `dream` belongs beside `memory`: it is the offline pass over the same store, and its proposals
     # become memory items. A separate family would tell a reader it is a different subsystem.
     ("knowledge", "kb", "memory", "dream", "recall", "law", "ad", "playbook"),

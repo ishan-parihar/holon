@@ -88,7 +88,13 @@ class TheReadOnlyGateIsClosed(unittest.TestCase):
         tools = {t["name"]: t for t in mcp.tools()}
         self.assertIn("holon_status", tools)
         self.assertIs(tools["holon_status"]["mutates"], False)
-        self.assertIs(tools["holon_msg_send"]["mutates"], True)
+        # Nested commands are one MCP family door; default posture conservatively
+        # advertises the door as mutating because it includes `send`.
+        self.assertIs(tools["holon_msg"]["mutates"], True)
+
+        observed = {t["name"]: t for t in mcp.tools(stage="observe")}
+        self.assertIs(observed["holon_msg"]["mutates"], False)
+        self.assertNotIn("send", observed["holon_msg"]["inputSchema"]["properties"]["action"]["enum"])
 
 
 class TheAnswerIsNeverRawJson(unittest.TestCase):

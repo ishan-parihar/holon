@@ -149,7 +149,7 @@ class SeamTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
 
 
-class ManifestTest(unittest.TestCase):
+class DashboardManifestTest(unittest.TestCase):
     """The bundle's own shape: what the loader and the Plugin Manager read."""
 
     def test_the_client_declares_the_route_the_host_registers(self) -> None:

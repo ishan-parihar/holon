@@ -7,7 +7,7 @@
 # the incident the dead clock could not open for itself.
 Description=Holon watchdog: an out-of-tick liveness check that pages the Chair when the heartbeat has stopped
 After=network-online.target
-Documentation=file:///home/ishanp/Documents/github/my-projects/holon/docs/ARCHITECTURE.md
+Documentation=man:holon(1)
 
 [Service]
 Type=oneshot

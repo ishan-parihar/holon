@@ -1,0 +1,383 @@
+"""`holon` parser and dispatch.
+
+Split from holon/cli.py on 2026-12-04 (plan row W1-3). This module owns
+argparse construction and the `main` entry point; the command implementations
+live in the domain modules beside it and register into one REGISTRY that
+`_core` holds. `_FILES` stays here because `main` is the only writer of it
+(the broker's request files) and `_core._read` reads it.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from holon import __version__
+from holon.core import vocab
+from holon.core.paths import Home, HomeNotSet
+
+from holon.cli._core import (ARG_META, FORBIDDEN, NOTHING, Command, GLOBAL_ARGS, REGISTRY,
+                            UsageError, _FILES, _admit_command, _out)
+
+# ── parser and dispatch ───────────────────────────────────────────────────
+def _global_parent() -> argparse.ArgumentParser:
+    """The global flags, repeatable after the subcommand.
+
+    They were root-only, so `holon schedule list --json` was a USAGE ERROR (exit 2) and only
+    `holon --json schedule list` worked — a form nothing documented and no agent guessed. The
+    flags an agent reaches for are exactly the ones it puts last.
+
+    `default=SUPPRESS` on every copy is the load-bearing part: a subparser's default is written
+    into the namespace when the flag is absent, so without SUPPRESS a subcommand would silently
+    reset a `--json` given BEFORE it. `main` fills the real defaults afterwards.
+    """
+    g = argparse.ArgumentParser(add_help=False)
+    for a, kw in GLOBAL_ARGS:
+        g.add_argument(*a, **kw)
+    return g
+
+def _meaningful_default(d) -> bool:
+    """Whether a default is worth printing. `None`, `False`, `""` and SUPPRESS are argparse's own
+    "nothing here" values: printing them says only that the flag exists."""
+    return not (d is None or d is False or d == "" or d is argparse.SUPPRESS)
+
+class _DefaultsFormatter(argparse.HelpFormatter):
+    """Print an argument's default when it has one, and only when it changes the answer.
+
+    `ArgumentDefaultsHelpFormatter` appends `(default: None)` to every optional and
+    `(default: False)` to every flag — 355 lines of noise to carry the dozen defaults a caller
+    actually needs. A default is worth printing only when omitting the flag yields something the
+    caller did not ask for. Measured: `holon skill show --help` printed the positional as bare
+    `file` while the manifest carried `"default": "SKILL.md"` — the text projection lost a default
+    the JSON had, so a caller who omitted `file` got a file it never named.
+    """
+
+    def _get_help_string(self, action):
+        text = super()._get_help_string(action)
+        if not text or not _meaningful_default(action.default) or "default" in text:
+            return text
+        return f"{text} (default: {action.default})"
+
+def _group_help(key: tuple) -> str:
+    """A group's one-line help: what it is, and what is inside it.
+
+    A group parser was built with `help=f"{key[-1]} commands"` and no description, so
+    `holon kb --help` rendered `blueprint   blueprint commands` — indistinguishable from a leaf that
+    does something called "blueprint commands". The three commands under it (`draft`, `check`,
+    `promote`) sit at depth 3, reachable only by a caller who guesses `blueprint` is a group at all.
+    Naming the children in the line that names the group closes that: the choice list is where the
+    reader already is.
+
+    **AND A NESTED GROUP IS A CHILD TOO.** The first version listed only the leaf commands directly
+    under the key, so `holon kb --help` printed `kb commands: seed, list, run` while its own choice
+    list read `{seed,list,run,blueprint}` — two lines of one help output disagreeing, and the line
+    written to be authoritative the one that omitted `blueprint`. Measured 2026-11-16: `kb` is the
+    only group with a subgroup, and it is exactly the shape the paragraph above exists to fix, one
+    level down. A nested group is named AND marked, because listing it among leaves would still let
+    a reader take it for a command that does something rather than a door.
+    """
+    kids = list(dict.fromkeys(
+        c.path[len(key)] for c in REGISTRY
+        if len(c.path) > len(key) and c.path[:len(key)] == key))
+    groups = {c.path[:i] for c in REGISTRY for i in range(1, len(c.path))}
+    nested = {g[len(key)] for g in groups if len(g) == len(key) + 1 and g[:len(key)] == key}
+    named = [f"{k} (group)" if k in nested else k for k in kids]
+    return f"{key[-1]} commands: {', '.join(named)}" if named else f"{key[-1]} commands"
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
+                                formatter_class=_DefaultsFormatter)
+    # the globals, ONE declaration, from GLOBAL_ARGS -- the same tuple `_global_parent()` builds
+    # its repeat-after-the-subcommand copies from and the manifest reads its reference from. The
+    # root used to re-declare `--home/--token/--json` by hand, so a flag added for the parents
+    # (like `--compact`, 2026-12-02) parsed after a subcommand and was a USAGE ERROR before it.
+    for a, kw in GLOBAL_ARGS:
+        p.add_argument(*a, **kw)
+    # The read-only door the distribution's own trust-boundary instruction has named since
+    # 2026-10-24. `Kernel(readonly=True)` has existed and been mutation-verified since that
+    # audit; what never existed was a way to reach it from the command line, so the
+    # instruction "read live state only with `mode=ro`" sent every agent down the write path
+    # instead -- which is what a probe of this distribution did to itself.
+    # `--version` is the one root-only flag: it exits during parsing, so no command uses it.
+    p.add_argument("--version", action="version", version=f"holon {__version__}")
+    root = p.add_subparsers(dest="cmd", required=True)
+    groups: dict[tuple, argparse._SubParsersAction] = {(): root}
+    for c in REGISTRY:
+        parent = groups[()]
+        for i in range(len(c.path) - 1):
+            key = c.path[: i + 1]
+            if key not in groups:
+                gp = groups[key[:-1]].add_parser(key[-1], help=_group_help(key),
+                                                 description=_group_help(key),
+                                                 formatter_class=_DefaultsFormatter,
+                                                 parents=[_global_parent()])
+                groups[key] = gp.add_subparsers(dest="_".join(key) + "_cmd", required=True)
+            parent = groups[key]
+        sp = parent.add_parser(c.path[-1], help=c.help, description=c.help,
+                               formatter_class=_DefaultsFormatter, parents=[_global_parent()])
+        for a, kw in c.args:
+            # the registry's own metadata (`path`, `shell`) is for the manifest, not for argparse
+            kw = {k: v for k, v in kw.items() if k not in ARG_META}
+            # argparse formats a help string only for an action that has one, so an argument declared
+            # with a default and no help is silent in `--help` however good the formatter is. State
+            # the default here, where the argument is declared: it is the one thing a caller cannot
+            # infer from the flag's name.
+            if not kw.get("help") and _meaningful_default(kw.get("default")):
+                kw["help"] = f"default: {kw['default']}"
+            sp.add_argument(*a, **kw)
+        sp.set_defaults(_command=c)
+    return p
+
+def _allowed(cmd: Command, principal) -> bool:
+    if principal.kind == "chair":
+        return True
+    if cmd.actor == "any":
+        return True
+    if cmd.actor == "intake":
+        # G4: an intake key reaches exactly the commands that file work, and nothing else.
+        # It is never the Chair, so it can never approve, decide or read the Chair's
+        # surfaces. The Chair reaches it too, because the Chair can do anything.
+        return principal.kind == "intake" and cmd.path == ("task", "add")
+    if cmd.actor == "hod":
+        # A department head acting inside the department they head. The CLASS is admitted here and
+        # the SCOPE is decided in `Org` (`_require_department`, which every mutator calls), because
+        # a CLI is one entry point and `Org` is the only one that can see every caller. Law:
+        # "a grant of authority checked at the edge is a grant the next entry point forgets".
+        return principal.kind == "employee"
+    return cmd.actor == "employee" and principal.kind == "employee"
+
+def _positional_flags(argv: list[str]) -> list[str]:
+    """Rewrite `--name value` to a bare value where the target command names `name` as a positional.
+
+    **Why this exists (measured 2026-10-21).** `holon_dept_roles` publishes `slug` as the property an
+    argument carries, and a runtime builds `--slug` from that name — which is the name the kernel
+    itself published. The CLI, which takes `slug` positionally, answers
+    `holon: error: unrecognized arguments: --slug`, and a real body burned calls on that usage dump
+    before it gave up on the tool.
+
+    The kernel cannot dictate which runtime reads the `"positional": true` marker `mcp.tools()`
+    sets (H-14), and argparse cannot register a positional's own name as an alias for it. So the
+    name the kernel publishes is the name the kernel accepts: a `--name` that matches a positional
+    of the command being invoked is rewritten to the bare form, and everything else — a real
+    option, an unknown flag that must keep failing — is left untouched.
+    """
+    if not argv:
+        return argv
+    # which command is being invoked: the longest prefix of REGISTRY paths that matches the words
+    words = [w for w in argv if not w.startswith("-")]
+    cmd = None
+    for c in sorted(REGISTRY, key=lambda c: -len(c.path)):
+        if tuple(words[: len(c.path)]) == c.path:
+            cmd = c
+            break
+    if cmd is None:
+        return argv
+    positionals = {a[0] for a, kw in cmd.args if a and not a[0].startswith("-")}
+    if not positionals:
+        return argv
+    out, i = [], 0
+    while i < len(argv):
+        w = argv[i]
+        if w.startswith("--") and w[2:].replace("-", "_") in {p.replace("-", "_") for p in positionals}:
+            # drop the flag, keep the value: `["--slug", "eng"]` becomes `["eng"]`
+            i += 1
+            if i < len(argv) and not argv[i].startswith("-"):
+                out.append(argv[i])
+                i += 1
+            continue
+        out.append(w)
+        i += 1
+    return out
+
+def _parse(argv: list[str]):
+    """`parse_args`, with the JSON contract kept on the usage-error path.
+
+    Every usage error -- a bad enum, a missing positional, an unknown flag, an unknown subcommand
+    -- exits 2 through argparse, which writes prose to stderr and NOTHING to stdout. A caller that
+    asked for `--json` and parses stdout therefore got an empty string for the entire error class,
+    and had to know to fall back to reading prose. Measured: `--json status --bogus` -> exit 2,
+    stdout empty.
+
+    `--json` is read from the raw argv rather than the namespace because `error()` fires before
+    parsing completes -- which is the whole reason stdout was empty. The prose still goes to stderr
+    unchanged: a caller that did not ask for JSON sees exactly what it saw before, and a caller that
+    did gets the same sentence as a `"message"` field beside it.
+    """
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return build_parser().parse_args(argv)
+    except SystemExit as e:
+        text = err.getvalue()
+        if e.code == 2 and "--json" in argv:
+            print(json.dumps({"error": "usage", "message": text.strip()}, indent=2))
+        elif text:
+            sys.stderr.write(text)
+        raise
+
+def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
+    """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
+    token or key, only agent commands run, and file arguments come from the request."""
+    global _FILES
+    from holon.execution.security import AuthError
+    argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
+    args = _parse(argv)
+    # The globals are repeatable after the subcommand (`_global_parent`), and they carry
+    # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns
+    # the real defaults, so an absent flag is filled here rather than at each reader.
+    for _k, _v in (("home", None), ("token", None), ("json", False), ("mode", "rw"),
+                    ("compact", False)):
+        if not hasattr(args, _k):
+            setattr(args, _k, _v)
+    cmd: Command = args._command
+    if broker is None:
+        from holon.execution.workspace import nested_start_blocked
+        refusal = nested_start_blocked(" ".join(cmd.path))
+        if refusal:
+            print(f"holon: {refusal}", file=sys.stderr)
+            return FORBIDDEN
+    if broker is None and os.environ.get("HOLON_BROKER"):  # an agent under isolation: the broker decides
+        if cmd.path == ("mcp",):
+            from holon import mcp
+            mcp.serve()
+            return 0
+        from holon.execution import isolation
+        return isolation.forward(list(sys.argv[1:] if argv is None else argv), os.environ["HOLON_BROKER"])
+    if broker is not None:
+        # the same derived fence the MCP server publishes: a second hand-maintained list here is
+        # how `task list` reached the broker through BROKER_EXTRA while being absent from
+        # AGENT_COMMANDS — one rule, two lists, and a body that could not claim what it could see.
+        from holon.mcp import agent_commands
+        if tuple(cmd.path) not in agent_commands():
+            print(f"holon: `{' '.join(cmd.path)}` is not available to agents", file=sys.stderr)
+            return FORBIDDEN
+        _FILES = broker.get("files") or {}
+    # `help` is the registry, not the instance: it answers with no home configured, which is
+    # exactly when an agent needs it. Measured: `holon help` with no home and no $HOLON_HOME
+    # exited 2 ("HOLON_HOME is not set"), so the one command that describes the surface was
+    # unreadable before `holon init` -- and `--home <any dir>` was the undocumented workaround.
+    # Nothing else here is special-cased: every other command needs an instance to answer.
+    if cmd.path == ("help",):
+        cmd.fn(args, None)
+        return 0
+    k = None
+    try:
+        from holon.execution.service import Kernel
+        home = Home.resolve(args.home)
+        # `--mode ro`: open the instance's databases read-only. This is the door AGENTS.md has
+        # named in its own audit instructions since 2026-10-24, and until now it named nothing:
+        # `readonly=True` existed on the Kernel, was mutation-verified, and was reachable from
+        # no command, so every agent told to "read live state only with `mode=ro`" opened the
+        # write side and took the migration path. Under `ro`, a command that must write is
+        # refused by name (law 8's own `mutates` declaration is the basis) rather than failing
+        # part-way inside sqlite, which is the honest contract: the reader learns its seat.
+        ro = getattr(args, "mode", "rw") == "ro" or getattr(cmd, "readonly", False)
+        if ro and cmd.mutates:
+            print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
+                  "(`--mode ro`); drop the flag to run it", file=sys.stderr)
+            return FORBIDDEN
+        # THE RECOVERY COMMAND MUST BE ABLE TO OPEN ITS OWN VICTIM. `cmd_migrate` is handed a Kernel
+        # like every other verb, and the Kernel's schema gate raises on a database with a pending
+        # migration -- so `holon migrate` refused on exactly the state it exists to clear, naming
+        # itself in its own refusal, and no test in the suite ran the command to find out.
+        # One verb, one flag, and the flag is derived from the command path rather than trustable.
+        allow_behind = getattr(cmd, "path", None) == ("migrate",)
+        k = Kernel(home, actor="anonymous", readonly=ro, allow_behind=allow_behind)
+        principal = k.auth.agent_principal(broker.get("token"), broker.get("key")) if broker is not None \
+            else k.auth.principal(args.token)
+        if principal.kind == "anonymous" and getattr(args, "intake_key", None):
+            # G4: an intake key is its own kind of credential — scoped to one department,
+            # one grade floor, one set of task classes, and never the Chair.
+            try:
+                principal = k.auth.intake_principal(args.intake_key)
+            except Exception as e:
+                print(f"holon: not allowed: {e}", file=sys.stderr)
+                return FORBIDDEN
+        if principal.legacy and cmd.mutates and cmd.path != ("init",) and principal.kind != "intake":
+            # open mode (no Chair key): the CLI acts as the Chair, and mutating commands
+            # warn. An intake key is not the Chair and is scoped, so it does not warn —
+            # it is exactly the credential the Chair configured.
+            print("holon: authentication is not configured (open mode); run `holon init` to create the Chair key",
+                  file=sys.stderr)
+        if not _allowed(cmd, principal):
+            print(f"holon: `{' '.join(cmd.path)}` is for the {cmd.actor} actor class (you are {principal.kind})",
+                  file=sys.stderr)
+            return FORBIDDEN
+        args.principal = principal
+        # The actor is patched onto the kernel's capabilities by walking them, not by naming them:
+        # the hand-list this replaced (`k.work.actor`, `k.org.actor`, `k.schedules.work.actor`) is
+        # the same defect family as the broker's `BROKER_EXTRA` — a capability added later is
+        # silently missed, and a missed actor is `anonymous` in the trail. Measured 2026-10-31:
+        # `holon audit attest` recorded its act under `anonymous` while its own output said
+        # "under the Chair key", and only the live run caught it. A capability with no `actor`
+        # attribute is left alone, so this walk is safe for the ones that never had one.
+        for cap in (k.work, k.org, k.schedules, k.audit, k.schedules.work):
+            if hasattr(cap, "actor"):
+                cap.actor = principal.actor
+        k.actor = principal.actor
+        # The ledger is consulted AFTER the actor and mode fences and BEFORE the side effect.
+        # Both orders matter: a refused caller must not burn an id, and the id must be committed
+        # before the write it names (the ledger's at-most-once rule) so a crash cannot replay it.
+        if getattr(args, "command_id", None) and cmd.mutates:
+            reason = _admit_command(args, k, cmd, "broker" if broker is not None else "cli")
+            if reason is not None:
+                # The refusal carries the action that clears it, adjoining the reason rather than
+                # replacing it: the exit-code decision below is written against the bare enum, and a
+                # retryer that is told only `expired` re-sends the same stale intent. W2-3.
+                detail = k.command_ledger.refusal_detail(reason)
+                _out(args, {"command": " ".join(cmd.path), "command_id": args.command_id,
+                            "applied": False, "reason": reason,
+                            "remediation": detail.get("remediation", ""),
+                            "suggested_command": detail.get("suggested_command", "")},
+                     f"{args.command_id}: {reason}; nothing ran"
+                     + (f"; {detail['remediation']}" if detail.get("remediation") else ""))
+                return 0 if reason in ("duplicate", "superseded") else 1
+        return cmd.fn(args, k) or 0
+    except HomeNotSet as e:
+        print(f"holon: {e}", file=sys.stderr)
+        return 2
+    except UsageError as e:
+        # FIRST, ahead of the `(LookupError, ValueError, ...)` bucket below: a usage error is a
+        # statement about the argv, and answering it as a failure sends the caller to the wrong
+        # half of the contract. Same JSON shape as argparse's own usage errors (`_parse`), so the
+        # one class has one answer however it was raised.
+        if getattr(args, "json", False):
+            print(json.dumps({"error": "usage", "message": str(e)}))
+        else:
+            print(f"holon: {e}", file=sys.stderr)
+            print("holon: error: the invocation was wrong; nothing ran", file=sys.stderr)
+        return 2
+    except (PermissionError, AuthError) as e:
+        print(f"holon: not allowed: {e}", file=sys.stderr)
+        return FORBIDDEN
+    except (LookupError, ValueError, RuntimeError, OSError) as e:
+        if args.json:
+            print(json.dumps({"error": type(e).__name__, "message": str(e)}))
+        else:
+            print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as e:
+        # A database error is an answer, not a crash. Measured live 2026-11-06: an isolated body
+        # asked the broker for `recall`, the broker's kernel held a read-only connection, and the
+        # sensor row raised `sqlite3.OperationalError` — which no clause above caught, so it
+        # escaped the CLI, escaped the broker's request handler, and ended the broker: the one
+        # door every isolated body has, closed by one body's read.
+        if args.json:
+            print(json.dumps({"error": type(e).__name__, "message": str(e)}))
+        else:
+            print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    finally:
+        _FILES = None
+        if k is not None:
+            k.close()
+
