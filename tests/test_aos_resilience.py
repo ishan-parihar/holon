@@ -1499,10 +1499,6 @@ class TheBackupStampsAfterItCopies(KernelCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AFileTheBackupCannotReadDoesNotFailTheTree(unittest.TestCase):
     """MEASURED LIVE 2026-11-26: the last backup (`holon-backup-20261126T195231`) carried
     **34,610 files** and reported `backup.partial` — "could not carry everything: adapters" —
@@ -1549,3 +1545,7 @@ class AFileTheBackupCannotReadDoesNotFailTheTree(unittest.TestCase):
             self.assertTrue((out / "adapters" / "config" / "holon.toml").exists(),
                             "the readable file did not survive the copy")
             self.assertEqual(1, len(denied), f"the unreadable file must be named, not swallowed: {denied}")
+
+
+if __name__ == "__main__":
+    unittest.main()

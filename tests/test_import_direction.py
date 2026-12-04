@@ -169,12 +169,21 @@ class LazyImportsAreNotEdges(unittest.TestCase):
     """
 
     def test_the_kernels_cli_imports_are_all_lazy(self):
-        svc = imports.PKG / "execution" / "service.py"
-        got = imports.imports_of(svc)
-        cli = [sc for m, sc in got if m == "holon.cli"]
-        self.assertTrue(cli, "service.py does import cli -- if this fails, the site moved")
+        # F6 split service.py into kernel_lib/kernel_housekeeping/kernel_dispatch; the lazy cli
+        # import now lives in one of the mixins, so the guard scans the whole execution package's
+        # kernel files rather than the one file it used to sit in.
+        exdir = imports.PKG / "execution"
+        files = [exdir / "service.py"] + sorted(exdir.glob("kernel_*.py"))
+        cli, scoped = [], []
+        for f in files:
+            for m, sc in imports.imports_of(f):
+                if m == "holon.cli":
+                    cli.append(sc)
+                    scoped.append(f.name)
+        self.assertTrue(cli, "the kernel does import cli -- if this fails, the site moved")
         self.assertEqual(set(cli), {"lazy"},
-                         "a module-scope cli import in execution is exactly the error the pack names")
+                         f"a module-scope cli import in execution is exactly the error the pack "
+                         f"names (in {scoped})")
 
     def test_a_lazy_upward_import_is_not_a_reverse_edge(self):
         lazy = [("x.py", "capabilities", "holon.execution.work", "execution", "lazy")]
