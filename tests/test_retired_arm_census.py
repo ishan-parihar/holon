@@ -32,7 +32,7 @@ PRODUCERS = ("holon/execution/service.py",)
 # nothing, so the test also re-derives the list from the source below -- this list is the review
 # surface, and the derivation is the gate.
 READERS = (
-    "holon/cli.py",                 # the printer -- fixed in 4904c03
+    "holon/cli/work.py",         # the printer -- fixed in 4904c03, moved in W1-3
     "holon/integrity/doctor.py",    # the smoke arm -- fixed in 873d5af
     "holon/execution/service.py",   # the claim gate -- fixed here
     "holon/capabilities/context.py",  # the capability posture -- fixed here

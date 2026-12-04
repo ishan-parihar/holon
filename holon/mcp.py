@@ -80,6 +80,52 @@ def _tool_name(path: tuple[str, ...]) -> str:
     return "holon_" + "_".join(p.replace("-", "_") for p in path)
 
 
+# ─── the consolidated family surface ────────────────────────────────────────────────────────
+# A family's subcommands share one door, selected by `action`. Publishes one tool per family
+# instead of one per subcommand: 49 doors today (27 families + 20 roots + whoami/submit) against
+# 97, which is what the consolidation below spends.
+#
+# Why families are door-legal as one tool: measured 2026-12-03 across all 27 published families,
+# no two siblings of one family disagree on an argument's TYPE. The flags are shared by one or two
+# families (memory 4, msg 3, skill 3) and they agree wherever they collide, so one schema carries
+# the union without telling any caller a lie.
+#
+# Why the lens exists at all: `tools()` is the surface a body sees the whole run, and 40,512 bytes
+# of it is context a researcher will never spend. The lens is FLOOR + ROLE_CORE. FLOOR is a
+# CONSERVATIVE POLICY, not a measurement: the words every role's own skill bodies already name,
+# measured 2026-12-03 across the seven skill files, are only `claim`, `run` and `skill` (3 of the
+# 17 below) — the other fourteen are named by three or fewer of the six roles. The floor keeps all
+# of them anyway, so a role that needs a word never silently loses it, at a cost every role pays
+# once. That trade is stated here rather than hidden behind a count no one re-reads, because the
+# floor is exactly where a reader assumes a measurement lives. ROLE_CORE is declared from each
+# role's stage contract — the same derivation `agent_commands()` uses, from the law rather than a
+# hand-list, and the reason a role that needs something never silently loses it.
+FLOOR_COMMANDS = frozenset({
+    "audit", "bylaws", "capability", "claim", "dept", "emp", "memory", "msg", "objective",
+    "operation", "org", "plan", "run", "scope", "skill", "submit", "task",
+})
+
+# Words every body of the role needs, on top of FLOOR_COMMANDS. Head and steward govern capacity,
+# people and the record law; the executor runs; the researcher and verifier read the corpus back;
+# the planner reads what already exists so it does not step around it.
+# The researcher and the verifier read the corpus back through the SAME two doors, and until
+# 2026-12-03 they were two map entries carrying one decision: measured, their surfaces came out
+# byte-identical (20 tools, 14,288 bytes each), which is what two copies of one value look like
+# before anyone notices. Two entries stay — one certifiable role each — but the value is recorded
+# once, with the measurement that proved they are the same surface.
+RESEARCHER_CORE = ("kb", "topic")
+ROLE_CORE_COMMANDS = {
+    "executor": ("automation", "recall", "window"),
+    "researcher": RESEARCHER_CORE,
+    "planner": ("cap", "playbook"),
+    "verifier": RESEARCHER_CORE,
+    "head": ("ad", "charter", "law", "playbook", "hr"),
+    "steward": ("ad", "charter", "law", "playbook", "hr", "events"),
+}
+
+ROLE_COMMANDS = {role: FLOOR_COMMANDS | set(core) for role, core in ROLE_CORE_COMMANDS.items()}
+
+
 # THE SCHEMA IS BUILT ONCE, IN `cli`, AND READ HERE. This module used to carry its own copy of the
 # builder -- two functions with one name and one job, one per transport -- and the two had already
 # drifted: `cli` maps `type is float` to `"number"` and this copy had no float branch at all, so it
@@ -148,6 +194,56 @@ def _result_schema_for_stage(stage: str | None) -> dict:
             "properties": props}
 
 
+def _flat_type(spec: dict) -> str:
+    """The type a 2-tier field is published as, for a contract field that has no plain `type`.
+
+    `steps` is text-or-list in the contract, so it is a `oneOf` with no `type` of its own. The
+    old body read `v.get("type")` on that and published `{"type": "object"}`, which is the shape
+    that made a client wrap an array (the defect this whole envelope exists to prevent). `array`
+    wins when any variant is an array: a list field must stay the type a client coerces TO.
+    """
+    if spec.get("type"):
+        return str(spec["type"])
+    variants = [w for w in (spec.get("oneOf") or []) if isinstance(w, dict)]
+    for w in variants:
+        if w.get("type") == "array":
+            return "array"
+    return str(variants[0].get("type", "object")) if variants else "object"
+
+
+def _envelope_2tier(schema: dict) -> dict:
+    """The published envelope: every top-level field, its type and its one-line meaning.
+
+    THE 16 KB CEILING, measured 2026-12-03: `submit`'s `result` is the union of every stage's
+    envelope — 45 properties, 8,385 bytes of nested `items`/`oneOf`/`properties`, which is half
+    the 19,594 bytes an executor's whole tool list cost. The nested type of a list item is what
+    tells a client not to wrap an array, so it cannot simply be deleted.
+
+    It is made 2-tier instead, the same shape W2-1 and W2-2 both prescribe for the CLI and for
+    the unit catalog: the published form carries every field a body composing the result needs
+    (name, type, what it is for), and the nested shape stays in `contract schemas`, the command
+    that already writes the schemas to a directory an agent names. A client deep in a nested
+    field asks for it rather than carrying it for its whole run.
+    """
+    props = schema.get("properties") or {}
+    out = {}
+    for k, v in props.items():
+        e = {"type": _flat_type(v)}
+        if e["type"] == "array":
+            items = v.get("items") or next((w.get("items") for w in v.get("oneOf") or ()
+                                            if isinstance(w, dict) and w.get("items")), None)
+            if items:
+                e["items"] = {"type": items.get("type", "object")}
+        if v.get("description"):
+            e["description"] = v["description"]
+        out[k] = e
+    return {"type": "object",
+            "description": (schema.get("description", "") +
+                            "; the nested shape of a field is in `holon contract schemas`"
+                            ).strip("; "),
+            "properties": out}
+
+
 def _result_schema() -> dict:
     """The envelope schema for THIS run's stage, published to the client.
 
@@ -199,18 +295,72 @@ def _run_stage() -> str | None:
         return None
 
 
-def tools() -> list[dict]:
+def _stage_posture(stage: str | None) -> str | None:
+    """`observe` or `act` for a stage name OR a posture name, from the canonical table.
+
+    `observe` is a posture, not a stage: `vocab.POSTURE` maps research/shape/plan/approve/
+    verify/retro/repair -> observe and execute -> act. Measured 2026-12-02, a caller that passed
+    `stage="observe"` got `POSTURE["observe"] -> None`, which read as "no filtering" — so the
+    one name a reader would most likely type meant no posture filter at all. Both spellings now
+    resolve to the same answer, and an unknown name still returns None, the full surface: a typo
+    must never silently widen the surface (a misspelled stage would otherwise publish act tools
+    under an observe label).
+
+    The posture is not advice to the agent: an observe stage has no file-write or
+    mutating tool in its harness fence, so publishing mutating tools to it only
+    wastes its context and invites calls the fence then refuses.
+    """
+    if not stage:
+        return None
+    from holon.core import vocab
+    if stage in ("observe", "act"):
+        return stage
+    return vocab.POSTURE.get(stage)
+
+def tools(stage: str | None = None, role: str | None = None) -> list[dict]:
+    """The published tool surface for this connection.
+
+    `stage` narrows the surface: an `observe` posture sees each family's READ-ONLY
+    subcommands, plus `whoami`/`submit`/`help`, because its harness has no write tool and a
+    mutating command it cannot complete is pure schema overhead.
+
+    MEASURED 2026-12-02 before this was fixed: the rule dropped a family only when NO subcommand
+    was read-only, and every multi-subcommand family on this registry had at least one — 21 of 36 —
+    so the filter was a no-op. `stage='observe'` published the same 47 tools and the same 23,584
+    bytes as `stage='execute'`, with a mutating action inside every `action` enum an observe body
+    read. With no stage (a hand-started server, a probe) the full agent surface is published, which
+    is the one answer that cannot hide a tool a caller needs.
+
+    `role` narrows it further, to the surface that role's own skill bodies already name (FLOOR + its
+    declared core). A body reads the tool list for its whole run, so a surface that carries the
+    keys another role uses is context it cannot spend — 97 tools, 40,512 bytes, for a researcher
+    whose 20 tools are 13 KB of it. With no role the full (posture-narrowed) surface is published:
+    a probe that names no role gets the one answer that cannot hide a tool it needs.
+
+    A family's subcommands are ONE tool, chosen by `action`. The registry stays the source of
+    every path and argument; this is a view, never a second registry.
+    """
     from holon.cli import REGISTRY
+    if stage is None:
+        stage = _run_stage()
+    posture = _stage_posture(stage)
+    observe_only = posture == "observe"
+    allowed = ROLE_COMMANDS.get(role) if role else None
     by_path = {" ".join(c.path): c for c in REGISTRY}
     out = [
         {"name": "holon_whoami", "description": "Who you are in the organization and what you are working on now.",
-         "inputSchema": {"type": "object", "properties": {}}},
+         "mutates": False, "inputSchema": {"type": "object", "properties": {}}},
         {"name": "holon_submit",
          "description": "Hand in this run's result: the JSON envelope the stage brief describes, as an object. "
                         "Use this instead of writing result.json when you have no file-write tool.",
+         "mutates": False,
          "inputSchema": {"type": "object", "required": ["result"], "properties": {
-             "result": _result_schema(), "run_id": {"type": "string", "description": "default: the run your token belongs to"}}}},
-    ]
+              "result": _envelope_2tier(_result_schema()),
+              "run_id": {"type": "string", "description": "default: the run your token belongs to"}}}}]
+    # `mutates` was absent from these two hand-written entries: the read-only answer worker the
+    # telegram adapter holds refuses any tool whose schema does not declare it, so the two doors a
+    # body reaches for first were exactly the two it could not use. Measured, not inferred --
+    # `tools()` advertises 0 reads without it.
     # `whoami` and `submit` are in that hand-written list *and* in `agent_commands()` (AGENT_ALWAYS
     # restores them over the blocklist, which is how they reach the fence at all), so the loop below
     # would emit each a second time from argparse. A client resolves a tool list by name and a dict
@@ -219,30 +369,94 @@ def tools() -> list[dict]:
     # validated against never named. The emission is deduped here, at the writer, rather than by
     # removing either command from the fence.
     emitted = {t["name"] for t in out}
+    families: dict[str, list] = {}
     for p in agent_commands():
-        name = _tool_name(p)
-        if name in emitted:
+        if len(p) >= 2 and " ".join(p) not in emitted and " ".join(p) not in ("whoami", "submit"):
+            families.setdefault(p[0], []).append(by_path[" ".join(p)])
+    for fam, subs in sorted(families.items()):
+        if allowed is not None and fam not in allowed:
             continue
-        emitted.add(name)
+        # THE FILTER IS ON EACH FAMILY'S ARTICLES, NOT THE FAMILY. The old rule (`not any(read
+        # only sub)`) only dropped a family that was entirely mutating, which on this registry
+        # meant none of them. Now the family is published with the subcommands an observe body
+        # may call, and dropped only when that leaves nothing at all.
+        if observe_only:
+            subs = [s for s in subs if not s.mutates]
+            if not subs:
+                continue
+        props, required = {}, []
+        for s in subs:
+            for a, kw in s.args:
+                spec = _arg_schema(a, kw)
+                if spec is None:
+                    continue
+                arg_name, sp, req, positional = spec
+                # H-14: the positional marker is part of the tool contract — a runtime building
+                # argv from this list must know which properties are positional (native read it).
+                if positional:
+                    sp["positional"] = True
+                props.setdefault(arg_name, sp)
+        # `required` is the intersection over the family's subcommands, never the union: `msg ack`
+        # needs only {message} while `msg send` needs {to, message, body}, so a union makes a
+        # perfectly valid call to the smaller one schema-invalid. Each subcommand's own
+        # requirements are one `holon <family> <action> --help` away, which the description names.
+        sets = []
+        for s in subs:
+            need = set()
+            for a, kw in s.args:
+                spec = _arg_schema(a, kw)
+                if spec is not None and spec[2]:
+                    need.add(spec[0])
+            sets.append(need)
+        required = sorted(set.intersection(*sets)) if sets else []
+        # The action is the path TAIL, not `path[1]`: a three-level command (`kb blueprint draft`,
+        # `kb blueprint promote`) published `path[1]` as its action, so all three collapsed into
+        # "blueprint" and the door could not tell them apart — a duplicate enum entry and a
+        # subcommand a caller could not reach. The tail keeps one level per command.
+        actions = sorted({" ".join(s.path[1:]) for s in subs})
+        schema: dict = {"type": "object",
+                        "properties": {"action": {"type": "string",
+                                                  "enum": actions},
+                                       **props}}
+        if required:
+            schema["required"] = required
+        name = "holon_" + fam.replace("-", "_")
+        if name not in emitted:
+            emitted.add(name)
+            out.append({"name": name, "mutates": any(s.mutates for s in subs),
+                         # `mutates` is the read-only door's contract with the telegram answerer: a body
+                         # that may read but must not write refuses any tool that does not declare it.
+                         # A family door is published per subcommand under observe, so the honest value
+                         # is whether ANY reachable subcommand mutates — a door whose enum still holds a
+                         # mutating action does not advertise itself as a read.
+                         "description": f"{fam}: " + ", ".join(
+                            " ".join(s.path[1:]) for s in sorted(subs, key=lambda c: c.path)),
+                        "inputSchema": schema})
+    for p in agent_commands():
         c = by_path[" ".join(p)]
+        if len(c.path) >= 2 or _tool_name(c.path) in emitted:
+            continue          # a family door was just published; `help` stays reachable normally
+        if allowed is not None and c.path[0] not in allowed:
+            continue
+        if observe_only and c.mutates and " ".join(p) not in AGENT_ALWAYS:
+            continue
+        emitted.add(_tool_name(c.path))
         props, required = {}, []
         for a, kw in c.args:
             spec = _arg_schema(a, kw)
             if spec is None:
                 continue
-            name, s, req, positional = spec
-            props[name] = s
-            # H-14: the positional marker is part of the tool contract —
-            # a runtime building argv from this list must know which
-            # properties are positional (native tools read it).
+            arg_name, sp, req, positional = spec
+            props[arg_name] = sp
             if positional:
-                s["positional"] = True
+                sp["positional"] = True
             if req:
-                required.append(name)
+                required.append(arg_name)
         schema: dict = {"type": "object", "properties": props}
         if required:
             schema["required"] = required
-        out.append({"name": _tool_name(c.path), "description": c.help, "inputSchema": schema})
+        out.append({"name": _tool_name(c.path), "description": c.help,
+                    "mutates": c.mutates, "inputSchema": schema})
     return out
 
 
@@ -295,9 +509,20 @@ def call(name: str, arguments: dict) -> tuple[bool, str]:
         return rc != 0, out.strip() or err.strip()
     # an unknown tool and a chair-only command are the same answer: the allowlist is the boundary,
     # so a name outside it is refused rather than served from the full registry
-    cmd = next((c for c in REGISTRY if _tool_name(c.path) == name and c.path in agent_commands()), None)
+    cmds = [c for c in REGISTRY if c.path in agent_commands()]
+    cmd = next((c for c in cmds if _tool_name(c.path) == name), None)
     if cmd is None:
-        return True, f"unknown tool {name}"
+        # the family door: one tool per family, chosen by `action`
+        cmd = next((c for c in cmds if len(c.path) > 1 and _tool_name((c.path[0],)) == name
+                    and " ".join(c.path[1:]) == arguments.get("action")), None)
+        if cmd is None:
+            family = [c for c in cmds if len(c.path) > 1 and _tool_name((c.path[0],)) == name]
+            if family:
+                acts = ", ".join(sorted({" ".join(c.path[1:]) for c in family}))
+                return True, (f"unknown tool {name}: it takes an action, and {arguments.get('action')!r} "
+                              f"is not one of [{acts}]; `holon {name[6:]} <action> --help` is the same surface")
+            return True, (f"unknown tool {name}: the allowlist is the boundary; "
+                          f"`holon help --compact` lists every door your stage opens")
     argv, opts = list(cmd.path), []
     for a, kw in cmd.args:
         spec = _arg_schema(a, kw)
@@ -337,7 +562,11 @@ def handle(msg: dict) -> dict | None:
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": tools()}
+            # The lens is applied HERE, at the door a real harness reads, not only in `tools()`.
+            # The door's own run token names the run's stage, so a body's harness is handed the
+            # posture-narrowed surface without the caller asking for it -- the same answer
+            # `tools(stage=_run_stage())` gives, on the path every mounted employee uses.
+            result = {"tools": tools(stage=_run_stage())}
         elif method == "tools/call":
             p = msg.get("params") or {}
             is_error, text = call(p.get("name", ""), p.get("arguments") or {})

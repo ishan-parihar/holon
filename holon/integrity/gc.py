@@ -8,6 +8,7 @@ deletes un-backed data.
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -107,7 +108,65 @@ def plan(k) -> dict:
             "SELECT count(*) FROM dispatches WHERE spawned_at < ?",
             (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
     out["memory_logs"] = _memory_log_plan(k, r, now)
+    out["aos_stores"] = _aos_plan(k, r, now)
     return out
+
+
+# The AOS stores grow one row per run/invocation, and nothing collected them: a
+# long-running estate accumulated admission, idempotency and validation rows forever.
+# Only rows that are already SUPERSEDED or SETTLED are eligible, and only under the
+# operator's `aos_store_days`, so an unset window means "keep". The claims ledger is
+# deliberately absent: its `renewed_at` is an epoch float, not the ISO storage format
+# every other column uses, and comparing the two would match nothing (or everything).
+_AOS_STORES = {
+    "budgets.sqlite3": ("budget_entries", "updated_at", "state IN ('released','settled')"),
+    "validation_cache.sqlite3": ("validation_cache", "created_at", "status = 'superseded'"),
+    "commands.sqlite3": ("command_ledger", "accepted_at", "status IN ('accepted','superseded')"),
+}
+
+
+def _aos_plan(k, r: dict, now: datetime) -> dict:
+    days = int(r.get("aos_store_days", 0) or 0)
+    out: dict = {"days": days, "rows": {}}
+    if days <= 0:
+        return out
+    cutoff = _iso(now - timedelta(days=days))
+    for name, (table, column, pred) in _AOS_STORES.items():
+        path = k.home.runtime_dir / name
+        if not path.exists():
+            continue
+        conn = db.connect(path)
+        try:
+            out["rows"][name] = conn.execute(
+                f"SELECT count(*) FROM {table} WHERE {column} < ? AND {pred}", (cutoff,)).fetchone()[0]
+        except sqlite3.Error:
+            out["rows"][name] = 0
+        finally:
+            db.close(conn)
+    return out
+
+
+def _aos_apply(k, plan: dict) -> dict:
+    days = int((plan or {}).get("days", 0) or 0)
+    deleted: dict = {}
+    if days <= 0:
+        return deleted
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    for name in (plan or {}).get("rows") or {}:
+        table, column, pred = _AOS_STORES[name]
+        path = k.home.runtime_dir / name
+        if not path.exists():
+            continue
+        conn = db.connect(path)
+        try:
+            with conn:
+                cur = conn.execute(f"DELETE FROM {table} WHERE {column} < ? AND {pred}", (cutoff,))
+                deleted[name] = cur.rowcount
+        except sqlite3.Error:
+            deleted[name] = 0
+        finally:
+            db.close(conn)
+    return deleted
 
 
 def _memory_log_plan(k, r: dict, now: datetime) -> dict:
@@ -178,4 +237,5 @@ def apply(k, p: dict, force: bool = False) -> dict:
                               int(k.config.get("retention", {}).get("backup_keep", 3)))
     return {"run_dirs_removed": removed, "run_dirs_trimmed_to_kept_files": kept,
             "messages_deleted": msgs, "dispatches_deleted": disp, "memory_logs": logs,
+            "aos_stores": _aos_apply(k, p.get("aos_stores") or {}),
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

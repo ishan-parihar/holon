@@ -101,6 +101,54 @@ class DelegationChain(KernelCase):
         self.assertIsNotNone(self.k.claim("verify", self.hod))
 
 
+class ExecutorWrites(KernelCase):
+    """The plan's `writes` is what the approver read. An executor that produces more is not
+    sugar -- it is work nobody authorized, and until the gate existed the kernel had no way to
+    tell the two apart: `writes` was only ever READ to label grounding (evidence.py), never
+    compared against the plan's own list."""
+
+    def breach(self, t, **plan_over):
+        self.plan_and_approve(t, assignee=self.dev1, **plan_over)
+        c = self.k.claim("execute", self.dev1)
+        return self.k.submit(c.run["id"], self.exec_env(**plan_over.get("exec_over", {})))
+
+    def test_an_unlisted_report_beside_the_deliverable_is_refused(self):
+        t = self.add(dept="eng", task_class="demo")
+        out = self.breach(t, writes=["hello.txt"],
+                          exec_over={"writes": ["hello.txt", "REPORT.md"]})
+        self.assertTrue(out.get("breach"), f"an unlisted REPORT.md was accepted: {out}")
+        self.assertIn("REPORT.md", out["breach"][0])
+        self.assertIn("approved plan does not list", out["breach"][0])
+        self.assertIn("REPORT.md", out["breach"][0], "the refusal names the file the body must delete")
+
+    def test_the_same_artifact_named_by_the_plan_is_accepted(self):
+        """The other direction, so the gate is a boundary and not a blacklist of names."""
+        t = self.add(dept="eng", task_class="demo")
+        out = self.breach(t, writes=["hello.txt", "REPORT.md"],
+                          exec_over={"writes": ["hello.txt", "REPORT.md"]})
+        self.assertFalse(out.get("breach"), out.get("breach"))
+        self.assertEqual(self.pipeline_of(t)[-1], ("verify", "ready"))
+
+    def test_a_failed_execute_is_not_named_as_sprawl(self):
+        """The gate is about a SUCCESS that overproduced: a failed run that mentions its scratch
+        files is reporting what it touched, and refusing it would hide the evidence of the
+        failure itself."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=["hello.txt"])
+        c = self.k.claim("execute", self.dev1)
+        out = self.k.submit(c.run["id"], self.exec_env(outcome="failure", summary="crashed",
+                                                       writes=["hello.txt", "scratch.py"]))
+        # `out` (the submit reply) carries the run's own record only for a success; a failed
+        # envelope's reply is the work row, so the run's outcome is read through the kernel's
+        # accessor rather than assumed from the reply shape.
+        self.assertFalse(out.get("breach"), out.get("breach"))
+        self.assertEqual(out["result"]["body"]["outcome"], "failure")
+        # the failed run's stage closes and the work returns to the board for another attempt,
+        # which is the retry law -- not a gate, not a sprawl refusal
+        self.assertTrue(any((s, st) == ("execute", "failed") for s, st in self.pipeline_of(t)),
+                        self.pipeline_of(t))
+
+
 class Rework(KernelCase):
     def _executed(self, **plan_over):
         t = self.add(dept="eng", task_class="demo")

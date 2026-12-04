@@ -1480,8 +1480,12 @@ class TheDeciderTheSamplerSeesIsTheDeciderThatSignedCase(unittest.TestCase):
     def test_the_cli_wiring_covers_every_capability_with_an_actor(self):
         """The other half: the production path must set `work.actor` too, or sampling cannot fire."""
         import inspect
-        import holon.cli as cli
-        src = inspect.getsource(cli)
+        from holon import cli
+        # The monolith was one module, so `getsource(cli)` was the whole interface. W1-3 split it
+        # into a package whose `__init__` is re-exports only, so reading THAT module's source
+        # reads a list of names and finds no wiring at all. The dispatch module is where the
+        # walk lives, so that is what the guard reads.
+        src = inspect.getsource(cli.main)
         self.assertIn("k.work", src,
                       "the CLI must assign the actor on the work graph, not only on the kernel")
 

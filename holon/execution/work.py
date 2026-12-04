@@ -143,6 +143,10 @@ class Work:
         # kernel-applied decisions: a proposal's plan output carries {"apply": {"kind": k, ...}}; approving
         # it calls appliers[k](payload) inside the approval transaction, so decision and effect commit together
         self.appliers: dict[str, Callable[[dict], None]] = {}
+        # Every ABNORMAL end of a run releases its budget reservation. The ledger lives
+        # on the Kernel, which owns `$HOLON_HOME`; this layer only knows that a run
+        # stopped, so the owner installs the callback and the transition stays here.
+        self.run_terminated: Callable[[str], None] | None = None
         # The breaker, or None when the mechanism is off. It is injected rather than constructed
         # here because `Work` is also built by tests and tools that must not gate claims, and
         # because the heartbeat runs the working tree: switching a new gate on has to be a
@@ -694,6 +698,16 @@ class Work:
         # AFTER the class is written: `_record_automation_outcome` reads `runs.failure_class`, so
         # it has to run second.
         self._record_automation_outcome(run, status)
+        # A RUN THAT NEVER SUBMITTED STILL HOLDS ITS RESERVATION. Submit reconciles;
+        # a timeout, crash, abandon or contract breach released nothing, so the next
+        # claim raised `BudgetUnsettled` and locked the whole department out for up to
+        # 24 hours. Release on every terminal status that is not a successful hand-in.
+        if status in ("failed", "timeout", "abandoned", "crashed") and self.run_terminated is not None:
+            try:
+                self.run_terminated(run_id)
+            except Exception as e:      # the run still ended; the leak is reported, not hidden
+                self._event("run", run_id, None, None,
+                            f"budget release failed: {type(e).__name__}: {e}")
         return run
 
     def _record_automation_outcome(self, run: dict, status: str) -> None:
@@ -1944,6 +1958,23 @@ class Work:
             if node["status"] == "claimed":
                 self._set(node["id"], "ready", note, f"emp:{run['employee_id']}" if run["employee_id"] else None)
         return self.get(node["id"])
+
+    def repoint_plan(self, plan_id: str, out_id: str, body: dict, *, workdir: str | None = None,
+                     workdir_provided: bool = False, note: str = "") -> None:
+        """Rewrite an approved plan's output body (and its work's workdir) in one transition.
+
+        The CLI used to do this with its own `write_txn` and two bare `execute` calls, which
+        bypassed this layer's invariants (law 3/4). One writer, one transaction: a repoint
+        that moved the command but not the workdir traded `schedule.dead` for
+        `schedule.workdir`, so the two columns move together or not at all.
+        """
+        import json
+        work_id = self.get(plan_id)["parent_id"]
+        with write_txn(self.conn):
+            if workdir_provided:
+                self.conn.execute("UPDATE tasks SET workdir=? WHERE id=?", (workdir or None, work_id))
+            self.conn.execute("UPDATE outputs SET body=? WHERE id=?", (json.dumps(body), out_id))
+            self._event("schedule", plan_id, None, None, note)
 
     # ── messages ──────────────────────────────────────────────────────────
     def _message(self, sender: str, body: str, to_ref: str, kind: str = "dm", task_id: str | None = None,

@@ -239,7 +239,7 @@ class BackfillCase(unittest.TestCase):
         self.assertEqual(before, after, "a re-run must not duplicate or re-stamp the backfill")
 
 
-class VocabCase(unittest.TestCase):
+class LifecycleVocabCase(unittest.TestCase):
     def test_the_states_and_kinds_are_declared_in_one_place(self):
         self.assertEqual(set(vocab.AUTOMATION_STATES),
                          {"proposed", "testing", "production", "retired"})
@@ -783,6 +783,82 @@ class EveryTransitionIsInTheAuditChainCase(unittest.TestCase):
                               if e[1] == "production"],
                          "a refused flip must not leave a production event behind")
 
+
+
+class AnOrphanIsRetiredNotErasedCase(unittest.TestCase):
+    """`lifecycle adopt --prune-orphans` erased the row, and erasing it erased the audit.
+
+    MEASURED 2026-12-02: `holon/cli.py` ran `DELETE FROM automation_lifecycle WHERE ref NOT IN
+    (...)` -- the last command in the kernel writing a store by hand. The row is AUDIT HISTORY:
+    `set_state` hash-chains an event for every transition, so retiring keeps the actor, the time
+    and the reason, while a DELETE destroys all three (law 7). The write now lives in
+    `Lifecycle.purge_orphan`, which retires through `set_state` and reports what `set_state`
+    refuses, and this is the test that says why.
+
+    The row count does not fall: that is the measurement, not a style preference. A lifecycle row
+    with no subject is a record of a decision somebody took; the right response is to mark it
+    retired so the audit chain explains it.
+    """
+
+    def setUp(self):
+        self.conn = db()
+        self.l = lifecycle.Lifecycle(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _rows(self):
+        return list(self.conn.execute(
+            "SELECT kind, ref, state FROM automation_lifecycle ORDER BY kind, ref"))
+
+    def _events(self, ref):
+        return list(self.conn.execute(
+            "SELECT from_status, to_status, actor FROM events "
+            "WHERE entity='lifecycle' AND entity_id=? ORDER BY seq", (f"operation:{ref}",)))
+
+    def test_an_orphan_row_is_retired_not_erased(self):
+        self.l.declare("operation", "tsk_orphan", actor="chair")
+        self.l.set_state("operation", "tsk_orphan", "testing", actor="chair")
+        # the subject is gone; the command has nothing to attach the row to
+        pruned, refused = self.l.purge_orphan([("operation", "tsk_orphan")], actor="chair")
+        self.assertEqual(1, pruned, "the orphan must be retired")
+        self.assertEqual([], refused, "a proposed row can be retired, so nothing is refused")
+        self.assertEqual("retired", self.l.state_of("operation", "tsk_orphan"),
+                         "the row must survive as retired, not vanish")
+        self.assertEqual(1, len(self._rows()), "the row count must not fall: this is audit history")
+
+    def test_a_production_orphan_is_retired_rather_than_left_autonomous(self):
+        """A production row with no subject is an autonomy nobody is running: retire it, keep it."""
+        self.l.declare("operation", "tsk_prod", actor="chair")
+        self.l.set_state("operation", "tsk_prod", "testing", actor="chair")
+        self.l.set_state("operation", "tsk_prod", "production", actor="chair", dossier="d", probed=True)
+        pruned, refused = self.l.purge_orphan([("operation", "tsk_prod")], actor="chair")
+        self.assertEqual(1, pruned)
+        self.assertEqual([], refused, "production -> retired is a legal transition, so it is not refused")
+        self.assertEqual("retired", self.l.state_of("operation", "tsk_prod"))
+        self.assertEqual("chair", self._events("tsk_prod")[-1][2],
+                         "the final event names the actor who took the autonomy down")
+
+    def test_a_row_that_cannot_be_retired_is_reported_not_erased(self):
+        """`set_state` refuses a retired row; a command that cannot touch it must SAY so."""
+        self.l.declare("operation", "tsk_term", actor="chair")
+        self.l.set_state("operation", "tsk_term", "retired", actor="chair")
+        pruned, refused = self.l.purge_orphan([("operation", "tsk_term")], actor="chair")
+        self.assertEqual(0, pruned, "an already-retired row is not counted as pruned")
+        self.assertEqual(1, len(refused), "and it is not silently dropped either")
+        self.assertEqual("operation", refused[0]["kind"])
+        self.assertEqual("tsk_term", refused[0]["ref"])
+        self.assertIn("cannot retire:", refused[0]["error"],
+                      "the refusal must name the rule it could not satisfy")
+        self.assertEqual("retired", self.l.state_of("operation", "tsk_term"),
+                         "the row is still there; the audit chain is intact")
+
+    def test_an_unknown_kind_is_reported_rather_than_deleted(self):
+        pruned, refused = self.l.purge_orphan([("not_a_kind", "tsk_x")], actor="chair")
+        self.assertEqual(0, pruned)
+        self.assertEqual(1, len(refused))
+        self.assertIn("cannot retire:", refused[0]["error"])
+        self.assertEqual([], self._rows(), "nothing was written, and nothing was erased")
 
 
 if __name__ == "__main__":

@@ -22,21 +22,31 @@ REPO = Path(__file__).resolve().parents[1]
 
 class Protocol(KernelCase):
     def test_tools_come_from_the_registry_and_exclude_chair_commands(self):
-        names = {t["name"] for t in mcp.tools()}
-        self.assertTrue({"holon_whoami", "holon_submit", "holon_memory_search", "holon_run_heartbeat"} <= names)
-        actors = {mcp._tool_name(c.path): c.actor for c in REGISTRY}
-        for n in names - {"holon_whoami", "holon_submit"}:
-            self.assertIn(actors[n], ("any", "employee"), n)
-        self.assertNotIn("holon_plan_approve", names)
-        search = next(t for t in mcp.tools() if t["name"] == "holon_memory_search")
-        self.assertEqual(search["inputSchema"]["required"], ["query"])
+        # W2-2: families are published as one action-parameterised DOOR (`holon_memory` takes an
+        # `action`), so the pinned surface is a door name plus the actions it opens, not 97 tool
+        # names. `whoami`/`submit` stay typed tools: a body cannot work without its identity and a
+        # way to hand its result in, and they take no action.
+        props = {t["name"]: t for t in mcp.tools()}
+        self.assertIn("holon_memory", props, "the memory family is one door, not 16 tools")
+        actions = props["holon_memory"]["inputSchema"]["properties"]["action"]["enum"]
+        self.assertIn("search", actions, "the pre-flight search the W2-2 skills mandate is reachable")
+        for typed in ("holon_whoami", "holon_submit"):
+            self.assertIn(typed, props)
+            self.assertNotIn("action", props[typed]["inputSchema"]["properties"],
+                             "identity and result hand-in take no action")
+        self.assertNotIn("holon_plan_approve", props, "a chair approval is not an agent door")
         self.assertNotIn("as_", json.dumps(mcp.tools()), "identity comes from the token, never an argument")
 
     def test_the_agent_fence_carries_the_knowledge_join_commands(self):
-        names = {t["name"] for t in mcp.tools()}
-        self.assertTrue({"holon_memory_episodes", "holon_playbook_list", "holon_playbook_show",
-                         "holon_events", "holon_skill_path"} <= names,
-                        "the kernel's synthesis commands belong in the agent fence (KB-2, KB-3)")
+        # KB-2/KB-3 through the family doors: `memory episodes`, `playbook list`/`playbook show`,
+        # `events`, `skill path` are the synthesis commands, and W2-2 publishes them as actions.
+        props = {t["name"]: t["inputSchema"]["properties"] for t in mcp.tools()}
+        self.assertIn("search", props["holon_memory"]["action"]["enum"])
+        self.assertIn("episodes", props["holon_memory"]["action"]["enum"])
+        pb = props["holon_playbook"]["action"]["enum"]
+        self.assertIn("list", pb)
+        self.assertIn("show", pb)
+        self.assertIn("holon_events", props, "the event stream is its own door (KB-3)")
 
     def test_the_allowlist_is_derived_from_the_actor_class_not_hand_listed(self):
         """F1: the fence was a hand-maintained tuple and drifted from the law the registry already
@@ -119,18 +129,38 @@ class Protocol(KernelCase):
     def test_a_command_the_registry_declares_any_reaches_the_fence(self):
         """The drift guard's positive half: a command registered `any` is agent-visible the day it
         is registered, with no hand-listed step to forget. `task list` is the one the omission hid."""
-        names = {t["name"] for t in mcp.tools()}
+        # THE REACHABLE SET, NOT THE LIST THAT PRODUCED IT. A subcommand is agent-reachable when
+        # its family DOOR is published and the door's action enum contains it -- which is the same
+        # question a caller asks before it can call. The old form (a tool per full path) is what
+        # W2-2 collapsed, so the guard is rewritten against the published surface rather than
+        # deleted: this is the drift test, and it must be stronger now, not weaker.
+        published = {t["name"]: t for t in mcp.tools()}
+        roots = {t["name"] for t in mcp.tools()
+                 if "action" not in t["inputSchema"]["properties"]}
         for c in REGISTRY:
-            if c.actor in ("any", "employee") and " ".join(c.path) not in mcp.AGENT_BLOCKLIST:
-                self.assertIn(mcp._tool_name(c.path), names,
-                              f"holon {' '.join(c.path)} is {c.actor} but has no tool")
-        self.assertIn("holon_task_list", names, "the work a mounted employee must claim is discoverable")
+            if c.actor not in ("any", "employee") or " ".join(c.path) in mcp.AGENT_BLOCKLIST:
+                continue
+            door = mcp._tool_name((c.path[0],))
+            if len(c.path) == 1:
+                self.assertIn(door, roots,
+                              f"holon {' '.join(c.path)} is {c.actor} but has no door")
+                continue
+            self.assertIn(door, published, f"holon {' '.join(c.path)}: family '{door}' unpublished")
+            tail = " ".join(c.path[1:])
+            self.assertIn(tail, published[door]["inputSchema"]["properties"]["action"]["enum"],
+                          f"holon {' '.join(c.path)}: the door does not open this action")
+        task_actions = published["holon_task"]["inputSchema"]["properties"]["action"]["enum"]
+        self.assertIn("list", task_actions, "the work a mounted employee must claim is discoverable")
 
     def test_no_exposed_tool_takes_an_argument_it_cannot_obtain(self):
         """F2: two of the exposed tools were unusable as shipped — `claim` and `run show` each take
         an id no exposed tool could produce, so the capability was inert rather than absent. Every
         required positional must now be obtainable from a lister the fence also exposes, or be
         supplied by identity (`whoami`) or be free text. This is the guard that makes F2 permanent."""
+        # W2-2: `exposed` is still every agent-reachable command, because the argument contract
+        # belongs to the command (the union schema's types are the command's types). The family
+        # door makes each lister's ROW FIELDS reachable through `action: "list"` rather than a
+        # separate tool name.
         exposed = {mcp._tool_name(c.path) for c in REGISTRY if c.path in mcp.agent_commands()}
         # the id-bearing field each exposed lister puts in its rows, so a required positional can be
         # checked against what an agent can actually obtain

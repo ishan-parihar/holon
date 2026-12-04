@@ -216,6 +216,37 @@ class Lifecycle:
         if cur.rowcount == 0:
             raise LifecycleError(f"no lifecycle row for {kind}:{ref}")
 
+    def purge_orphan(self, orphans: list[tuple[str, str]], *, actor: str = CHAIR,
+                     note: str | None = None) -> tuple[int, list[dict]]:
+        """Retire every lifecycle row whose subject no longer exists.
+
+        An orphan is a row that names a schedule or an adopted unit which is gone. The row is
+        AUDIT HISTORY -- `set_state` already writes a hash-chained event for every transition, so
+        retiring it keeps the actor, the time and the reason, and a DELETE would erase all three
+        (law 7). So this retires through `set_state`, which refuses what it refuses.
+
+        Returns `(retired, refused)`: the count that actually changed state, and one
+        `{"kind", "ref", "error"}` per row `set_state` would not touch -- an unknown kind, an
+        empty ref, a row already retired. The caller reports those, because reporting a row the
+        command cannot governance-touch is what law 7 requires; erasing it was never an option.
+
+        Why it lives HERE and not in the CLI: `lifecycle adopt --prune-orphans` was the last
+        command in the kernel writing a store by hand, and this table's rules (which transitions
+        are legal, who may make them) are one `if` each in `set_state`. A second writer in
+        `cli.py` is a second chance to get them wrong.
+        """
+        pruned, refused = 0, []
+        for kind, ref in orphans:
+            try:
+                self.set_state(kind, ref, "retired", actor=actor,
+                               note=note or "pruned: no such subject")
+                pruned += 1
+            except (LifecycleError, ValueError) as e:
+                # NO LAST-RESORT DELETE. A row that cannot be retired is a row this command
+                # cannot governance-touch; destroying it would destroy the actor and the reason.
+                refused.append({"kind": kind, "ref": ref, "error": f"cannot retire: {e}"})
+        return pruned, refused
+
 
 def subject_key_for(conn, kind: str, ref: str) -> str:
     """The breaker/dossier subject key for a lifecycle row.

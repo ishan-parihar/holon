@@ -178,6 +178,25 @@ def _matches(globs_json: str, values: list[str]) -> bool:
     return False
 
 
+_ECHO_MARKERS = (
+    "return only result.json",
+    "return only json",
+    "follow the `holon-employee` skill",
+    "do not modify files unless",
+)
+
+
+def is_instruction_echo(text: str) -> bool:
+    """True when text looks like echoed prompt/role boilerplate rather than knowledge."""
+    norm = " ".join(str(text or "").split()).strip()
+    if not norm:
+        return True
+    low = norm.lower()
+    if low.startswith("role:") or low.startswith("you are **"):
+        return True
+    return any(m in low for m in _ECHO_MARKERS)
+
+
 class Memory:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -794,21 +813,26 @@ class Memory:
             return len(entries) - 1
 
         lesson_slots: list[tuple[int, str]] = []
-        for t in env.get("terrain") or []:
-            _add(work_scope, t.get("kind", "fact"), t["content"],
-                 f"terrain:{task['id']} {t.get('source', '')}".strip(),
-                 t.get("confidence", "medium"))
-        for q in env.get("open_questions") or []:
-            _add(work_scope, "open_question", q, prov)
-        for group, default_kind in ((env.get("learnings") or [], "lesson"),
-                                    (env.get("decisions") or [], "decision")):
-            for e in group:
-                if isinstance(e, str):
-                    e = {"content": e}
-                kind = e.get("kind", default_kind)
-                scope = personal if kind in PERSONAL_KINDS else work_scope
-                lesson_slots.append((_add(scope, kind, e["content"], prov,
-                                          e.get("confidence", "medium")), kind))
+        if not env.get("_admission_blocked") and env.get("outcome") != "failure":
+            for t in env.get("terrain") or []:
+                if not is_instruction_echo(t.get("content", "")):
+                    _add(work_scope, t.get("kind", "fact"), t["content"],
+                         f"terrain:{task['id']} {t.get('source', '')}".strip(),
+                         t.get("confidence", "medium"))
+            for q in env.get("open_questions") or []:
+                if not is_instruction_echo(q):
+                    _add(work_scope, "open_question", q, prov)
+            for group, default_kind in ((env.get("learnings") or [], "lesson"),
+                                        (env.get("decisions") or [], "decision")):
+                for e in group:
+                    if isinstance(e, str):
+                        e = {"content": e}
+                    if is_instruction_echo(e.get("content", "")):
+                        continue
+                    kind = e.get("kind", default_kind)
+                    scope = personal if kind in PERSONAL_KINDS else work_scope
+                    lesson_slots.append((_add(scope, kind, e["content"], prov,
+                                              e.get("confidence", "medium")), kind))
         for b in env.get("blockers") or []:
             text = b if isinstance(b, str) else json.dumps(b)
             _add(work_scope, "open_question", f"Blocker on '{task['title']}': {text}", prov)

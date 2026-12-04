@@ -13,8 +13,12 @@ approver whose authority covers that grade, so make it reviewable in under two m
 1. **Read-only.** Read files, run read-only commands, query the organization
    (`$holon task show $work_id`, `$holon memory search "<terms>"`, `$holon org`). Anything you
    change while planning fails this run.
-2. Name concrete files, commands and systems; no "investigate further" step an approver cannot judge.
-3. `writes`: every path the plan will modify (they are fingerprinted). `external_effects`:
+2. **Search before you plan.** Before you write a step that reads or builds something, discover
+   what already owns it: `$holon capability list`, `$holon dept entrypoints`, and a memory search
+   on the work's terms. A plan that steps around a unit this organization already runs is rejected
+   at approval, not a plan at all.
+3. Name concrete files, commands and systems; no "investigate further" step an approver cannot judge.
+4. `writes`: every path the plan will modify (they are fingerprinted). `external_effects`:
    everything it does outside this machine. `reads`: every path whose *content* the plan depends
    on — a profile, a spec, a state file it will quote from. Reads are fingerprinted too
    (`execution/work.py` sets `reads_fingerprint` at submit and `_stale` recomputes it), so if one
@@ -22,14 +26,14 @@ approver whose authority covers that grade, so make it reviewable in under two m
    running on facts that moved. This is what makes a capability that is *meant* to change safe to
    plan against: a plan that reads the candidate's profile is invalidated when the profile moves.
    A plan that declares no reads is not stale by definition — fail-open, as `writes` always was.
-4. Grade it with the planner skill's `references/grading.md`. The context's "Grade floor" section
+5. Grade it with the planner skill's `references/grading.md`. The context's "Grade floor" section
    already says what the kernel computes and who approves. Holon's own **source code** is not an
    input, so do not read it to plan — its *contracts* are (`$envelope_path`, `policy.json`), and
    they are rendered into this run's directory for that. Size the investigation to the work: a
    one-file change needs minutes.
-5. Split with `decompose` when the work spans departments or will not fit one run; give each child
+6. Split with `decompose` when the work spans departments or will not fit one run; give each child
    a `dept`, and `after: [index]` when it must wait for an earlier child.
-6. `needs_input` only when a decision that belongs to the Chair blocks planning: one question,
+7. `needs_input` only when a decision that belongs to the Chair blocks planning: one question,
    with the options and your recommendation.
 
 ## Budget

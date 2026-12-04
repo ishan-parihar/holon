@@ -241,9 +241,8 @@ def command_resolves(cmd: str) -> bool:
 
     The command a schedule runs is a path the operator wrote when the operation was
     approved, and it goes stale as the world moves. Measured live 2026-11-12: the
-    freelance-agency lanes named
-    `/home/ishanp/organism/organism/ventures/freelance-agency/scripts/inbox-scanner.py`,
-    which no longer exists — and the schedule kept firing it, failing with `can't open file
+    freelance-agency lanes named an absolute script path under the operator's
+    organism tree, which no longer exists — and the schedule kept firing it, failing with `can't open file
     ... [Errno 2]` and exit 2, on a clock, forever. The lint reports the same path as an
     error (`ref.command`) and the failure was live anyway.
 
@@ -451,6 +450,19 @@ DEFAULT_CONFIG = {
     "dream": {"enabled": False, "auto_commit": False, "limit": 200, "lease_s": 900},
     "healing": {"incident_dept": "", "lease_expiries_for_incident": 2, "schedule_failures_for_incident": 3,
                 "run_failures_for_incident": 3, "doctor_every_min": 30, "backup_every_h": 24, "backup_to": "",
+                # THE HEAL LAYER (2026-12-01). Detection was never the gap: 24 doctor errors and
+                # 10 failed units sat on a live instance that reported all of them and repaired
+                # none. `autoheal` lets the sweep rewrite what the KERNEL owns when the fix is a
+                # fact rather than a judgement (a recorded root that is stale by definition of
+                # what is running), and opens `repair` work for the classes only a body can fix,
+                # routed to a department that can actually perform one. It never edits a unit,
+                # restarts a service or widens an authority: those need their owner.
+                "autoheal": True,
+                # Widen the host sweep from the units that name THIS instance to every user unit.
+                # Off by default: a kernel that adopted no foreign unit must not page the Chair
+                # about somebody else's broken backup job (`holon automation adopt` is the opt-in
+                # that makes a unit this estate's business).
+                "host_units": False,
                 # N-4: OFF by default, and the default holds. Machine checks in an agent-authored
                 # workdir run as the Chair user when the isolation boundary is absent; this switch is
                 # the operator's deliberate "I know, run them anyway" for a scratch instance or a test.
@@ -571,6 +583,8 @@ DEFAULT_CONFIG = {
                "max_results_per_dept_per_day": 0,
                "results_cap_blocks": True,   # False: the results ceiling REPORTS, it does not stop work
                "tokens_per_run": 0, "cost_per_run": 0.0,   # H5: compiled into policy.json; 0 = no cap
+               "max_tokens_per_dept_per_day": 0, "max_usd_per_dept_per_day": 0.0,
+               "reservation_tokens_per_run": 0, "reservation_usd_per_run": 0.0,
                # R3: lift every RUN and SPAWN ceiling while leaving the breaker live. Default false,
                # and the default holds -- the heartbeat imports the working tree, so a flag nobody
                # tested must not start lifting ceilings on the next tick.
@@ -600,7 +614,13 @@ DEFAULT_CONFIG = {
     "capability": {"roots": []},
     # machine checks the kernel runs in the workdir after every execute, before any verifier;
     # [checks.dept.<slug>] and [checks.class.<task_class>] add their own
-    "checks": {"commands": [], "timeout_s": 600},
+    "checks": {
+        "commands": [],
+        "timeout_s": 600,
+        "cache_reusable": False,
+        "sandbox": "none",
+        "sandbox_image": "python:3.12-slim",
+    },
     # lanes (docs/BYLAWS.md §10): fast = one session for operation (G0) work; script = the kernel runs a command
     "lanes": {"fast": True, "script_timeout_s": 600, "external_p_max": 0.5,
               "max_body_firings_per_day": 4},
@@ -608,7 +628,8 @@ DEFAULT_CONFIG = {
     "classifier": dict(decisions.DEFAULTS),
     # the trust boundary (docs/BYLAWS.md §11): agents run as agent_user, through the runner, and reach the
     # organization only through the broker; empty agent_user = off (agents run as the kernel's user)
-    "isolation": {"agent_user": "", "broker": "", "runner": "", "grants": [], "reads": []},
+    "isolation": {"agent_user": "", "broker": "", "runner": "", "grants": [], "reads": [],
+                  "worktrees": False, "path_claims": False},
     # playbooks (docs/BYLAWS.md §12): refinement is due after refine_after runs on a version, on any verifier
     # failure or judge/verifier disagreement, or when a criterion averages below the pass bar over
     # min_judged results; a task class gets its first playbook after class_after verified results
@@ -1064,8 +1085,18 @@ class Kernel:
             self.reroute_approvals(actor="kernel"))
         self.work.appliers["employee_status"] = self._apply_status
         self.work.appliers["operation"] = self._apply_operation
-        self.decider = Decider(self.config["classifier"])
+        # THE CIRCUIT MUST OUTLIVE THE PROCESS. Every tick/claim/run-script is a
+        # short-lived CLI invocation, so an in-memory breaker forgot every 429 the
+        # previous process had seen and each spawned agent hammered the failing lane.
+        from holon.core.circuit import ProviderCircuit, RateLimitTracker
+        self.decider = Decider(self.config["classifier"],
+                               circuit=ProviderCircuit(path=self.home.runtime_dir / "circuit.sqlite3"),
+                               rate_limits=RateLimitTracker(path=self.home.runtime_dir / "rate_limits.sqlite3"))
+        self.work.run_terminated = self._release_run_budget
         self._build_cache: dict[str, str | None] = {}   # driver → harness build (H10), one probe per process
+        self._budget_ledger = None
+        self._validation_cache = None
+        self._command_ledger = None
         self.skills = Library(home)
         self.schedules = Schedules(self.wconn, actor, self.home)
         # The audit trail's two acts. `holon audit walk` reads through `db.walk_chain` and this
@@ -1077,6 +1108,105 @@ class Kernel:
         if not readonly:
             self.org.bootstrap()
         self.auth = security.Auth(self.wconn, home)
+
+    @property
+    def budget_ledger(self):
+        if self._budget_ledger is None:
+            from holon.execution.budget import BudgetLedger
+            self._budget_ledger = BudgetLedger(self.home.runtime_dir / "budgets.sqlite3")
+        return self._budget_ledger
+
+    @property
+    def validation_cache(self):
+        if self._validation_cache is None:
+            self._validation_cache = staleness.ValidationCache(
+                self.home.runtime_dir / "validation_cache.sqlite3"
+            )
+        return self._validation_cache
+
+    @property
+    def command_ledger(self):
+        if self._command_ledger is None:
+            from holon.execution.command_ledger import CommandLedger
+            self._command_ledger = CommandLedger(self.home.runtime_dir / "commands.sqlite3")
+        return self._command_ledger
+
+    def _effective_grade_for_promotion(self, work: dict) -> str:
+        """The grade this work was APPROVED at, as a `G<n>` label for `is_critical_change`.
+
+        The plan stage's `grade` is the effective grade the kernel computed and the approver acted
+        on (`max(floor, proposed)`), so it is the number the promotion's criticality test must
+        see. An unplanned work (no approved plan, as with the fast lane) reads G0: with no planner
+        proposed a grade and no plan to audit, the path heuristics in `is_critical_change` decide.
+        """
+        plan = self.work.approved_plan(work["id"])
+        grade = plan.get("grade") if plan else None
+        return f"G{grade}" if isinstance(grade, int) else "G0"
+
+    def _release_path_claims(self, run_id: str) -> None:
+        """Drop this run's path claims; the run still ends, so a failure only reports."""
+        try:
+            from holon.execution import workspace
+            workspace.PathClaimRegistry(self.home.runtime_dir / "claims.sqlite3").release_owner(run_id)
+        except Exception as e:      # the run still ended; the leak is reported, not hidden
+            try:
+                with write_txn(self.wconn):
+                    self.work._event("run", run_id, None, None,
+                                     f"path-claim release failed: {type(e).__name__}: {e}")
+            except Exception:
+                pass
+
+    def _release_run_budget(self, run_id: str) -> None:
+        """An abnormal run end drops its reservation AND its path claims.
+
+        `release_owner` used to run only on the happy submit path, so an agent that was
+        killed or timed out held its file claims for the full 3600 s lease and starved
+        parallel workers that wanted the same paths. The terminal transition is the one
+        event every abnormal end passes through, so both releases are bound there.
+        """
+        if not self.readonly:
+            self.budget_ledger.release(run_id)
+        self._release_path_claims(run_id)
+
+    def _reconcile_budget_orphans(self) -> list[str]:
+        """Release reservations whose run is already terminal.
+
+        The release hook covers every transition that goes through `Work._close_run`,
+        but a process killed between `reserve` and `_close_run` leaves a pending row
+        whose run has stopped. Reconciling here means one crashed claim can no longer
+        lock its department out of every future claim.
+        """
+        if self.readonly:
+            return []
+        released: list[str] = []
+        for run_id in self.budget_ledger.pending_run_ids():
+            row = self.wconn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None or row["status"] != "running":
+                self.budget_ledger.release(run_id)
+                released.append(run_id)
+        return released
+
+    def _cumulative_budget(self, slug: str | None):
+        if not slug:
+            return None, None
+        cap = self.budget(slug)
+        max_tok = int(cap.get("max_tokens_per_dept_per_day") or 0)
+        max_usd = float(cap.get("max_usd_per_dept_per_day") or 0.0)
+        if max_tok <= 0 and max_usd <= 0.0:
+            return None, None
+        from holon.execution.budget import BudgetLiability, BudgetPolicy
+        res_tok = int(cap.get("reservation_tokens_per_run") or cap.get("tokens_per_run") or 0)
+        res_usd = float(cap.get("reservation_usd_per_run") or cap.get("cost_per_run") or 0.0)
+        pol = BudgetPolicy(
+            max_tokens=max_tok if max_tok > 0 else None,
+            max_usd=max_usd if max_usd > 0.0 else None,
+        )
+        allowance = BudgetLiability(
+            tokens=res_tok if max_tok > 0 and res_tok > 0 else None,
+            usd=res_usd if max_usd > 0.0 and res_usd > 0.0 else None,
+            cost_state="known" if ((max_tok <= 0 or res_tok > 0) and (max_usd <= 0.0 or res_usd > 0.0)) else "unknown",
+        )
+        return pol, allowance
 
     def close(self) -> None:
         # through db.close, not conn.close: a read-only connection's record is dropped with the
@@ -1698,45 +1828,94 @@ class Kernel:
             # decide the review was due. A retro that obeys its protocol is not refused for it.
             extra.append(("The department's numbers (what this review is about)",
                           _metric_brief(self.metrics(self._dept_slug(work["dept_id"])))))
+        slug = self._dept_slug(node["dept_id"])
+        # DEPARTMENT SECTIONS ARE BUDGETED, NOT APPENDED. These were concatenated after
+        # `compile_context` had already capped its 24,000 characters, so their bytes were
+        # never counted, never truncated, and never visible in `memory.context_log` -- a
+        # brief could exceed the budget the kernel claims to enforce.
+        dept_sections: list[tuple[str, str]] = []
+        entrypoints = [e for e in (self.dept_entrypoints(slug) if slug else []) if e["exists"]]
+        if entrypoints:
+            dept_sections.append((
+                "What this department runs",
+                "Declared entry points — invoke one with "
+                f"`holon dept run {slug} <name>` rather than guessing a path:\n\n"
+                + "\n".join(
+                    f"- `{e['name']}` — `holon dept run {slug} {e['name']}`"
+                    + (f" — {e['help']}" if e["help"] else "")
+                    + (f"\n  defaults: {' '.join(e['args'])}" if e.get("args") else "")
+                    for e in entrypoints)))
+        if self.classes_for(slug) and node["stage"] in ("shape", "plan", "retro"):
+            dept_sections.append((
+                "Task classes",
+                f"New or split work in {slug or 'the organization'} uses one of: "
+                + ", ".join(f"`{c}`" for c in self.classes_for(slug)) + "."))
+        if node["stage"] == "plan":
+            dept_sections.append(("Grade floor (computed by the kernel)",
+                                  self._grade_floor_section(self.work.work_of(node), slug, employee_id)))
         md, _ = compile_context(self.home, self.work, self.memory, node["id"],
                                 budget=int(self.config["context"]["budget_chars"]), run_id=run["id"],
                                 recall_floor=int(self.config["context"]["recall_floor_chars"]),
                                 unread_cap=int(self.config["context"].get("unread_cap") or 0),
                                 employee=emp, predecessors=self.org.predecessors(emp["id"]) if emp else None,
-                                extra=extra)
-        slug = self._dept_slug(node["dept_id"])
-        # WHAT THIS DEPARTMENT RUNS, in the brief.
-        #
-        # The defect [dept.<slug>] exists to fix is "an agent had to guess apply_job.py
-        # vs apply.py" -- and until this section existed nothing in the brief told it.
-        # The declaration was readable by `holon dept entrypoints` and by nothing an agent
-        # sees while working. Reach was already in the brief ("## Your reach"); surface was
-        # not. They are the two halves of a department.
-        entrypoints = [e for e in (self.dept_entrypoints(slug) if slug else []) if e["exists"]]
-        if entrypoints:
-            md += ("\n\n## What this department runs\n\n"
-                   "Declared entry points — invoke one with "
-                   f"`holon dept run {slug} <name>` rather than guessing a path:\n\n"
-                   + "\n".join(
-                       f"- `{e['name']}` — `holon dept run {slug} {e['name']}`"
-                       + (f" — {e['help']}" if e["help"] else "")
-                       + (f"\n  defaults: {' '.join(e['args'])}" if e.get("args") else "")
-                       for e in entrypoints)
-                   + "\n")
-        if self.classes_for(slug) and node["stage"] in ("shape", "plan", "retro"):
-            md += ("\n\n## Task classes\n\nNew or split work in " + (slug or "the organization") + " uses one of: "
-                   + ", ".join(f"`{c}`" for c in self.classes_for(slug)) + ".\n")
-        if node["stage"] == "plan":
-            md += self._grade_floor_section(self.work.work_of(node), slug, employee_id)
+                                extra=[*extra, *dept_sections])
         scope = self.scope(slug)
         plan_out = None
         if node["stage"] == "execute":
             approved = self.work.approved_plan(node["parent_id"] or node["id"])
             plan_out = (approved or {}).get("output", {}).get("body") if approved else None
+        iso_cfg = self.config.get("isolation") or {}
+        brief_node = node
+        if node["stage"] == "execute" and work.get("workdir"):
+            from holon.execution import command_ledger, workspace
+            if iso_cfg.get("path_claims") and plan_out and plan_out.get("writes"):
+                try:
+                    reg = workspace.PathClaimRegistry(self.home.runtime_dir / "claims.sqlite3")
+                    reg.acquire_many(work["workdir"], plan_out["writes"], owner=run["id"],
+                                     ttl_s=float(vocab.LEASE_S.get("execute", 3600)))
+                except workspace.PathClaimConflict as e:
+                    self.work.release(run["id"], "failed", f"path claim conflict: {e}")
+                    return None
+            if iso_cfg.get("worktrees") and workspace.is_git_repo(work["workdir"]):
+                try:
+                    wt = workspace.create_isolated_worktree(
+                        work["workdir"], run["id"], self.home.runtime_dir)
+                    brief_node = {**node, "workdir": wt["cwd"]}
+                    run_dir = self.home.run_dir(run["id"])
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    (run_dir / "worktree.json").write_text(json.dumps(wt, indent=2))
+                    # The CHECK phase sees the work by work id, not run id, so the
+                    # isolated root is reachable from both sides of the run.
+                    with write_txn(self.wconn):
+                        self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                                           (f"work_workdir:{work['id']}", wt["cwd"]))
+                except workspace.WorkspaceError:
+                    pass  # non-worktree checkout fallback when git worktree creation fails
+            # FREEZE THE REPOSITORY THE RUN WAS CLAIMED INTO. The submit below may arrive from a
+            # different process (the harness's own `holon submit`, MCP, the broker), and nothing
+            # compared the directory it was written in against the one the work was claimed in:
+            # a body pointed at a sibling checkout could submit against a repository it never
+            # claimed. One settings row per run, because the kernel already owns `settings` and a
+            # column would be a migration for a value that dies with the run.
+            try:
+                # BIND THE TREE THE RUN ACTUALLY WRITES IN. This froze the shared
+                # repository root while the body was editing the isolated worktree,
+                # so the scope gate could never see a drift it was built to catch.
+                bound = command_ledger.bind_workspace_scope(brief_node.get("workdir") or work["workdir"])
+            except (command_ledger.WorkspaceScopeError, OSError):
+                bound = None      # a workdir that is not there yet: nothing to freeze
+            if bound:
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                                       (f"run_scope:{run['id']}", json.dumps(bound, sort_keys=True)))
+        if not self.readonly:
+            pol, allowance = self._cumulative_budget(slug)
+            if pol is not None and allowance is not None:
+                self.budget_ledger.reserve(f"dept:{slug}", run["id"], allowance)
         policy_doc = run_policy.compile_policy(
-            node, work, scope, plan_out,
+            brief_node, work, scope, plan_out,
             run_policy.per_run_budget(self.config, slug, emp["id"] if emp else None))
-        bdir = briefs.build(self.home, run, node, md, self.skills, slug, emp,
+        bdir = briefs.build(self.home, run, brief_node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
                             policy=policy_doc, secrets=secrets_env)
         # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
@@ -1759,7 +1938,67 @@ class Kernel:
         if self.isolation:
             isolation.share_run_dir(bdir, self.isolation["agent_user"])
         self.work.set_run_paths(run["id"], str(bdir), str(bdir / "driver.log"))
-        return Claimed(run=self.work.get_run(run["id"]), node=node, brief_dir=bdir, token=token, employee=emp)
+        # THE CLAIM HANDS BACK THE NODE THE BRIEF DESCRIBED. Returning the
+        # un-isolated `node` made `run_driver` guard and run in the shared checkout
+        # while the brief told the body to work in the worktree.
+        return Claimed(run=self.work.get_run(run["id"]), node=brief_node, brief_dir=bdir, token=token, employee=emp)
+
+    def _run_workdir(self, run_id: str | None, work: dict | None) -> str | None:
+        """The directory this run's work actually lives in.
+
+        One resolver, because the isolation layer had five answers: witnesses and
+        `[checks]` verified the shared root while the body edited a worktree. The
+        work-keyed settings row is the durable pointer (a check phase knows the work
+        id, not the run id); `worktree.json` is the per-run record and the fallback.
+        """
+        work_id = (work or {}).get("id")
+        if work_id:
+            row = self.wconn.execute("SELECT value FROM settings WHERE key=?",
+                                     (f"work_workdir:{work_id}",)).fetchone()
+            if row and row[0] and Path(row[0]).is_dir():
+                return row[0]
+        if run_id:
+            wt = self.home.run_dir(run_id) / "worktree.json"
+            try:
+                info = json.loads(wt.read_text())
+                cwd = info.get("cwd")
+                if cwd and Path(cwd).is_dir():
+                    return cwd
+            except (OSError, ValueError):
+                pass
+        return (work or {}).get("workdir")
+
+    def _cleanup_stale_worktrees(self) -> list[str]:
+        """Collect worktrees whose run is terminal: the terminal paths cannot all know.
+
+        `submit` collects its own worktree after promotion, but a run that timed out,
+        was abandoned or crashed never reaches that code. The run branches are kept
+        (unmerged work is history); only the checkouts are removed, so the disk and
+        git's worktree metadata stop growing with every dead run.
+        """
+        root = self.home.runtime_dir / "worktrees"
+        if not root.is_dir():
+            return []
+        from holon.execution import workspace
+        removed: list[str] = []
+        for d in sorted(root.iterdir()):
+            if not d.is_dir():
+                continue
+            run_id = d.name
+            row = self.wconn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is not None and row["status"] == "running":
+                continue
+            info: dict = {"repo": "", "worktree": str(d), "branch": f"holon/run-{run_id}"}
+            try:
+                info = json.loads((self.home.run_dir(run_id) / "worktree.json").read_text())
+            except (OSError, ValueError):
+                pass
+            try:
+                workspace.cleanup_worktree(info)
+                removed.append(run_id)
+            except workspace.WorkspaceError:
+                continue
+        return removed
 
     def _record_capabilities(self, run_id: str, slug: str | None) -> None:
         """Write the run's capability closure, so "what was exercised" is a query and not a
@@ -1810,8 +2049,7 @@ class Kernel:
         approver = self.org.resolve_approver(work, g["floor"], author)
         inside = ", ".join(f"`{p}`" for p in ([work["workdir"]] if work.get("workdir") else [])
                              + reach["roots"]) or "none"
-        return ("\n\n## Grade floor (computed by the kernel)\n\n"
-                f"Before your plan's own effects, the floor is **G{g['floor']}**:\n"
+        return (f"Before your plan's own effects, the floor is **G{g['floor']}**:\n"
                 + "".join(f"- {r}\n" for r in g["reasons"] if "planner proposed" not in r)
                 + f"\nIt rises to G2 for external effects, a decomposition or a `skill:` write; to G2 (G3 when the "
                 f"department has a reach) for writes outside {inside}; to G3 for sensitive paths. "
@@ -1886,6 +2124,43 @@ class Kernel:
         return build
 
     # ── ingestion: the one place agent output enters the organization ─────
+    def _assert_run_scope(self, run_id: str) -> None:
+        """Refuse a result written in a repository other than the one the run was claimed into.
+
+        The binding is written at claim and consumed here once, so `settings` does not grow a row
+        per run forever. Three cases are NOT a refusal, deliberately: no binding (the workdir did
+        not exist at claim), an unreadable binding (it cannot prove drift), and a workdir that is
+        now gone (that is `workdir.missing`, a different defect with its own check). The one case
+        that refuses is a path that still resolves but to another root or another git repository
+        -- exactly the drift this gate exists for.
+        """
+        import json
+        from holon.execution import command_ledger
+        key = f"run_scope:{run_id}"
+        row = self.wconn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if not row or not row[0]:
+            return
+        try:
+            bound = json.loads(row[0])
+        except (TypeError, ValueError):
+            return
+        run = self.work.get_run(run_id)
+        node = self.work.get(run["task_id"])
+        work = self.work.get(node["parent_id"]) if node else None
+        # The binding names the tree the run WRITES IN, which is the worktree when
+        # one was created. Comparing it to the shared root would refuse every
+        # isolated submit as drift -- the exact false positive this resolver exists
+        # to remove.
+        workdir = self._run_workdir(run_id, work)
+        if not workdir or not Path(workdir).is_dir():
+            return
+        try:
+            command_ledger.assert_same_scope(bound, workdir)
+        except (command_ledger.WorkspaceScopeError, OSError) as e:
+            raise TransitionError(f"workspace scope drifted since claim: {e}") from e
+        with write_txn(self.wconn):
+            self.wconn.execute("DELETE FROM settings WHERE key=?", (key,))
+
     def submit(self, run_id: str, envelope: dict | None = None, exit_code: int | None = 0,
                driver_output: dict | None = None, defer: bool = False) -> dict:
         """`defer`: the caller is an agent's own process (`holon submit`, MCP, the broker), which its harness
@@ -1894,6 +2169,7 @@ class Kernel:
         run = self.work.get_run(run_id)
         if run["status"] != "running":
             raise TransitionError(f"run {run_id} is '{run['status']}' (late result after lease expiry is discarded)")
+        self._assert_run_scope(run_id)
         if envelope is None:
             try:
                 # settle_s: the writer may still be filling it (see isolation.read_agent_file).
@@ -1914,6 +2190,7 @@ class Kernel:
             self._check_org_refs(env, self.work.work_of(run["task_id"]))
             if stage == "execute":
                 self._check_skill_changes(self.work.work_of(run["task_id"]), env)
+                self._check_writes(self.work.work_of(run["task_id"]), stage, env)
                 self._check_guard(self.work.work_of(run["task_id"]), env)
         except EnvelopeError as e:
             return self._contract_breach(run, e.problems, driver_output, exit_code)
@@ -1933,6 +2210,36 @@ class Kernel:
                    "blockers": [*env.get("blockers", []),
                    *[f"refused: {r.get('tool', '?')} under policy" + (f" ({r['rule']})" if r.get("rule") else "")
                      for r in all_of]]}
+        from holon.execution import evidence
+        witness_report = None
+        if env.get("witnesses") and work.get("workdir"):
+            # Verify against the SAME tree the body worked in: the witness selector is
+            # relative to the brief's workdir, and the shared root does not hold the
+            # run's edits at all.
+            witness_report = evidence.verify_witnesses(self._run_workdir(run_id, work) or work["workdir"],
+                                                       env["witnesses"])
+            if not witness_report["ok"]:
+                env = {**env, "_admission_blocked": True,
+                       "blockers": [*env.get("blockers", []),
+                                    *[f"witness: {p}" for p in witness_report["problems"]]]}
+        # ADMISSION IS DECIDED BEFORE MEMORY IS WRITTEN. `_consolidate` ran first and
+        # `Memory.consolidate` only looked at `_admission_blocked`, which nothing set
+        # until after it had already overwritten terrain, learnings and decisions --
+        # so a failed, partial or contradicted run promoted its claims regardless.
+        # ADMISSION FOR EXECUTE IS DEFERRED. `post_execute` runs `[checks]` AFTER this
+        # point, so classifying an execute result here judged it without the machine
+        # evidence that proves it, blocked admission for every write that did not carry
+        # inline witnesses, and then reported `durable_admission.allowed = True` two
+        # dozen lines later in the same response. Every other stage has nothing
+        # downstream that can change its verdict, so it is still decided here.
+        pre_admission = None
+        contradictions = evidence.detect_contradictions(env.get("claims") or [])
+        if stage != "execute":
+            pre_admission = evidence.classify_output_status(stage, env, witness_report=witness_report)
+            if contradictions or not evidence.durable_admission_allowed(pre_admission, env):
+                env = {**env, "_admission_blocked": True}
+        elif contradictions:
+            env = {**env, "_admission_blocked": True}
         if stage == "research":
             out = self.work.submit_research(run_id, env, exit_code)
         elif stage == "shape":
@@ -1950,6 +2257,7 @@ class Kernel:
         elif stage == "approve":
             out = self.decide(node["id"], env["decision"], env.get("note"), review_run=run_id)
         elif stage == "execute":
+            from holon.execution import workspace
             traj = self._read_trajectory(run_id)
             if traj:
                 env["_trajectory"] = traj
@@ -1957,7 +2265,78 @@ class Kernel:
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), u.get("cost"),
                                          u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+                if not self.readonly:
+                    self.budget_ledger.reconcile(
+                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=u.get("cost"))
+            elif not self.readonly:
+                pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
+                if pol is not None:
+                    self.budget_ledger.reconcile(run_id)
+            wt_file = self.home.run_dir(run_id) / "worktree.json"
+            wt_info = None
+            change_set_data = None
+            if wt_file.is_file():
+                try:
+                    wt_info = json.loads(wt_file.read_text())
+                    cs = workspace.resolve_change_set(wt_info["repo"], wt_info["branch"])
+                    change_set_data = {
+                        "branch": cs.branch,
+                        "merge_base": cs.merge_base,
+                        "paths": [{"path": p.path, "change_type": p.change_type} for p in cs.paths],
+                    }
+                except (OSError, ValueError, workspace.ChangeSetUnresolved):
+                    wt_info = wt_info if isinstance(wt_info, dict) else None
+            # PROMOTE BEFORE SUBMIT. `submit_execute` marks the result accepted and adds
+            # the verify stage; doing that first let a conflicting promotion leave the
+            # run `submitted`, the verify stage run its checks on a checkout whose edits
+            # were never merged, and the work close `done` while `main` held nothing.
+            # The shared branch is only advanced through `promote_worktree`, which takes
+            # the per-repository flock, rebases onto the current tip, re-runs checks when
+            # it had to rebase, and routes critical diffs to the merge-audit queue.
+            promo = None
+            if wt_info is not None and env["outcome"] != "failure":
+                promo = workspace.promote_worktree(
+                    wt_info, runtime_dir=self.home.runtime_dir,
+                    checks=lambda: self.run_checks(self.work.get(work["id"])),
+                    grade=self._effective_grade_for_promotion(work))
+                if promo.get("reason") in ("conflict", "checks", "unresolved"):
+                    self.work.release(
+                        run_id, "failed",
+                        f"promotion failed: {promo.get('reason')}: {promo.get('detail', '')}"[:400])
+                    # THE FAILED PROMOTION IS A TERMINAL RUN. `release` closes the run with the
+                    # kernel's hook, which drops the reservation and the path claims, but a run
+                    # whose close path never fired (a refusal here, a crash between the two)
+                    # would otherwise hold this run's claims for the full 3600 s lease and
+                    # starve a parallel worker that wants the same paths.
+                    self._release_path_claims(run_id)
+                    return {"promotion": promo, "stage": stage, "change_set": change_set_data,
+                            "run": self.work.get_run(run_id), "outcome": "promotion_failed"}
             out = self.work.submit_execute(run_id, env, exit_code)
+            if change_set_data is not None:
+                out["change_set"] = change_set_data
+            # THE ACCEPTED RESULT IS THE PROMOTION POINT. The worktree was created at
+            # claim and never merged or collected: the shared tree never saw the work,
+            # and every run leaked a checkout and a branch. It is collected only once
+            # it is merged -- or left intact for the auditor when the diff is critical.
+            if promo is not None:
+                out["promotion"] = promo
+                if promo.get("reason") == "audit_required":
+                    self._hold_for_merge_audit(run, work, node, promo)
+                elif promo.get("promoted") or promo.get("reason") == "no changes":
+                    try:
+                        workspace.cleanup_worktree(wt_info, remove_branch=bool(promo.get("promoted")))
+                        with write_txn(self.wconn):
+                            self.wconn.execute("DELETE FROM settings WHERE key=?",
+                                               (f"work_workdir:{work['id']}",))
+                    except workspace.WorkspaceError as e:
+                        promo["cleanup_error"] = str(e)
+            elif wt_info is not None:
+                try:
+                    workspace.cleanup_worktree(wt_info)
+                except workspace.WorkspaceError:
+                    pass
+            if (self.config.get("isolation") or {}).get("path_claims"):
+                workspace.PathClaimRegistry(self.home.runtime_dir / "claims.sqlite3").release_owner(run_id)
             self._pin_artifacts(work, env, run_id)
             self._hold_direct_skill_writes(work["id"], self.work.output(node["id"]), env)  # whatever the outcome
             v = self.work.latest(work["id"], "verify", "ready")
@@ -1987,6 +2366,13 @@ class Kernel:
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), u.get("cost"),
                                          u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+                if not self.readonly:
+                    self.budget_ledger.reconcile(
+                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=u.get("cost"))
+            elif not self.readonly:
+                pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
+                if pol is not None:
+                    self.budget_ledger.reconcile(run_id)
         # H3: refusals the harness recorded under policy.json are blockers, never
         # breaches — surface them on the run's event trail and in the submit output so
         # rework/retro sees why the stage shrank from its plan.
@@ -2007,6 +2393,19 @@ class Kernel:
         # submission that already landed. The lesson is lost, the work stands, and the loss is on
         # the run's own trail where a retro can see it. An instance that runs unattended cannot
         # have its work gated on its bookkeeping.
+        # ADMISSION IS NOW DECIDED ON THE COMPLETE EVIDENCE. For an execute run the
+        # `[checks]` results and the work's own status exist only after `post_execute`
+        # ran above, so this is the first point at which one authoritative verdict can
+        # gate both memory consolidation and the response's `durable_admission`.
+        if stage == "execute":
+            pre_admission = evidence.classify_output_status(
+                stage, env, checks=out.get("checks"),
+                verified=bool((out.get("work") or {}).get("status") == "done"),
+                witness_report=witness_report)
+            if contradictions or not evidence.durable_admission_allowed(pre_admission, env):
+                env = {**env, "_admission_blocked": True}
+            if (out.get("promotion") or {}).get("reason") == "audit_required":
+                env = {**env, "_admission_blocked": True}
         try:
             out["memory"] = self._consolidate(work, run, env, emp, stage)
         except Exception as e:
@@ -2016,7 +2415,87 @@ class Kernel:
                                  f"memory consolidation failed ({type(e).__name__}: {e}); "
                                  f"the result stands, the lesson was not recorded")
         out["proposals_routed"] = self._route_proposals(work, env, emp)
+        out["verification_status"] = evidence.classify_output_status(
+            stage, env, checks=out.get("checks"),
+            verified=bool((out.get("work") or {}).get("status") == "done"),
+            witness_report=witness_report)
+        if witness_report is not None:
+            out["witnesses"] = witness_report
+        # A4: TWO PEERS' CLAIMS CAN DISAGREE AT THE SAME `path:line`, AND NOTHING ON THIS PATH
+        # READ THEM. `detect_contradictions` and `durable_admission_allowed` were correct,
+        # tested, and reachable only from a test -- so the verifier could not see a conflict the
+        # envelope carried, and no reader could see WHY a lesson was not promoted to a fact.
+        # Both land beside `verification_status`, which is the verifier's own output, rather than
+        # in a report nothing downstream opens. Promotion itself is NOT gated here: that is a
+        # policy change with its own evidence, and this row is what a reader needs before it.
+        out["contradictions"] = contradictions
+        out["durable_admission"] = {
+            "allowed": evidence.durable_admission_allowed(out["verification_status"], env),
+            "support": out["verification_status"].get("claim_support_status")}
+        if contradictions:
+            with write_txn(self.wconn):
+                self.work._event("run", run_id, None, None,
+                                 "peer claims disagree: " +
+                                 "; ".join(c["locus"] for c in contradictions)[:400])
         return {**out, "stage": stage}
+
+    def _hold_for_merge_audit(self, run: dict, work: dict, node: dict, promo: dict) -> None:
+        """Park a critical change for an independent auditor instead of merging it.
+
+        The execute result is already recorded, but its verify stage is cancelled and the
+        work is blocked: the change has not landed, so nothing downstream may call it done.
+        Approval re-adds the verify stage once the auditor's merge advances the branch.
+        """
+        from holon.execution import workspace
+        audit_id = (promo.get("audit") or {}).get("id")
+        if not audit_id:
+            return
+        workspace.annotate_merge_audit(self.home.runtime_dir, audit_id,
+                                       work_id=work["id"], run_id=run["id"], node_id=node["id"])
+        with write_txn(self.wconn):
+            v = self.work.latest(work["id"], "verify", "ready")
+            if v is not None:
+                self.work._set(v["id"], "cancelled",
+                               f"critical merge held for auditor ({audit_id})", "kernel")
+            self.work._set(work["id"], "blocked",
+                           f"critical merge awaiting auditor: {audit_id}", "kernel")
+            self.work._event("run", run["id"], None, None,
+                             f"critical merge queued for auditor: {audit_id}")
+
+    def resolve_merge_audit(self, audit_id: str, *, approve: bool, actor: str,
+                            note: str = "") -> dict:
+        """Accept or reject a queued critical merge, then resume or fail its work.
+
+        An approval lands the branch, so the worktree the diff was queued in has done its job
+        and is collected here -- before the verify stage is re-added, so a later crash in this
+        method cannot leave the checkout behind with the work already reopened. The `work_workdir`
+        pointer goes too: leaving it set points the next run's isolation at a directory that is
+        no longer the work's.
+        """
+        from holon.execution import workspace
+        item = workspace.decide_merge_audit(self.home.runtime_dir, audit_id, approve=approve,
+                                            actor=actor, note=note)
+        work_id = item.get("work_id")
+        if work_id:
+            with write_txn(self.wconn):
+                if approve:
+                    # The queued payload IS the worktree info (`repo`, `worktree`, `branch`), so the
+                    # approver's merge lands the branch and this collects the checkout it was queued
+                    # in. The `work_workdir` pointer goes too: leaving it set points the next run's
+                    # isolation at a directory that is no longer the work's.
+                    try:
+                        workspace.cleanup_worktree(item, remove_branch=True)
+                    except (workspace.WorkspaceError, OSError) as e:
+                        self.work._event("run", audit_id, None, None,
+                                         f"merge-audit cleanup failed: {type(e).__name__}: {e}")
+                    self.wconn.execute("DELETE FROM settings WHERE key=?",
+                                       (f"work_workdir:{work_id}",))
+                    self.work._set(work_id, "open", f"merge audit {audit_id} approved", actor)
+                    self.work._add_stage(self.work.get(work_id), "verify", [item.get("node_id")])
+                else:
+                    self.work._finish(self.work.get(work_id), "failed",
+                                      f"merge audit {audit_id} rejected: {note}"[:400], actor)
+        return item
 
     def post_execute(self, work_id: str) -> dict:
         """What follows an execute result, in the kernel's process: machine checks, then the lane's
@@ -2250,6 +2729,45 @@ class Kernel:
                 problems.append(f"skill_changes[{i}]: {c['skill']}/{c['file']} is not a skill markdown file")
             elif f"skill:{c['skill']}/{c['file']}" not in named:
                 problems.append(f"skill_changes[{i}]: the approved plan does not list skill:{c['skill']}/{c['file']}")
+        if problems:
+            raise EnvelopeError(problems)
+
+    # The artifacts a body has no reason to produce. A plan's `writes` is what the approver read
+    # and authorized; a report, a summary or a scratch script that nobody asked for is the
+    # markdown-sprawl the plan exists to prevent, and it was landing silently because `writes`
+    # was only ever used to LABEL grounding (evidence.py). The check is a refusal, not a trim:
+    # `holon submit` stops, names each unrequested file, and the body either deletes it or
+    # re-plans with the approver seeing it.
+    _SPRAWL_NAMES = ("REPORT.md", "SUMMARY.md", "NOTES.md", "REPORT.md.txt", "scratch.py", "scratch.sh")
+
+    def _check_writes(self, work: dict, stage: str, env: dict) -> None:
+        """An executor's deliverable set is what the approved plan named -- and nothing else.
+
+        W2-3's VerificationScope absence gate, measured as absent: nothing compared the files a
+        body actually wrote (`writes`) against the ones its plan declared, so an execute that
+        produced REPORT.md beside its deliverable was graded exactly like one that did not.
+
+        Its guard is the STAGE, not a field the body writes: an execute envelope has no
+        `kind` (that is the plan's field, and it is what `contract.validate` keeps), so gating on
+        `env["kind"] == "execute"` would read `None` for every real submission and the check
+        would never fire. `submit` passes `stage`; the caller's own knowledge is the safer one.
+
+        It refuses, it does not trim: dropping an unlisted file silently would remove evidence
+        of what happened, and a body that wrote one has either misunderstood the plan or found
+        work the plan should have carried."""
+        if stage != "execute" or env.get("outcome") != "success":
+            return
+        declared = self.work.approved_plan(work["id"])
+        named = set(((declared or {}).get("output") or {"body": {}})["body"].get("writes") or [])
+        produced = [w for w in (env.get("writes") or []) if isinstance(w, str)]
+        problems = []
+        for w in produced:
+            base = Path(w).name
+            if w not in named and base in self._SPRAWL_NAMES:
+                problems.append(f"{w}: the approved plan does not list this artifact, and a body that "
+                                f"writes {base} beside its deliverable is creating markdown nobody "
+                                f"asked for; either delete it before submitting, or re-plan with the "
+                                f"artifact named so the approver sees it")
         if problems:
             raise EnvelopeError(problems)
 
@@ -3582,7 +4100,7 @@ class Kernel:
             self._record_capabilities(run["id"], self._dept_slug(node["dept_id"]))
         cmd = self.work.approved_plan(node["parent_id"])["output"]["body"]["command"]
         # And the same rule for the ONE-OFF form. Measured 2026-11-12: a script stage whose
-        # command was `/home/ishanp/organism/.../scripts/inbox-scanner.py` — a file that no
+        # command was an absolute path under the operator's organism tree -- a file that no
         # longer exists — ran anyway, exited 2, and was recorded as a failed RUN. The stage
         # returns to ready, the schedule fires it again tomorrow, and the ledger reports a
         # work item that "failed" when the truth is that its command is gone.
@@ -4602,6 +5120,10 @@ class Kernel:
                 return None
 
         swept = _housekeep("sweep_leases", self.work.sweep_leases) or []
+        # The routine right after the one that ends runs: a reservation whose run is
+        # gone is the same kind of orphan, and the same sweep window is the right one.
+        _housekeep("budget_reconcile", self._reconcile_budget_orphans)
+        _housekeep("worktree_cleanup", self._cleanup_stale_worktrees)
         # A PROBE THAT NEVER RAN MUST GO BACK TO `gated`, or a release silently becomes a free pass:
         # `release` moves a subject to `probing` so it gets ONE run, and if that run never happens
         # the subject would sit ungated forever. The heartbeat is the only thing that runs often
@@ -5307,22 +5829,69 @@ class Kernel:
         # test fixture) says so with `[allow_unisolated_exec]`, and the default is to stop. The
         # posture is also named by `doctor` (isolation.runner / a dedicated finding), so a silent
         # fallback cannot be the thing that ships.
-        if not self.isolation and not (self.config.get("healing") or {}).get("allow_unisolated_exec"):
+        checks_cfg = self.config.get("checks") or {}
+        sandbox_mode = str(checks_cfg.get("sandbox") or "none").lower()
+        sandbox_image = str(checks_cfg.get("sandbox_image") or "python:3.12-slim")
+        oci_isolated = sandbox_mode in ("docker", "podman")
+        if not self.isolation and not oci_isolated and not (self.config.get("healing") or {}).get("allow_unisolated_exec"):
             raise PermissionError(
                 "machine checks would run as the Chair user: the isolation boundary is absent, so a "
                 "`[checks]` command in an agent-authored workdir executes with the kernel's own "
-                "privileges. Stand the boundary up (`holon isolation apply`), or set "
+                "privileges. Stand the boundary up (`holon isolation apply`), enable `[checks] sandbox`, or set "
                 "`[healing] allow_unisolated_exec = true` in holon.toml to run unisolated "
                 "deliberately (a scratch instance or a test).")
         cmds = self.check_specs(work)
-        workdir = work.get("workdir")
+        workdir = self._run_workdir(None, work)
         if not cmds or not workdir or not Path(workdir).is_dir():
             return []
+        cache_reusable = bool(checks_cfg.get("cache_reusable"))
+        fp = None
+        rel_scope: list[str] = []
+        rules_digest = ""
+        if cache_reusable:
+            import hashlib
+            plan = self.work.approved_plan(work["id"])
+            writes = ((plan or {}).get("output") or {}).get("body", {}).get("writes") or []
+            rel_scope = [w for w in writes if isinstance(w, str) and w and "://" not in w]
+            if rel_scope:
+                rules_digest = hashlib.sha256(
+                    json.dumps([(c, int(t)) for c, t in cmds], sort_keys=True).encode()
+                ).hexdigest()
+                instruction = f"{work.get('title') or ''}\n{work.get('intent') or ''}\n{work.get('acceptance') or ''}"
+                try:
+                    fp = staleness.compute_validation_fingerprint(
+                        Path(workdir), rel_scope, rules_digest=rules_digest, instruction=instruction
+                    )["fingerprint"]
+                    hit = self.validation_cache.lookup(fp)
+                    if hit and hit["results"] and all(r.get("ok") for r in hit["results"]):
+                        reused = [{**r, "reused": True} for r in hit["results"]]
+                        summary = ", ".join(f"`{r['command']}` ok [cached]" for r in reused)
+                        with write_txn(self.wconn):
+                            self.work._event("task", work["id"], None, None, f"checks: {summary}", actor="kernel")
+                        return reused
+                except ValueError:
+                    fp = None
         results = []
         for cmd, timeout in cmds:
-            code, tail = self._exec(cmd, workdir, {"HOLON_WORK_ID": work["id"]}, int(timeout))
+            if oci_isolated and not self.isolation:
+                from holon.execution import sandbox as _sandbox
+                code, out, err = _sandbox.run_isolated(
+                    ["sh", "-lc", cmd],
+                    workdir,
+                    runtime=sandbox_mode,
+                    image=sandbox_image,
+                    env={**self._check_env(), "HOLON_WORK_ID": work["id"]},
+                    timeout_s=int(timeout),
+                )
+                tail = out + err
+            else:
+                code, tail = self._exec(cmd, workdir, {"HOLON_WORK_ID": work["id"]}, int(timeout))
             tail = tail[-1500:]
             results.append({"command": cmd, "exit_code": code, "ok": code == 0, "tail": tail.strip()})
+        if cache_reusable and fp and rel_scope and results and all(r.get("ok") for r in results):
+            self.validation_cache.record(
+                fp, work_id=work["id"], scope=rel_scope, results=results, rules_digest=rules_digest
+            )
         summary = ", ".join(f"`{r['command']}` {'ok' if r['ok'] else 'FAILED (' + str(r['exit_code']) + ')'}"
                             for r in results)
         dept = self._dept_slug(work.get("dept_id"))
@@ -5698,7 +6267,8 @@ class Kernel:
                 # checked explicitly or `min(True, False)` would decide the estate's switches.
                 b[k] = v if isinstance(v, bool) or k not in b or isinstance(b[k], bool) \
                     else min(b[k], v)
-        return {k: int(v) for k, v in b.items()}
+        _float_keys = {"cost_per_run", "max_usd_per_dept_per_day", "reservation_usd_per_run"}
+        return {k: (float(v) if k in _float_keys else int(v)) for k, v in b.items()}
 
     def budget_usage(self, dept_id: str) -> dict:
         """How much of a department's day is spent: what it STARTED, and what it PRODUCED.
@@ -5920,13 +6490,21 @@ class Kernel:
             # follow, and for the same reason: the operator's setting is theirs.
             blocks = bool(cap.get("results_cap_blocks", True))
             caps_results = results if blocks else 0
-            if not (cap.get("max_running_per_dept") or attempts or caps_results):
+            pol, allowance = self._cumulative_budget(d["slug"])
+            if not (cap.get("max_running_per_dept") or attempts or caps_results or pol is not None):
                 continue
             use = self.budget_usage(d["id"])
             if (cap.get("max_running_per_dept") and use["running"] >= cap["max_running_per_dept"]) or \
                     (caps_results and use["results_last_24h"] >= caps_results) or \
                     (attempts and use["runs_last_24h"] >= attempts):
                 out.append(d["id"])
+                continue
+            if pol is not None:
+                from holon.execution.budget import BudgetAdmissionError
+                try:
+                    self.budget_ledger.check_admission(f"dept:{d['slug']}", pol, incoming=allowance)
+                except BudgetAdmissionError:
+                    out.append(d["id"])
         # R3: with the ceilings lifted, no department is over a cap it no longer has. The breaker is
         # a separate mechanism and is deliberately NOT consulted here -- it gates subjects, not
         # departments, and folding the two together is what made the first version of this unsafe.
@@ -5936,380 +6514,48 @@ class Kernel:
 
     @staticmethod
     def _cadence(cron: str | None) -> str:
-        """How often an operation fires, in words a reader can act on.
-
-        The Chair is authorising an unattended job that runs forever, so the cadence is the fact
-        that decides whether it is worth approving: an `0 7 * * *` job is one agent session a day,
-        and a `*/5` one is 288. Measured live 2026-10-30: the digest rendered 14 approvals that
-        all read identically, so every one had to be opened to be told apart."""
-        if not cron:
-            return "on demand (no cron: you fire it)"
-        try:
-            n = Kernel._per_day(cron)
-        except Exception:
-            return f"on schedule `{cron}`"
-        if n <= 1:
-            return "once a day"
-        if n == 24:
-            return "hourly"
-        return f"{n} times a day"
+        from holon.execution import digest
+        return digest.cadence(cron, Kernel._per_day)
 
     def _approve_line(self, e) -> str:
-        """One approval, rendered so the Chair can decide without opening it.
-
-        What was rendered before: `approve? Operation: X (holon plan show tsk_<27 chars>)`. Three
-        defects, each measured on the live instance:
-        1. the id is a full Crockford-base32 ULID and the command beside it does an EXACT lookup,
-           so one wrong character reads as "not found" with nothing offered to recover;
-        2. the line carried no consequence, so 14 identically-shaped approvals each needed opening;
-        3. `approve? Operation: X` reads as a question about an operation, when what is being decided
-           is a plan, whose command is `plan approve`.
-
-        The line now names what runs, how often, whether it reaches outside the organization (the
-        Chair's standing rule, and the reason an operation lands disabled), and the command that
-        decides it — `plan approve <id>`, so the line and its verb are the same thing.
-        The trailing `(verb id)` is load-bearing: `digest_rows` parses it for the button twin, and a
-        line ending in prose instead silently drops its button. Outside reach falls back to the
-        kernel's own `_external_by_name` when the classifier is off, so an operation that emails
-        applicants never reads as internal because a model was unavailable."""
-        name = (e["title"] or "").removeprefix("approve: ").removeprefix("Operation: ")
-        parent = self.wconn.execute("SELECT title, intent FROM tasks WHERE id=?", (e["parent_id"],)).fetchone()
-        plan = self.work.plan_for_approval(e["id"])
-        body = plan["output"].get("body") or {}
-        apply = body.get("apply") or {}
-        lane = body.get("lane") or "full"
-        cls = body.get("classification") or {}
-        external_p = cls.get("external_p")
-        if external_p is None:
-            # the classifier can be off, down or unsure; the outside-reach fact the Chair needs
-            # is also derivable from the protocol's own words, which `_external_by_name` already
-            # reads for an import. Fall back to it rather than rendering nothing: an operation that
-            # emails applicants must not read as internal because a model was unavailable.
-            by_name, _ = self._external_by_name(name, (parent["intent"] if parent else "") or "")
-            external_p = 1.0 if by_name else 0.0
-        outside = external_p >= float(self.config["lanes"]["external_p_max"])
-        parts = [f"approve? operation {name}, {self._cadence(apply.get('cron'))}, {lane} lane"]
-        if outside:
-            parts.append(", reaches outside the organization")
-        if apply.get("starts_disabled"):
-            parts.append(", starts disabled")
-        # the id goes LAST, in the one `(verb id)` shape `digest_rows` parses for the button
-        # twin: a line that ends in prose instead silently drops its button
-        parts.append(f" (holon plan approve {e['id']})")
-        return "".join(parts)
+        from holon.execution import digest
+        return digest.approve_line(self, e, per_day_fn=Kernel._per_day)
 
     def _schedule_name(self, sid: str) -> str:
-        """A schedule, called by what it does rather than by its id.
-
-        Measured live 2026-11-13: the digest the Chair received carried 32 incident lines, and
-        12 of them read `incident: schedule sch_01M6NGN9S4GH2B62JQBFQ5BSXH keeps failing`. The
-        subject of the sentence -- the thing the Chair has to go and fix -- was a hash. The
-        schedule has no title column, so the name is built from what it does fire: WHO it wakes
-        and WHEN.
-
-        This is the same rule as `_cadence`'s: the Chair is authorising (or here, debugging) an
-        unattended job, and the two facts that decide the matter are the verb and the clock.
-        """
-        s = self.wconn.execute("SELECT kind, cron, stage, employee_id, template_id FROM schedules "
-                               "WHERE id=?", (sid,)).fetchone()
-        if not s:
-            return f"the schedule {sid}"
-        emp = (self.org.employee(s["employee_id"]).get("name") if s["employee_id"] else None)
-        when = self._cadence(s["cron"]).split(" (")[0] if s["cron"] else "on demand"
-        if s["kind"] == "wake" and emp:
-            who = f"{emp}'s {s['stage'] or ''} wake".replace("  ", " ").strip()
-        elif emp:
-            who = f"{emp}'s {s['stage'] or ''} job".replace("  ", " ").strip()
-        else:
-            who = (s["template_id"] or "the scheduled job").replace("-", " ")
-        return f"{who}, {when}"
+        from holon.execution import digest
+        return digest.schedule_name(self, sid, per_day_fn=Kernel._per_day)
 
     def _incident_line(self, e) -> str:
-        """An incident, said once and with a subject.
-
-        `incident: Incident: runs keep failing on tsk_<27 chars>` stuttered the word Incident —
-        the kind label and the title's own prefix said the same thing — and then named a bare id,
-        so the Chair could not tell what had failed without running a command. The incident's
-        own `intent` already holds the subject (which stage, how many runs, what to do), and
-        `holon task show <id>` is how to open it; the line is that, plus the id kept for the
-        button twin's sake."""
-        t = self.wconn.execute("SELECT title, intent, blocked_reason FROM tasks WHERE id=?", (e["id"],)).fetchone()
-        title = (t["title"] or "").removeprefix("Incident: ").strip() if t else ""
-        # the subject is what works keeps failing, not the incident's own id
-        subject = title or (e["title"] or "").removeprefix("Incident: ")
-        intent = ((t["intent"] if t else "") or "").split("\n")[0].strip()
-        out = f"incident: {subject}"
-        if intent:
-            out += f" — {intent[:220]}"
-        out += f" (holon task show {e['id']})"
-        return out
+        from holon.execution import digest
+        return digest.incident_line(self.wconn, e)
 
     def pending_for_chair(self, since_seq: int) -> list[str]:
-        lines = []
-        for e in self.wconn.execute(
-                "SELECT e.seq, e.note, t.id, t.parent_id, t.stage, t.status, t.title, t.task_class, t.approver, t.blocked_reason "
-                "FROM events e JOIN tasks t ON t.id=e.entity_id WHERE e.entity='task' AND e.seq>? ORDER BY e.seq",
-                (since_seq,)).fetchall():
-            if e["stage"] == "approve" and e["status"] == "ready" and e["approver"] == CHAIR:
-                lines.append(self._approve_line(e))
-            elif e["stage"] is None and e["status"] == "needs_input":
-                lines.append(f"question on {e['title']}: {(e['blocked_reason'] or '')[:200]} (holon task show {e['id']})")
-            elif e["stage"] is None and e["status"] == "failed":
-                lines.append(f"failed: {e['title']} (holon task show {e['id']})")
-            elif e["stage"] is None and e["status"] == "open" and e["task_class"] == "incident":
-                lines.append(self._incident_line(e))
-            elif e["stage"] is None and (e["note"] or "").startswith("lane breach"):
-                lines.append(f"{e['note'][:200]} on {e['title']} (holon task show {e['id']})")
-        down = self.wconn.execute("SELECT note FROM events WHERE entity='classifier' AND to_status='failed' AND seq>? "
-                                  "ORDER BY seq DESC LIMIT 1", (since_seq,)).fetchone()
-        if down:
-            lines.append(f"{down[0][:240]}; results go to verifiers meanwhile")
-        n = self.wconn.execute("SELECT count(*) FROM audit_samples WHERE verdict IS NULL AND sampled_at>?",
-                               (self._setting("notify_ts") or "",)).fetchone()[0]
-        if n:
-            lines.append(f"{n} delegated approvals sampled for your review (holon audit samples)")
-        lines.extend(self._pending_messages())
-        return list(dict.fromkeys(lines))
+        from holon.execution import digest
+        return digest.pending_for_chair(self, since_seq, per_day_fn=Kernel._per_day)
 
     def digest_rows(self, since_seq: int) -> list[dict]:
-        """The digest a chat channel renders: one structured row per prose line, derived from it.
-
-        A button needs a stable id and a verb. The prose could only ever carry a copy of itself, so
-        the twin is parsed from the same `pending_for_chair` lines rather than restated — order,
-        dedupe and count all ride along, which is what keeps a button from pointing at a row the
-        Chair does not see. `text` stays: the live `[notify] command` is a plaintext shell, so the
-        prose is the contract and these rows ride beside it. See
-        `docs/design/2026-10-23-the-chair-control-surface.md`."""
-        import re
-        # The prose names the command that resolves the row, in parentheses at the end:
-        # `(holon msg thread <id>)` or `(holon task show <id>)`. Matching the tail rather than
-        # counting parentheses matters — the classifier-down line carries JSON with unbracketed
-        # braces and nested parens, and a global count would reject the rows that do have an id.
-        rows = []
-        for line in self.pending_for_chair(since_seq):
-            # **FOUR KINDS, AND EACH ONE PROMISES ONLY WHAT IT CAN DELIVER.**
-            #
-            # Measured live 2026-11-13: the digest carried 36 lines, 32 of them incidents, and
-            # `digest_rows` classified **35 of 36 as `question`**. A channel rendering buttons
-            # from that put a "reply" affordance on every incident in the organisation. An
-            # incident is not a question -- it is something the AOS is telling you it needs
-            # fixed, and the honest button is "open it", not "answer it".
-            #
-            # The kinds, and the verb each carries:
-            #   decision -- a yes/no the Chair owes: `approve?` or `sampled for your review`
-            #   question -- an answer the Chair owes: a question on work, or one from a body
-            #   incident -- the AOS needs a fix: the verb is `task show` (open and read)
-            #   notice  -- nothing owed: the classifier being down, a digest line with no id
-            row = {"text": line, "id": None, "kind": vocab.DIGEST_NOTICE, "action": None}
-            assert row["kind"] in vocab.DIGEST_KINDS
-            # What a surface's BUTTON does with each kind is the vocabulary's answer, not this
-            # function's. `vocab.DIGEST_VERBS` maps kind -> callback verb, so a surface that
-            # re-derives it from the prose is guessing at a mapping the kernel already owns.
-            # tests/test_tg_render.py cross-checks the renderer's copy against this table.
-            assert set(vocab.DIGEST_VERBS) == set(vocab.DIGEST_KINDS), (
-                "every digest kind needs a verb a surface can call")
-            m = re.search(r"\((?:holon )?([a-zA-Z][a-zA-Z ]+?) ([a-zA-Z][a-zA-Z0-9_]{5,})\)$",
-                          line.strip())
-            if m:
-                row["id"] = m.group(2)
-                row["action"] = " ".join(x for x in (m.group(1).strip(), m.group(2)) if x)
-                # `sampled` is NOT a decision. A sampled-approvals line reads
-                # "3 delegated approvals sampled for your review (holon audit samples)" -- the
-                # regex above takes `samples` as the id, so classifying it as a decision gave
-                # the Chair an Approve button whose callback was `act:approve:samples`, which
-                # runs `plan approve samples` and fails. Only a real `approve?` is a decision;
-                # a sample is an incident-shaped notice you open, not a yes/no you owe.
-                if line.startswith("approve?"):
-                    row["kind"] = "decision"
-                elif (line.startswith("question on")
-                      or re.match(r"^(question|request) from ", line)):
-                    row["kind"] = "question"
-                elif line.startswith("sampled"):
-                    row["kind"] = "notice"
-                else:
-                    row["kind"] = "incident"
-            elif line.startswith("approve?"):
-                row["kind"] = "decision"
-            elif line.startswith("sampled"):
-                row["kind"] = "notice"
-            elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
-                row["kind"] = "question"
-            elif line.startswith(("incident:", "lane breach")):
-                row["kind"] = "incident"
-            assert row["kind"] in vocab.DIGEST_KINDS
-            rows.append(row)
-        return rows
+        from holon.execution import digest
+        return digest.digest_rows(self, since_seq, per_day_fn=Kernel._per_day)
 
     def _pending_messages(self) -> list[str]:
-        """Messages addressed to the Chair that the Chair has not read yet.
-
-        The digest read `events JOIN tasks` and nothing else, so `msg send` and `msg request`
-        landed in `messages` and the Chair never learned of them: a body blocked on which key to
-        use had no path to its owner at all, and nothing reported the gap. `ack_required` and
-        `acked_at` already exist on the table, so 'unread' is that column rather than a new one.
-
-        Only the kinds that ask something of the Chair are owed: a `question` needs its answer, a
-        `request` needs its decision. A `dm` addressed to the Chair is a human writing to a human,
-        not work the kernel should chase, and `proposal` and `answer` are department-internal."""
-        out = []
-        for m in self.wconn.execute(
-                "SELECT id, sender, kind, body FROM messages WHERE to_ref=? AND acked_at IS NULL "
-                "AND kind IN ('question','request') ORDER BY ts", (vocab.CHAIR,)).fetchall():
-            what = (m["body"] or "").strip().replace("\n", " ")
-            out.append(f"{m['kind']} from {m['sender']}: {what[:160]} (holon msg thread {m['id']})")
-        return out
+        from holon.execution import digest
+        return digest.pending_messages(self.wconn)
 
     def _setting(self, key: str) -> str | None:
         r = self.wconn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         return r[0] if r else None
 
     def notify(self) -> dict | None:
-        """Run [notify] command with {message} once per heartbeat that found something new for the Chair."""
-        command = (self.config.get("notify") or {}).get("command")
-        if not command:
-            return None
-        last = int(self._setting("notify_seq") or 0)
-        top = self.wconn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
-        lines = self.pending_for_chair(last)
-        with write_txn(self.wconn):
-            # the cursor moves past what was seen only when nothing is owed; a delivered message moves it below
-            if not lines:
-                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
-            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_ts', ?)", (now(),))
-        if not lines:
-            return None
-        # ONE POPULATION PER CLAIM. The prose is a FALLBACK: the surface sends the renderer's
-        # filtered view whenever it has rows, so this string only reaches the phone when the
-        # render had nothing to show. But it used to enumerate everything, so an incident-only
-        # heartbeat read "Holon needs you: - incident ..." beside a body that said "Nothing
-        # needs you." (measured 2026-11-20). It now claims only the owed population and counts
-        # the rest, so it can never assert what the screen denies.
-        owed = [l for l in lines if l.startswith(("approve?", "question"))]
-        rest = [l for l in lines if not l.startswith(("approve?", "question"))]
-        message = "Holon needs you:\n" + "\n".join(f"- {line}" for line in (owed or lines)[:20])
-        if owed and rest:
-            message += (f"\n\nPlus {len(rest)} other item(s) that do not need you "
-                        f"(incidents, failures) — /incidents has them.")
-        import shlex
-        dropped = (self.config.get("notify") or {}).get("dropped_marker")
-        try:
-            # THE STRUCTURED TWIN RIDES THE SAME COMMAND. A button needs a stable id and a
-            # verb per row, and the prose could only ever carry a copy of itself -- so
-            # `{digest_json}` is substituted beside `{message}` with the rows
-            # `digest_rows()` builds from the very same lines. Measured live 2026-11-13:
-            # `digest_rows()` had NO production caller and the Chair's Telegram digest was
-            # 36 prose lines with 12 of them naming a schedule by its hash. A renderer that
-            # wants to draw a button reads this; a renderer that only wants text ignores it.
-            p = subprocess.run(command.replace("{message}", shlex.quote(message))
-                               .replace("{digest_json}", shlex.quote(json.dumps(
-                                   self.digest_rows(last), default=str))), shell=True,
-                               capture_output=True, text=True, timeout=60)
-            overlap = (p.stderr or "") + (p.stdout or "")
-            # exit 0 is the only proof of delivery the contract gives the kernel, but it is not
-            # enough on its own: a command that considers "nothing was configured" a successful
-            # no-op exits 0 having delivered nothing. The instance's own `dropped_marker` names
-            # that text. Without this check the cursor advances, `notify: sent` is recorded, the
-            # digest is never retried, and the Chair never learns what the organization needs.
-            ok, detail = p.returncode == 0 and not (dropped and dropped in overlap), overlap[-300:]
-        except (OSError, subprocess.TimeoutExpired) as e:
-            ok, detail = False, str(e)
-        ack = []
-        with write_txn(self.wconn):
-            if ok:  # OS-5: a failed send leaves its items owed, and the next heartbeat retries them
-                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
-                # a question the Chair has been told is a question the Chair has read: without this
-                # the same line is re-sent on every heartbeat until something else advances the
-                # cursor, which is how a digest becomes noise nobody opens. The ids are collected
-                # inside this transaction and acked after it: `Work.ack` opens its own.
-                ack = [m[0] for m in self.wconn.execute(
-                    "SELECT id FROM messages WHERE to_ref=? AND acked_at IS NULL AND kind IN ('question','request')",
-                    (vocab.CHAIR,)).fetchall()]
-            self.work._event("notify", "chair", None, "sent" if ok else "failed",
-                             f"{len(lines)} items" + ("" if ok else f": {detail}"), actor="kernel")
-        if ack:
-            self.work.ack(ack)
-        return {"items": len(lines), "sent": ok}
+        from holon.execution import digest
+        return digest.notify(self, run_fn=subprocess.run)
 
     def _deliver(self) -> list[str]:
-        """Operations approved with `deliver`: each finished firing's result goes to the Chair through [notify]
-        (the legacy crons' digests to a chat thread). A delivery that fails is retried on the next heartbeat."""
-        command = (self.config.get("notify") or {}).get("command")
-        if not command:
-            return []
-        since = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        out = []
-        for w in self.wconn.execute(
-                "SELECT * FROM tasks WHERE stage IS NULL AND status IN ('done','failed') AND requested_by LIKE "
-                "'recurring:%' AND updated_at>? AND id NOT IN (SELECT entity_id FROM events WHERE entity='delivery' "
-                "AND to_status='sent') ORDER BY updated_at", (since,)).fetchall():
-            body = (self.work.output(w["requested_by"][10:]) or {"body": {}})["body"]
-            if not body.get("deliver"):
-                continue
-            ex = self.work.last_execute_output(w["id"]) or {}
-            text = f"{w['title']} [{w['status']}]\n{ex.get('summary') or ''}\n\n{(ex.get('documentation') or '')[:3000]}"
-            try:
-                p = subprocess.run(command.replace("{message}", shlex.quote(text)), shell=True, capture_output=True,
-                                   text=True, timeout=60)
-                ok = p.returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                ok = False
-            with write_txn(self.wconn):
-                self.work._event("delivery", w["id"], None, "sent" if ok else "failed", None, actor="kernel")
-            if ok:
-                out.append(w["id"])
-        return out
+        from holon.execution import digest
+        return digest.deliver(self, run_fn=subprocess.run)
 
-    # ── feedback loops (R5): sensors that post work when something needs attention ──
     def _aged_approvals(self) -> list[dict]:
-        """An approval nobody has signed for a working day is a stalled work, and the estate said
-        nothing about it beyond a warning.
-
-        MEASURED 2026-11-26: the Chair's 23 ready approvals are all plans the CEO wrote, so the
-        self-approval rule sends them to the Chair and `hr reroute` moves NONE of them -- the rows
-        are not frozen, they are correctly addressed. What WAS missing: **0 of the 23 had a repair
-        stage behind the blocked approval**, so a blocked approval was a TERMINAL state. The work
-        sat `open`, no stage asked anything, and the estate re-raised the same "schedule X keeps
-        failing" incidents against it -- 18 of the 23 are exactly that incident, and they have
-        waited 1-4 days.
-
-        THE FIX IS TO ASK, NOT TO REPAIR. A repair stage for a blocked approval would route the same
-        dependency through a body instead of the approver, which is the wrong direction: the
-        information that unblocks it is the approver's decision, and that is the Chair's. A
-        `needs_input` work says "this needs a person and names what for" on the Board, where `open`
-        said nothing at all.
-
-        The threshold is the system's own: `healing.approval_stale_hours` (6h by default, the same
-        number `graph.approval_stale` already reports on), so this loop and that finding cannot
-        disagree about what "stalled" means -- and this loop is what ACTS on the number the finding
-        already computes.
-        """
-        hours = int((self.config.get("healing") or {}).get("approval_stale_hours", 6) or 6)
-        rows = [dict(r) for r in self.wconn.execute(
-            "SELECT a.id AS appr, w.id AS work, w.status AS wstatus, a.approver, a.grade, "
-            "       w.requested_by, a.created_at, w.title "
-            # THE CUTOFF IS FORMATTED THE WAY THE WRITER FORMATS, because `datetime('now', ?)`
-            # returns 'YYYY-MM-DD HH:MM:SS' with a SPACE and the kernel writes
-            # 'YYYY-MM-DDTHH:MM:SS.ffffffZ' with a T -- and a string comparison across the two
-            # formats never matches, because 'T' (0x54) sorts after ' ' (0x20). MEASURED: the
-            # comparison returned 0 rows against a 9-hour-old row. `strftime` with the writer's own
-            # mask returns 1. Both readers of this population shipped with the silent form.
-            "FROM tasks a JOIN tasks w ON w.id=a.parent_id "
-            "WHERE a.stage='approve' AND a.status='ready' AND a.created_at < "
-            "      strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)", (f"-{hours} hours",))]
-        asked = []
-        for r in rows:
-            if r["wstatus"] in ("done", "cancelled", "needs_input"):
-                continue          # already answered or already asking: one ask per work
-            self.work._set(r["work"], "needs_input",
-                           f"an approval has waited {hours}h+ for {r['approver']}", "kernel",
-                           blocked_reason=(
-                               f"an approval has waited {hours}h+ for {r['approver']} "
-                               f"(G{r['grade']}, raised by {r['requested_by'] or 'nobody'}); "
-                               f"nobody approves their own plan, so this reaches {r['approver']} "
-                               f"by rule and no autonomous path can finish it"))
-            asked.append({"approval": r["appr"], "work": r["work"], "approver": r["approver"],
-                          "grade": r["grade"]})
-        return asked
+        from holon.execution import digest
+        return digest.aged_approvals(self)
 
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         """Every feedback loop, one at a time, each contained (2026-11-15).
@@ -6799,9 +7045,25 @@ class Kernel:
         if not every or (last and last > (datetime.now(timezone.utc) - timedelta(minutes=every))
                          .strftime("%Y-%m-%dT%H:%M:%S.%fZ")):
             return []
-        from holon.integrity import doctor
+        from holon.integrity import doctor, heal
+        findings = doctor.run(self)
+        # A QUEUE NOBODY CAN DRAIN IS A FINDING, NOT A BUSY BOARD. Repair stages routed
+        # to a department with no `repair`-capable employee stayed `ready` forever and
+        # nothing said why; this makes the starvation visible on the same sweep that
+        # would otherwise report a clean board.
+        findings.extend(self._queue_starvation_findings())
+        # THE HEAL PASS RUNS BEFORE THE INCIDENTS ARE OPENED. An `auto` repair removes its cause in
+        # the same sweep that found it, so the finding never becomes a page and the old incident
+        # for it closes on this run (`_resolve_incidents`) instead of waiting for a Chair to read
+        # a fault the kernel already fixed. The agent-class work is opened beside the incident on
+        # purpose: the incident is the Chair's ledger of the cause, the repair is the body's act
+        # on it, and `_resolve_incidents` closes the first when the check reads clean.
+        healed = self._heal(findings)
+        healed_keys = {h["key"] for h in healed if h.get("healed")}
+        if healed_keys:
+            findings = [f for f in findings if heal.key(f) not in healed_keys]
         errors: dict[str, list[str]] = {}
-        for f in doctor.run(self):
+        for f in findings:
             if f["severity"] == "error":
                 errors.setdefault(f["check"], []).append(f["message"])
         # ONE TRANSACTION FOR THE WHOLE SWEEP, not just the timestamp. `_incident` is
@@ -6823,7 +7085,214 @@ class Kernel:
                     out.append(r)
         out.extend(self._resolve_incidents(set(errors)))
         out.extend(self._waive_unguarded_closes())
+        out.extend(healed)
         return out
+
+    def _heal(self, findings: list[dict]) -> list[dict]:
+        """Turn findings into the smallest act that removes them (the plan is `integrity.heal`).
+
+        THE THREE VERDICTS, and why the split is the design rather than a detail: an `auto` fix is
+        a rewrite of something the kernel owns and can prove is stale (a recorded root that no
+        longer names the tree it is running from); an `agent` fix is real work on a file the kernel
+        does NOT own (a unit, a cron line, a script, a permission); a `chair` fix is a decision.
+
+        AN AGENT FIX IS ROUTED TO A DEPARTMENT THAT CAN PERFORM ONE. Measured live 2026-11-23:
+        23 `repair` stages sat `ready` and unclaimable in `executive`, the one department whose
+        profile has no filled `steward` slot -- because the incidents they escalated from inherited
+        `[healing] incident_dept`. Nothing refused, because a name that resolves is not a target
+        that works. So the department is CHOSEN by reach, and when nothing in the estate can repair
+        the work still opens with the missing hire named in its own intent.
+
+        Dedupe is on the FINDING (`heal.key`), not on the title: one live repair per cause, however
+        often the sweep runs, and the marker is matched with its wildcards escaped.
+        """
+        out: list[dict] = []
+        from holon.integrity import cordon, heal
+        dist = Path(__file__).resolve().parents[2]
+        roots: list[Path] = []
+        for r in (self.home.root, dist, dist.parent, dist.parents[1]):
+            if r not in roots:
+                roots.append(r)
+        autoheal = bool((self.config.get("healing") or {}).get("autoheal", True))
+        for act in heal.plan(findings, roots):
+            try:
+                if act["kind"] == "auto":
+                    if not autoheal:
+                        continue
+                    check = act.get("check") or ""
+                    # AN AUTO RULE THAT INFERS MUST EARN ITS WRITE. A deterministic rewrite (the
+                    # recorded root disagreeing with the running tree) applies on the first sweep,
+                    # because its answer is a fact. A rule that GUESSES -- this shape of finding
+                    # usually means that change -- is measured in shadow first and may not mutate
+                    # live state until it has won its window. The loss of a shadow play is itself
+                    # the evidence: a rule whose own dry run cannot name a change is not a rule.
+                    if not heal.is_deterministic_auto(check):
+                        st = self._shadow_note(check, bool(self._heal_auto(act, apply=False)))
+                        if st["state"] != "promoted":
+                            out.append({"heal": check, "key": act["key"], "shadowed": True,
+                                        "wins": st["wins"], "plays": st["plays"],
+                                        "verdict": st["state"],
+                                        "why": "an auto rule that infers a change must win its "
+                                               "shadow window before it may mutate live state"})
+                            continue
+                    got = self._heal_auto(act)
+                    if got:
+                        out.append({**got, "key": act["key"]})
+                elif act["kind"] == "agent":
+                    # THE CORDON RUNS BEFORE THE BODY IS BOUGHT. An unattended repair that names
+                    # the kernel core, an integrity check, or a test suite is a self-modification:
+                    # the estate would be rewriting its own rules with nobody reading. The finding
+                    # is NOT healed and not turned into work -- the incident stays open for the
+                    # Chair, which is the act a protected path needs (`heal.classify`'s `chair`).
+                    guard = cordon.evaluate_act(act, dist)
+                    if not guard["ok"]:
+                        out.append({"heal": act.get("check"), "key": act["key"],
+                                    "cordoned": guard["cordoned"], "escalated": "chair",
+                                    "why": "an unattended repair may not edit the kernel core, an "
+                                           "integrity check, or a test suite"})
+                        continue
+                    got = self._heal_agent(act)
+                    if got:
+                        out.append(got)
+            except Exception as e:      # one act that raises must not stop the others
+                out.append({"heal": act.get("check"), "key": act["key"],
+                            "error": f"{type(e).__name__}: {e}"})
+        return out
+
+    # A2: the record itself lives in `integrity.shadow` now -- one owner for the state machine
+    # and its `settings` row. These two names remain because the kernel's sweep and the guard
+    # class read them, and a delegation is cheaper than a second copy of the transition rules.
+    def _shadow_read(self, check: str) -> dict:
+        from holon.integrity import shadow
+        return shadow.read(self.wconn, check)
+
+    def _shadow_note(self, check: str, won: bool) -> dict:
+        from holon.integrity import shadow
+        return shadow.note(self.wconn, check, won)
+
+    def _heal_auto(self, act: dict, *, apply: bool = True) -> dict | None:
+        """The kernel's own record, rewritten only where the repair is a fact.
+
+        `code.root` is the whole set today, and it is the right shape for the set: the setting
+        records which checkout migrated this instance, the process is RUNNING from one, and a
+        disagreement is by definition a stale record -- there is nothing to judge and no way for
+        the rewrite to be wrong. Every other auto candidate (a schedule's command, a unit's path)
+        needs a body, because the kernel does not own the file or the row's meaning.
+        """
+        if act.get("check") == "code.root":
+            running = str(Path(__file__).resolve().parents[2])
+            if not apply:
+                # the dry run a shadow play is judged on: the same derivation, no write
+                return {"heal": "code.root", "would_heal": True, "recorded_root": running}
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('code_root', ?)",
+                                   (running,))
+            return {"heal": "code.root", "healed": True, "recorded_root": running}
+        return None
+
+    def _heal_agent(self, act: dict) -> dict | None:
+        """Open the repair work a body can do, once per cause, in a department that can do it."""
+        dept, why = self._heal_dept()
+        marker = f"heal key: {act['key']}"
+        live = ("blocked", "open", "waiting", "needs_input", "ready")
+        pending = self.wconn.execute(
+            "SELECT 1 FROM tasks WHERE stage IS NULL AND task_class='repair' "
+            "AND status IN (?, ?, ?, ?, ?) AND intent LIKE ? ESCAPE '\\'",
+            [*live, f"%{self._like_literal(marker)}%"]).fetchone()
+        if pending:
+            return None
+        subject = act.get("subject") or ""
+        title = f"Heal: {act.get('check')} {Path(subject).name}".strip()[:120]
+        with write_txn(self.wconn):
+            w = self.work._add_work(
+                title,
+                f"A system-integrity finding that a body can repair -- the kernel found it and "
+                f"cannot act on it, because the thing to rewrite is not the kernel's to own.\n"
+                f"{marker}\n"
+                f"FINDING: {subject} {act.get('path') or ''}\n"
+                f"FIX: {act.get('fix') or 'find the live target, or retire the reference'}\n"
+                f"{why}\n"
+                "Done when the finding is gone AND whatever it broke works again; the next "
+                "doctor sweep is the read-back, so do not close this on an intention.",
+                dept=dept, source="kernel", requested_by="kernel", task_class="repair", expand=False)
+            self.work._add_stage(w, "repair", [])
+        return {"heal": act.get("check"), "repair": w["id"], "dept": dept,
+                "replacement": act.get("replacement")}
+
+    def _queue_starvation_findings(self) -> list[dict]:
+        """Ready repair stages in departments where no person's roles reach `repair`.
+
+        The mechanism is the one `_heal_dept` already uses to ROUTE such work: roles are
+        read per person, not per unfilled slot. A department holding repair stages with
+        an empty reach is the 2026-11-23 defect (23 unclaimable repairs in `executive`)
+        recurring, and it must page rather than wait for an operator to notice.
+        """
+        out: list[dict] = []
+        for d in self.org.depts():
+            waiting = self.wconn.execute(
+                "SELECT count(*) FROM tasks WHERE stage='repair' AND status IN ('ready','claimed') "
+                "AND dept_id=?", (d["id"],)).fetchone()[0]
+            if not waiting:
+                continue
+            reach: set[str] = set()
+            try:
+                people = self.org.employees(d["id"])
+            except Exception:
+                people = []
+            for e in people:
+                for role in e.get("roles") or []:
+                    reach |= set(vocab.ROLE_STAGES.get(role, ()))
+            if "repair" not in reach:
+                out.append({
+                    "check": "queue.repair_unclaimable", "severity": "error",
+                    "subject": d["slug"],
+                    "message": (f"{waiting} repair stage(s) wait in {d['slug']}, where no active "
+                                f"employee's roles reach `repair`: the queue cannot be claimed. "
+                                f"Hire or reassign a role that performs repair in that department.")})
+        return out
+
+    def _heal_dept(self) -> tuple[str, str]:
+        """Where a repair can actually land: the first department whose FILLED slots reach
+        `repair`, preferring the configured incident department, then the least loaded.
+
+        Returns the department and the sentence the work carries when the preference had to be
+        overridden -- the refusal is explained, which is the estate's own rule for every gate.
+        """
+        prefer = (self.config.get("healing") or {}).get("incident_dept") or ""
+        capable: list[tuple[str, int]] = []
+        for d in self.org.depts():
+            # EACH PERSON'S OWN ROLES, not an unfilled slot's declaration. `staffing()` answers
+            # "is this profile whole" -- a slot is `ok` only when ONE person holds all of its
+            # roles -- and that is the wrong question here: a department with a steward and no
+            # lead could still perform the repair, and a department whose slot is merely declared
+            # could not. Reach is what the people can do today.
+            try:
+                people = self.org.employees(d["id"])
+            except Exception:
+                continue
+            reach: set[str] = set()
+            for e in people:
+                for role in e.get("roles") or []:
+                    reach |= set(vocab.ROLE_STAGES.get(role, ()))
+            if "repair" not in reach:
+                continue
+            load = self.wconn.execute(
+                "SELECT count(*) FROM tasks WHERE stage='repair' AND status IN ('ready','claimed') "
+                "AND dept_id=?", (d["id"],)).fetchone()[0]
+            capable.append((d["slug"], load))
+        if prefer and any(s == prefer for s, _ in capable):
+            return prefer, ""
+        if capable:
+            slug, _ = min(capable, key=lambda t: (t[1], t[0]))
+            why = ""
+            if prefer:
+                why = (f"ROUTED TO {slug}: `[healing] incident_dept` names {prefer}, which has no "
+                       f"filled `steward` slot, so a repair there would be unclaimable.")
+            return slug, why
+        return EXECUTIVE, (
+            "NOBODY IN THE ESTATE CAN PERFORM 'repair': no active department has a filled "
+            "`steward` slot. This stage will wait until one is hired (`holon hr hire` / "
+            "`holon hr reassign --roles steward`).")
 
     def _resolve_incidents(self, failing: set[str]) -> list[dict]:
         """Close a doctor incident whose check is clean again — the promise `_doctor` makes in its

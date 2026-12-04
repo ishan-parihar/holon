@@ -31,8 +31,21 @@ Follow the `holon-employee` skill's turn-budget section. The exact envelope shap
  "decisions": ["decisions future work must respect"],
  "blockers": ["what stopped or limited you"],
  "proposals": ["improvements to the project, the process, or the organization"],
+ "witnesses": [{"source": "path/to/file.py:120-140", "quote": "the exact line(s) you relied on"}],
+ "worker_self_rating": 0.0,
  "next_intent": "the single next step, if this work continues"}
 ```
+
+`witnesses` is mandatory for every claim about existing code: each entry names a file
+and line window inside the workdir and a quote that appears there VERBATIM. A claim
+without a witness is recorded as `worker_asserted` and is not promoted to durable
+memory. `worker_self_rating` is your honest confidence (0.0-1.0) in this result; it is
+compared with the verifier's grade, not taken as one.
+
+Do NOT create ad-hoc `REPORT.md`, `SUMMARY.md`, `NOTES.md` or scratch `.py` scripts in
+the repository. Findings belong in `result.json`; reusable automation belongs in the
+department's unit pool. Before writing a new script or unit, search the ones that
+already exist: `holon capability list --text <intent>`, `holon dept entrypoints`, `holon recall`.
 
 When the approved plan lists `skill:<skill>/<file>` in its writes, put the new file in
 `"skill_changes": [{"skill": "...", "file": "SKILL.md", "content": "<the whole file>", "why": "..."}]`

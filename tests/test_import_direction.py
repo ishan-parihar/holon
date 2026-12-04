@@ -206,7 +206,10 @@ class TheInterfaceRuleCanFire(unittest.TestCase):
             # cli imports integrity back (a legal downward edge), so the planted upward edge also
             # closes a cycle. Without this the cycle rule can never fire and a mutation that deletes
             # it goes unnoticed -- measured: that mutation left the suite green.
-            (root / "holon" / "cli.py").write_text(
+            # W1-3: the CLI is a package now. Keep the planted upward edge module-scope so the
+            # interface and cycle rules still see the same import path as production.
+            (root / "holon" / "cli").mkdir(parents=True)
+            (root / "holon" / "cli" / "__init__.py").write_text(
                 "import holon.integrity.sneaky\nREGISTRY = []\n")
             (root / "holon" / "integrity" / "sneaky.py").write_text(
                 "from holon.cli import REGISTRY\n")

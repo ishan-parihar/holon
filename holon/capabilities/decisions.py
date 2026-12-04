@@ -27,6 +27,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from holon.core.circuit import (
+    ProviderCircuit, RateLimitTracker, circuit_key, is_retryable_http_status,
+)
+
 DEFAULTS = {"url": "", "key_file": "", "model": "", "noul_model": "", "timeout_s": 15,
             "min_confidence": 0.8, "pass_p": 0.85, "fallback_url": "", "fallback_model": "",
             "fallback_key_file": "",
@@ -80,7 +84,9 @@ def _state_cap(model: str | None) -> int:
 
 
 class Decider:
-    def __init__(self, cfg: dict | None):
+    def __init__(self, cfg: dict | None, *,
+                 circuit: ProviderCircuit | None = None,
+                 rate_limits: RateLimitTracker | None = None):
         self.cfg = {**DEFAULTS, **(cfg or {})}
         self.error: str | None = None
         # Which lane produced the answer that survived. `service.judge` reads this to pick its bar,
@@ -90,6 +96,8 @@ class Decider:
         # Characters the last call could not send, because the lane could not hold them. A judge
         # that saw an excerpt must be distinguishable from one that saw the result.
         self.state_truncated = 0
+        self.circuit = circuit or ProviderCircuit()
+        self.rate_limits = rate_limits or RateLimitTracker()
 
     @property
     def on(self) -> bool:
@@ -212,6 +220,15 @@ class Decider:
         key = self._key(key_file) if key_file else None
         if key:
             headers["Authorization"] = f"Bearer {key}"
+        ckey = circuit_key(url, model, api_key=key)
+        allowed, cb_state = self.circuit.allow(ckey)
+        if not allowed:
+            self.error = f"provider circuit {cb_state} for {model}"
+            return None
+        wait = self.rate_limits.retry_after(ckey)
+        if wait is not None:
+            self.error = f"rate-limit window active ({wait:.1f}s remaining) for {model}"
+            return None
         # THE LANE'S OWN CAP, not a constant. `state[:60_000]` was right for a big-context API and
         # 25x too large for the local lanes, which is the HTTP 400 recorded above -- and the
         # truncation is COUNTED, because a probability computed from the first fifth of an answer
@@ -223,17 +240,23 @@ class Decider:
         try:
             req = urllib.request.Request(url, body, headers)
             with urllib.request.urlopen(req, timeout=float(timeout_s)) as r:
+                self.rate_limits.harvest(ckey, getattr(r, "headers", None))
                 answers = json.load(r).get("answers") or {}
         except urllib.error.HTTPError as e:
             with e:
+                self.rate_limits.harvest(ckey, getattr(e, "headers", None))
+                self.circuit.record_failure(ckey, retryable=is_retryable_http_status(e.code))
                 self.error = f"HTTP {e.code}: {e.read()[:300].decode(errors='replace')}"
             return None
         except (OSError, ValueError) as e:
+            self.circuit.record_failure(ckey, retryable=True)
             self.error = f"{type(e).__name__}: {e}"
             return None
         if set(answers) != set(questions):
+            self.circuit.record_failure(ckey, retryable=False)
             self.error = f"answers {sorted(answers)} do not match questions {sorted(questions)}"
             return None
+        self.circuit.record_success(ckey)
         self.error = None
         return answers
 

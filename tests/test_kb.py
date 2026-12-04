@@ -140,9 +140,19 @@ class KnowledgeBases(KernelCase):
             is_error, text = mcp.call("holon_kb_run", {"slug": self.slug, "verb": "find", "tokens": ["application"]})
             self.assertFalse(is_error, text)
             self.assertIn("Acme Corp", text)
+        # FLOOR of what any employee's stage opens: `kb run` is the door an employee at any
+        # posture is sent through, and `kb list` is the read beside it. Everything else in the
+        # family is a write, so an observe stage's `kb` door carries `list` and no `run`.
+        # MEASURED 2026-12-02 the observe filter was a no-op: `kb run` (mutating) reached every
+        # posture, and this test asserted the family existed rather than that its action enum
+        # respected the posture. It now checks the doctrine the door must keep.
         names = {t["name"] for t in mcp.tools()}
-        self.assertIn("holon_kb_run", names)
+        self.assertIn("holon_kb", names)
         self.assertNotIn("holon_kb_seed", names)
+        self.assertNotIn("holon_kb_blueprint_promote", names)
+        observe = {t["name"]: t for t in mcp.tools(stage="observe")}
+        kb_observe = observe["holon_kb"]["inputSchema"]["properties"]["action"]["enum"]
+        self.assertNotIn("run", kb_observe, "an observe stage's kb door carries no write")
         self.assertNotIn("holon_kb_blueprint_promote", names)
 
 
