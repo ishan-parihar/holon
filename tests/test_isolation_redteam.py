@@ -1084,7 +1084,8 @@ class Deployment(KernelCase):
         The kernel already treats a promised-without-a-runner boundary as an error
         (`isolation.runner`, measured 2026-10-22), so the severity of an *absent*
         boundary is not a policy question — it is the same exposure, one step wider."""
-        src = (REPO / "holon" / "execution" / "service.py").read_text()
+        # the doctor/heal cluster moved to the housekeeping mixin in the F6 split
+        src = (REPO / "holon" / "execution" / "kernel_housekeeping.py").read_text()
         self.assertIn('if f["severity"] == "error"', src,
                       "the escalation rule moved: re-check which findings reach incidents")
         # the reach of that rule must include the boundary's own check
