@@ -7,6 +7,7 @@ not a lint finding."""
 
 import unittest
 
+import holon.execution.kernel_dispatch as dispatch
 import holon.execution.kernel_housekeeping as housekeeping
 import holon.execution.kernel_lib as kernel_lib
 import holon.execution.service as service
@@ -30,6 +31,12 @@ class TheSplitKeepsTheOldImportSurface(unittest.TestCase):
                    if not n.startswith("__") and not hasattr(service.Kernel, n)]
         self.assertEqual(missing, [],
                          "housekeeping methods Kernel does not inherit: " f"{missing}")
+
+    def test_every_dispatch_method_is_still_a_kernel_method(self):
+        missing = [n for n in dir(dispatch.DispatchMixin)
+                   if not n.startswith("__") and not hasattr(service.Kernel, n)]
+        self.assertEqual(missing, [],
+                         "dispatch methods Kernel does not inherit: " f"{missing}")
 
     def test_the_names_callers_actually_import_still_resolve(self):
         # the measured import surface: every `from holon.execution.service import X` in the repo

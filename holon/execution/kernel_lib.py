@@ -23,7 +23,7 @@ from holon.capabilities import memory as mem
 from holon.capabilities.context import DEFAULT_BUDGET_CHARS
 from holon.core import contract, vocab
 from holon.core.paths import Home
-from holon.core.vocab import CHAIR
+from holon.core.vocab import BREAKER_BOUNDARIES, CHAIR, STAGES
 from holon.execution import bylaws, grading
 from holon.execution.work import Rules
 
@@ -953,3 +953,11 @@ def _smoke_payload(raw: str | None) -> tuple[str | None, list[dict]]:
             [r for r in rows if isinstance(r, dict)])
 
 
+# EVERY STAGE A GATE CAN BE WRITTEN AT. `automation_gates` is keyed (subject_key, stage), and the
+# stage is either a real pipeline stage or one of the breaker's own boundaries -- `record_failure`
+# is called with the task's own stage, and `gated_subject_keys` also offers the four boundaries.
+# `_rearm_gated` used to look its row up at a hardcoded `"execute"` in three places, so a gate
+# recorded on any other stage could not be found at all. Measured 2026-11-24: 50 live gates, 39 at
+# a stage other than `execute` (research 12, retro 8, plan 8, approve 8, repair 2, verify 1). A
+# lookup that enumerates the key spaces but not the stage space is the same defect one field over.
+_GATE_STAGES = tuple(STAGES) + tuple(BREAKER_BOUNDARIES)
