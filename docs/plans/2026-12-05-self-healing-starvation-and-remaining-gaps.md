@@ -116,6 +116,15 @@ Ordered by leverage. Each item names its verification.
 - F8 context 2-tier catalog; F9 policy remediation shape; F10 cap graduate pipeline;
 - F11 OscillationGuard; F12 REGRESSION.md rotation (~1 MB).
 
+**Status 2026-12-05 (execution session):**
+- DONE: S1 (`09ee1ca`), S3 (`ac9bd48`), S4 (`1808cb4`), S5 (all five units green), S6+S7 (`feac70a` —
+  `kernel_checks.py`, service.py 4,340→3,601), F12 (`a80926b`), F4 (`53121c4`),
+  F9 (`894fcca`), F11 (`e21d6b2`), F5 (`d356022`).
+- OPEN: S2 (second steward seat — bylaws/Chair decision, not a code change),
+  F3 (plugin hook wiring — five loaders), F7 (needs skill-usage instrumentation first:
+  no column records which skill a run loaded, so `skill evidence` has no join today),
+  F8 (context 2-tier catalog), F10 (`cap graduate` pipeline).
+
 ## Verification ladder for the whole plan
 1. `python3 -m unittest discover -s tests -t .` green.
 2. `python3 -m holon --home "$(mktemp -d)" lint --strict` → 0/0.
