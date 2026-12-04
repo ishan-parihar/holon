@@ -1313,10 +1313,13 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # refusals the harness's own way, and the envelope still wins.
         disk_refusals = _disk_refusals(self.home.run_dir(run_id))
         if stage == "execute" and env.get("outcome") == "success" and (env.get("refusals") or disk_refusals):
-            all_of = env.get("refusals") or disk_refusals
+            all_of = [run_policy.refusal_detail(r)
+                      for r in (env.get("refusals") or disk_refusals)]
             env = {**env, "refusals": all_of,
                    "blockers": [*env.get("blockers", []),
-                   *[f"refused: {r.get('tool', '?')} under policy" + (f" ({r['rule']})" if r.get("rule") else "")
+                   *[f"refused: {r.get('tool', '?')} under policy"
+                     + (f" ({r.get('rule') or r.get('policy_rule')})"
+                        if (r.get('rule') or r.get('policy_rule')) else "")
                      for r in all_of]]}
         from holon.execution import evidence
         witness_report = None
@@ -1490,7 +1493,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # the kernel, so a body that records a refusal the harness's own way — and does not mirror
         # it into its envelope — has it silently dropped, and the blocker H-03 promises never
         # reaches the verifier. Read the file when the envelope has nothing to say.
-        refusals = env.get("refusals") or disk_refusals
+        refusals = [run_policy.refusal_detail(r)
+                    for r in (env.get("refusals") or disk_refusals)]
         if refusals:
             note = "; ".join(f"{r.get('tool', '?')}: {r.get('reason', '?')}" for r in refusals)[:400]
             with write_txn(self.wconn):

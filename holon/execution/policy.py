@@ -90,6 +90,63 @@ def compile_policy(node: dict, work: dict | None, scope: dict | None, plan: dict
     }
 
 
+# F9 (2026-12-04 audit, half-landed): the contract already gives a refusal `remediation` and
+# `suggested_command` fields; nothing produced them. A refusal the kernel records itself — the
+# harness's refusals.jsonl fallback — arrived as {tool, reason, policy_rule} with no teaching,
+# the same bare-enum failure `command_ledger.refusal_detail` was built to end. Keyed on the
+# rule's section tail first, then reason text; an unknown shape gets honest blanks, because the
+# fields are optional and a guessed fix is worse than none.
+_REFUSAL_REMEDIATION = {
+    "escalate": {
+        "remediation": "the tool is outside this run's allow list; continue with the tools "
+                       "policy.json grants and name the refused call in result.refusals so "
+                       "rework or the steward can widen the seat's grants",
+        "suggested_command": "",
+    },
+}
+_SECTION_REMEDIATION = {
+    "roots": "the path is outside this run's writable roots; write inside the workdir or a "
+             "declared root, or have the plan declare the write",
+    "read_roots": "the path is outside this run's readable roots; read only what the brief and "
+                  "policy.json name",
+    "writes": "the write is outside the plan's declared writes; declare it in the plan or leave "
+              "it for rework",
+    "commands": "the command is not in this run's allow list; use a granted command or report "
+                "the need in result.refusals",
+    "budget": "the call would exceed this run's token/cost cap; finish with what is measured "
+              "and report the shortfall",
+    "deny": "the call matches a deny rule; there is no in-run override — report it as a blocker",
+}
+
+
+def refusal_detail(entry: dict) -> dict:
+    """Enrich one recorded refusal with the remediation the contract already names.
+
+    The rule arrives as `policy_rule` (the harness's own spelling, e.g.
+    `policy.json:escalate`), `rule`, or `policy` depending on which hand wrote it — all three
+    are read. `remediation`/`suggested_command` are filled only when absent or empty: a harness
+    that already teaches is never overwritten by a guess.
+    """
+    out = dict(entry)
+    if (out.get("remediation") or "").strip() and (out.get("suggested_command") or "").strip():
+        return out
+    rule = str(out.get("policy_rule") or out.get("rule") or out.get("policy") or "")
+    section = rule.rsplit(":", 1)[-1].strip() if ":" in rule else ""
+    detail = _REFUSAL_REMEDIATION.get(section) or _SECTION_REMEDIATION.get(section)
+    if detail is None:
+        reason = str(out.get("reason") or "").lower()
+        if "allow entry" in reason or "standing grant" in reason or "lockdown" in reason:
+            detail = _REFUSAL_REMEDIATION["escalate"]
+    if detail:
+        out.setdefault("remediation", detail["remediation"])
+        out.setdefault("suggested_command", detail["suggested_command"])
+        if not (out.get("remediation") or "").strip():
+            out["remediation"] = detail["remediation"]
+        if not (out.get("suggested_command") or "").strip():
+            out["suggested_command"] = detail["suggested_command"]
+    return out
+
+
 def write_policy(run_dir: Path, policy: dict) -> Path:
     p = run_dir / "policy.json"
     p.write_text(json.dumps(policy, indent=2))
