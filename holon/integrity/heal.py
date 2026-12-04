@@ -206,7 +206,11 @@ def plan(findings: list[dict], roots: list[Path]) -> list[dict]:
     acts: list[dict] = []
     seen: set[str] = set()
     for f in findings:
-        if f.get("severity") != "error":
+        # A deterministic `auto` rule (e.g. `code.root`) is a FACT repair, not a spend: a stale
+        # record is wrong whether the doctor filed it as an error or a warning, so it fires on any
+        # severity. Every other act still requires `error` -- a warning that buys a body is the
+        # spend-gate this loop is built on (see `classify`).
+        if f.get("severity") != "error" and not is_deterministic_auto(f.get("check") or ""):
             continue
         k = key(f)
         if k in seen:
