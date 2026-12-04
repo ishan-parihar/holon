@@ -65,7 +65,7 @@ the attestation is event 3584 on `chain:1815`, hash-chained, and the chain repor
 break with 0 recomputation mismatches across 3,756 events. Live doctor: **11 errors → 4**, and the
 4 are 3 stack-B script defects in career-pipeline (A's alarm surface, the operator's to fix, per
 the ledger row) plus the attested chain break. The evidence is
-[`docs/design/2026-11-05-the-chairs-four-decisions-executed.md`](design/2026-11-05-the-chairs-four-decisions-executed.md).)
+`docs/design/2026-11-05-the-chairs-four-decisions-executed.md`.)
 The G7 block below is left as written, because it says what was true then.
 
 Last updated before that: 2026-11-05 (**G7 closed: an operation's steps are the DAG a firing runs.**
@@ -391,7 +391,7 @@ Full record: `docs/design/2026-11-12-platform-ops-capability-system.md`.
 > [`docs/architecture/the-credibility-engine.md`](architecture/the-credibility-engine.md),
 > the instrument in `tools/credibility/` (stdlib only, 19 tests green, `genome lint` 0
 > errors), and the trajectory that deploys it in
-> [`docs/design/2026-11-11-the-credibility-engine-forward-deployment.md`](design/2026-11-11-the-credibility-engine-forward-deployment.md).
+> `docs/design/2026-11-11-the-credibility-engine-forward-deployment.md`.
 > It was **run for real against the public APIs** rather than read off its guards, which is
 > how three of its own defects were found before they could be trusted: `gh api` was called
 > without a method, so it POSTed to the search endpoint and every criterion read UNMEASURED

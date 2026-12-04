@@ -18,7 +18,7 @@ against **`efff036`** on 2026-11-16.
 |---|---|---|
 | suite | `PYTHONPATH=. python3 -m unittest discover -s tests -t .` | **1,502 tests · 18 failures + 2 errors = 20 red · 16 distinct names** |
 | lint | `python3 -m holon --home "$(mktemp -d)" lint --strict` | **2 errors · 43 warnings** |
-| doctor | `python3 -m holon --home /home/ishanp/holon doctor` | **7 errors** |
+| doctor | `python3 -m holon --home <instance> doctor` | **7 errors** |
 
 The prior plan said 23 failures. It is **20**, and the difference is the prior
 plan counting rows rather than distinct names — `test_a_stage_whose_runs_keep_failing_opens_an_incident`

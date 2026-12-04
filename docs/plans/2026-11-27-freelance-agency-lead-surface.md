@@ -119,7 +119,7 @@ is filed and waiting (multiple duplicate nodes, all `needs_input` on the same 6h
 
 So the credibility data exists, but the two routines that would convert it into visible standing
 (reviewer packet, distribution) are either never-triggered or failing ~86%. Measured standing per
-`docs/design/2026-11-16-job-outreach/OUTLINE-PLAN-7.md`: **1 external PR against a 100 threshold,
+`docs/archive/2026-11-16-job-outreach/OUTLINE-PLAN-7.md`: **1 external PR against a 100 threshold,
 0 contributors against 20** — the credential that matters for a hired contractor does not exist yet.
 
 ### 2.2 The portfolio measurement operation is still unapproved.

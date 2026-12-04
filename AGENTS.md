@@ -38,7 +38,7 @@ agent is at the end.
 | `holon/skills/` | the standard skills library; role skills hold the stage briefs |
 | `holon/integrity/{lint,doctor,conformance,backup}.py` | the rubric, live-state checks, adapter conformance, backup/restore |
 | `holon/mcp.py` | the organization as MCP tools (stdio), for harnesses that mount MCP servers |
-| `holon/cli.py` | the command registry and its actor classes |
+| `holon/cli/` | the command registry and its actor classes (W1-3 split the old cli.py module into a package: a core holds the registry and plumbing, a dispatch module the parser, one module per domain) |
 | `adapters/<harness>/` | everything harness-specific: driver, installer, identity and skills sync |
 | `adapters/systemd/` | the heartbeat timer (`holon tick` every 2 minutes) |
 | `adapters/notion/` | the Chair's dashboard: a live Notion mirror (not a harness); tested against `tests/fake_notion.py` |

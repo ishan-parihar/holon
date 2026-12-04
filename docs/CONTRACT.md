@@ -56,6 +56,7 @@ Environment in push mode:
 | `HOLON_EMPLOYEE_ID` | who is working |
 | `HOLON_RUN_DIR`, `HOLON_RESULT_PATH` | this run's directory (where `policy.json`, `trajectory.json`, `usage.json` and refusals live) and where the result goes; `HOLON_BRIEF_DIR` is an alias of `HOLON_RUN_DIR` |
 | `HOLON_RUN_TOKEN` | authenticates this employee for this run only (§6) |
+| `HOLON_WORKER` | set to `1` for spawned bodies; blocks recursive orchestration commands (`tick`, `dispatch`, `work add`) unless explicitly permitted by the parent environment |
 | `HOLON_BROKER` | set under isolation (BYLAWS §11): the broker's address; `holon` sends every call there |
 | `PYTHONUNBUFFERED` | set for the child: a harness that buffers its stdout loses everything it had written when it is stopped, which is the output a stopped run is judged on |
 | `PATH` | the kernel's own base path, so an isolated spawn finds the commands it is fenced to (`~/.local/bin` included, where every granted harness lives) without inheriting the dispatcher's |

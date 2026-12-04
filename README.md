@@ -160,7 +160,7 @@ scripts, and where each is declared — a capability, or one row in this index) 
 [the skills library](holon/skills) ·
 [adapter READMEs](adapters/), which record what each real harness does ·
 [STATUS](docs/STATUS.md) (the live index: where Holon sits, standing decisions, what is next) ·
-[the design corpus](docs/design/README.md) (dated records and how to read them) ·
+the design corpus (kept with the operator instance) (dated records and how to read them) ·
 [the register](TODO.md) (what is open, one row per item, with its owner and its evidence) ·
 [the archived gaps outline](docs/plans/2026-10-31-remaining-gaps-outline.md) (archived 2026-11-05;
 its rows are closed or carried by the register).
