@@ -817,6 +817,39 @@ class RefusalBlockers(KernelCase):
         self.assertEqual([r["reason"] for r in out["refusals"]], ["the envelope copy"],
                          "the envelope wins; the disk copy is not added alongside it")
 
+    def test_a_recorded_refusal_carries_its_remediation(self):
+        """F9 (2026-12-04 audit, half-landed): the contract gave a refusal `remediation` and
+        `suggested_command` fields and nothing produced them — the live refusals.jsonl shape is
+        `{policy_rule: "policy.json:escalate", reason, tool}`, which the kernel stored verbatim,
+        so the verifier and the retro read a bare refusal and had to guess the fix. The kernel
+        now enriches each recorded refusal through `policy.refusal_detail` at both seams."""
+        t = self.add(dept="eng", task_class="demo")
+        self.plan_and_approve(t, assignee=self.dev1, writes=[])
+        c = self.k.claim("execute", self.dev1)
+        (c.brief_dir / "refusals.jsonl").write_text(
+            '{"policy_rule": "policy.json:escalate", "tool": "aft_bash", '
+            '"reason": "tool aft_bash has neither an allow entry nor a standing grant and the '
+            'seat is in lockdown mode"}\n')
+        out = self.k.submit(c.run["id"], self.exec_env())
+        refusal = out["refusals"][0]
+        self.assertTrue(refusal.get("remediation"),
+                        "a recorded refusal reached the submit output with no remediation")
+        self.assertIn("allow list", refusal["remediation"])
+        self.assertIn("suggested_command", refusal)
+
+    def test_an_unknown_refusal_shape_gets_honest_blanks_not_a_guess(self):
+        """The enrichment keys on the rule and reason; a shape it does not know keeps the
+        fields empty rather than inventing a fix — an optional field stays honest."""
+        from holon.execution import policy as run_policy
+        out = run_policy.refusal_detail({"tool": "x", "reason": "something unprecedented",
+                                         "rule": "unheard-of"})
+        self.assertNotIn("remediation", out)
+        self.assertNotIn("suggested_command", out)
+        # and a harness that already teaches is never overwritten
+        taught = {"tool": "x", "reason": "r", "rule": "commands",
+                  "remediation": "the harness's own teaching", "suggested_command": "do X"}
+        self.assertEqual(run_policy.refusal_detail(taught), taught)
+
 
 class UsageEveryStage(KernelCase):
     """H-04 (integration audit): usage is recorded for every stage, not just execute; what the
