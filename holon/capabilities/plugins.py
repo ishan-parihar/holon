@@ -413,6 +413,31 @@ def check(home: Home, kernel_version: str) -> dict:
     return {"ok": not errors, "errors": errors, "warnings": warnings, "plugins": rows}
 
 
+def findings(home: Home, kernel_version: str) -> list[tuple[str, str, str]]:
+    """The plugin surface as doctor findings: `plugin.load` and `plugin.health`.
+
+    A broken plugin used to surface only as a generic smoke failure, or not at all. These two
+    checks name it. `plugin.load` covers an invalid manifest, the kernel-version floor, a hook
+    payload that is missing, and two plugins claiming one hook. `plugin.health` runs each
+    installed plugin's own `health_cmd` and reports a non-zero exit, a timeout, or a command that
+    will not start -- the plugin's own check, read on the same sweep the doctor already runs.
+    """
+    out: list[tuple[str, str, str]] = []
+    for err in check(home, kernel_version)["errors"]:
+        out.append(("error", "plugin.load", err))
+    pdir = plugins_dir(home)
+    for row in installed(home):
+        v = row["verdict"]
+        cmd = (v.get("plugin") or {}).get("health_cmd")
+        if not cmd or not v["ok"]:
+            continue
+        h = _health(pdir / row["id"], cmd)
+        if not h["ok"]:
+            out.append(("error", "plugin.health",
+                        f"{row['id']}: health_cmd failed -- {h['why']}"))
+    return out
+
+
 def decompose(home: Home, plugin_id: str | None = None,
               loc_ceiling: int = LOC_CEILING) -> dict:
     """Which payloads are too big to read, and the split that would make them readable.

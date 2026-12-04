@@ -1592,6 +1592,17 @@ def run(k) -> list[dict]:
             add("warning", "extstore.version", f"{name} api_version {v!r} is not one this Holon knows "
                 f"({', '.join(EXTERNAL_STORE_VERSIONS)}); the bundle may read it wrong")
 
+    # THE PLUGIN SURFACE, BY NAME. A broken plugin used to hide behind a generic smoke failure;
+    # `plugin.load` and `plugin.health` name it. Best-effort: a plugin capability that cannot be
+    # read must not silence the rest of the doctor.
+    try:
+        from holon.capabilities import plugins as _plugins
+        from holon import __version__ as _kernel_version
+        for _sev, _chk, _msg in _plugins.findings(k.home, _kernel_version):
+            add(_sev, _chk, _msg)
+    except Exception:
+        pass
+
     parts = _isolation(k, add)
     # The clock has a check; the WORK did not. See `_dispatch_liveness`: the AOS dispatched
     # nothing for an hour on 2026-11-12 with every other guard green, because the only file the
