@@ -540,8 +540,13 @@ class HousekeepingMixin:
                                         "why": "an auto rule that infers a change must win its "
                                                "shadow window before it may mutate live state"})
                             continue
+                    osc = self._osc_verdict(act)
+                    if osc:
+                        out.append(osc)
+                        continue
                     got = self._heal_auto(act)
                     if got:
+                        self._osc_note(act)
                         out.append({**got, "key": act["key"]})
                 elif act["kind"] == "agent":
                     # THE CORDON RUNS BEFORE THE BODY IS BOUGHT. An unattended repair that names
@@ -556,8 +561,13 @@ class HousekeepingMixin:
                                     "why": "an unattended repair may not edit the kernel core, an "
                                            "integrity check, or a test suite"})
                         continue
+                    osc = self._osc_verdict(act)
+                    if osc:
+                        out.append(osc)
+                        continue
                     got = self._heal_agent(act)
                     if got:
+                        self._osc_note(act)
                         out.append(got)
             except Exception as e:      # one act that raises must not stop the others
                 out.append({"heal": act.get("check"), "key": act["key"],
@@ -574,6 +584,68 @@ class HousekeepingMixin:
     def _shadow_note(self, check: str, won: bool) -> dict:
         from holon.integrity import shadow
         return shadow.note(self.wconn, check, won)
+
+    # F11 (2026-12-04 audit): THE OSCILLATION GUARD. Two heal rules that disagree — one
+    # rewriting X→Y, another Y→X on a stale read — ping-pong every sweep, each "healed" and
+    # immediately re-broken, and the ledger records two incidents, not one loop. The record is
+    # `(check, key) -> [fire timestamps]` in `settings`; a act that has already fired
+    # `[healing] oscillation_fires` times inside `oscillation_window_h` hours goes to the Chair
+    # instead of firing again. A repair whose finding keeps returning is not a repair.
+    _OSC_KEY = "heal_osc"
+
+    def _osc_read(self) -> dict:
+        row = self.wconn.execute("SELECT value FROM settings WHERE key=?",
+                                 (self._OSC_KEY,)).fetchone()
+        try:
+            got = json.loads(row[0]) if row and row[0] else {}
+        except (TypeError, ValueError):
+            got = {}
+        return got if isinstance(got, dict) else {}
+
+    def _osc_fires(self, act: dict) -> list[str]:
+        """The in-window fire timestamps for one act, pruned to the configured window."""
+        limit = int((self.config.get("healing") or {}).get("oscillation_fires", 3) or 0)
+        if limit <= 0:
+            return []
+        window_h = float((self.config.get("healing") or {}).get("oscillation_window_h", 24) or 24)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=window_h)
+        key = f"{act.get('check')}|{act.get('key')}"
+        kept = []
+        for ts in self._osc_read().get(key) or []:
+            try:
+                at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
+            if at >= cutoff:
+                kept.append(str(ts))
+        return kept
+
+    def _osc_verdict(self, act: dict) -> dict | None:
+        """The escalation, or None while the act is still under its fire limit."""
+        limit = int((self.config.get("healing") or {}).get("oscillation_fires", 3) or 0)
+        if limit <= 0:
+            return None
+        fires = self._osc_fires(act)
+        if len(fires) < limit:
+            return None
+        return {"heal": act.get("check"), "key": act["key"], "escalated": "chair",
+                "why": f"this act has already fired {len(fires)} time(s) inside the "
+                       f"oscillation window and the finding keeps returning — an "
+                       "oscillation, not a repair; a body or the Chair decides what holds"}
+
+    def _osc_note(self, act: dict) -> None:
+        """Record one real fire: the act mutated state or opened repair work."""
+        if int((self.config.get("healing") or {}).get("oscillation_fires", 3) or 0) <= 0:
+            return
+        fires = self._osc_fires(act)
+        fires.append(datetime.now(timezone.utc).isoformat())
+        data = self._osc_read()
+        data[f"{act.get('check')}|{act.get('key')}"] = fires
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                               (self._OSC_KEY, json.dumps(data, sort_keys=True)))
 
     def _heal_auto(self, act: dict, *, apply: bool = True) -> dict | None:
         """The kernel's own record, rewritten only where the repair is a fact.

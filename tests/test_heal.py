@@ -256,5 +256,45 @@ class TheHealLoop(KernelCase):
         self.assertEqual(got, [])
 
 
+class TheOscillationGuard(KernelCase):
+    """F11 (2026-12-04 audit): a heal act whose finding keeps returning is an oscillation,
+    not a repair — after `[healing] oscillation_fires` real fires inside the window the sweep
+    escalates to the Chair instead of re-firing forever."""
+
+    FINDING = {"severity": "error", "check": "unit.dead_path",
+               "subject": "/tmp/x.service", "path": "/gone/bin/holon"}
+
+    def setUp(self):
+        super().setUp()
+        self.k.org.hire(name="Stu", title="Steward", dept="eng", job_description=JD,
+                        driver="fake", reason="heal routing", roles=["steward"], status="active")
+
+    def test_the_third_fire_escalates_instead_of_opening_more_work(self):
+        # Three real fires: each sweep finds the finding again after the last repair closed,
+        # which is exactly the A->B->A ping-pong the guard exists for.
+        for _ in range(3):
+            got = self.k._heal([dict(self.FINDING)])
+            self.assertNotIn("escalated", got[0], got)
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done' WHERE task_class='repair'")
+        repairs = self.k.wconn.execute(
+            "SELECT count(*) FROM tasks WHERE task_class='repair' AND stage IS NULL").fetchone()[0]
+        self.assertEqual(repairs, 3, "each fire opened one repair")
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertEqual(got[0].get("escalated"), "chair", got)
+        self.assertIn("oscillation", got[0]["why"])
+        repairs = self.k.wconn.execute(
+            "SELECT count(*) FROM tasks WHERE task_class='repair' AND stage IS NULL").fetchone()[0]
+        self.assertEqual(repairs, 3, "the escalated act opened no fourth repair")
+
+    def test_the_guard_is_off_when_the_window_is_zero(self):
+        self.k.config["healing"]["oscillation_fires"] = 0
+        for _ in range(5):
+            got = self.k._heal([dict(self.FINDING)])
+            self.k.wconn.execute(
+                "UPDATE tasks SET status='done' WHERE task_class='repair'")
+        self.assertTrue(all("escalated" not in g for g in got), got)
+
+
 if __name__ == "__main__":
     unittest.main()
