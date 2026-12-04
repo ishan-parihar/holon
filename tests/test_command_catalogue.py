@@ -91,7 +91,10 @@ class ManifestTest(unittest.TestCase):
         blind spot the 2026-11-07 red team walked through.
         """
         import ast
-        tree = ast.parse((REPO / "holon" / "cli.py").read_text())
+        # W1-3: `holon/cli.py` became `holon/cli/` (a package) on 2026-12-04, so this reads
+        # every module in it. The guard is unchanged; only the file it looks at moved.
+        tree = ast.parse("".join(
+            p.read_text() for p in sorted((REPO / "holon" / "cli").glob("*.py"))))
         out: dict = {}
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef):

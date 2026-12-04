@@ -1,9 +1,13 @@
 #!/bin/sh
 # AD: nothing reaches a real person without the gate, and the gate is fail-closed.
 # Behavioural, not textual: load the canonical module and ask it to refuse a real target.
+# Both the interpreter and the gate module resolve from the environment: a host path in this
+# file is instance specifics in the distribution (AGENTS.md law 2, and `lint scrub.home` says
+# so), which is the same reasoning `agent-reach.py` records at its top.
 set -u
-PY=/home/ishanp/organism/mcp-venv/bin/python
-GATE=/home/ishanp/holon/capabilities/crm/sub-systems/outreach/core/outbound_gate.py
+: "${HOLON_HOME:?gate-closed: HOLON_HOME is not set, so the instance cannot be located}"
+PY=${HOLON_PYTHON:-python3}
+GATE=$HOLON_HOME/capabilities/crm/sub-systems/outreach/core/outbound_gate.py
 [ -f "$GATE" ] || { echo "gate-closed: the canonical gate module is missing ($GATE)"; exit 1; }
 "$PY" - "$GATE" <<'PY'
 import importlib.util, sys

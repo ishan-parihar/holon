@@ -2,10 +2,17 @@
 # AD-002: no live surface depends on the retired organism POOL TREE (~/organism/organism and its strata).
 # The platform root (~/organism: the shared venv, the research lib, bin) is a separate migration item
 # and is deliberately not this invariant's subject.
+# The instance root comes from the environment, never from a path written here: a host path in
+# this file is instance specifics in the distribution (AGENTS.md law 2, and `lint scrub.home`
+# says so), which is the same reasoning `agent-reach.py` records at its top. `Kernel._check_env`
+# exports HOLON_HOME for every command the kernel runs, so an absent value is a wrong caller,
+# not a licence to guess. The interpreter resolves the same way, with `python3` as the
+# default rather than one host's venv.
 set -u
-exec /home/ishanp/organism/mcp-venv/bin/python - <<'PY'
-import pathlib, sys
-H = pathlib.Path("/home/ishanp/holon")
+: "${HOLON_HOME:?no-organism-path: HOLON_HOME is not set, so the instance cannot be located}"
+exec "${HOLON_PYTHON:-python3}" - <<'PY'
+import os, pathlib, sys
+H = pathlib.Path(os.environ["HOLON_HOME"])
 POOL = ("organism/organism", '"organism", "organism"', "'organism', 'organism'")
 STRATA = ("organism/ventures", "organism/foundations", "organism/cortex", "organism/swarm",
           '"organism", "ventures"', '"organism", "foundations"')

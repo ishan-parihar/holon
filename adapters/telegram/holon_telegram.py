@@ -2628,15 +2628,24 @@ def _config(home: str, surface: str = "dashboard") -> dict:
     # real `api.telegram.org` call with it. That exact defect was found and fixed in doctor on
     # 2026-11-22; delegating the resolution here re-introduced it, and the doctor test that
     # pins a bare instance caught it the same day.
-    instance_cfg = Path.home() / ".config" / "holon" / "telegram.json"
+    #
+    # SEAMED ON $HOLON_HOME (W1-2): the shared file resolves against the INSTANCE root when the
+    # instance does not sit under the invoking user's home, and against the operator's config dir
+    # only when it does. `Path.home()` is the process's user, not the instance, so without the
+    # seam a deployment rooted elsewhere read (or wrote) a credential by host-user coincidence.
+    # The token still lives OUTSIDE the instance's git tree in both directions: 2026-11-22's
+    # tracked-token defect is a git-repo property, not a home-directory one, and moving an
+    # instance to a second host is exactly the case the shared root serves.
     try:
-        # UNDER the operator's home, not merely equal to `~/holon`: a credential in the
-        # operator's config dir serves instances the operator owns, and on this host that is
-        # every instance under their home. A fixture in `/tmp` is not one of them.
-        this_is_the_operator_instance = Path(home).expanduser().resolve().is_relative_to(
-            Path.home().resolve())
+        instance_root = Path(home).expanduser().resolve()
+        this_is_the_operator_instance = instance_root.is_relative_to(Path.home().resolve())
     except OSError:
-        this_is_the_operator_instance = False
+        instance_root, this_is_the_operator_instance = None, False
+    if not this_is_the_operator_instance and instance_root is not None:
+        shared_root = instance_root / ".config" / "holon"
+    else:
+        shared_root = Path.home() / ".config" / "holon"
+    instance_cfg = shared_root / "telegram.json"
     if this_is_the_operator_instance and instance_cfg.exists():
         try:
             cfg.update(json.loads(instance_cfg.read_text() or "{}"))

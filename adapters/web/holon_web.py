@@ -242,8 +242,9 @@ async function render(){
     const by={};
     j.forEach(x=>{(by[x.severity]=by[x.severity]||[]).push(x);});
     main.innerHTML=Object.keys(by).map(k=>`<div class="grp"><h3>${esc(k)}</h3>`+
-      by[k].map(f=>`<div class="row" style="grid-template-columns:150px 1fr">
-        <span class="dept">${esc(f.check)}</span><span>${esc(f.message)}</span></div>`).join('')+'</div>').join('');
+      by[k].map(f=>`<div class="row" style="grid-template-columns:150px 1fr auto">
+        <span class="dept">${esc(f.check)}</span><span>${esc(f.message)}</span>
+        <span class="act">${(f.actions||[]).map(x=>`<button class="${x.cls}" data-argv="${esc(JSON.stringify(x.argv))}">${esc(x.label)}</button>`).join('')}</span></div>`).join('')+'</div>').join('');
   } else if(TAB==='needs'){
     /* GROUPED, WITH A COUNT. MEASURED IN THE BROWSER 2026-11-27: this pane returned 392 flat rows
        and 134 KB, which is the complaint the operator started with. Each kind is now ONE group
@@ -467,6 +468,13 @@ def _default_reads() -> dict:
     def health():
         # `doctor` is 4.5s. A pane that renders it per keystroke is a pane that feels broken, so the
         # page polls it on a timer and the server reads it on demand -- never cached, never fast.
+        # C3: A FINDING CARRIES ITS OWN REMEDY. H19 phase 2's remaining gap was exactly this: the
+        # pane showed `check` and `message`, so the Chair saw an error with no button beside it and
+        # the only offered act was "Run doctor" -- which is a re-read, not a repair. The map below
+        # is deliberately SMALL: only a check whose repair is one command, safe to press and needing
+        # no argument the pane cannot supply. A button that does the wrong thing to a sick instance
+        # is worse than no button, so an unlisted check stays text and the reader still has the
+        # message to act on. The click still passes the console's Chair-session proof.
         #
         # A NONZERO EXIT CODE IS NOT "NO FINDINGS" -- IT IS THE FINDINGS. MEASURED 2026-11-26 on the
         # live instance: `doctor` exits 1 with 27 errors and 4.1s of body, and this pane returned an
@@ -486,9 +494,36 @@ def _default_reads() -> dict:
             # says so rather than rendering an empty screen that reads as health.
             return [{"severity": "error", "check": "health.unreadable",
                      "message": "the doctor reported no findings: " + str(out).strip()[:200]}]
-        return list(rows)
+        out_rows = [dict(r) for r in rows]
+        for r in out_rows:
+            remedy = _HEALTH_REMEDY.get(str(r.get("check") or ""))
+            if remedy:
+                label, cls, argv = remedy
+                r["actions"] = [{"label": label, "cls": cls, "argv": argv}]
+        return out_rows
 
     return {"approvals": approvals, "needs": needs, "health": health}
+
+
+# A FINDING→REMEDY MAP, keyed by the check name the doctor already emits. Prefixes are NOT used:
+# a check that shares a family does not always share a repair (`bylaws.stale` is a sync; a unit
+# whose probe fails is a body's work), and a wildcard here would put a confident button beside an
+# error it does not fix. Everything unlisted is left to the command line and the message.
+_HEALTH_REMEDY = {
+    "heartbeat.stale": ("Run a tick", "ok", ["tick"]),
+    "smoke.critical": ("Re-run smoke", "ok", ["smoke"]),
+    "smoke.verdicts": ("Re-run smoke", "ok", ["smoke"]),
+    "unit.down": ("Re-run smoke", "ok", ["smoke"]),
+    "surface.down": ("Re-run smoke", "ok", ["smoke"]),
+    "bylaws.stale": ("Sync the manifests", "ok", ["bylaws", "sync"]),
+    "bylaws.registry": ("Sync the manifests", "ok", ["bylaws", "sync"]),
+    "isolation.off": ("Show the plan", "ok", ["isolation", "plan"]),
+    "isolation.reach": ("Show the plan", "ok", ["isolation", "plan"]),
+    "isolation.broker": ("Show the plan", "ok", ["isolation", "plan"]),
+    "isolation.runner": ("Show the plan", "ok", ["isolation", "plan"]),
+    "audit.chain": ("Verify the chain", "ok", ["audit", "walk"]),
+    "artifacts.dangling": ("Collect garbage", "no", ["gc", "--apply"]),
+}
 
 
 def _default_actions() -> dict:
@@ -502,7 +537,11 @@ def _default_actions() -> dict:
             return {"ok": not code, "note": out[-400:]}
 
     return {"plan approve": act, "plan reject": act, "plan grade": act,
-            "task answer": act, "task replan": act, "msg reply": act}
+            "task answer": act, "task replan": act, "msg reply": act,
+            # C3's health remedies. The key is `" ".join(argv[:2])`, so a flag-taking verb is
+            # keyed with its flag -- `gc --apply` is that command, not `gc` with an option.
+            "tick": act, "smoke": act, "bylaws sync": act, "isolation plan": act,
+            "audit walk": act, "gc --apply": act}
 
 
 READS.update(_default_reads())

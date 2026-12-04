@@ -1,9 +1,15 @@
 #!/bin/sh
 # AD: one writer owns the work store, and the store is whole.
+# The store's path derives from HOLON_HOME: a host path in this file is instance specifics in
+# the distribution (AGENTS.md law 2, and `lint scrub.home` says so), which is the same
+# reasoning `agent-reach.py` records at its top.
 set -u
-exec /home/ishanp/organism/mcp-venv/bin/python - <<'PY'
-import sqlite3, sys
-c = sqlite3.connect("file:/home/ishanp/holon/execution/runtime/work.db?mode=ro", uri=True)
+: "${HOLON_HOME:?single-writer: HOLON_HOME is not set, so the instance cannot be located}"
+exec "${HOLON_PYTHON:-python3}" - <<'PY'
+import os, sqlite3, sys
+from urllib.parse import quote
+DB = os.path.join(os.environ["HOLON_HOME"], "execution", "runtime", "work.db")
+c = sqlite3.connect(f"file:{quote(DB)}?mode=ro", uri=True)
 integ = c.execute("PRAGMA integrity_check").fetchone()[0]
 mode = c.execute("PRAGMA journal_mode").fetchone()[0]
 fks = c.execute("PRAGMA foreign_key_check").fetchall()
