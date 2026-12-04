@@ -38,8 +38,18 @@ def class_can_execute(conn: sqlite3.Connection, task_class: str | None) -> bool:
     """
     if not task_class:
         return False
-    return conn.execute("SELECT 1 FROM tasks WHERE task_class=? AND stage='execute' LIMIT 1",
-                        (task_class,)).fetchone() is not None
+    if conn.execute("SELECT 1 FROM tasks WHERE task_class=? AND stage='execute' LIMIT 1",
+                    (task_class,)).fetchone():
+        return True
+    # NO EXECUTE STAGE YET IS NOT PROOF THE CLASS NEVER EXECUTES. The first work of a
+    # class has produced no outputs at all, and exempting it exempted exactly the novel
+    # work the floor exists for -- measured 2026-12-04, `task_class='fresh'` floored G0
+    # on its first plan. The exemption needs POSITIVE evidence: the class has outputs
+    # and still no execute stage (`improvement`'s 331 plan + 206 research outputs, zero
+    # execute). A class still finding its feet keeps the floor.
+    return not conn.execute(
+        "SELECT 1 FROM outputs o JOIN tasks t ON t.id=o.task_id WHERE t.task_class=? "
+        "LIMIT 1", (task_class,)).fetchone()
 
 
 def verified_in_class(conn: sqlite3.Connection, task_class: str | None) -> int:

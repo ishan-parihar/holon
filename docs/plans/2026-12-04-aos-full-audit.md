@@ -228,7 +228,8 @@ the next round — the oscillation guard is the cheap half.
 pays a megabyte, and the file grows monotonically — the same truncation failure is one tool
 upgrade away.
 **Fix:** rotation policy, not deletion: rows older than N months move to
-`docs/archive/regression-YYYY.md` with the guard-test names intact (lint's `ref.guard` must then
+`docs/archive/` as a dated regression ledger with the guard-test names intact (lint's
+`ref.guard` must then
 read the archive set, or rows keep their guards checkable by keeping the test-name column —
 verify `lint.py`'s ledger parser before choosing). Cheapest correct first step: split by year,
 keep `ref.guard` scanning both files.

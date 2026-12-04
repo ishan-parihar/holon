@@ -38,6 +38,27 @@ class SplitStatusAndAdmissionTests(unittest.TestCase):
         self.assertTrue(evidence.is_instruction_echo("Role: executor. Return only result.json"))
         self.assertFalse(evidence.is_instruction_echo("SQLite WAL mode requires BEGIN IMMEDIATE for chain writes."))
 
+    def test_memory_admission_is_narrower_than_durable_admission(self):
+        """Round 326: plan/research/shape/approve have no evidence channel, so under the strict
+        predicate their learnings could NEVER consolidate -- `tests/test_pipeline` lost every
+        lesson they wrote. Memory admission refuses only what durable admission exists to stop:
+        a failed, degraded or blocker-hit run."""
+        from holon.execution import evidence
+
+        worker_asserted = {"execution_status": "completed",
+                           "claim_support_status": "worker_asserted"}
+        # worker-asserted is NOT durable, but it IS rememberable
+        self.assertFalse(evidence.durable_admission_allowed(worker_asserted, {}))
+        self.assertTrue(evidence.memory_admission_allowed(worker_asserted, {}))
+        # a failed or degraded run remembers nothing
+        self.assertFalse(evidence.memory_admission_allowed(
+            {"execution_status": "failed"}, {}))
+        self.assertFalse(evidence.memory_admission_allowed(
+            {"execution_status": "degraded"}, {}))
+        # and blockers veto regardless of status
+        self.assertFalse(evidence.memory_admission_allowed(worker_asserted,
+                                                          {"blockers": ["x"]}))
+
 
 class VerbatimWitnessAndContradictionTests(unittest.TestCase):
     def test_verbatim_witness_verifies_bounded_slice_and_rejects_symlinks_or_fabrications(self):
