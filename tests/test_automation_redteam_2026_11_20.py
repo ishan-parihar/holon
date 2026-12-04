@@ -503,10 +503,6 @@ class SkipSensorCase(KernelCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TheSkippingCauseNamesTheApproverItRead(KernelCase):
     """`schedule.skipping` asserted a cause it did not read, and the asserted one was false live.
 

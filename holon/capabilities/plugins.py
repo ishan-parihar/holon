@@ -67,16 +67,6 @@ class PluginError(RuntimeError):
     """
 
 
-def _stem(path: str) -> str:
-    """A plugin id's directory name, which is also its rollback-safe identifier.
-
-    `id` is validated lowercase, so the directory it lands in is stable across platforms and
-    cannot escape the plugins root with `..` or a leading slash (checked, not assumed: `../x`
-    fails the regex at the `/`).
-    """
-    return path
-
-
 def _version_tuple(v: str) -> tuple:
     """`1.2.3` → `(1, 2, 3)` for the ordering comparison, ignoring any pre-release tail."""
     core = v.split("-", 1)[0]
