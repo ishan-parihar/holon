@@ -184,6 +184,9 @@ class TheRecoveryCommandCanOpenItsOwnVictimCase(unittest.TestCase):
     def test_only_the_migrate_verb_passes_it(self):
         import inspect
         from holon import cli
-        src = inspect.getsource(cli)
+        # W1-3 split `cli` into a package; the flag now lives in `cli._dispatch.main`, so the
+        # source under test is that module rather than the package's own `__init__`.
+        import holon.cli._dispatch as dispatch
+        src = inspect.getsource(dispatch)
         self.assertIn('getattr(cmd, "path", None) == ("migrate",)', src,
                       "the flag must be derived from the command path, so no other verb can reach it")

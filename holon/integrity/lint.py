@@ -36,6 +36,7 @@ import importlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tomllib
@@ -46,7 +47,7 @@ from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "tests", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
-         "surface", "ad", "imports")
+         "surface", "ad", "imports", "ssql")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -211,9 +212,27 @@ def _is_tracked(path: str) -> bool:
 
 
 class Findings(list):
-    def add(self, severity: str, rule: str, where: str, message: str) -> None:
+    def add(self, severity: str, rule: str, where: str, message: str,
+            remediation: str = "", command: str = "") -> None:
         self.append({"severity": severity, "rule": rule, "where": where, "message": message,
+                     "remediation": remediation, "command": command,
                      "owner": owner_of(where)})
+
+
+def grep_command(where: str) -> str:
+    """The command that finds the finding's own text, so a refusal teaches its own fix.
+
+    A lint row carried a message and nothing else: the reader had to work out what to run. Every
+    refusal in the kernel is supposed to name a command that runs (the remediation-class lesson,
+    docs/design/2026-11-18-the-two-drives-in-tandem.md §4.4 item #5), and the lint surface was the
+    last one that did not. The command is the cheapest one that shows the text the reader must
+    change, because the path is the only variable the row already carries.
+
+    Both arguments are shell-quoted: the pattern is a regex containing quotes, backslashes and
+    a space, so the unquoted string it used to emit was a command no shell could parse -- a
+    "command" that names its own failure mode when it runs.
+    """
+    return f"grep -n {shlex.quote(HOME_PATH.pattern)} {shlex.quote(where) or '.'}"
 
 
 def _rel(p: Path) -> str:
@@ -1161,7 +1180,12 @@ def pack_redundancy(k, f: Findings) -> None:
         bodies[path.name] = title
     for a, b in _topic_pairs(rows):
         f.add("warning", "record.topic", f"docs/design/{a} + docs/design/{b}",
-              f"`{a}` and `{b}` answer the same question -- keep one owner")
+              f"`{a}` and `{b}` answer the same question -- keep one owner",
+              remediation="decide which of the two is the owner and mark the other one `status: "
+                          "superseded` with a `kb: tombstone target=` link to it, then move the "
+                          "tombstone to docs/archive/ -- the record's evidence stays, it just stops "
+                          "claiming to be current",
+              command=f"grep -l '<the question they both answer>' docs/design/{shlex.quote(a)} docs/design/{shlex.quote(b)}")
 
 
 def pack_record(k, f: Findings) -> None:
@@ -1192,7 +1216,11 @@ def pack_record(k, f: Findings) -> None:
             continue
         m = re.search(r"^---\n(.*?)\n---", head, re.S)
         if not m:
-            f.add("warning", "record.status", _rel(path), "no frontmatter: a record with no status line")
+            f.add("warning", "record.status", _rel(path), "no frontmatter: a record with no status line",
+                  remediation="add a YAML frontmatter block whose `status:` is one of the eight values "
+                              f"in docs/design/README.md ({', '.join(STATUSES)}); a predated record keeps "
+                              "its body, so the fix is the fence and one line, not a rewrite",
+                  command=f"head -3 {shlex.quote(_rel(path))}")
             continue
         block = m.group(1)
         status = re.search(r"^status:\s*(\S.*)$", block, re.M)
@@ -1205,7 +1233,12 @@ def pack_record(k, f: Findings) -> None:
             # what makes it a worklist rather than a rumour -- while an invalid value and a
             # superseded record in the wrong place are errors, because those are one-line fixes.
             f.add("warning", "record.status", _rel(path),
-                  f"no status: (one of {', '.join(STATUSES)})")
+                  f"no status: (one of {', '.join(STATUSES)})",
+                  remediation="add `status: <value>` to the frontmatter, choosing from the eight values "
+                              "in docs/design/README.md -- a proposal is `proposed`, a plan that ran is "
+                              "`executed`, and a record superseded by a successor is `superseded` "
+                              "carried beside a `kb: tombstone target=` link",
+                  command=f"head -6 {shlex.quote(_rel(path))}")
             continue
         value = status.group(1).strip().strip('"\'')
         if value not in STATUSES:
@@ -1214,7 +1247,11 @@ def pack_record(k, f: Findings) -> None:
             # census crew's judgement, not a lint rule's. Named on every run, so it cannot rot
             # quietly; not gating, so the tree stays readable.
             f.add("warning", "record.status", _rel(path),
-                  f"status '{value}' is not one of {', '.join(STATUSES)}")
+                  f"status '{value}' is not one of {', '.join(STATUSES)}",
+                  remediation="replace the free-text status with one of the eight values; keep the "
+                              "qualifier the text was carrying as a sentence in the body, where it no "
+                              "longer blocks a reader scanning the vocabulary",
+                  command=f"head -6 {shlex.quote(_rel(path))}")
             continue
         # G4: superseded is a tombstone's status, and a tombstone lives in docs/archive/
         if value == "superseded":
@@ -1410,6 +1447,60 @@ def _similar_pairs(sets: list[set]) -> list:
                 out.append(((i, j), sim))
     return out
 
+_MUTATING_SQL = re.compile(r"^\s*(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b", re.I)
+
+
+def pack_ssql(k, f: Findings, root: Path | None = None) -> None:
+    """THE CLI READS; EVERY WRITE GOES THROUGH THE MODULE THAT OWNS THE STORE'S RULES.
+
+    Round 55 found `holon/cli.py` issuing `DELETE FROM automation_lifecycle` directly against the
+    AOS store -- the last command in the kernel that wrote one by hand, and the reason that specific
+    row could not be audited: no actor, no note, no hash-chained event. It moved into
+    `Lifecycle.purge_orphan`. This pack exists so the next one does not arrive quietly.
+
+    The CLI's `wconn.execute` calls are reads, and a read is not a mutation: `SELECT`-ing a value
+    to print it is the CLI's whole job. What is forbidden is the COMMAND writing -- inserting,
+    updating, deleting, replacing, dropping, altering or creating -- because a command bypasses the
+    state machine the owning module implements, and the owner of that state machine is the only one
+    who knows which transitions are legal and who may make them.
+
+    Scoped to the CLI because that is where this defect lived and where it would return: the
+    commands parse arguments and call the kernel, while the writers are `work.py`, `lifecycle.py`,
+    `breaker.py` and the rest, which already write their own events. A rule over those writers
+    would report the correct behaviour.
+
+    `root` is injectable so a rule whose only test is the absence of findings can still be tested
+    from both directions: a mutating file and a reading one.
+
+    shortcut: a COMPILED statement only (a plain string constant). An f-string interpolating a
+    table name -- `f"DELETE FROM {t}"` -- is a JoinedStr and is not reported; the CLI builds no
+    SQL that way today (measured: 17 calls, all constant SELECTs), and widening the rule to
+    JoinedStr risks reporting prose that merely mentions a verb. Upgrade it if a caller ever
+    interpolates.
+    """
+    source = root or DIST
+    for py in [*(source.glob("holon/cli.py")), *(source.glob("holon/cli/*.py"))]:
+        if "migrations" in py.parts:
+            continue
+        try:
+            tree = ast.parse(py.read_text())
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "execute"):
+                continue
+            sql = node.args[0]
+            if not (isinstance(sql, ast.Constant) and isinstance(sql.value, str)):
+                continue
+            verb = _MUTATING_SQL.match(sql.value)
+            if verb:
+                f.add("error", "ssql.mutating", f"{_rel(py)}:{node.lineno}",
+                      f"the CLI must not write a store directly: {verb.group(1).upper()} "
+                      f"belongs in the module that owns the table's rules")
+
 
 def pack_dry(k, f: Findings) -> None:
     corpus = []
@@ -1462,7 +1553,7 @@ def _reference_checks(k, f: Findings) -> None:
     stale = [c["command"] for c in cli.manifest() if f"`holon {c['command']}`" not in text]
     if stale:
         f.add("error", "reference.stale", "docs/COMMANDS.md",
-              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}" + E + "); regenerate it "
+              f"{len(stale)} command(s) are not in the reference ({', '.join(stale[:5])}); regenerate it "
               "with `python3 -m holon.tools.commands > docs/COMMANDS.md`")
     for family, _ in commands.by_family():
         if family.startswith("unclassified:"):
@@ -1737,13 +1828,21 @@ def _cached(path: Path, compute, kind: str):
 def pack_agnostic(k, f: Findings) -> None:
     for py in PKG.rglob("*.py"):
         for n in _cached(py, lambda p=py: _imports_of(p.read_text(errors="replace")), "imp"):
-            f.add("error", "agnostic.import", _rel(py), f"imports {n} (stdlib only)")
+            f.add("error", "agnostic.import", _rel(py), f"imports {n} (stdlib only)",
+                  remediation="replace the import with the standard-library equivalent, or extend "
+                             "the driver adapter (adapters/<name>/) so the kernel itself stays law-1 "
+                             "clean and the dependency lives behind the two-stack boundary",
+                  command=f"grep -n {n} {_rel(py)}")
     words = harness_names()
     for p in [*PKG.rglob("*.py"), *PKG.rglob("*.md"), *PKG.rglob("*.toml")]:
         if PKG / "vendor" in p.parents:  # pinned upstream tooling (kb.py checks its sha256); its text is not ours
             continue
         for word in _cached(p, lambda q=p: _harness_hits(q.read_text(errors="replace"), words), "har"):
-            f.add("error", "agnostic.harness", _rel(p), f"names a harness ({word})")
+            f.add("error", "agnostic.harness", _rel(p), f"names a harness ({word})",
+                  remediation="name the capability instead of the product that delivers it, or move "
+                             "the mention to its own adapter directory under adapters/<name>/, where "
+                             "the kernel's agnostic law does not apply",
+                  command=f"grep -n {word} {_rel(p)}")
 
 
 def harness_names() -> set[str]:
@@ -2194,6 +2293,12 @@ def pack_genome(k, f: Findings) -> None:
         f.add("error", "genome.E514", ax, problem)
     script = DIST / "scripts" / "genome"
     if not (script).exists():
+        # Genome resolves its root by walking UP for a config. Without one in THIS distribution it
+        # would lint a parent checkout's tree and report it as this repo's defect, so the pack
+        # refuses to guess: a fixture root must carry a `genome.toml` too, exactly as the live
+        # distribution does. (The config check that used to sit here was written for a purged
+        # tree and silently disabled the pack; it cost both tests below, which build a
+        # distribution without a config.)
         return
     import subprocess
     import sys
@@ -2559,15 +2664,25 @@ def strict_exempts(rule: str, overlay: bool | None = None) -> bool:
 # AGENTS.md forbids editing a record past its status line, so scrubbing one rewrites the
 # evidence it was written to hold.
 def _is_dated_design_record(p: Path) -> bool:
-    """A dated record: a YYYY-MM-DD-slug path under docs/design/, or any dated .md whose
-    frontmatter declares a `status:` -- a snapshot, not a living document. AGENTS.md: a record
-    is never edited past its status line, so scrubbing one rewrites the evidence it holds."""
+    """A dated record: a YYYY-MM-DD-slug path under docs/design/ OR docs/archive/, or any dated .md
+    whose frontmatter declares a `status:` -- a snapshot, not a living document. AGENTS.md: a record
+    is never edited past its status line, so scrubbing one rewrites the evidence it holds.
+
+    `docs/archive/` is the SAME law from the other side: AGENTS.md sends a superseded record
+    there WITH its text intact and a tombstone at the original path, so an archived record is a
+    dated record that moved. The pack's downgrade follows the file, not its directory -- measured
+    2026-12-02, moving the 55-file job-outreach corpus out of docs/design/ turned 63 warnings into
+    58 errors, which is the scrub rule re-classifying evidence rather than settling it."""
     try:
         rel = p.relative_to(DIST)
     except ValueError:
         return False
     parts = rel.parts
-    if len(parts) >= 3 and parts[0] == "docs" and parts[1] == "design" and re.match(r"^\d{4}-\d{2}-\d{2}-", parts[2]):
+    if len(parts) >= 3 and parts[0] == "docs" and parts[1] in ("design", "archive") \
+            and re.match(r"^\d{4}-\d{2}-\d{2}-", parts[2]):
+        return True
+    if len(parts) >= 2 and parts[0] == "docs" and parts[1] == "archive" \
+            and re.match(r"^\d{4}-\d{2}-\d{2}-", p.name):
         return True
     # a dated .md anywhere in docs/ whose head declares a status is a record too (docs/plans/
     # 2026-11-16-open-gaps-grounded.md is the case that taught this)
@@ -2591,8 +2706,15 @@ def _scrub_hits(path: Path) -> list[tuple[str, str]]:
     for i, line in enumerate(text.splitlines(), 1):
         m = HOME_PATH.search(line)
         if m:
+            # TEACH THE MOVE, NOT THE DISAPPROVAL. The message used to say "instance specifics
+            # belong in the operator's overlay" -- which told a contributor on the UNIVERSAL repo
+            # to send their own config into a private tree they do not have, and named no target
+            # they do have. $HOLON_HOME is the one boundary the plan's W1-2 asks for and the one
+            # `holon --home` accepts, so the remedy is a flag or a file under the instance, and
+            # naming the key rather than the path is what keeps the next reader out of repo text.
             out.append(("home", f"names a host's home directory ({m.group(1)}): instance "
-                                f"specifics belong in the operator's overlay, not this repo"))
+                                f"state belongs in $HOLON_HOME, not in a published file -- move it "
+                                f"there and name the key, not the path"))
         if TOKEN.search(line):
             out.append(("token", "carries a bot-token shape; a token belongs in the instance's "
                                  "config, never in a published file"))
@@ -2657,12 +2779,18 @@ def pack_scrub(k, f: Findings) -> None:
                 f.add(severity, "scrub.path", name,
                       "the file's own path names a host's home directory: a leak can live in the "
                       "path, not just the content (measured 2026-10-25: phantom trees reached the "
-                      "public repo this way)")
+                      "public repo this way)",
+                      remediation="rename the path so it names no host: an instance's specifics live "
+                                 "in the working instance, not in the published repository",
+                      command="git mv <path> <path without the host prefix>")
             if name.startswith("Home("):
                 f.add(severity, "scrub.path", name,
                       "the file's own path is a Home repr: some caller passed a Home object where a "
                       "path goes (str(home.root) is the fix), and the phantom tree it planted was "
-                      "tracked here")
+                      "tracked here",
+                      remediation="pass str(home.root) where a path goes, so the repr never reaches "
+                                 "a tracked record",
+                      command=grep_command(name))
     files: list[Path] = []
     for name in SCRUB_FILES:
         files.append(DIST / name)
@@ -2688,7 +2816,11 @@ def pack_scrub(k, f: Findings) -> None:
         if not carries(_rel(p)):
             continue
         for kind, detail in _cached(p, lambda q=p: _scrub_hits(q), "scr"):
-            f.add(rec_severity, f"scrub.{kind}", _rel(p), detail)
+            f.add(rec_severity, f"scrub.{kind}", _rel(p), detail,
+                  remediation="replace the host-specific text with the instance-neutral wording the "
+                             "rule expects; a dated design record keeps its evidence, so the record "
+                             "moves to the overlay or to docs/archive/ instead of being edited",
+                  command=grep_command(_rel(p)))
 
 
 # ── TABLES ──────────────────────────────────────────────────────────────────────────────────

@@ -58,14 +58,29 @@ class TheToolSurfaceIsDerived(KernelCase):
 
         The derivation is `agent_commands()` (the commands a harness may call), not the whole
         registry -- 181 registry entries against 85 tools, because most commands are the Chair's.
+
+        A FAMILY DOOR IS NOT A SECOND REGISTRY. Measured 2026-12-02 the test's expectation was
+        wrong about the shape: it compared the published names against one per COMMAND, while
+        `tools()` publishes one tool per FAMILY (`holon_kb`) whose `action` enum carries the
+        subcommands (`kb run`, `kb list`) -- the family door that replaced the 85-tool list. The
+        check that still holds in that shape, and the one this test now makes: every tool's name
+        is the head of an agent command, or one of the two literals, and every agent command's
+        head is either a tool name or behind one whose action enum opens it.
         """
         from holon.mcp import agent_commands
 
-        expected = {tool_name(p) for p in agent_commands()}
-        self.assertEqual(
-            set(self.names), expected,
-            f"tools with no command: {sorted(set(self.names) - expected)}; "
-            f"callable commands with no tool: {sorted(expected - set(self.names))}")
+        heads = {p[0] for p in agent_commands()}
+        published = set(self.names)
+        orphan_tools = sorted(
+            n for n in published
+            if n not in LITERALS and n[6:].replace("_", "-") not in heads)
+        orphan_heads = sorted(
+            h for h in heads
+            if not any(n == "holon_" + h.replace("-", "_")
+                       or n.startswith("holon_" + h.replace("-", "_") + "_")
+                       for n in published))
+        self.assertEqual(orphan_tools, [], f"tools with no command behind them: {orphan_tools}")
+        self.assertEqual(orphan_heads, [], f"commands with no tool: {orphan_heads}")
 
     def test_submit_publishes_a_generated_result_schema_not_a_literal(self):
         """The drift the review named.

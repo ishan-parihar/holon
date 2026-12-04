@@ -65,7 +65,7 @@ class ThePayloadIsTheProtocol(unittest.TestCase):
             lc.build("intention", "   ", "", None, DS)
 
 
-class TheDefaultWritesNothing(unittest.TestCase):
+class CaptureDefaultWritesNothing(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="lifeos-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)

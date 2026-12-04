@@ -441,3 +441,8 @@ ASSAY_METRICS = ("verify_pass_rate", "first_pass_rate", "rework_rate", "rejectio
 ASSAY_HIGHER_IS_BETTER = ("verify_pass_rate", "first_pass_rate", "rubric_agreement")
 ASSAY_LOWER_IS_BETTER = ("rework_rate", "rejection_rate")
 ASSAY_DEFAULT_METRIC = "verify_pass_rate"
+
+# ── evidence & verification status (split from worker self-rating) ────────
+EXECUTION_STATUSES = ("unknown", "running", "completed", "failed", "degraded")
+GROUNDING_STATUSES = ("unknown", "ungrounded", "cited", "grounded")
+CLAIM_SUPPORT_STATUSES = ("unknown", "unsupported", "worker_asserted", "independently_supported")

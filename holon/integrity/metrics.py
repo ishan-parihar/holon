@@ -24,17 +24,14 @@ The measures here are deterministic and defined so two readers get the same numb
 """
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 
 from holon.capabilities import dream
-
-# The scrub's own patterns, read from the module rather than restated here (the G1 lesson: one
-# definition, not two that can drift). A metric that used a second copy would report a clean store
-# while the scrub redacted rows the metric never looked at.
-_SECRET_SHAPES = re.compile(
-    r"(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{16,}"
-    r"|(?:sk|pk|rk)-[A-Za-z0-9]{16,}|bearer\s+[A-Za-z0-9._~+/=-]{12,})")
+# The scrub's own patterns, imported from the module that performs the redaction (the G1
+# lesson: one definition, not two that can drift). The old copy here was a second, narrower
+# regex -- it did not know `api_key = …`, `password: …` or a credential inside a URL -- so a
+# store the scrub had redacted could still be reported as leaking, or vice versa.
+from holon.capabilities.memory import _SECRET_PATTERNS
 
 
 def _days_since(text: str) -> float | None:
@@ -81,9 +78,11 @@ def plaintext_secrets(conn) -> list[dict]:
     """Rows whose content still matches a credential shape after the write-side scrub."""
     out = []
     for r in conn.execute("SELECT id, scope, content FROM items WHERE content IS NOT NULL"):
-        m = _SECRET_SHAPES.search(r["content"] or "")
-        if m:
-            out.append({"item_id": r["id"], "scope": r["scope"], "shape": m.group(1).split()[0][:24]})
+        text = r["content"] or ""
+        for kind, pattern in _SECRET_PATTERNS:
+            if pattern.search(text):
+                out.append({"item_id": r["id"], "scope": r["scope"], "shape": kind})
+                break
     return out
 
 

@@ -84,23 +84,47 @@ class Home:
     # These stay filesystem properties because `context._logbook(home, ...)` has no kernel. The
     # authoritative resolution is `bylaws.units.store(k, slug)`; `doctor`'s extstore check uses this layer, not the resolver, so a unit that
     # moves its store again is followed there rather than silently absent.
+    def _store(self, filename: str, fallback: Path) -> Path:
+        """Discover a capability store by its declared filename, not by an instance's layout.
+
+        These were hardcoded instance sub-paths (`capabilities/strategy/sub-systems/trajectory/
+        data/trajectory.db`), which is one organization's directory shape baked into the kernel:
+        a different instance with the same capability and a different store layout resolved to a
+        path that did not exist, and every reader failed silently as "no evidence". The
+        authoritative owner is the unit manifest (`bylaws.units.store`); this filesystem
+        discovery is the kernel-independent fallback for readers that have no kernel, and it
+        finds the file wherever the capability actually put it. The declared fallback is used
+        only when no store exists yet.
+        """
+        caps = self.root / "capabilities"
+        if caps.is_dir():
+            for p in sorted(caps.rglob(filename)):
+                if p.is_file():
+                    return p
+        return fallback
+
     @property
     def trajectory_db(self) -> Path:
-        return (self.root / "capabilities" / "strategy" / "sub-systems" / "trajectory"
-                / "data" / "trajectory.db")
+        return self._store("trajectory.db", self.root / "capabilities" / "trajectory" / "trajectory.db")
 
     @property
     def logbook_db(self) -> Path:
-        return self.root / "capabilities" / "logbook" / "store" / "logbook.db"
+        return self._store("logbook.db", self.root / "capabilities" / "logbook" / "logbook.db")
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs_dir / run_id
 
     def ensure(self) -> None:
+        # The kernel creates only ITS OWN trees. Creating the parent of a capability store
+        # (`capabilities/strategy/...`) planted one organization's directory layout in every
+        # fresh home, including homes that never enable that capability.
         for d in (
             self.drivers_dir,
             self.runs_dir,
             self.memory_db.parent,
+            # The two stores the kernel itself owns. Their *declared* fallback parents are
+            # created so a cold home can open them before any capability is installed; a
+            # capability that moves its store is still discovered by `_store()`.
             self.trajectory_db.parent,
             self.logbook_db.parent,
         ):

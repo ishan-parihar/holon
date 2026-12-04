@@ -53,7 +53,9 @@ class DoctorOpensReadOnly(KernelCase):
         # makes the flag's value: default rw would leave the diagnostic writing.
         import inspect
         from holon import cli
-        src = inspect.getsource(cli)
+        # W1-3 split `cli` into a package; the door is forced in `cli._dispatch.main`.
+        import holon.cli._dispatch as dispatch
+        src = inspect.getsource(dispatch)
         needle = 'ro = getattr(args, "mode", "rw") == "ro" or getattr(cmd, "readonly", False)'
         self.assertIn(needle, src,
                       "the dispatch builder must force ro for readonly commands (N-3)")

@@ -904,8 +904,8 @@ def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | No
 
     The declared set is the basename of every service's command: a unit that names
     `/opt/bin/tool` declares `tool`, because that is the name a body reads and the name
-    a symlink carries. A command that names the binary after a subcommand
-    (`switchpost mcp-call`) declares the binary too.
+    a symlink carries. A command that names a binary which itself takes a subcommand
+    (`tool mcp-call`) declares the binary too.
 
     **A DEPARTMENT'S OWN SCRIPTS.** The two shapes above only see what the operator
     PUBLISHED. A department that writes a script into its own pool and runs it from a

@@ -309,6 +309,13 @@ def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
         for entry in entries:
                 here = Path(entry.path)
                 sub = f"{rel}/{entry.name}" if rel else entry.name
+                # THE EXCLUSION RULE IS THE COPIER'S, NOT `copytree`'s. This helper replaced
+                # `copytree(ignore=...)` to tolerate per-file denials, and the ignored names came
+                # with it: a live backup carried an adapter installer's 101 MB `aft` binary
+                # again (2026-12-02), the exact regression SKIP_FILES exists to prevent, so the
+                # rule is applied here rather than in the caller.
+                if entry.name in SKIP_FILES:
+                    continue
                 if entry.is_symlink():
                     _shutil.copy2(here, target / entry.name, follow_symlinks=False)
                     useful = True
@@ -323,7 +330,12 @@ def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
                     denied.append({"path": sub, "error": f"{type(e).__name__}: {e}"[:200]})
                     continue
                 useful = True
-        if useful and rel:
+        # TREE-RELATIVE, ALWAYS: the root is named "" so the caller can promise the tree itself,
+        # and a subdirectory is named relative to the tree. The first version inserted
+        # `dst.name`, which promised `live` where the instance holds `operations/live`, and a
+        # nested workdir the backup carried was therefore a tree the manifest never named --
+        # doctor's `backup.uncovered` read it as uncovered and a restore skipped it.
+        if useful:
             carried.append(rel)
         return useful
 
@@ -333,9 +345,7 @@ def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
     # its own top level added nothing at all -- so the manifest stopped naming it, and every
     # reader that trusts the manifest (the restore, doctor's `backup.uncovered`) silently stopped
     # reaching a tree that WAS copied. A directory that yielded anything is named, itself first.
-    useful = _copy(src, "")
-    if useful and dst.name:
-        carried.insert(0, dst.name)
+    _copy(src, "")
     return carried, denied
 
 
@@ -368,9 +378,26 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
         out = root / f"holon-backup-{stamp}-{n}"
     out.mkdir(parents=True)
     for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
-        target = sqlite3.connect(out / name)
+        target = db.connect(out / name)
         conn.backup(target)
         target.close()
+    # THE AOS RUNTIME STORES ARE PART OF THE INSTANCE, NOT DERIVED SCRATCH. A restore
+    # without them loses what the kernel admitted (budgets, frozen command ids) and
+    # what it validated, so the next claim after a restore can repeat a side effect
+    # or re-open a circuit the backup had already learned. Copied with SQLite's own
+    # backup API so a WAL reader sees a consistent database.
+    for name in ("budgets.sqlite3", "validation_cache.sqlite3", "commands.sqlite3",
+                 "claims.sqlite3"):
+        src = k.home.runtime_dir / name
+        if not src.exists():
+            continue
+        target = db.connect(out / name)
+        source = db.connect(src)
+        try:
+            source.backup(target)
+        finally:
+            source.close()
+            target.close()
     if k.home.config_file.exists():
         shutil.copy2(k.home.config_file, out / "holon.toml")
     # The dashboard bot's token. It is instance state -- `$HOLON_HOME/telegram.json`, outside
@@ -419,7 +446,10 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
             # about the SOURCE tree, not a failure of the copy. The links are listed in the
             # manifest so they are visible rather than silently carried.
             got, refused = _copy_tree_tolerant(src, out / t)
-            carried.extend(got)
+            # The manifest names INSTANCE-relative tree paths (`operations/live`), not bare
+            # directory names: the restore and doctor both read these keys.
+            carried.append(t)
+            carried.extend(f"{t}/{g}" for g in got if g)
             denied.extend({"tree": t, **d} for d in refused)
             # AND A TREE THAT YIELDED NOTHING IS STILL A TREE THAT WAS NOT CARRIED. The tolerant
             # copy records per-file denials and continues, which is the whole point -- but a tree
@@ -427,7 +457,7 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
             # still appear in `failures`, or `complete` claims coverage the copy never achieved and
             # the restore reports a tree that is not there. Tolerating a FILE is not tolerating a
             # TREE.
-            if t not in got:
+            if not got:
                 failures.append({"tree": t,
                                  "error": (f"{len(refused)} denied path(s): "
                                            f"{refused[0]['error']}"[:400]) if refused
@@ -500,7 +530,7 @@ def restore(k, src: str) -> dict:
             shutil.copytree(src_p / t, dst, ignore=shutil.ignore_patterns(*SKIP_FILES),
                             dirs_exist_ok=True, symlinks=True)
     for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
-        source = sqlite3.connect(src_p / name)
+        source = db.connect(src_p / name)
         source.backup(conn)
         source.close()
     if (src_p / "holon.toml").exists():

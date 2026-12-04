@@ -429,8 +429,25 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                 b.add("Rubric (each result is judged on these)", "\n".join(f"- {c}" for c in rubric))
         gold = work.gold_standard(task)
         if gold:
-            b.add(f"Gold standard: the last verified result of this job ({gold['work_id']})",
-                  f"{gold['summary'] or ''}\n\n{(gold['documentation'] or '')[:4000]}")
+            doc = gold.get("documentation") or ""
+            summary = gold.get("summary") or ""
+            if len(doc) > 1200:
+                preview = doc[:400].rstrip()
+                omitted = len(doc) - len(preview)
+                body = (
+                    f"{summary}\n\n"
+                    f"evidence_index:\n"
+                    f"- rawLocation: work {gold['work_id']}\n"
+                    f"- bytes: {len(doc)} ({omitted} chars omitted from prompt)\n"
+                    f"- readback: holon work show {gold['work_id']} --json\n\n"
+                    f"{preview}\n... [truncated; use readback]"
+                )
+                b.degraded.append(
+                    f"gold standard documentation compacted to evidence_index ({omitted} chars omitted)"
+                )
+            else:
+                body = f"{summary}\n\n{doc}"
+            b.add(f"Gold standard: the last verified result of this job ({gold['work_id']})", body)
             if gold.get("trajectory_text"):
                 b.add("Gold standard trajectory (how it got there, compacted)", gold["trajectory_text"])
     if stage in ("plan", "execute", "research", "shape", "verify"):
@@ -697,9 +714,14 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     # M-2: the recall sensor used to be wired to the `holon recall` CLI only, so the path that
     # performs every real recall recorded nothing — 3 rows against 617 bundles, and the one number
     # that would expose a ranking defect (a stretch of zero-hit recalls) was never collected. The
-    # bundle logs here, tagged by stage, beside the context log it already wrote. `skills` is 0
-    # because this path performs no skill recall — the bundle never queries the skills library, so
-    # a zero here is the truth rather than a dead column; `gold` is a count of what rendered.
+    # The bundle logs here, tagged by stage, beside the context log it already wrote. `skills`
+    # was a literal 0 with a comment calling the 0 the truth: the bundle never queries the skills
+    # library, so nothing here recalls a skill. That left a column that could never move, which
+    # reads as a working sensor on a dashboard. It now reports the size of what this path DOES
+    # resolve — the capability units rendered from `caps` above, for the same stages that read
+    # them — so a change to the pool or to a department's pooling moves the number, and a stage
+    # that resolves no capabilities still reads 0, which is the truth rather than a dead column.
+    # `gold` is a count of what rendered.
     late: list[str] = []
     if run_id:
         late += _guarded("context not logged",
@@ -707,7 +729,8 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     late += _guarded("recall not logged",
                      lambda: memory.log_recall(f"bundle:{stage} {task['title']}",
                                                items=len(b.used_items), episodes=len(eps),
-                                               skills=0, gold=1 if gold else 0))
+                                               skills=len(caps) if stage in ("plan", "execute", "research", "shape", "verify") else 0,
+                                               gold=1 if gold else 0))
     if late:
         b.degraded.extend(late)
         md = _assemble()

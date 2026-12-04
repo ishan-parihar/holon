@@ -45,9 +45,20 @@ def heartbeat_age_minutes(k) -> tuple[str, float | None]:
     if not stamp.exists():
         return ("absent", None)
     try:
-        age = (time.time() - int(stamp.read_text().strip())) / 60
+        at = int(stamp.read_text().strip())
     except (ValueError, OSError):
         return ("unreadable", None)
+    # A STAMP THAT CANNOT BE A TIME IS NOT A FRESH ONE. Measured live 2026-12-01: `.clock/last_tick`
+    # held TWENTY digits -- two epoch seconds concatenated, 35 s apart -- and `int()` read it as an
+    # instant ~170 years away. `age` was hugely negative, so this check, `_aos_up` and `holon
+    # watchdog` all read "fresh" for as long as the file stayed that way: the one instrument whose
+    # job is to notice a dead clock was silently blinded by corruption in its own sensor. A stamp
+    # in the future by more than a minute, or before 2020 (the format's own epoch), proves nothing
+    # -- which is exactly what `unreadable` means, and what opens the incident.
+    now = time.time()
+    if at > now + 60 or at < 1_577_836_800:
+        return ("unreadable", None)
+    age = (now - at) / 60
     return ("stale" if age > HEARTBEAT_STALE_MIN else "fresh", age)
 
 
@@ -108,7 +119,7 @@ def _isolation(k, add) -> dict:
         add("error", "isolation.reach", f"the agent user cannot read {f}, which it needs "
                                         "(holon isolation apply --force)")
     # A PARENT WITH NO `x` BLOCKS A CHILD THAT HAS IT. Measured live 2026-11-23:
-    # `/home/ishanp/holon/scripts` granted the agent user `---` -- no access at all -- while every
+    # one instance's `scripts/` granted the agent user `---` -- no access at all -- while every
     # sibling tree (`capabilities/`, `skills/`, `departments/`) granted `--x`. The script inside was
     # `-rwxr-xr-x` with an ACL of `u:<agent>:r-x`, READABLE, and still failed, because opening a file
     # needs `x` on EVERY parent.
@@ -1385,11 +1396,35 @@ def _memory_structural(k, add) -> None:
         pass
 
 
+def _host(k, add) -> None:
+    """The systems the kernel RUNS ON: units, timers, launchers (2026-12-01).
+
+    This is the one check that reads the host rather than the instance, and it exists because the
+    estate proved the gap: 10 failed user units, 37 dead references across 203 unit files, and
+    three units `active (running)` whose `ExecStart` named a path a reorganisation had moved.
+    `systemctl is-active` said green about all three; their next restart was where they died.
+
+    THE FINDING CARRIES ITS OWN FIELDS (`subject`, `path`), not only a sentence, because the heal
+    layer's job is to replace the dead reference and a message is not a machine-readable fact. A
+    check that can only describe a fault leaves the fixing to a body that has to re-read the unit.
+    """
+    from holon.integrity import hostcheck
+    widen = bool((k.config.get("healing") or {}).get("host_units"))
+    try:
+        found = hostcheck.scan(k, all_units=widen)
+    except Exception as e:      # a host that cannot be read must not silence the rest of doctor
+        add("warning", "unit.scan", f"the host's units could not be read: {type(e).__name__}: {e}")
+        return
+    for f in found:
+        add(f["severity"], f["check"], f["message"],
+            subject=f.get("subject"), path=f.get("path"), key=f.get("key"))
+
+
 def run(k) -> list[dict]:
     out: list[dict] = []
 
-    def add(severity: str, check: str, message: str) -> None:
-        out.append({"severity": severity, "check": check, "message": message})
+    def add(severity: str, check: str, message: str, **extra) -> None:
+        out.append({"severity": severity, "check": check, "message": message, **extra})
 
     w = k.wconn
     q = lambda sql, *a: w.execute(sql, a).fetchall()  # noqa: E731
@@ -1484,6 +1519,7 @@ def run(k) -> list[dict]:
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _code_dirty(add)
+    _host(k, add)
     _lifecycle_coverage(k, add)
     _smoke_findings(k, add)
     _notion_mirror(k, add)
@@ -2887,7 +2923,7 @@ def run(k) -> list[dict]:
     # the isolation plan grants 30+ instance subpaths, `venv/` and `scripts/` among them. So the
     # check reported the instance's own virtualenv and its own scripts directory as "sits at the
     # instance root named by nothing", which is false: `holon.toml` line 503 names the venv in
-    # `[scope].reads` and a smoke check runs `/home/ishanp/holon/venv/bin/python` by absolute path.
+    # `[scope].reads` and a smoke check runs the instance venv's python by absolute path.
     #
     # The remedy it named -- "declare it (a [scope] root, or a work's workdir) or remove it" -- would
     # have the operator DELETE a working virtualenv to silence a warning about a declaration the

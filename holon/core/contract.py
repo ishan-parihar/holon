@@ -48,6 +48,8 @@ COMMON = {
     "refusals": F("list", items=F("object", fields={
         "tool": F("str", required=True), "reason": F("text", required=True),
         "policy": F("text", doc="the policy.json rule that refused it (roots, writes, commands, budget)"),
+        "remediation": F("text", doc="what clears the refusal -- the action, not a restatement of it"),
+        "suggested_command": F("text", doc="the command that gets there, when there is one"),
     }), doc="calls your harness refused under policy.json (H3): tool + reason + rule. The kernel treats "
             "them as blockers (rework or escalation), never breaches"),
     "usage": F("object", fields={
@@ -63,6 +65,11 @@ COMMON = {
            "[checks.class.<name>] entry — the Chair authored the command, the fixer only names it; "
            "registered when the fix verifies, the heartbeat runs it forever, and a failure reopens "
            "the incident"),
+    "witnesses": F("list", max_items=32, items=F("object", fields={
+        "source": F("str", required=True), "quote": F("text", required=True),
+    }), doc="verbatim source quotes (`rel/path` or `rel/path:start:end`) checked deterministically against the workdir"),
+    "worker_self_rating": F("num", lo=0, hi=1,
+                            doc="non-authoritative worker confidence in [0, 1]; never grants memory or verification admission"),
 }
 WORK_ITEM = {"title": F("text", required=True), "intent": F("text", required=True), "acceptance": TEXT,
              "dept": F("str"), "task_class": F("str"), "priority": F("int", lo=0, hi=4),
@@ -212,12 +219,6 @@ def _check(path: str, v: Any, f: F, problems: list[str]) -> None:
     elif t == "bool":
         if not isinstance(v, bool):
             problems.append(f"'{path}' must be true or false")
-    elif t == "num":
-        s = {"type": "number"}
-        if f.lo is not None:
-            s["minimum"] = f.lo
-        if f.hi is not None:
-            s["maximum"] = f.hi
     elif t == "grade":
         if parse_grade(v) is None:
             problems.append(f"'{path}' must be 0-4 or 'G0'..'G4'")

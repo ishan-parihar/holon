@@ -148,6 +148,14 @@
           "policy": {
             "type": "string",
             "description": "the policy.json rule that refused it (roots, writes, commands, budget)"
+          },
+          "remediation": {
+            "type": "string",
+            "description": "what clears the refusal -- the action, not a restatement of it"
+          },
+          "suggested_command": {
+            "type": "string",
+            "description": "the command that gets there, when there is one"
           }
         },
         "required": [
@@ -202,6 +210,32 @@
         }
       },
       "description": "a fix's regression guard (K-2), on an incident fix's execute result: `check` names a [checks.class.<name>] entry — the Chair authored the command, the fixer only names it; registered when the fix verifies, the heartbeat runs it forever, and a failure reopens the incident"
+    },
+    "witnesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "source",
+          "quote"
+        ]
+      },
+      "maxItems": 32,
+      "description": "verbatim source quotes (`rel/path` or `rel/path:start:end`) checked deterministically against the workdir"
+    },
+    "worker_self_rating": {
+      "type": "object",
+      "properties": {},
+      "description": "non-authoritative worker confidence in [0, 1]; never grants memory or verification admission"
     }
   },
   "required": [

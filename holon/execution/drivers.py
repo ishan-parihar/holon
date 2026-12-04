@@ -208,7 +208,8 @@ def run_env(home: Home, brief: dict, token: str | None, broker: str | None = Non
            "HOLON_EMPLOYEE_ID": brief.get("employee_id") or "",
            "HOLON_RUN_DIR": str(Path(brief["brief_md"]).parent),
            "HOLON_BRIEF_DIR": str(Path(brief["brief_md"]).parent),
-           "HOLON_RESULT_PATH": brief["result_path"]}
+           "HOLON_RESULT_PATH": brief["result_path"],
+           "HOLON_WORKER": "1"}
     if token:
         env["HOLON_RUN_TOKEN"] = token
     if broker:  # isolation: the agent's `holon` talks to the broker, not to the databases

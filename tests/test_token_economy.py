@@ -411,10 +411,16 @@ class TheBoundsAreSafe(TokenEconomy):
                   "default is the cheapest")
         for rel in ("docs/BYLAWS.md", "holon/execution/briefs.py", "holon/execution/service.py",
                     "holon/skills/holon-operator/SKILL.md", "docs/INTENT.md", "docs/COMMANDS.md",
-                    "README.md", "holon/cli.py"):
+                    "README.md"):
             text = (repo / rel).read_text().lower()
             for claim in banned:
                 self.assertNotIn(claim, text, f"{rel} claims {claim!r}: the default lane is full")
+        # W1-3: `holon/cli.py` became the `holon/cli/` package on 2026-12-04; the claim is
+        # banned in each of its modules for the same reason.
+        for py in sorted((repo / "holon" / "cli").glob("*.py")):
+            text = py.read_text().lower()
+            for claim in banned:
+                self.assertNotIn(claim, text, f"{py} claims {claim!r}: the default lane is full")
 
     def test_no_doc_leaves_the_default_lane_implicit(self):
         """The opposite half of that guard: a doc that says "work runs cheapest-first" and stops

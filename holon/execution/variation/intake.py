@@ -41,19 +41,27 @@ def _part(k, name: str, reader) -> list[dict]:
     return [{"source": name, "state": vocab.MEASURE_STATES[0], **s} for s in got]
 
 
-def _metric_shortfalls(k) -> list[dict]:
+def _metric_shortfalls(k, kinds: frozenset[str] | None = None) -> list[dict]:
     """A department's rates past their `[metrics]` bounds (`_metric_breaches`).
 
-    One source, two kinds, because the breach text says which: `repeat_count_max` is a body-waking
+    One reader, two kinds, because the breach text says which: `repeat_count_max` is a body-waking
     job done too many times by hand, which is the design's "repeated manual workaround", and every
     other bound is a metric breach. Splitting them is what lets the ledger answer "how much of last
     month's variation was automation" without guessing from the prose.
+
+    `kinds` FILTERS THE ONE READ. Both source names used to point straight at this
+    function, so `collect()` ran it twice and every breach was emitted under both
+    names: `occurrences` doubled per sweep, and the variation thresholds were crossed
+    on half the real signal. The filter lives here rather than in a second copy of
+    the query, so a source can never read a different set of breaches.
     """
     out = []
     for d in k.org.depts():
         for breach in k._metric_breaches(d["slug"]):
             kind = (vocab.SHORTFALL_SOURCES[1] if breach.startswith("repeat_count")
                     else vocab.SHORTFALL_SOURCES[0])
+            if kinds is not None and kind not in kinds:
+                continue
             out.append({"key": f"{kind}:{d['slug']}:{breach}", "source": kind, "subject": d["slug"],
                         "dept_id": d["id"], "statement": breach})
     return out
@@ -192,8 +200,8 @@ def _recurring_causes(k) -> list[dict]:
 
 
 _READERS = {
-    "metric_breach": _metric_shortfalls,
-    "repeated_workaround": _metric_shortfalls,
+    "metric_breach": lambda k: _metric_shortfalls(k, frozenset({vocab.SHORTFALL_SOURCES[0]})),
+    "repeated_workaround": lambda k: _metric_shortfalls(k, frozenset({vocab.SHORTFALL_SOURCES[1]})),
     "proposal": _proposal_shortfalls,
     "stalled_objective": _objective_shortfalls,
     "capability_gap": _capability_shortfalls,

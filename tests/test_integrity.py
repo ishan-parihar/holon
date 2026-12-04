@@ -146,13 +146,23 @@ class Lint(KernelCase):
                             f"{rule} stops failing --strict on the universal repo: the law is gone "
                             "precisely where it applies")
         # and the predicate is what the rubric tests call, so the two cannot disagree
-        self.assertTrue(L.strict_exempts("genome.W014"), "the predicate names the ask rule")
+        self.assertTrue(L.strict_exempts("genome.W014", overlay=True),
+                        "the predicate names the ask rule ON AN OVERLAY: the carve-out is "
+                        "overlay-scoped (383fc11 made this checkout a non-overlay by frontmatter), "
+                        "so asking it of the universal repo answers a different question")
         self.assertFalse(L.strict_exempts("genome.W009"),
                          "an unlinked page is NOT exempt: the rule the genome pack exists for")
         self.assertFalse(L.strict_exempts("register.drift"),
                          "and neither is any other rule family")
         # and the command must actually use that rule, not its own count
-        src = pathlib.Path(cli.__file__).read_text()
+        import inspect
+
+        # W1-3 split the monolith, so `cmd_lint` now lives in CLI/integrity.py and the three
+        # modules the dispatch path reads do not carry it. The guard asks the same question it
+        # always did -- is the shared predicate the one the COMMAND defers to? -- over the WHOLE
+        # package, which is what the monolith's single module used to be.
+        src = "".join(pathlib.Path(inspect.getsourcefile(m)).read_text()
+                      for m in (cli, cli._core, cli._dispatch, cli.integrity))
         self.assertIn("strict_fails", src,
                       "cmd_lint counts warnings itself: it must defer to the shared rule, or the "
                       "two drift and the overlay's gate stays red")
@@ -198,14 +208,14 @@ class Lint(KernelCase):
         is the one page a new agent opens to learn the surface, and 119 commands is past what a
         person keeps current by hand. The pack fails when the reference drifts from the registry."""
         self.assertEqual(lint.run(self.k, ["reference"]), [])
-        doc = Path(holon_cli.__file__).parent.parent / "docs" / "COMMANDS.md"
+        doc = Path(holon_cli.__file__).parents[2] / "docs" / "COMMANDS.md"
         self.assertTrue(doc.exists(), "docs/COMMANDS.md must exist")
         text = doc.read_text()
         for c in cli.manifest():
             self.assertIn(f"`holon {c['command']}`", text, f"{c['command']} is missing from the reference")
 
     def test_a_command_added_without_regenerating_the_reference_is_caught(self):
-        doc = Path(holon_cli.__file__).parent.parent / "docs" / "COMMANDS.md"
+        doc = Path(holon_cli.__file__).parents[2] / "docs" / "COMMANDS.md"
         original = doc.read_text()
         try:
             doc.write_text(original.replace("`holon status`", "`holon statusa`"))
@@ -216,7 +226,7 @@ class Lint(KernelCase):
             doc.write_text(original)
 
     def test_a_missing_command_reference_is_an_error(self):
-        doc = Path(holon_cli.__file__).parent.parent / "docs" / "COMMANDS.md"
+        doc = Path(holon_cli.__file__).parents[2] / "docs" / "COMMANDS.md"
         original = doc.read_text()
         try:
             doc.unlink()
@@ -229,7 +239,7 @@ class Lint(KernelCase):
         """The committed reference is what the generator produces, so `regenerate` is a check
         rather than a rewrite: a stale file fails, a regenerated file passes unchanged."""
         from holon.tools import commands
-        doc = Path(holon_cli.__file__).parent.parent / "docs" / "COMMANDS.md"
+        doc = Path(holon_cli.__file__).parents[2] / "docs" / "COMMANDS.md"
         self.assertEqual(doc.read_text(), commands.render(),
                          "docs/COMMANDS.md is not what `python3 -m holon.tools.commands` produces")
 
@@ -442,6 +452,28 @@ class Lint(KernelCase):
         self.assertIn("tools", paths, "the directory that carried a Notion workspace URL is not scanned")
         self.assertIn("_kernel", paths, "the directory that carried 145 MB is not scanned")
 
+    def test_a_scrub_finding_carries_the_command_that_finds_it(self):
+        """A scrub finding says WHAT is wrong and stops there; the operator is left to work out
+        where and how. The remediation class (see docs/design/2026-11-18-the-two-drives-in-tandem.md
+        §4.4 item #5) asks each finding to name its own fix, which the lint reports already make
+        possible for a human and impossible for a script.
+        """
+        d = self.tmp / "dist"
+        (d / "docs").mkdir(parents=True)
+        home = "/home" + "/" + "oper" + "ator"
+        Path(d / "docs" / "a.md").write_text(f"reads {home}/work here\n")
+        f = lint.Findings()
+        with mock.patch.object(lint, "DIST", d), \
+             mock.patch.object(lint, "SCRUB_PATHS", (("DOCS", "docs"),)), \
+             mock.patch.object(lint, "_ignored_paths", return_value=set()):
+            lint.pack_scrub(None, f)
+        self.assertTrue(f)
+        row = f[0]
+        self.assertTrue(row["remediation"], "a scrub finding with no remediation names no fix")
+        self.assertTrue(row["command"], f"{row['where']} carries no command that finds it")
+        self.assertIn("docs/a.md", row["command"])
+        self.assertIn("grep", row["command"])
+
 
     def test_a_doc_with_frontmatter_still_has_its_title_seen(self):
         """The corpus convention is YAML frontmatter (status/date/description) before the title;
@@ -528,8 +560,8 @@ class Lint(KernelCase):
         the Chair's production venture runtime one system is the defect that made A's own gaps
         read as B's work (2026-10-20). The pack must fire on that and stay quiet on a doc that
         separates them, on a doc about one stack only, and on a historical contrast."""
-        pkg = Path(holon_cli.__file__).parent
-        docs = pkg.parent / "docs"
+        pkg = Path(holon_cli.__file__).parents[2]
+        docs = pkg / "docs"
         self.assertEqual(lint.run(self.k, ["boundary"]), [])
         probe = docs / "boundary-probe.md"
         cases = [
@@ -567,7 +599,7 @@ class Lint(KernelCase):
         # errors on a path that does not exist -- measured twice, and it reads exactly like a real
         # finding, which is the worst noise a gate can make. Root placement keeps the probe scannable
         # and out of every rule that is not about scrubbing.
-        probe = Path(holon_cli.__file__).parent.parent / "tests" / "scrub-probe.md"
+        probe = Path(holon_cli.__file__).parents[2] / "tests" / "scrub-probe.md"
         # The fixtures are assembled at run time so the shapes under test never sit in this file as
         # literals: a test that carried them would be a published file the pack correctly fails,
         # and the clean-tree guard below would then fail for the wrong reason.
@@ -1033,12 +1065,19 @@ class ADeadAgentIsReadableByTheDoctor(KernelCase):
         self.assertIn("3", found[0]["message"])
 
 
-class TheChairMayGrantAClassNotOnlyTheWildcard(unittest.TestCase):
-    """AUTH-2. THE WRITER WAS WILDCARD-ONLY while the reader is class-aware. `Org.authority_of`
-    reads a `task_class` row FIRST and falls back to `*`, and `resolve_approver` walks HOD -> CEO ->
-    Chair on exactly that reading -- but `cmd_hr_authority` called `set_authority(ref, "*", grade)`
-    with the class HARDCODED, so the command whose help text says "the authority table is the approval
-    system's only policy store" could not write a per-class row by any flag.
+class TheKernelsAuthorityWriterAcceptsAClass(unittest.TestCase):
+    """AUTH-2. THE WRITER WAS WILDCARD-ONLY while the reader is class-aware.
+
+    RENAMED 2026-12-02: this class and `TheChairMayGrantAClassNotOnlyTheWildcard` below carried the
+    same name, so this one never ran. They cover different seams -- this one the KERNEL's
+    `set_authority` wrapper (the only route the CLI has), the other `Org.set_authority` directly --
+    so the fix is a name, not a deletion.
+
+    `Org.authority_of` reads a `task_class` row FIRST and falls back to `*`, and `resolve_approver`
+    walks HOD -> CEO -> Chair on exactly that reading -- but `cmd_hr_authority` called
+    `set_authority(ref, "*", grade)` with the class HARDCODED, so the command whose help text says
+    "the authority table is the approval system's only policy store" could not write a per-class row
+    by any flag.
 
     MEASURED LIVE 2026-11-26: the table held 19 grants -- a `*` wildcard and specific `repair`,
     `improvement` and `automation` rows -- and no `incident`. Those class rows were written by
@@ -1069,12 +1108,14 @@ class TheChairMayGrantAClassNotOnlyTheWildcard(unittest.TestCase):
         k = Kernel.__new__(Kernel)
         k.org = org
         k.actor = "chair"
+        # the mock kernel needs the connection: `set_authority` re-derives queued approvals now,
+        # which is exactly the behaviour this guard exists to keep reachable from the CLI route.
+        k.wconn = conn
         # THE KERNEL'S OWN WRITER, WITH A CLASS. This is the only route the CLI has.
         k.set_authority(owner, "incident", 3, "the operator's ruling")
         self.assertEqual(3, org.authority_of(owner, "incident"),
                          "a class grant did not land on the class it names")
-        self.assertEqual(3, org.authority_of(owner, "*") and 3 or
-                         org.authority_of(owner, "improvement"),
+        self.assertEqual(-1, org.authority_of(owner, "improvement"),
                          "the grant leaked past the class it names")
 
 
@@ -2678,7 +2719,7 @@ class Operations(KernelCase):
     def test_the_extstore_lint_pack_proves_the_contract_columns(self):
         """R-6: the bundle's SELECTs are the schema contract's other half — the pack proves the
         columns still match, and catches a column leaving the SELECT."""
-        pkg = Path(holon_cli.__file__).parent
+        pkg = Path(holon_cli.__file__).parents[1]
         self.assertEqual(lint.run(self.k, ["extstore"]), [])
         original = (pkg / "capabilities" / "context.py").read_text()
         try:
@@ -3263,6 +3304,18 @@ class MarkdownTables(KernelCase):
         boundary into B's own repository is correct; only a citation that points at a file *this*
         repository should carry is a defect.
 
+        `docs/lifeos/{SCHEMA,RELATIONS,DEPARTMENT}.md` is the third measured class, and it is the
+        new one: instance state the distribution no longer ships. Those three files were
+        generated live by `tools/dump_schema.py` from the operator's Notion workspace (the
+        SCHEMA header says so, and its only live figure was a row count measured 2026-11-26),
+        and W1-1 of the 2026-12-02 plan removes them from the distribution on exactly the intent
+        that rule 4 of `AGENTS.md` states: no instance-specific state ships in the kernel repo.
+        The one record that names them in backticks is the 2026-11-27 outline-plan, which the
+        record law leaves immutable (`AGENTS.md:111` — superseded, never edited past its status
+        line), so the citation cannot be fixed at the citing sentence the way a typo would be.
+        A generated instance artefact is the same boundary as the first two rows: naming it from a
+        record is correct, carrying it here would be the defect.
+
         On an **overlay** tree this guard is not applied, because an overlay's citations legitimately
         point at the other stack's repository and at records that exist only in the overlay: measured
         on the live overlay, **14 distinct paths across 13 citing files** — including
@@ -3283,6 +3336,9 @@ class MarkdownTables(KernelCase):
         outside = {
             "docs/STATUS.md",                        # the operator overlay's own file
             "docs/agentic-os/AUDIT-2026-10-16-capability-layer.md",   # stack B's repository
+            "docs/lifeos/SCHEMA.md",                 # instance state, generated live, no longer shipped
+            "docs/lifeos/RELATIONS.md",              # ditto, named only without its prefix
+            "docs/lifeos/DEPARTMENT.md",             # ditto, named by the immutable 2026-11-27 plan
         }
         broken: dict[str, list[str]] = {}
         for p in docs:
@@ -3669,8 +3725,8 @@ class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
     def test_a_superseded_record_outside_the_archive_is_an_error(self):
         import shutil
 
-        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
-        archive = Path(holon_cli.__file__).parent.parent / "docs" / "archive"
+        design = Path(holon_cli.__file__).parents[2] / "docs" / "design"
+        archive = Path(holon_cli.__file__).parents[2] / "docs" / "archive"
         probe = design / "2026-11-17-lint-probe.md"
         try:
             probe.write_text("---\ntitle: probe\ndate: 2026-11-17\nstatus: superseded\n---\n\n# probe\n")
@@ -3687,7 +3743,7 @@ class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
     def test_a_record_with_no_status_is_named_and_does_not_gate(self):
         """The 63-record backlog is a worklist, not a gate: gating on it would leave the tree
         permanently red, and a gate the reader has learned to skim protects nothing."""
-        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
+        design = Path(holon_cli.__file__).parents[2] / "docs" / "design"
         probe = design / "2026-11-17-lint-probe-status.md"
         try:
             probe.write_text("---\ntitle: probe\ndate: 2026-11-17\n---\n\n# probe\n")
@@ -3701,7 +3757,7 @@ class ConfigValuesResolveAndRecordsDeclareStatus(KernelCase):
     def test_a_tombstone_is_a_legitimate_state(self):
         """A tombstone exists so the original path keeps resolving after the record moved. Reading
         it as a statusless record would report every archived record twice."""
-        design = Path(holon_cli.__file__).parent.parent / "docs" / "design"
+        design = Path(holon_cli.__file__).parents[2] / "docs" / "design"
         probe = design / "2026-11-17-lint-probe-tomb.md"
         try:
             probe.write_text('# probe (superseded)\n\n<!-- kb: tombstone target="docs/archive/x.md" -->\n\n'
@@ -4054,7 +4110,8 @@ class TestScrubDatedRecords(unittest.TestCase):
     def test_dated_records_downgrade_and_live_files_do_not(self):
         from holon.integrity.lint import _is_dated_design_record, DIST
         self.assertTrue(_is_dated_design_record(DIST / "docs/design/2026-11-14-the-capability-dag.md"))
-        self.assertTrue(_is_dated_design_record(DIST / "docs/design/2026-11-16-job-outreach/AUDIT-SEAMS.md"))
+        self.assertTrue(_is_dated_design_record(DIST / "docs/archive/2026-11-16-job-outreach/AUDIT-SEAMS.md"),
+                         "a relocated dated corpus keeps its downgrade under docs/archive/")
         self.assertFalse(_is_dated_design_record(DIST / "docs/design/README.md"),
                          "the design index is not a dated record")
         self.assertFalse(_is_dated_design_record(DIST / "TODO.md"))
@@ -4093,6 +4150,80 @@ class TestScrubDatedRecords(unittest.TestCase):
         live = sev.get(("TODO.md", "scrub.home"))
         self.assertEqual(rec, "warning", "a dated record reports but does not block")
         self.assertEqual(live, "error", "a live file still blocks on a universal checkout")
+
+    def test_a_relocated_record_keeps_the_downgrade_and_a_host_path_is_an_error_in_the_live_tree(self):
+        """Two halves of the law the 2026-12-02 corpus move actually relied on, pinned here so the
+        next move cannot reopen either.
+
+        1. THE RELOCATED CORPUS KEEPS ITS DOWNGRADE. AGENTS.md sends a superseded record to
+           docs/archive/ WITH its text intact, so the downgrade must follow the file rather than
+           its directory. It did not: `_is_dated_design_record` recognised `docs/design/YYYY-MM-DD-`
+           only, so moving the 55-file job-outreach corpus on 2026-12-02 turned 63 warnings into
+           58 ERRORS -- the scrub rule re-classifying evidence rather than settling it. The fixture
+           below is the same shape (a dated directory under docs/archive/), asserted through
+           pack_scrub rather than only at the predicate, because a predicate patched and bypassed
+           would leave this passing.
+
+        2. WHAT THE DOWNGRADE IS AND IS NOT. A dated record REPORTS its host path (the census
+           still sees it); a live file BLOCKS on one. The corpus is instance state the Chair may
+           migrate wholesale, and the census is the inventory that decision needs -- so neither
+           the report nor the error may be removed to make the number smaller.
+
+        The plan's own "0 scrub.* findings / --strict exit 0" is not reachable from either side
+        and is deliberately not asserted: to reach it, the gate would have to be loosened on a
+        tree that is already universal, which is the one move that cannot be defended.
+        `strict_fails` holds that on the universal repo nothing is exempt and every warning fails,
+        and the 63 remaining are all in dated records that AGENTS.md forbids rewriting. Row W5.5
+        of docs/design/2026-11-19-outline-plan-remaining-gaps.md:133 already decided this toward
+        an allowlist, not a history rewrite"""
+        import tempfile
+        from unittest import mock
+        from holon.integrity import lint
+        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
+        # assembled at runtime so the literal host-path shape never sits in a tracked file --
+        # the scrub rule reads the SOURCE too (plan §4 guardrail 2 permits it in test isolation)
+        host = "/" + "home" + "/someone/holon"
+        for sub in ("archive", "design"):
+            (d / "docs" / sub / "2026-01-02-relocated").mkdir(parents=True, exist_ok=True)
+        (d / "docs" / "archive" / "2026-01-02-relocated" / "D.md").write_text(
+            f"moved to the archive with its evidence: {host}\n")
+        (d / "docs" / "design" / "2026-01-02-relocated" / "D.md").write_text(
+            f"still in design, still a record: {host}\n")
+        # a live tree file, which is the case that must block
+        (d / "TODO.md").write_text(f"see {host} for details\n")
+        old_dist = lint.DIST
+        lint.DIST = d
+        try:
+            with mock.patch.object(lint, "is_overlay", return_value=False):
+                f = lint.Findings()
+                lint.pack_scrub(None, f)
+        finally:
+            lint.DIST = old_dist
+        sev = {(x["where"], x["rule"]): x["severity"] for x in f}
+        self.assertEqual(sev.get(("docs/archive/2026-01-02-relocated/D.md", "scrub.home")),
+                         "warning", "a relocated dated corpus keeps its downgrade under docs/archive/")
+        self.assertEqual(sev.get(("docs/design/2026-01-02-relocated/D.md", "scrub.home")),
+                         "warning", "and the one still under docs/design/ keeps it too")
+        self.assertEqual(sev.get(("TODO.md", "scrub.home")), "error",
+                         "a live file still blocks: the downgrade is records, not a blanket warning")
+
+    def test_the_remedy_names_the_canonical_home_rather_than_a_tree_you_do_not_have(self):
+        """Every finding must teach the move (plan guardrail 4).
+
+        The scrub message used to say instance specifics "belong in the operator's overlay" -- which
+        on the UNIVERSAL repo tells a contributor to send their own config into a private tree they
+        do not have. $HOLON_HOME is the one boundary `holon --home` accepts and the one every
+        contributor has, so the remedy must name it and name the key rather than the path.
+        """
+        from holon.integrity import lint
+        src = Path(lint.__file__).read_text()
+        self.assertIn("$HOLON_HOME", src,
+                      "the scrub remedy must name the one home boundary the CLI accepts")
+        self.assertNotIn("belongs in the operator's overlay", src,
+                         "the old remedy named a tree a contributor does not have")
+        # the phrase survives only in this pack's own history (its comments and docstring), never
+        # in a finding a contributor would read
+        self.assertNotIn("belongs in the operator's overlay, not in a published file", src)
 
 
 class TestLaw8ActorGuard(unittest.TestCase):
@@ -4456,7 +4587,7 @@ class AFindingNamesItsOwner(KernelCase):
         try:
             with mock.patch.object(L, "git_ls_files", lambda: frozenset({"holon/x.py"})):
                 L.reset_tracked_cache()      # else the stub is cached for every later test
-                self.assertEqual(L.owner_of("docs/design/2026-11-16-job-outreach/AUDIT-SEAMS.md"),
+                self.assertEqual(L.owner_of("docs/archive/2026-11-16-job-outreach/AUDIT-SEAMS.md"),
                                  OWNER_PEER,
                                  "untracked work was attributed to the operator, so an agent would edit it")
                 self.assertEqual(L.owner_of("holon/x.py"), OWNER_KERNEL,
@@ -4975,6 +5106,113 @@ class ATestNobodyCollectsIsNotATest(unittest.TestCase):
         self.assertEqual(1, len(found),
                          "a pytest-style module is uncollectable under unittest discover, and "
                          "the repo's CI runs unittest discover")
+
+
+class TheCommandNeverWritesAStoreItDoesNotOwn(unittest.TestCase):
+    """`holon/cli.py` issues `DELETE FROM automation_lifecycle` by hand, or so it did.
+
+    Round 55 found the last command in the kernel writing SQL directly against the AOS store: the
+    row was erased, not retired, so there was no actor, no note, and no hash-chained event -- the
+    one table where deleting a record destroys the proof that somebody took an autonomy down. The
+    write moved into `Lifecycle.purge_orphan`, which routes every row through `set_state`, and
+    this pack exists so the next one does not arrive quietly.
+
+    Tested from both directions (the `tests` pack's own shape): a mutating file must be reported,
+    and the repo's real CLI must be silent -- a rule whose only evidence is an empty result set
+    cannot tell a correct pack from a pack that never looked.
+    """
+
+    def _pack(self, files: dict):
+        import tempfile
+        from pathlib import Path
+        from holon.integrity import lint
+        d = Path(tempfile.mkdtemp(prefix="holon-ssqlpack-"))
+        try:
+            (d / "holon").mkdir()
+            if "cli" in files:                      # a cli/ directory body, not a cli.py module
+                (d / "holon" / "cli").mkdir()
+                for name, body in files["cli"].items():
+                    (d / "holon" / "cli" / name).write_text(body)
+            else:
+                for name, body in files.items():
+                    (d / "holon" / name).write_text(body)
+            class F:
+                def __init__(self): self.items = []
+                def add(self, *a): self.items.append(a)
+            f = F()
+            lint.pack_ssql(None, f, root=d)
+            return f.items
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_command_deleting_a_row_by_hand_is_an_error(self):
+        found = self._pack({"cli.py": "import facts\n"
+                                         "def cmd_lifecycle_adopt(facts):\n"
+                                         "    facts.conn.execute(\"DELETE FROM \"\n"
+                                         "                          \"automation_lifecycle \"\n"
+                                         "                          \"WHERE ref=?\", (ref,))\n"})
+        self.assertEqual(1, len(found), "a CLI command mutating a store directly is reported")
+        self.assertEqual("error", found[0][0],
+                         "a command writing its own store bypasses the audit event, so it is an "
+                         "error and --strict must fail on it")
+        self.assertEqual("ssql.mutating", found[0][1])
+        self.assertIn("DELETE", found[0][3], "the message must name the verb that broke the rule")
+        self.assertIn(":3", found[0][2], "the finding names the line, not just the file")
+
+    def test_a_command_selecting_is_not_reported(self):
+        """Reading is the CLI's whole job: `SELECT` is how a command answers a question."""
+        found = self._pack({"cli.py": "def cmd_work_list(facts):\n"
+                                         "    return facts.conn.execute(\"SELECT id FROM work\"\n"
+                                         "\nWHERE state='open'\").fetchall()\n"})
+        self.assertEqual([], found)
+
+    def test_an_update_or_insert_is_reported_too(self):
+        """The bypass is any write, not just the verb that was measured: DELETE was what turned up."""
+        for verb in ("UPDATE t SET x=1 WHERE id=?", "INSERT INTO t (id) VALUES (?)",
+                     "REPLACE INTO t (id) VALUES (?)", "DROP TABLE t",
+                     "ALTER TABLE t ADD COLUMN x INTEGER"):
+            with self.subTest(verb=verb):
+                found = self._pack({"cli.py": "def cmd(facts):\n"
+                                                 f"    facts.conn.execute(\"{verb}\")\n"})
+                self.assertEqual(1, len(found), f"{verb} is a write, so it is reported")
+
+    def test_a_module_in_the_cli_directory_is_reported(self):
+        """The plan scopes the rule to `holon/cli/`, and today cli.py is one file -- the split is
+        the plan's own next step, so the rule has to cover both shapes or it goes blind on landing."""
+        # The repo rounds #222 and #233 report packages whose functions were never called and packs
+        # that were never in PACKS, so assert the mechanism, not one formatting of a fixture.
+        with tempfile.TemporaryDirectory(prefix="holon-ssqldir-") as d:
+            from pathlib import Path
+            from holon.integrity import lint
+            root = Path(d)
+            (root / "holon" / "cli").mkdir(parents=True)
+            (root / "holon" / "cli" / "work.py").write_text(
+                "def cmd(facts):\n"
+                "    facts.conn.execute(\"DELETE FROM work WHERE id=?\", (work_id,))\n"
+            )
+            class F:
+                def __init__(self): self.items = []
+                def add(self, *a): self.items.append(a)
+            f = F()
+            lint.pack_ssql(None, f, root=root)
+            self.assertEqual(1, len(f.items),
+                             "a nested module under holon/cli/ is covered, not only the cli.py module")
+
+    def test_the_pack_is_registered_and_the_real_cli_is_silent(self):
+        """Both directions in one run: a rule nothing calls is a defect this repo measured twice."""
+        import pathlib
+        from holon.integrity import lint
+        self.assertIn("ssql", lint.PACKS,
+                      "pack_ssql exists but is not in PACKS, so no lint run ever calls it")
+        class F:
+            def __init__(self): self.items = []
+            def add(self, *a): self.items.append(a)
+        f = F()
+        lint.pack_ssql(None, f, root=pathlib.Path(lint.DIST))
+        self.assertEqual([], f.items,
+                         "the repo's own CLI writes no SQL directly -- this is the direction the "
+                         "plan's `rg` check states, and the pack is what keeps it true")
 
 
 class TheDoctorNamesOnlyRealCommandsCase(unittest.TestCase):
@@ -5813,7 +6051,7 @@ class AnIncidentWarningNamesTheIncidentItMeans(KernelCase):
             "the remedy must still name the command")
         # the literal must sit inside an f-string: an f immediately before the quote that opens it
         self.assertTrue(
-            _re.search('f"`\s*holon incident waive', src),
+            _re.search(r'f"`\s*holon incident waive', src),
             "the remedy must be an f-string, so the id is interpolated")
 
 
@@ -6054,6 +6292,183 @@ class TheCensusPrefersTheInstancesOwnCarrier(KernelCase):
         self.assertNotIn(str(self.k.home.root), str(p))
 
 
+
+
+
+"""The compact index is a VIEW, and the flag must be reachable both ways round.
+
+Two facts this pins, both measured 2026-12-02 rather than assumed:
+
+* `holon --json help` was 249,247 B -- the largest surface this CLI prints and the first command
+  an agent reads (the compact index is the DEFAULT since 2026-12-02, so the full form is one
+  `--full` away, not the first thing a caller pays for). The plan's W2-1 budget is asserted here
+  against the measured 8,575 B, not a hope.
+* `--compact` is a way of PRINTING, and the compact answer is now what `help` gives WITHOUT any
+  flag. The full manifest is what the dashboard builds a form from and what lint reads, so
+  `--full` must never be able to rewrite what the index summarises -- and a remote surface that
+  reaches for `args` on a compact object must fail loudly, not crash.
+"""
+import argparse
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from holon import cli
+
+
+class TheCompactIndexIsSmallerThanTheRegistryItSummarises(unittest.TestCase):
+    def test_compact_is_under_budget_and_names_every_family(self):
+        full = cli.manifest(include_globals=True)
+        compact = cli._compact_manifest(full)
+        blob = json.dumps(compact, ensure_ascii=False, default=str, separators=(",", ":"))
+        self.assertLess(len(blob), 10_000, "the plan's W2-1 budget; the index measures 8,575 B")
+        self.assertEqual(compact["commands"], len(full), "every command is still counted")
+        families = {c["command"].split(" ")[0] for c in full} - {"_globals"}
+        doors = {f["line"].replace("holon ", "").replace(" ...", "") for f in compact["families"]}
+        self.assertEqual(families - doors, set(),
+                         "no command family is missing from the index (`_globals` is scaffold)")
+        for f in compact["families"]:
+            self.assertTrue("subs" in f or "help" in f, f"family {f['line']} answers nothing")
+            if "subs" in f:
+                self.assertTrue(f["subs"], f"family {f['line']} claims subcommands and names none")
+            self.assertTrue(f.get("actor"), f"family {f['line']} names no actor class")
+
+    def test_the_full_manifest_is_untouched_by_the_compact_view(self):
+        full = cli.manifest(include_globals=True)
+        before = json.dumps(full, ensure_ascii=False, default=str, sort_keys=True)
+        cli._compact_manifest(full)
+        cli._compact_payload(None, full)
+        after = json.dumps(full, ensure_ascii=False, default=str, sort_keys=True)
+        self.assertEqual(before, after, "one source of truth: --compact prints, not rewrites")
+        self.assertTrue(all(c.get("args") is not None for c in full),
+                        "the per-argument schema every remote surface builds a form from is intact")
+
+    def test_help_answers_the_compact_index_by_default(self):
+        """The index is the DEFAULT answer; `--full` is the opt-in."""
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--home", tempfile.mkdtemp(), "help", "--json"])
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertLess(len(out.encode()), len(json.dumps(
+            cli.manifest(include_globals=True), ensure_ascii=False, default=str)))
+        d = json.loads(out)
+        self.assertEqual(d["commands"], len(cli.manifest(include_globals=True)))
+        self.assertIn("families", d)
+        self.assertIn("schema", d)
+        self.assertNotIn("args", d, "a compact view is not a manifest")
+
+    def test_help_gives_the_full_form_only_under_the_flag(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--home", tempfile.mkdtemp(), "help", "--full", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue()), cli.manifest(include_globals=True))
+
+    def test_compacting_is_idempotent(self):
+        """A payload already compact reaches `_out` twice, and must not gain null keys."""
+        m = cli.manifest(include_globals=True)
+        once = cli._compact_manifest(m)
+        twice = cli._compact_payload(argparse.Namespace(), once)
+        self.assertEqual(once, twice)
+        for f in twice["families"]:
+            if "subs" in f:  # a scaffold row keeps its own help line; a family must not
+                self.assertNotIn("help", f, f"family {f['line']} gained a null help key")
+
+    def test_help_renders_compact_prose_without_a_home(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--home", tempfile.mkdtemp(), "help"])
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("(globals)", out)
+        self.assertIn("holon dept ...", out)
+        self.assertIn("full arguments per command", out, "the pointer that keeps this honest")
+        self.assertNotIn('"families"', out, "text mode gets prose, not a JSON dump")
+
+    def test_compact_json_is_the_payload_itself(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["--home", tempfile.mkdtemp(), "help", "--compact", "--json"])
+        self.assertEqual(json.loads(buf.getvalue()), cli._compact_manifest(cli.manifest(include_globals=True)))
+
+    def test_the_flag_parses_on_either_side_of_the_subcommand(self):
+        for spelling in (["help", "--full"], ["--full", "help"],
+                         ["help", "--json", "--full"]):
+            ns = cli.build_parser().parse_args(["--home", tempfile.mkdtemp()] + spelling)
+            self.assertTrue(getattr(ns, "full", False),
+                            f"{spelling}: --full must parse wherever it lands")
+
+    def test_compact_still_parses_as_the_same_view(self):
+        ns = cli.build_parser().parse_args(
+            ["--home", tempfile.mkdtemp(), "help", "--compact"])
+        self.assertFalse(getattr(ns, "full", False))
+
+    def test_a_compact_view_fails_where_the_full_schema_is_read(self):
+        """A remote surface reaching for `args` on a compact object fails loudly."""
+        compact = cli._compact_manifest(cli.manifest(include_globals=True))
+        with self.assertRaises((KeyError, TypeError)):
+            _ = compact["families"][0]["args"]
+        self.assertNotIn("args", compact, "a compact view is not a manifest: the old reader breaks")
+
+    def test_a_compact_view_fails_where_the_full_schema_is_read(self):
+        """A remote surface reaching for `args` on a compact object fails loudly."""
+        compact = cli._compact_manifest(cli.manifest(include_globals=True))
+        with self.assertRaises((KeyError, TypeError)):
+            _ = compact["families"][0]["args"]
+        self.assertNotIn("args", compact, "a compact view is not a manifest: the old reader breaks")
+
+"""The `_globals` row is the manifest's scaffold, not a command: three fixes and a direction test.
+
+`_compact_manifest` groups by the FIRST TOKEN of `command`, so `_globals` became a 75th family
+named `holon _globals ...`. Three things are wrong with that, all measured:
+
+1. A reader sees a DOOR for something that is not a command: `manifest()`'s own docstring
+   (holon/cli.py:152-157) says the synthetic row "would be a command that cannot be invoked, which
+   is exactly what those checks exist to refuse".
+2. The door's name is `holon _globals ...`, so no caller can act on it, and `_compact_text`
+   rendered it as a row with no answer (no `subs`) -- blank after the actor.
+3. `(globals)` as the compact line name hides the `_` marker `manifest()` documents as meaning
+   "scaffolding, not a command" (holon/cli.py:282-284).
+
+The fix keeps the row (it is the flags every command takes, which is what a composing caller needs)
+and marks it. `manifest()` is NOT touched -- it keeps prepending the row by design, and this test
+asserts the compact view of that fact rather than duplicating the knowledge.
+"""
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from holon import cli
+
+
+class TheGlobalsRowIsNotACommand(unittest.TestCase):
+    def test_the_index_door_reads_globals_and_is_marked(self):
+        compact = cli._compact_manifest(cli.manifest(include_globals=True))
+        g = [f for f in compact["families"] if f["line"] == "(globals)"]
+        self.assertEqual(len(g), 1, "one row for the flags every command takes")
+        self.assertTrue(g[0].get("globals"), "marked as scaffold, not a command")
+        self.assertIn("help", g[0])
+
+    def test_no_door_is_named_for_a_command_that_does_not_exist(self):
+        m = cli.manifest(include_globals=True)
+        compact = cli._compact_manifest(m)
+        doors = {f["line"] for f in compact["families"]}
+        self.assertNotIn("holon _globals ...", doors,
+                         "the `_` marker means scaffold; a compact door for it is a lie")
+        self.assertEqual(compact["commands"], len(m), "the scaffold row is counted, as before")
+
+    def test_the_text_form_says_what_the_row_is(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.main(["--home", tempfile.mkdtemp(), "help", "--compact"])
+        out = buf.getvalue()
+        self.assertIn("(globals)", out)
+        self.assertIn("every command", out, "the row explains the flags it carries")
 
 if __name__ == "__main__":
     unittest.main()

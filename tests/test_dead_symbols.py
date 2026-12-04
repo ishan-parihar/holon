@@ -84,7 +84,8 @@ class ADeletedSymbolStaysDeleted(unittest.TestCase):
 
 class TheVentureWrapperStaysDeleted(unittest.TestCase):
     def test_cli_no_longer_exports_a_pass_through(self):
-        src = (ROOT / "holon" / "cli.py").read_text()
+        # W1-3: `holon/cli.py` became the `holon/cli/` package on 2026-12-04.
+        src = "".join(p.read_text() for p in sorted((ROOT / "holon" / "cli").glob("*.py")))
         self.assertNotIn("def venture_import(", src,
                          "the pass-through wrapper had a different argument order from the real one")
 

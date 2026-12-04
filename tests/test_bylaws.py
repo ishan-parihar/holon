@@ -73,7 +73,7 @@ returns = "y"
 """
 
 
-class Bylaws(KernelCase):
+class BylawsManifest(KernelCase):
     # ops pools the vault and has a terminal fence ([scope.dept.ops] commands): the fence exists,
     # so the pooled services' entry points join it and lint's bylaws pack stays quiet. The
     # subclass below removes the fence to test the other side of the rule.
