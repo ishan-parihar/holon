@@ -755,6 +755,49 @@ def _smoke_findings(k, add):
                 f"{r['dept'] or 'org'}: {r['name']} failed (exit {r['exit_code']}){took}{budget}"
                 + (f" — {r['reason']}" if r["reason"] else "") + (f": {r['tail'][-200:]}" if r["tail"] else "")
                 + (" — its agents wait until it passes" if r["critical"] else ""))
+    for c in _smoke_dead_subjects(k):
+        add("warning", "smoke.dead_subject",
+            f"{c.get('dept') or 'org'}: {c['name']} names only paths that no longer exist "
+            f"({(c.get('cmd') or '')[:120]}) — every absolute path it references is gone and at "
+            "least one's parent directory moved with it, so the check measures a relocated "
+            "subject and can never pass. Retire it (`retired = true`) or repoint it; until then "
+            "a critical one keeps its department's agents waiting on a ghost")
+
+
+def _smoke_dead_subjects(k) -> list[dict]:
+    """Declared, non-retired smoke checks whose subject tree has moved.
+
+    The discriminator is the PARENT, not the leaf: `test -f ~/.config/x/token.json` failing on a
+    missing token is the check doing its job (the parent `tokens/` exists), while
+    `python3 ~/projects/foo/scripts/health.py` under a deleted `foo/` is a check measuring a
+    subject that relocated -- measured live 2026-12-05, `my-projects/oss-growth` was gone and
+    two of its critical checks gated the department forever. A warning, not a retirement: the
+    kernel cannot know whether the subject moved or was deleted on purpose.
+    """
+    from holon.integrity import hostcheck
+    out = []
+    try:
+        checks = k.smoke_checks()
+    except Exception:
+        return out
+    for c in checks:
+        if c.get("retired"):
+            continue
+        cmd = hostcheck._expand(c.get("cmd") or "")
+        # A PATH= export is a colon-joined LIST, and the regex sees it as one path -- split the
+        # way `_unit_paths` does, or every check that exports PATH reads as a moved subject.
+        paths = sorted({piece for m in hostcheck._PATH_RE.finditer(cmd)
+                        for piece in m.group(1).split(":")})
+        paths = [p for p in paths if p.startswith("/") and not p.startswith(hostcheck.PSEUDO)]
+        dead = [p for p in paths if hostcheck._dead(p)]
+        # A moved subject leaves dead paths whose PARENT is gone too; a live check probing for a
+        # file that should exist leaves dead LEAVES under live parents. Flagging needs a moved
+        # path and no leaf-dead ones, so `test -f <token>` and a half-moved command both stay quiet.
+        moved = [p for p in dead if not Path(p).parent.exists()]
+        leaf_dead = [p for p in dead if Path(p).parent.exists()]
+        if moved and not leaf_dead:
+            out.append(c)
+    return out
 
 
 def _approve_sla_hours(k) -> int:
