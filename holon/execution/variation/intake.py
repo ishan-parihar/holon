@@ -199,6 +199,69 @@ def _recurring_causes(k) -> list[dict]:
     return list(by_cause.values())
 
 
+# F5 (2026-12-04 audit): AGENT-FRICTION TELEMETRY. `runs` already carries tool_calls,
+# duration_s, attempt and failure_class, and the event trail already records every policy
+# refusal — but nothing derived HOW HARD a run was, so trajectory optimization had no producer.
+# This reader is the producer: one pass over the window's runs, bounded signals, one shortfall
+# per (department, stage-kind) that crosses a floor. Deterministic, no model call, and
+# idempotent by construction — `record` dedupes on the key, so a re-sweep bumps `occurrences`
+# instead of opening a second row.
+_FRICTION_RETRY_RUNS = 3        # runs in the window that needed a second attempt
+_FRICTION_FAIL_RUNS = 3         # runs in the window that ended failed/timeout
+_FRICTION_REFUSALS = 10         # policy refusals recorded against the department's runs
+_FRICTION_TOOL_CALLS = 30       # mean tool calls per run — discovery thrash, not work
+
+
+def _friction_shortfalls(k) -> list[dict]:
+    """Runs that thrashed, as stated shortfalls an experiment can be opened against.
+
+    The key is `(department, stage kind)`, NOT the run: "execute runs in eng are thrashing"
+    is one deficiency said every sweep, and five rows would read as five problems. The
+    statement carries the measured numbers, so the row says what crossed and by how much.
+    `[cadence] friction_window_days` bounds the lookback (0 = off, the same convention as the
+    other windows); the floors are constants because they are the sensor's own definition of
+    "friction", not an operator's taste.
+    """
+    days = float((k.config.get("cadence") or {}).get("friction_window_days", 7) or 0)
+    if days <= 0:
+        return []
+    since = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    slug_of = {d["id"]: d["slug"] for d in k.org.depts()}
+    refusals = {r["dept_id"]: r["n"] for r in k.wconn.execute(
+        "SELECT t.dept_id, count(*) n FROM events e "
+        "JOIN runs r ON r.id = e.entity_id JOIN tasks t ON t.id = r.task_id "
+        "WHERE e.entity='run' AND e.note LIKE 'policy refusal%' AND e.ts >= ? "
+        "GROUP BY t.dept_id", (since,))}
+    out = []
+    for r in k.wconn.execute(
+            "SELECT t.dept_id, r.kind, count(*) n, "
+            "sum(CASE WHEN r.attempt > 1 THEN 1 ELSE 0 END) retried, "
+            "sum(CASE WHEN r.status IN ('failed','timeout') THEN 1 ELSE 0 END) failed, "
+            "sum(coalesce(r.tool_calls,0)) tools "
+            "FROM runs r JOIN tasks t ON t.id = r.task_id "
+            "WHERE r.started_at >= ? GROUP BY t.dept_id, r.kind", (since,)):
+        dept = slug_of.get(r["dept_id"]) or r["dept_id"] or "unassigned"
+        ref_n = refusals.get(r["dept_id"], 0)
+        mean_tools = (r["tools"] or 0) / max(r["n"], 1)
+        signals = []
+        if r["retried"] >= _FRICTION_RETRY_RUNS:
+            signals.append(f"{r['retried']} run(s) needed a retry")
+        if r["failed"] >= _FRICTION_FAIL_RUNS:
+            signals.append(f"{r['failed']} run(s) ended failed or timed out")
+        if ref_n >= _FRICTION_REFUSALS:
+            signals.append(f"{ref_n} policy refusal(s) on the department's runs")
+        if mean_tools >= _FRICTION_TOOL_CALLS:
+            signals.append(f"mean {mean_tools:.0f} tool calls per run")
+        if not signals:
+            continue
+        out.append({"key": f"agent_friction:{dept}:{r['kind']}",
+                    "source": vocab.SHORTFALL_SOURCES[6], "subject": dept,
+                    "dept_id": r["dept_id"],
+                    "statement": (f"{r['n']} {r['kind']} run(s) in {dept} over {days}d "
+                                  f"showed friction: {'; '.join(signals)}")})
+    return out
+
+
 _READERS = {
     "metric_breach": lambda k: _metric_shortfalls(k, frozenset({vocab.SHORTFALL_SOURCES[0]})),
     "repeated_workaround": lambda k: _metric_shortfalls(k, frozenset({vocab.SHORTFALL_SOURCES[1]})),
@@ -206,6 +269,7 @@ _READERS = {
     "stalled_objective": _objective_shortfalls,
     "capability_gap": _capability_shortfalls,
     "recurring_finding": _recurring_causes,
+    "agent_friction": _friction_shortfalls,
 }
 
 
