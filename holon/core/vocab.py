@@ -407,7 +407,7 @@ RUNGS_ABOVE_SKILL = ("playbook", "bylaw", "law")
 # records a capability a job needed and lacked -- `run_capabilities` records what each run was
 # OFFERED -- so the intake reports it unmeasured with that reason rather than inventing a number.
 SHORTFALL_SOURCES = ("metric_breach", "repeated_workaround", "capability_gap", "stalled_objective",
-                     "proposal", "recurring_finding")
+                     "proposal", "recurring_finding", "agent_friction")
 # The states a shortfall moves through. `open` means stated and not yet experimented against;
 # `experimented` means a variation names it; `retired` means it stopped being true or was absorbed.
 SHORTFALL_STATES = ("open", "experimented", "retired")

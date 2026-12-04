@@ -228,6 +228,56 @@ class TheIntakeReadsSourcesThatExist(LedgerCase):
             self.assertIn(name, variation._READERS,
                           f"source {name!r} has no reader, so it can never be stated")
 
+    def _run(self, task_id: str, kind: str, *, status="succeeded", attempt=1,
+             tool_calls=None):
+        rid = f"run_{task_id}_{kind}_{attempt}_{tool_calls}"
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute(
+                "INSERT INTO runs (id, task_id, kind, status, attempt, tool_calls, "
+                "started_at, ended_at) VALUES (?,?,?,?,?,?,?,?)",
+                (rid, task_id, kind, status, attempt, tool_calls, now(), now()))
+        return rid
+
+    def test_friction_runs_state_one_shortfall_per_department_and_kind(self):
+        """F5: three retried execute runs in eng are ONE shortfall, not three and not zero."""
+        for _ in range(3):
+            self._run(self.stage("execute"), "execute", attempt=2)
+        got = variation.collect(self.k)
+        friction = [s for s in got["shortfalls"]
+                    if s["source"] == vocab.SHORTFALL_SOURCES[6]]
+        self.assertEqual(1, len(friction), got["shortfalls"])
+        self.assertTrue(friction[0]["key"].startswith("agent_friction:eng:execute"))
+        self.assertIn("retry", friction[0]["statement"])
+
+    def test_the_same_friction_stated_again_is_one_row_said_twice(self):
+        """Idempotent on re-sweep: `record` dedupes on the key, so occurrences bump."""
+        for _ in range(3):
+            self._run(self.stage("execute"), "execute", attempt=2)
+        got = variation.collect(self.k)
+        friction = [s for s in got["shortfalls"]
+                    if s["source"] == vocab.SHORTFALL_SOURCES[6]]
+        variation.record(self.k, friction[0])
+        variation.record(self.k, friction[0])
+        row = self.k.wconn.execute(
+            "SELECT count(*), max(occurrences) FROM shortfalls WHERE key=?",
+            (friction[0]["key"],)).fetchone()
+        self.assertEqual((1, 2), tuple(row))
+
+    def test_quiet_runs_state_no_friction(self):
+        for _ in range(3):
+            self._run(self.stage("execute"), "execute")
+        got = variation.collect(self.k)
+        self.assertEqual([], [s for s in got["shortfalls"]
+                              if s["source"] == vocab.SHORTFALL_SOURCES[6]])
+
+    def test_the_window_is_configurable_and_zero_turns_the_source_off(self):
+        self.k.config["cadence"]["friction_window_days"] = 0
+        for _ in range(3):
+            self._run(self.stage("execute"), "execute", attempt=2)
+        got = variation.collect(self.k)
+        self.assertEqual([], [s for s in got["shortfalls"]
+                              if s["source"] == vocab.SHORTFALL_SOURCES[6]])
+
 
 class TheDifferentiaRecordsWhatWasTried(LedgerCase):
     """What was tried, on which dimension, at what cost. All three are required or recorded."""
