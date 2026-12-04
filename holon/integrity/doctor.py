@@ -2461,9 +2461,29 @@ def run(k) -> list[dict]:
                 f"is not advancing it (over {grace} past its own cadence). The heartbeat has either "
                 "stopped (`heartbeat.stale`) or this row is one the tick cannot process")
         if missed:
-            add("warning", "schedule.missed",
-                f"schedule {sid} ('{cron}') slept through {missed} window(s) since {last or 'never'}: "
-                "the heartbeat was not ticking. The windows are recorded, not replayed")
+            # `missed` is CUMULATIVE downtime windows (see `Schedules._missed`: a 10-minute
+            # threshold), not a live count. The old text -- "slept through N window(s) since
+            # {last}: the heartbeat was not ticking" -- is FALSE whenever the clock is current and
+            # the N accumulated during a PAST outage; it sent the operator after a dead clock that
+            # was not dead. Name the real cause: a live refusal from the dispatch ledger if there
+            # is one, else historical downtime; only claim a dead clock when the last fire is
+            # itself stale.
+            _ref = q("SELECT why FROM dispatches WHERE schedule_id=? AND outcome='refused' "
+                     "ORDER BY spawned_at DESC LIMIT 1", sid)
+            _why = _ref[0][0] if _ref else None
+            _recent = bool(last) and _parse_next(last) is not None and _parse_next(last) > _now - grace
+            if _why and _recent:
+                add("warning", "schedule.refused",
+                    f"schedule {sid} ('{cron}') last fired {last} and was refused: {_why}. "
+                    f"It has missed {missed} window(s) cumulatively (recorded, not replayed)")
+            elif _recent:
+                add("warning", "schedule.missed",
+                    f"schedule {sid} ('{cron}') missed {missed} window(s) during past downtime; it "
+                    f"last fired {last} and the clock is current (the windows are recorded, not replayed)")
+            else:
+                add("warning", "schedule.missed",
+                    f"schedule {sid} ('{cron}') has missed {missed} window(s) and last fired "
+                    f"{last or 'never'}: the heartbeat is not advancing it")
         if streak:
             add("warning", "schedule.failing",
                 f"schedule {sid} ('{cron}') has failed {streak} firing(s) in a row")

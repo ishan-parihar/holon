@@ -1,6 +1,10 @@
 [Unit]
 Description=Holon heartbeat: recover dead runs, fire feedback-loop triggers and due schedules
 After=network-online.target
+# A wedged or crash-looping tick must end in `failed` and reach the out-of-tick watchdog, not
+# restart forever: without a start limit a tick that dies on every run is invisible to systemd.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=oneshot
