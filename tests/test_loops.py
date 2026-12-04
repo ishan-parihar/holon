@@ -1702,7 +1702,10 @@ class TestProbationProposalsCarryTheirOwnCriterion(Loops):
     Only the caller's own source shows whether the argument is passed. So assert that.
     """
 
-    SRC = pathlib.Path(__file__).resolve().parents[1] / "holon" / "execution" / "service.py"
+    # `_probation_reviews` moved to the housekeeping mixin in the F6 split; the guard follows the
+    # method, not the file it used to live in.
+    SRC = (pathlib.Path(__file__).resolve().parents[1] / "holon" / "execution"
+           / "kernel_housekeeping.py")
 
     def _probation_propose_call(self):
         src = self.SRC.read_text()

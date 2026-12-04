@@ -7,6 +7,7 @@ not a lint finding."""
 
 import unittest
 
+import holon.execution.kernel_housekeeping as housekeeping
 import holon.execution.kernel_lib as kernel_lib
 import holon.execution.service as service
 
@@ -20,6 +21,15 @@ class TheSplitKeepsTheOldImportSurface(unittest.TestCase):
         self.assertEqual(missing, [],
                          "names moved to kernel_lib that service.py does not re-export: "
                          f"{missing}")
+
+    def test_every_housekeeping_method_is_still_a_kernel_method(self):
+        """The mixin's methods resolve through `Kernel`'s MRO -- a method left behind in
+        service.py AND copied into the mixin would shadow silently, and one dropped from both
+        is an AttributeError on the heartbeat path."""
+        missing = [n for n in dir(housekeeping.HousekeepingMixin)
+                   if not n.startswith("__") and not hasattr(service.Kernel, n)]
+        self.assertEqual(missing, [],
+                         "housekeeping methods Kernel does not inherit: " f"{missing}")
 
     def test_the_names_callers_actually_import_still_resolve(self):
         # the measured import surface: every `from holon.execution.service import X` in the repo
