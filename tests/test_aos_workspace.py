@@ -312,9 +312,17 @@ class KernelWorktreeIntegrationTests(KernelCase):
         self.assertIn(("verify", "cancelled"), stages)
 
         # THE CONTROL MUST SIT BELOW G2 ON THE KERNEL'S OWN ARITHMETIC, not merely propose
-        # G0: `risk="low"` gives the risk floor 0, a class whose pipeline has no execute stage
-        # keeps the novelty bump off, and only then does the planner's `grade=0` stand. Drop any
-        # one and an unrelated rule floors the control at G2, which would prove nothing.
+        # G0: `risk="low"` gives the risk floor 0, the class must have earned its novelty
+        # exemption (3 verified execute outputs -- the floor is a surcharge on UNPROVEN
+        # classes, and `repair` has none yet), and only then does the planner's `grade=0`
+        # stand. Drop any one and an unrelated rule floors the control at G2, which would
+        # prove nothing.
+        for i in range(3):
+            seed = self.add(f"seed repair {i}", dept="eng", risk="low", task_class="repair")
+            self.plan_and_approve(seed, writes=[f"notes/s{i}.txt"], grade=2)
+            cs = self.k.claim(stage="execute", employee_id=self.dev1)
+            self.k.submit(cs.run["id"], self.exec_env(writes=[f"notes/s{i}.txt"]))
+            self.k.verify(seed["id"], "pass", "ok")
         repo2 = _init_repo(self.workdir / "repo2")
         w2 = self.add("Edit notes again", workdir=str(repo2), dept="eng", risk="low",
                       task_class="repair")

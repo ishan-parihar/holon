@@ -1345,9 +1345,12 @@ class APartialMeasurementSaysSo(ScriptWorkCase):
     """
 
     def test_a_scan_that_reached_its_cap_says_the_list_is_partial(self):
-        from holon.execution import service
-        original = service.SCRIPT_WRITE_SCAN_MAX
-        service.SCRIPT_WRITE_SCAN_MAX = 1          # force the cap
+        from holon.execution import kernel_lib, service
+        # F6: `_snapshot` reads the cap in kernel_lib; the summary prints the copy
+        # service.py imported. Both must be lowered or the cap is never reached and
+        # the message names a bound that was not the one applied.
+        original_k, original_s = kernel_lib.SCRIPT_WRITE_SCAN_MAX, service.SCRIPT_WRITE_SCAN_MAX
+        kernel_lib.SCRIPT_WRITE_SCAN_MAX = service.SCRIPT_WRITE_SCAN_MAX = 1   # force the cap
         try:
             r = self.script_work(command="echo measured > extra.txt")
             self.k.work.decide(r["approval"]["id"], "approve", "writing a file is fine")
@@ -1355,7 +1358,8 @@ class APartialMeasurementSaysSo(ScriptWorkCase):
             node = self.k.work.latest(r["work"]["id"], "execute")
             summary = self.k.work.output(node["id"])["body"]["summary"]
         finally:
-            service.SCRIPT_WRITE_SCAN_MAX = original
+            kernel_lib.SCRIPT_WRITE_SCAN_MAX = original_k
+            service.SCRIPT_WRITE_SCAN_MAX = original_s
         self.assertIn("PARTIAL", summary,
                       f"a capped scan read as a complete one: {summary!r}")
 
