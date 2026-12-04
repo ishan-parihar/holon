@@ -94,7 +94,12 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
         self.conn.executescript(
             "CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, enabled INTEGER);"
             "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT,"
-            " purpose TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
+            " purpose TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);"
+            # `set_state` writes the hash-chained audit trail; the fixture needs the post-0004
+            # shape (prev_hash/hash) or every transition raises "no such table: events".
+            "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,"
+            " entity TEXT NOT NULL, entity_id TEXT NOT NULL, from_status TEXT, to_status TEXT,"
+            " actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT);")
         for f in _lifecycle_migrations(mig):
             self.conn.executescript((mig / f).read_text())
 
@@ -1006,14 +1011,14 @@ class AdoptResumesWhatItStrandedCase(unittest.TestCase):
         captured = {}
         def fake_out(args, data, text=None):
             captured["data"] = data; captured["text"] = text
-        import holon.cli as cli
-        orig = cli._out
-        cli._out = fake_out
+        import holon.cli.lifecycle as climod
+        orig = climod._out
+        climod._out = fake_out
         try:
             cmd_lifecycle_adopt(argparse.Namespace(
                 apply=True, then_testing=True, prune_orphans=False, json=False), k)
         finally:
-            cli._out = orig
+            climod._out = orig
         self.assertEqual(k.lifecycle.state_of("operation", "sch_cmd"), "testing",
                          "the command must promote a row an earlier run left at proposed")
         self.assertTrue(captured["data"].get("promoted"),
@@ -1024,7 +1029,7 @@ class AdoptResumesWhatItStrandedCase(unittest.TestCase):
         a run where every declare raised printed 'declared 58' and hid it."""
         from holon.cli import cmd_lifecycle_adopt
         import argparse
-        import holon.cli as cli
+        import holon.cli.lifecycle as climod
         from holon.core.db import now, write_txn
         k = self._kernel()
         src = k.work.add_work("Operation: nightly", "do it", dept="eng", requested_by="chair")
@@ -1035,20 +1040,20 @@ class AdoptResumesWhatItStrandedCase(unittest.TestCase):
                 "INSERT INTO schedules (id,kind,cron,enabled,failure_streak,created_at,template_id) "
                 "VALUES ('sch_fail','recurring','0 7 * * *',1,0,?,?)", (now(), tpl))
         captured = {}
-        orig = cli._out
-        cli._out = lambda args, data, text=None: captured.update(data=data, text=text)
+        orig = climod._out
+        climod._out = lambda args, data, text=None: captured.update(data=data, text=text)
         # A kind that will fail on declare: no such schedule, and the check constraint is fine with
         # the row being absent -- so force the failure by making _lifecycle raise.
         class Boom:
             def declare(self, *a, **kw): raise RuntimeError("nope")
             def set_state(self, *a, **kw): raise RuntimeError("nope")
-        orig_lc = cli._lifecycle
-        cli._lifecycle = lambda kk: Boom()
+        orig_lc = climod._lifecycle
+        climod._lifecycle = lambda kk: Boom()
         try:
             cmd_lifecycle_adopt(argparse.Namespace(
                 apply=True, then_testing=True, prune_orphans=False, json=False), k)
         finally:
-            cli._out = orig; cli._lifecycle = orig_lc
+            climod._out = orig; climod._lifecycle = orig_lc
         self.assertTrue(captured["data"].get("errors"),
                         "a failed declare must be reported as an error")
         text = captured["text"] or ""

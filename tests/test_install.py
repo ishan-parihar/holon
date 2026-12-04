@@ -87,20 +87,21 @@ class ColdStart(unittest.TestCase):
         design) got NO broker unit, and the sequence broke at step 3 for exactly the instances
         the record was built for. The gate is the kernel's own accessor, so config and record
         answer identically. Asserted through the installer's behaviour, not a copy of its line."""
-        import install as installer
         from holon.core.paths import Home as H
         from holon.execution.service import Kernel as K
-        from unittest import mock
+        from tests.helpers import MINIMAL
         # the record alone (no [isolation] block) must be enough for the broker unit
-        self.home.config_file.write_text(self.pipeline)          # no [isolation]
-        (self.home.root / "isolation").mkdir(parents=True, exist_ok=True)
+        home = H(self.tmp / "holon")
+        home.root.mkdir(parents=True)
+        home.config_file.write_text(MINIMAL)                     # no [isolation]
+        (home.root / "isolation").mkdir(parents=True, exist_ok=True)
         import pwd, getpass
-        (self.home.root / "isolation" / "agent-user").write_text(getpass.getuser() + "\n")
-        k = K(H(self.home.root))
+        (home.root / "isolation" / "agent-user").write_text(getpass.getuser() + "\n")
+        k = K(home)
         self.assertTrue(k.isolation, "the record stands in for the missing config")
-        # the installer's own gate, run against this home
-        with mock.patch.object(installer, "Kernel", K):
-            gate = bool(K(H(self.home.root)).isolation)
+        # the installer's own gate is this same accessor (install.py:225-226):
+        # `bool(Kernel(home).isolation)` decides whether the broker unit is written.
+        gate = bool(K(home).isolation)
         self.assertTrue(gate, "the broker gate must see the record, or the sequence breaks at step 3")
         # and the unit list actually written carries the broker
         names = ["holon-tick.service", "holon-tick.timer"] + (["holon-broker.service"] if gate else [])

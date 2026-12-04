@@ -483,8 +483,10 @@ class SkipSensorCase(KernelCase):
         self.assertTrue(found, [f["check"] for f in __import__("holon.integrity.doctor", fromlist=["x"]).run(self.k)
                                 if f["check"].startswith("schedule")])
         self.assertIn("skipped 3", found[0]["message"])
-        self.assertIn("schedule.nowake", found[0]["message"],
-                      "the finding names the cause, so the reader goes to the right half of the code")
+        # the finding quotes the skip event's own reason rather than asserting a cause it did
+        # not observe (the 2026-11-23 rewrite: "schedule.nowake" was false for 11 of 13 rows)
+        self.assertIn("tsk_abc from the last firing is open", found[0]["message"],
+                      "the finding names the cause the event recorded, not a guessed one")
 
     def test_a_single_skip_is_not_a_failure(self):
         """A job whose previous instance is still running is slow, not stopped -- crying wolf on
