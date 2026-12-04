@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-22
+---
+
 # Artifacts and placement: the operating layer the grades never reached
 
 Status: **executed** (2026-10-22). §1's defects are fixed, each behind the guard that named it;

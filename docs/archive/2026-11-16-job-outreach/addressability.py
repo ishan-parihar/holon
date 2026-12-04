@@ -36,7 +36,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-CHECKOUT = Path(os.environ.get("HOLON_HOME", "/home/ishanp/holon"))
+CHECKOUT = Path(os.environ.get("HOLON_HOME", "~/holon"))
 DEPARTMENTS = CHECKOUT / "departments"
 
 # --- regexes, kept identical in meaning to lead-score/score_lead.py ------------

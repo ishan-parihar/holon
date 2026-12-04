@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-06
+---
+
 # 2026-11-06: the terrain audit, and the Harness as the fleet's default
 
 **Status:** shipped (the adapter, the instance and the guards); three gaps are named and left open

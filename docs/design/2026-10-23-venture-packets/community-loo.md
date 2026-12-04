@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Packet — community-loo (Phase 5)
 
 **Pool:** `organism/organism/ventures/community-loo`

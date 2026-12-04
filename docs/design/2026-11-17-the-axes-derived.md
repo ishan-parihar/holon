@@ -5,7 +5,7 @@ description: "The four life axes and their sub-axes, derived from first principl
 tags: [life-os, axes, sub-axes, first-principles, atlas]
 ---
 
-# The axes, derived — not inherited
+# The four life axes and their sub-axes
 
 2026-11-17. **Status: proposed, for ratification.** Prepared under the `mental-model-atlas`
 route for rebuilding a taxonomy (`SKILL.md` §"Rebuilding taxonomies and system architecture",

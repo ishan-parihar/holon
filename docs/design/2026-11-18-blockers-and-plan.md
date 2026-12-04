@@ -1,3 +1,8 @@
+---
+status: executing
+date: 2026-11-18
+---
+
 # Blockers, and the plan to clear them
 
 **2026-11-18. Investigation complete; plan for ratification.**

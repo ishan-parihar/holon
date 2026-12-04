@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-26
+---
+
 # Outline — where we are, my operating context, and the remaining gaps (2026-11-26)
 
 ---

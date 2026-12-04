@@ -1,4 +1,9 @@
-# Audit: the unified automations infrastructure, second pass
+---
+status: executed
+date: 2026-11-15
+---
+
+# Audit: the adopted-automation registry as shipped, second pass
 
 **2026-11-15** · audit · target: my own just-shipped change, commits `505b680`, `ca657aa`,
 `366234f`, `c230b9d`, `f5f4027`.

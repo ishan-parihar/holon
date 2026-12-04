@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # The five systems, ported in two layers — v4
 
 **Written 2026-10-23T23:49Z, red-teaming v3.** The Chair's correction:

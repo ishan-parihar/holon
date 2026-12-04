@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Import plan — the five pools the Chair named
 
 **Prepared 2026-10-23T22:36Z, read-only, nothing applied.** Every number below was

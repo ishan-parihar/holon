@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # Where the distribution stands against what it promises, measured
 
 *A note on the commits this record cites: they live in two repositories, and a bare hash is

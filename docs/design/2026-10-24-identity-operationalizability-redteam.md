@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # Red-team: identity as an operational capability for autonomous venture work
 
 **Date:** 2026-10-24

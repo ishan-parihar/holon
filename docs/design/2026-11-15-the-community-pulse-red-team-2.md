@@ -1,4 +1,9 @@
-# The community pulse red-team, second pass — 2026-11-15
+---
+status: executed
+date: 2026-11-15
+---
+
+# Community pulse red-team, pass 2: the notifier's gog reach and the quotes job
 
 **What this repo does:** the loo-community's pulse — the wake → claim → pipeline → body → gate → ledger loop that reads the Telegram group, judges the opening, drafts the Q'uo reply, sends it through the gated path (or refuses), and records the outcome. **The load assumed:** one department, the pulse every two hours, the notifier every ten minutes, the quotes twice a day, one operator and three probation employees; one machine (the Holon home).
 

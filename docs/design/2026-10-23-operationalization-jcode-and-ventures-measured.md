@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # The four questions, answered by measurement — operationalization, jcode, ventures, migration
 
 Status: 2026-10-23T23:45Z. Live instance `$HOLON_HOME` (166 tasks, 1544 events), read `mode=ro`.

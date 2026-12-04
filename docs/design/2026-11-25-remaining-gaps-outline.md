@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-25
+---
+
 # Outline — the remaining gaps after round 6 (2026-11-25)
 
 One real gap, no redundancy left in my area, and four items that are not mine to decide.

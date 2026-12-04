@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # What each requirement was checked against, and what was observed
 
 Status: 2026-10-23, appended to the red-team audit. The Chair's request had three parts and this

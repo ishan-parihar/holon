@@ -14,7 +14,7 @@ would not have fixed anything:
 
 1. `JOB_ENGINE_ROOT` is `POOL_ROOT / "ventures" / "career-pipeline"` — changing
    `POOL_ROOT` alone yields `departments/ventures/career-pipeline`, still nonexistent.
-2. `CHECKOUT_ROOT = Path("/home/ishanp/holon")` is **hardcoded at line 58** — nothing
+2. `CHECKOUT_ROOT = Path("~/holon")` is **hardcoded at line 58** — nothing
    I set in a test tree could change what the live process reads. My first "verification"
    was silently testing the *unpatched live tree*, which is why it kept reporting 0.
 3. There is a **second, independent bug**: `scripts/decision_log.py` runs a CLI at
@@ -97,8 +97,8 @@ if __name__ == "__main__":
 
 ```python
 # line 58
-- CHECKOUT_ROOT = Path("/home/ishanp/holon")
-+ CHECKOUT_ROOT = Path("/home/ishanp/holon")          # unchanged on the live host
+- CHECKOUT_ROOT = Path("~/holon")
++ CHECKOUT_ROOT = Path("~/holon")          # unchanged on the live host
 
 # line 59
 - POOL_ROOT = CHECKOUT_ROOT / "organism"
@@ -116,8 +116,8 @@ if __name__ == "__main__":
 Both roots honour env vars, so this is sufficient on its own for the root half:
 
 ```sh
-export ENGINE_LIB_JOB_ROOT=/home/ishanp/holon/departments/career-pipeline
-export ENGINE_LIB_FREELANCE_ROOT=/home/ishanp/holon/departments/freelance-agency
+export ENGINE_LIB_JOB_ROOT=~/holon/departments/career-pipeline
+export ENGINE_LIB_FREELANCE_ROOT=~/holon/departments/freelance-agency
 ```
 
 But it must be set wherever the engine runs (cron, the department's shell profile,
@@ -198,7 +198,7 @@ cp capabilities/infra/scripts/engine_lib.py{,.bak-20261116}
 # 3. apply the 3 line changes (section 3)
 
 # 4. accept
-ENGINE_LIB_JOB_ROOT=/home/ishanp/holon/departments/career-pipeline \
+ENGINE_LIB_JOB_ROOT=~/holon/departments/career-pipeline \
 python3 capabilities/infra/scripts/engine_lib.py phase-evidence --domain job --phase enrich
 #    expect: Phase enrich enqueueable: 86 items   (not 0)
 
@@ -261,7 +261,7 @@ evidence, not proof. These are the gaps, stated plainly:
 
 | not reproduced | why it matters | how it was closed |
 |---|---|---|
-| `CHECKOUT_ROOT` is hardcoded to `/home/ishanp/holon`, so the sim's engine still resolved paths into the real instance | the sim could not prove the **patched `POOL_ROOT` default** | closed separately: importing the patched `engine_lib.py` with **no env vars** resolves `JOB_ENGINE_ROOT=/home/ishanp/holon/departments/career-pipeline`, `exists=True`, `KB_SCRIPTS['job'] exists=True` |
+| `CHECKOUT_ROOT` is hardcoded to `~/holon`, so the sim's engine still resolved paths into the real instance | the sim could not prove the **patched `POOL_ROOT` default** | closed separately: importing the patched `engine_lib.py` with **no env vars** resolves `JOB_ENGINE_ROOT=~/holon/departments/career-pipeline`, `exists=True`, `KB_SCRIPTS['job'] exists=True` |
 | the cron / heartbeat environment that actually runs the engine | `ENGINE_LIB_JOB_ROOT` may or may not be exported there | the code default (not the env var) is what makes this safe — the patch removes the dependency on an env var nobody sets |
 | `freelance-agency` KB contents | its own phases may be 0 for a different reason | out of scope this round; `freelance` still reads 0 and needs its own look |
 | write paths (KB updates, decision appends) | the rehearsal only read | `decision_log.py stats` and `kb.py --json list` were exercised read-only; a real write was never attempted, deliberately |

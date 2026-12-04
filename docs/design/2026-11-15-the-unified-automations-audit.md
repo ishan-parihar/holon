@@ -1,4 +1,9 @@
-# Audit: the unified automations infrastructure
+---
+status: executed
+date: 2026-11-15
+---
+
+# Audit: the unified automations registry, first pass
 
 **2026-11-15** · audit · target: `docs/design/2026-11-15-the-unified-automations-infrastructure.md`
 (v1), measured against `holon` @ working tree `feature/architectural-discipline`, HEAD `becab76fd`.

@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-05
+---
+
 # 2026-11-05: the Holon Command Center red-team — what the Chair can and cannot do
 
 Status: 2026-11-05. Repo `ceed65f`. Target: `adapters/deepseek-harness/dashboard/` (the operator UI

@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-14
+---
+
 # The community pulse red-team — 2026-11-14
 
 **What this repo does:** the community-loo department's pulse — the facilitation lane that reads the Telegram group, judges the opening, drafts the Q'uo reply, sends it through the gated path (or refuses), and records the outcome. **The load assumed:** one department, one pulse every two hours, one operator (the Chair) and three probation employees; one machine (the Holon home), no shared process.

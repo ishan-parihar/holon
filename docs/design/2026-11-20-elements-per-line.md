@@ -1,3 +1,8 @@
+---
+status: proposed
+date: 2026-11-20
+---
+
 # Elements: what sits at a rung, per line
 
 **Status:** DRAFT FOR CORRECTION · **Date:** 2026-11-20

@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-25
+---
+
 # Handoff — restore the Notion mirror (the LifeOS side)
 
 **For:** the agent taking the Notion/LifeOS work.

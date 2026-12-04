@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-22
+---
+
 # The Chair channel: a plan for one verified path from the organization to its owner
 
 Status: **executed** (W1, W2, W3 landed, 2026-10-22). Gates 1 and 2 are closed; gates 0 and 3 remain the Chair's live actions.

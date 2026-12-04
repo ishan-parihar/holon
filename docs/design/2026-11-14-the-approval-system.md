@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-14
+---
+
 # Ponytail audit: the approval system of the Holon-AOS — 2026-11-14
 
 **What this repo does:** Holon is the agentic operating system that runs the organization —

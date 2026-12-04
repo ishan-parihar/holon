@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-06
+---
+
 # 2026-11-06: the cause of a failure, and what the failures actually are
 
 **Status:** the classification is measured; one gap is closed (the cause of a failure now exists

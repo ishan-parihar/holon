@@ -1,3 +1,8 @@
+---
+status: proposed
+date: 2026-11-14
+---
+
 # The remaining work: an execution plan
 
 **Date:** 2026-11-14 · **Revision:** `c0143ec` · **Status:** proposal, nothing here is started

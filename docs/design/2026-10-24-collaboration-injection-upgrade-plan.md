@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # The collaboration-injection upgrade: a plan with a token ledger
 
 **Written 2026-10-24T02:15Z, as the plan the audit named.** The Chair asked for an

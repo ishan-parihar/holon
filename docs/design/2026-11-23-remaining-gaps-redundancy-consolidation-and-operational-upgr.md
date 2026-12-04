@@ -5,7 +5,7 @@ description: "The execution plan for what remains after the 2026-11-23 segregati
 tags: [plan, outline, gaps, redundancy, consolidate, operational-readiness, audit, segregation]
 ---
 
-# Outline plan — the gaps, redundancies, and operational upgrades
+# Estate outline plan — the gaps, redundancies, and operational upgrades
 
 **Status:** proposed · **Date:** 2026-11-23 · **Supersedes:** nothing. It is the
 execution successor to the **segregation & operational-readiness audit** of this date

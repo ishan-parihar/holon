@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-22
+---
+
 # Holon: the heartbeat foundation, the channel, and the plan landed
 
 Repo: public `bf4f965` (overlay synced, not pushed) · 598 tests · lint 0 errors / 0 warnings

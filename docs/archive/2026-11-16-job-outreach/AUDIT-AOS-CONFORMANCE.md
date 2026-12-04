@@ -1,8 +1,8 @@
 # AUDIT: AOS conformance of the job-outreach capabilities
 
 Date: 2026-11-18
-Instance root: `/home/ishanp/holon`
-Kernel source consulted for laws: `/home/ishanp/Documents/github/my-projects/holon` (`AGENTS.md`)
+Instance root: `~/holon`
+Kernel source consulted for laws: `~/Documents/github/my-projects/holon` (`AGENTS.md`)
 Scope: `capabilities/offer-desk/`, `capabilities/outreach-ops/`, and the scripts
 `departments/career-pipeline/scripts/{liveness,addressability,outbound_gate,apply_job,bos_apply,inbox-scanner,followup-engine}.py`
 
@@ -50,9 +50,9 @@ Skill (`skills/@career-pipeline/<name>/SKILL.md`) · Test (`test_*.py` next to t
 Registry evidence for every "never synced" mark:
 
 ```
-$ /home/ishanp/organism/mcp-venv/bin/python - <<'EOF'
+$ ~/organism/mcp-venv/bin/python - <<'EOF'
 import sqlite3
-c = sqlite3.connect('file:/home/ishanp/holon/execution/runtime/work.db?mode=ro&immutable=1', uri=True)
+c = sqlite3.connect('file:~/holon/execution/runtime/work.db?mode=ro&immutable=1', uri=True)
 db = {r[0] for r in c.execute("select slug from units")}
 import glob, os
 files = {os.path.basename(p)[:-5] for p in glob.glob('bylaws/units/*.toml')}
@@ -142,7 +142,7 @@ The offer-desk suite (33 tests) covers `offer_record` and `offer_score` only.
 **2.7 `scripts/inbox-scanner.py`** has a unit (`inbox.toml`), a smoke (`scanner-active`), and a skill
 mention, but **no test and no effective smoke**, and the schedule that exists for an inbox scanner
 (`inbox-scanner-daily`, 0 9,18 * * *) is owned by `freelance-agency` and runs the **freelance** copy
-(`/home/ishanp/holon/departments/freelance-agency/scripts/inbox-scanner.py`, see the failing run
+(`~/holon/departments/freelance-agency/scripts/inbox-scanner.py`, see the failing run
 `run_01M7NAPQCEY6BWY3865G7VQT54/driver.log` line 1). The two copies differ by 114 lines
 (`diff` of the two files, 114 output lines). The career copy has never been scheduled and its health
 probe is `--help`.
@@ -159,8 +159,8 @@ or vice versa? Second, does any smoke assert on a real condition rather than rea
 All 30 career-pipeline smoke checks were run **as** `holon-agent-01m4sf0wr27mgs9e1327aqxp1z`:
 
 ```
-sudo -u holon-agent-01m4sf0wr27mgs9e1327aqxp1z env HOME=/home/ishanp \
-  PATH=/home/ishanp/.local/bin:/home/ishanp/bin:/usr/local/bin:/usr/bin:/bin bash -c "<cmd>"
+sudo -u holon-agent-01m4sf0wr27mgs9e1327aqxp1z env HOME=~ \
+  PATH=~/.local/bin:~/bin:/usr/local/bin:/usr/bin:/bin bash -c "<cmd>"
 ```
 
 All 30 pass as the agent user, and all 30 passed as the operator. So the ACL defect that has burned
@@ -213,7 +213,7 @@ grep's (0) and the smoke passes. Two consequences:
 - A stub that always prints `visa_eligible: false` and exits 1 passes the smoke. Measured:
 
 ```
-$ bash -c '/home/ishanp/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/addressability_always_false.py \
+$ bash -c '~/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/addressability_always_false.py \
     check --text "US citizen/visa only" | grep -q "visa_eligible: false"'; echo $?
 0
 ```
@@ -232,7 +232,7 @@ URL passes forever. Measured: with the operator proxy refusing all connections, 
 exits 0 passes:
 
 ```
-$ bash -c '/home/ishanp/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/liveness_stub.py \
+$ bash -c '~/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/liveness_stub.py \
     check --url "https://example.com"; test $? -le 1'; echo $?
 verdict : unknown
 detail  : mutated stub, no network attempted
@@ -252,7 +252,7 @@ named in the brief. The real gate, `grounding.py check --out /tmp/nope.grounding
 installed:
 
 ```
-$ bash -c '/home/ishanp/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/grounding_stub.py check --help >/dev/null && echo ok'; echo $?
+$ bash -c '~/organism/mcp-venv/bin/python /tmp/dsh-mut-7c/probe/grounding_stub.py check --help >/dev/null && echo ok'; echo $?
 ok
 exit=0
 ```
@@ -324,7 +324,7 @@ done execute runs: 0
 The run log (`execution/runtime/runs/run_01M7NAPQCEY6BWY3865G7VQT54/driver.log`) says:
 
 ```
-$ /home/ishanp/organism/mcp-venv/bin/python /home/ishanp/holon/departments/freelance-agency/scripts/inbox-scanner.py
+$ ~/organism/mcp-venv/bin/python ~/holon/departments/freelance-agency/scripts/inbox-scanner.py
 [exit] 1
 ERROR: Token file not found: /var/lib/holon-agent-01m4sf0wr27mgs9e1327aqxp1z/.config/google_auth/tokens/ishan_dot_parihar_dot_official_at_gmail_dot_com.json
 ```
@@ -350,9 +350,9 @@ The run log (`run_01M7MJPJF6X9HAHAJNCX7YBWCY/driver.log`) ends with:
 FileNotFoundError: [Errno 2] No such file or directory: 'gog'
 ```
 
-`gog` is `/home/ishanp/.local/bin/gog -> /home/ishanp/go/bin/gog`, and
-`/home/ishanp/go` is not traversable by the agent (`drwx------`-equivalent: `ls: cannot open
-directory '/home/ishanp/go': Permission denied`, and `command -v gog` as the agent returns rc=1).
+`gog` is `~/.local/bin/gog -> ~/go/bin/gog`, and
+`~/go` is not traversable by the agent (`drwx------`-equivalent: `ls: cannot open
+directory '~/go': Permission denied`, and `command -v gog` as the agent returns rc=1).
 `gog` is also absent from `[scope.dept.career-pipeline].commands` (holon.toml:146-148) and from
 `[isolation] reads` (holon.toml:427), so the boundary fences off the one binary the routine needs.
 
@@ -430,7 +430,7 @@ the run export were stale, is fenced. `holon.toml` itself and `work.db` are also
 (`u:agent:---` / `u:agent:---`), which is by design for the store but means no agent can run the
 `holon` CLI at all, let alone check its own capabilities.
 
-Note: the agent user cannot even `ls /home/ishanp/holon` (rc=2, "Permission denied"), yet the capability
+Note: the agent user cannot even `ls ~/holon` (rc=2, "Permission denied"), yet the capability
 files are readable because they sit under an `--x` traverse on `capabilities/`. This is the exact
 shape of the earlier incidents: a tree that is listable-but-unreadable for a parent and
 untraversable for the child.
@@ -520,14 +520,14 @@ all `enabled=0`.)
 **HOLON_HOME.** Honoured (with a hardcoded default) by the new code:
 `liveness.py:44`, `addressability.py:39`, `offer_record.py:47`, `offer_score.py:29`,
 `negotiation_brief.py:37`, `ops_common.py:46`. Ignored by the pre-existing five:
-`outbound_gate.py` (0 matches, hardcoded `/home/ishanp/holon/capabilities/crm` at :56), `apply_job.py`
-(0 matches, 18 hardcoded `/home/ishanp` paths), `bos_apply.py` (0 matches, 4 hardcoded), `inbox-scanner.py`
-(0 matches, `sys.path.insert` at :26 hardcodes `/home/ishanp/holon/capabilities/infra/scripts`),
+`outbound_gate.py` (0 matches, hardcoded `~/holon/capabilities/crm` at :56), `apply_job.py`
+(0 matches, 18 hardcoded `~` paths), `bos_apply.py` (0 matches, 4 hardcoded), `inbox-scanner.py`
+(0 matches, `sys.path.insert` at :26 hardcodes `~/holon/capabilities/infra/scripts`),
 `followup-engine.py` (0 matches, `sys.path.insert` at :49 hardcodes the same). So the new capability
 roots are portable, the pre-existing scripts are not, and a different `HOLON_HOME` silently splits the
 two.
 
-One confusion: `apply_job.py:343-345` builds `Path.home() / "/home/ishanp/holon/..."`, which is
+One confusion: `apply_job.py:343-345` builds `Path.home() / "~/holon/..."`, which is
 inert (an absolute second argument discards `Path.home()`), but it makes the reader believe a home
 resolution is happening when none is.
 
@@ -570,12 +570,12 @@ fails with `_GateSpy.__call__() got an unexpected keyword argument 'record'` (ou
 None of these were caused by this audit.
 
 **Cross-tree test.** `capabilities/offer-desk/test_offer_desk.py:17` inserts
-`sys.path.insert(0, "/home/ishanp/holon/departments/career-pipeline/scripts")` and its
+`sys.path.insert(0, "~/holon/departments/career-pipeline/scripts")` and its
 `CitizenshipTest` exercises `addressability.py`. A test in the offer-desk capability tests a department
 script, so addressability has no test beside its own code and its coverage lives in another tree.
 
 **ACLs as a convention.** The instance's default ACL for `$HOLON_HOME` grants the agent `---`
-(`getfacl -p /home/ishanp/holon` shows `default:user:holon-agent-...:---`). Anything created directly
+(`getfacl -p ~/holon` shows `default:user:holon-agent-...:---`). Anything created directly
 in that root is born unreadable to uid 956. New files created with mode `600` anywhere in the tree are
 born unreadable too, regardless of the default ACL (measured: 600 → mask `---` → DENIED, 644 → mask
 `r--` → READABLE). The capability and unit files this audit checked are a mixture of both shapes, so
@@ -674,7 +674,7 @@ L10. `holon.toml` declares `apply_job.py retired in 72ed8338f3` at :247 and says
 C1. offer-desk prints no `--json` on any subcommand.
 C2. `test_standalone_checks.py` failing (unrelated to this change) means the department suite is red,
 which makes every "the tests pass" claim about the older scripts unfalsifiable in CI.
-C3. `apply_job.py:343-345` builds `Path.home() / "/home/ishanp/holon/..."`, a no-op that reads like a
+C3. `apply_job.py:343-345` builds `Path.home() / "~/holon/..."`, a no-op that reads like a
 resolution.
 C4. `holon.toml` carries three `.bak` copies of itself and a `.pre-d1.bak`.
 C5. `outreach-ops` files are mode 654 (no owner execute bit) and ops_common prints a health banner
@@ -714,20 +714,20 @@ Everything in §1 and §2 comes from these read-only actions:
 
 - `read` / `grep` on `holon.toml` (lines cited inline), `bylaws/units/*.toml`, capability and script
   sources, `skills/@career-pipeline/*/SKILL.md`, kernel source under
-  `/home/ishanp/Documents/github/my-projects/holon` (`holon/bylaws/units.py`, `holon/execution/service.py`).
+  `~/Documents/github/my-projects/holon` (`holon/bylaws/units.py`, `holon/execution/service.py`).
 - `python -m pytest -q` in `departments/career-pipeline/tests` (127 passed, 11 failed, 8 errors).
 - `python -m unittest discover -s .` in `capabilities/outreach-ops` (146 tests OK) and
   `python test_offer_desk.py` (33 tests OK).
-- Read-only SQLite at `file:/home/ishanp/holon/execution/runtime/work.db?mode=ro&immutable=1` for
+- Read-only SQLite at `file:~/holon/execution/runtime/work.db?mode=ro&immutable=1` for
   `units`, `unit_services`, `schedules`, `tasks`, `runs`, `adopted_automations`, `settings`.
-- `sudo -u holon-agent-01m4sf0wr27mgs9e1327aqxp1z env HOME=/home/ishanp ... bash -c <cmd>` for every
+- `sudo -u holon-agent-01m4sf0wr27mgs9e1327aqxp1z env HOME=~ ... bash -c <cmd>` for every
   smoke check and every ACL probe. All agent-run commands used the agent user, not the operator.
 - ACL probes used temporary `.probe-*.tmp` / `.dsh-acl-probe.tmp` files and `.acl-probe.tmp`, all
   deleted afterwards (`rm -f` verified). `/tmp/dsh-smoke-1827/smoke.sh`,
   `/tmp/dsh-mut-7c/probe/*`, `/tmp/dsh-offer-probe-4a/` are scratch, still present under /tmp.
-- I created and then removed `/home/ishanp/holon/docs/design/2026-11-16-job-outreach/.acl-probe.tmp`,
-  and created and then removed `/home/ishanp/holon/docs/` and
-  `/home/ishanp/holon/docs/design/2026-11-16-job-outreach/` because I had not verified the output
+- I created and then removed `~/holon/docs/design/2026-11-16-job-outreach/.acl-probe.tmp`,
+  and created and then removed `~/holon/docs/` and
+  `~/holon/docs/design/2026-11-16-job-outreach/` because I had not verified the output
   path was the repo's. The report itself was written to the repo path.
 - `holon capability doctor` and `holon lint --strict` were run read-only; the latter reports 20 errors.
 - `holon bylaws sync` was **not** run (it writes), so B1 is unfixed.

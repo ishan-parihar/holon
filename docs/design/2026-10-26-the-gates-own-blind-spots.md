@@ -1,7 +1,7 @@
 ---
-status: proposed (an audit of the 2026-10-25 operationalization gates, measured 2026-10-26)
+status: executed
 date: 2026-10-26
-description: "An outline-plan for the two defects the operationalization gates themselves carry, found by auditing the shipped work rather than reading it: the refusal message names a hire command that cannot work in the profile it fires for, and the staffing backstop covers recurring schedules only, so the instance's seven employees who never wake are invisible to every surface. Both are confirmed by reproduction, not by reading; three further candidates were measured and dismissed, and this record says so rather than claiming them."
+description: "An outline-plan for the two defects the operationalization gates themselves carry, found by auditing the shipped work rather than reading it: the refusal message names a hire command that cannot work in the profile it fires for, and the staffing backstop covers recurring schedules only, so the instance's seven employees who never wake are invisible to every surface. Both are confirmed by reproduction, not by reading; three further candidates were measured and dismissed, and this record says so rather than claiming them. — an audit of the 2026-10-25 operationalization gates, measured 2026-10-26"
 tags: [outline, plan, gaps, staffing, schedules, remediation, doctor]
 related: [the 2026-10-25 remaining-gaps outline, which owns the live instance's operational rows]
 ---

@@ -1,3 +1,8 @@
+---
+status: built
+date: 2026-11-05
+---
+
 # 2026-11-05: the Command Center becomes a management surface
 
 **Status:** shipped. The audit that found the gaps is

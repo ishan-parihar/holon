@@ -277,5 +277,5 @@ on a substring of the row.)
 ## 8. What I still cannot do
 
 All of the above is read-only analysis. Applying any of it requires write access to
-`/home/ishanp/holon`, which I do not have. The patches are written and verified in
+`~/holon`, which I do not have. The patches are written and verified in
 `PHASE-0-PATCHES.md`; the analysis above is ready to act on the moment that access exists.

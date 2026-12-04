@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # Red-team audit — the Chair-facing interaction surface (buttons, channels, remote operation)
 
 Status: 2026-10-24T00:31Z. Kernel `d84dc95` · live instance `$HOLON_HOME` (166 tasks, 1544 events),

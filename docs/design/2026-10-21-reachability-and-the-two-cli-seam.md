@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-21
+---
+
 # 2026-10-21 — Red-team audit: agent-facing reachability and the two-CLI seam
 
 **Status:** findings measured on this checkout, and **executed**. §1 is the audit's measurements at

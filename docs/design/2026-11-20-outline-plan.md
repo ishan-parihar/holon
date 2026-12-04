@@ -5,7 +5,7 @@ description: "The execution plan for what remains: gaps by gate (DECIDE / WORK /
 tags: [plan, outline, lifeos, notion, elements, gaps, redundancy, consolidate, stage-diagnostics]
 ---
 
-# Outline plan — the Life-OS gaps, consolidations, and upgrades
+# Life-OS outline plan — gaps, consolidations, upgrades, and the element-architecture decision
 
 **Status:** proposed · **Date:** 2026-11-20 · **Supersedes:** the fix-ordering in
 `2026-11-18-finalization-gaps.md` §3.

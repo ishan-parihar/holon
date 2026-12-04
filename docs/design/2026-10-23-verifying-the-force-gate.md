@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Verifying the `--force` gate, and the third place it was needed
 
 Status: 2026-10-23. Live instance `$HOLON_HOME`. Repo public `ad16fb1`.

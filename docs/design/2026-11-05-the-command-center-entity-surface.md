@@ -1,3 +1,8 @@
+---
+status: built
+date: 2026-11-05
+---
+
 # 2026-11-05: the Command Center's objects carry the kernel's commands
 
 **Status:** shipped. The first round is

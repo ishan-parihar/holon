@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Packet — career-pipeline (Phase 3)
 
 **Pool:** `organism/organism/ventures/career-pipeline`

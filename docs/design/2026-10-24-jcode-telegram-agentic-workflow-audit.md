@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # Red-team audit — jcode plugin integration for agentic workflows across Telegram and the bot interface
 
 Status: 2026-10-24T02:41Z. Both repos synced first (`scripts/sync-public.sh`, `pushed: main personal`),

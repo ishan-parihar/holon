@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # `isolation.off` as an error, and the incident it opens every tick
 
 Status: 2026-10-23. Live instance `$HOLON_HOME`. Repo public `34c58d8`.

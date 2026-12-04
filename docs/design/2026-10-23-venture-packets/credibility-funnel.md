@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Packet — credibility-funnel (Phase 5)
 
 **Pool:** `organism/organism/ventures/credibility-funnel`

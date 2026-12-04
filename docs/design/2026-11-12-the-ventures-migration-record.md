@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-12
+---
+
 # 2026-11-12: the ventures migration — the record
 
 Status: **executed** (the Chair granted full permissions; the migration ran, then the

@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-08
+---
+
 # The remaining gaps — sized for the smallest complete change
 
 2026-11-08. An outline, not a plan to execute: each gap names what exists today, the least code

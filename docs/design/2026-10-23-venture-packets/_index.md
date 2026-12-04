@@ -1,3 +1,8 @@
+---
+status: living
+date: 2026-10-23
+---
+
 # Venture migration packets
 
 Each file is one pool's packet for a specialized subagent. They inherit

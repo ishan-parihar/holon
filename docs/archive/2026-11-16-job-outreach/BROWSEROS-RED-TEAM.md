@@ -51,7 +51,7 @@ LISTEN [::1]:9183       users:(("socat",pid=21199,fd=5))
 
 Process identity from `/proc/<pid>/cmdline`:
 
-- pid 1808, `--headless=new --user-data-dir=/home/ishanp/.config/browser-claw-headless`.
+- pid 1808, `--headless=new --user-data-dir=~/.config/browser-claw-headless`.
   Config `~/.config/browser-claw-headless/.browseros/config.json` gives
   `ports {proxy: 9010, cdp: 9112, server: 9210}`. So **9010 is the headless instance**.
 - pid 17817, `--window-position=-32000,-32000 --remote-debugging-port=9182`, no
@@ -614,7 +614,7 @@ evaluate: Error: boom
     at <anonymous>:2:7
 ```
 
-No host paths, no config contents, no secrets. The `/home/runner/.cargo/registry/...`
+No host paths, no config contents, no secrets. The `~/.cargo/registry/...`
 strings that appear in the binary are Rust panic locations and did not surface in any response
 I provoked. PLAUSIBLE that some deeper error path leaks a path, but I did not find one and I
 am not going to claim it.
@@ -643,7 +643,7 @@ in this report.
 ```sh
 $ cat ~/.cloudflared/neo.yml
 tunnel: 3b7d61ad-9b8b-4a41-a60b-b6ec553bb85e
-credentials-file: /home/ishanp/.cloudflared/3b7d61ad-9b8b-4a41-a60b-b6ec553bb85e.json
+credentials-file: ~/.cloudflared/3b7d61ad-9b8b-4a41-a60b-b6ec553bb85e.json
 
 ingress:
   - hostname: browseros-neo.ishanparihar.com
@@ -665,7 +665,7 @@ $ systemctl --user is-active cloudflared-neo.service
 active
 $ systemctl --user show cloudflared-neo.service -p MainPID -p ExecStart
 MainPID=8291
-ExecStart=/usr/bin/cloudflared --config /home/ishanp/.cloudflared/neo.yml tunnel run
+ExecStart=/usr/bin/cloudflared --config ~/.cloudflared/neo.yml tunnel run
 $ getent hosts browseros-neo.ishanparihar.com
 2606:4700:3032::ac43:8f95 browseros-neo.ishanparihar.com
 2606:4700:3031::6815:1bce browseros-neo.ishanparihar.com

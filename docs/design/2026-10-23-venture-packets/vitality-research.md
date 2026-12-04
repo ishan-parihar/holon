@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Packet — vitality-research (Phase 2)
 
 **Pool:** `organism/organism/ventures/vitality-research`

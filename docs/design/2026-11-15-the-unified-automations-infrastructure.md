@@ -1,4 +1,9 @@
-# The unified automations infrastructure
+---
+status: built
+date: 2026-11-15
+---
+
+# Unified automations: one registry over every automation on the machine (design)
 
 **2026-11-15** · design · status: proposed
 

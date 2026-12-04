@@ -121,15 +121,20 @@ class Security(KernelCase):
         self.assertIn("approval", out)
 
     def test_every_command_declares_an_actor_class(self):
-        rc, manifest, _ = self.cli("help")
+        # `--full`: `help --json` answers the compact family index since 2026-12-02; the flat
+        # per-command manifest the actor-class law is checked against is the full view.
+        rc, manifest, _ = self.cli("help", "--full")
         self.assertEqual(rc, 0)
         actors = {c["command"]: c["actor"] for c in manifest}
         # `task add` is deliberately reachable by an intake principal as well as the Chair: a
-        # scanner files its own lead with an intake key and no Chair key (G4). Every other
-        # Chair-only command is unchanged.
+        # scanner files its own lead with an intake key and no Chair key (G4).
         self.assertEqual(actors["task add"], "intake")
-        for cmd in ("plan approve", "hr hire", "hr key", "dept profile", "audit judge"):
+        for cmd in ("plan approve", "hr key", "dept profile", "audit judge"):
             self.assertEqual(actors[cmd], "chair", cmd)
+        # `hr hire`/`reassign`/`fire` are `hod`, not `chair`: the department head acts inside the
+        # department they head (vocab.ACTOR_CLASSES), a narrower grant than the Chair's.
+        for cmd in ("hr hire", "hr reassign", "hr fire"):
+            self.assertEqual(actors[cmd], "hod", cmd)
         for cmd in ("claim", "submit", "run heartbeat", "msg send"):
             self.assertEqual(actors[cmd], "employee", cmd)
         self.assertEqual(actors["tick"], "kernel")

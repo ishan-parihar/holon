@@ -378,7 +378,7 @@ now carry the same `rX` ACL as the rest of the tree.
 ### Still open
 
 - **`lead-kb`, `lead-score`, `research-kb` still warn** (not fail) in the kernel suite. The
-  cause is a module-level `mkdir` of `/home/ishanp/holon/capabilities/kb` at import time; the
+  cause is a module-level `mkdir` of `~/holon/capabilities/kb` at import time; the
   agent cannot create a directory in `capabilities/`, so the probe dies with `PermissionError`
   before it runs. Fixing it means removing that import-time side effect, which touches `kb.py`
   and its siblings and is outside this round's four sub-departments. The three are non-critical

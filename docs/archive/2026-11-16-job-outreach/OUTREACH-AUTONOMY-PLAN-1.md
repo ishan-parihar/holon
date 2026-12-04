@@ -83,7 +83,7 @@ no unexplained state transition, and reports it. Then it accumulates on its own.
 **New finding.** The failure rows' evidence paths read:
 
 ```
-/home/nerd/organism/organism/ventures/career-pipeline/screenshots/ashby_error_*.png
+~/organism/organism/ventures/career-pipeline/screenshots/ashby_error_*.png
 ```
 
 That is the **VPS user** (`nerd`) and the **dissolved `ventures/` tree**. So the screenshots proving

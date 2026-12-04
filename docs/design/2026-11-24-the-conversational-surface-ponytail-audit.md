@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-24
+---
+
 # /ponytail-audit — the conversational-surface execution
 
 **Date:** 2026-11-24 · **Scope:** the rows shipped today (C-8 `dept set-head`, C-3 the `hod` actor

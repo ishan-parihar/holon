@@ -1,3 +1,8 @@
+---
+status: built
+date: 2026-11-05
+---
+
 # 2026-11-05: the Command Center's forms, its bases and its widgets
 
 **Status:** shipped. The first round is

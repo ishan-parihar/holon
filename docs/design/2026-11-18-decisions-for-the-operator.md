@@ -1,3 +1,8 @@
+---
+status: proposed
+date: 2026-11-18
+---
+
 # Decisions for the operator
 
 **2026-11-18. Every decision in front of you, with the context needed to make it.**

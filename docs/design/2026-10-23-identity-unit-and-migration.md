@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # The identity unit: how WHO Ishan is enters Holon
 
 **Date:** 2026-10-23. **Owner:** `docs/design/` (this document).
