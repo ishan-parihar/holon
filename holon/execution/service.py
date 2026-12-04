@@ -890,7 +890,8 @@ class Kernel(HousekeepingMixin, DispatchMixin):
                 raise TransitionError(f"{emp['name']} ({employee_id}) has no role that performs the '{stage}' stage")
         token, token_hash = security.new_token()
         got = self.work.claim(who, stages, driver or (emp["driver"] if emp else None), task_id, token_hash,
-                              exclude_depts=self.over_budget() + self.smoke_blocked(), max_running=max_running,
+                              exclude_depts=self.over_budget(), smoke_depts=self.smoke_blocked(),
+                              max_running=max_running,
                               exclude_tasks=self.backed_off())
         if got is None:
             return None
@@ -3186,7 +3187,7 @@ class Kernel(HousekeepingMixin, DispatchMixin):
         # Measured by the red-team suite -- four stages started under a ceiling of two.
         got = self.work.claim(Claimant(), ["execute"], "script", stage_id, token_hash,
                               kernel=True,
-                              exclude_depts=self.over_budget() + self.smoke_blocked())
+                              exclude_depts=self.over_budget(), smoke_depts=self.smoke_blocked())
         if got is None:
             return None
         node, run = got

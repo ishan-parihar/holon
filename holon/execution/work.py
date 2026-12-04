@@ -529,7 +529,8 @@ class Work:
     # ── claiming ──────────────────────────────────────────────────────────
     def claim(self, who: Claimant, stages: tuple[str, ...] | list[str] | None = None, driver: str | None = None,
               task_id: str | None = None, token_hash: str | None = None,
-              exclude_depts: list[str] | None = None, max_running: int | None = None,
+              exclude_depts: list[str] | None = None, smoke_depts: list[str] | None = None,
+              max_running: int | None = None,
               exclude_tasks: list[str] | None = None, kernel: bool = False) -> tuple[dict, dict] | None:
         """Atomically claim the next ready stage this employee may do. A stale execute stage (its plan's
         written paths changed since approval) is cancelled and a fresh plan stage queued instead.
@@ -601,6 +602,17 @@ class Work:
                 if exclude_depts:
                     q += f" AND coalesce(t.dept_id, '') NOT IN ({','.join('?' * len(exclude_depts))})"
                     args += list(exclude_depts)
+                if smoke_depts:
+                    # The smoke gate seals a department whose critical checks fail -- and the
+                    # checks most often fail BECAUSE the thing they measure is broken. Gating
+                    # `repair`/`retro` too made that self-sealing: measured live 2026-12-05, five
+                    # `unit.failed` heal works sat `ready` for days while their own departments
+                    # were smoke-blocked, so nothing could ever claim the repair. Remediation is
+                    # the one lane a smoke gate must never hold; budget ceilings (`exclude_depts`)
+                    # still bind it, because a runaway bound is not a measurement of brokenness.
+                    q += (" AND (t.stage IN ('repair','retro') OR coalesce(t.dept_id, '') NOT IN "
+                          f"({','.join('?' * len(smoke_depts))}))")
+                    args += list(smoke_depts)
                 if exclude_tasks:
                     q += f" AND t.id NOT IN ({','.join('?' * len(exclude_tasks))})"
                     args += list(exclude_tasks)
