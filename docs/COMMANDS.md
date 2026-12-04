@@ -87,9 +87,13 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon post-execute` <work_id> | kernel | run a handed-in result's machine checks and rubric judge (the heartbeat spawns this) |
 | `holon audit attest` `--note` | chair | sign, with the Chair key, that the chain's break at seq N has been seen and the rows that follow are accepted (G2): the honest act for a chain that cannot be healed, recorded as a hash-chained event so it cannot be denied later |
 | `holon audit judge` `--note` <ref> <verdict> | chair | re-judge a sampled approval |
+| `holon audit receipt` `--work-id` `--run-id` `--verify` | any | emit or verify a deterministic, timing-excluded offline run receipt over the hash-chained audit trail |
 | `holon audit samples` `--all` | any | employee approvals sampled for the Chair to re-judge |
 | `holon audit truncate` `--through` `--force` `--note` | chair | withdraw the events past a break the Chair cannot accept (the destructive half of G2): refuses without --force, and the refusal is written into the trail before it is honoured |
 | `holon audit walk` | any | walk the audit trail's hash chain and report EVERY break, not just the first: which event, why it fails, and whether the tail was rewritten (G2) |
+| `holon merge-audit approve` `--note` <audit_id> | chair | accept a queued critical merge (the auditor's merge) |
+| `holon merge-audit list` `--status` | chair | critical diffs waiting for an independent merge auditor before they may advance the integration branch |
+| `holon merge-audit reject` `--note` <audit_id> | chair | reject a queued critical merge and fail its work |
 
 ## a system (department)
 
@@ -139,10 +143,23 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
 | `holon cap audit` `--days` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
+| `holon cap graduate` `--scan` `--emit` | chair | scan the instance for department capabilities that are general enough to graduate into the universal kernel, and score them (portability, reuse, PII). Read-only: it proposes; a human (or the merge auditor) lands the port |
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
 | `holon cap integrity` `--unit` | any | the AD/RG coupling: every decision and regression record resolved to the check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, and the one number that matters -- how many records the system actually enforces |
 | `holon cap store` <unit> | any | where a capability's data lives (its `store` sibling, beside the brick the manifest names) -- the one rule that makes a brick relocatable: code in the distribution, data in the instance |
+
+## capabilities
+
+| Command | Actor | What it does |
+|---|---|---|
+| `holon plugin add` <source> | chair | install a plugin from a directory carrying holon.plugin.toml |
+| `holon plugin check` | any | every installed plugin against its manifest's contract |
+| `holon plugin consolidate` | chair | duplicate hooks across skills, units and automations, grouped |
+| `holon plugin decompose` | chair | the plugins past the monolith thresholds, named for splitting |
+| `holon plugin list` | any | the plugins installed here, and what each one hooks |
+| `holon plugin remove` `--keep` <id> | chair | remove a plugin; keep its directory rather than deleting it |
+| `holon plugin upgrade` <id> <source> | chair | upgrade a plugin from a directory carrying holon.plugin.toml |
 
 ## knowledge
 
@@ -333,4 +350,4 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon queues` | any | read-only depth at the five chokepoints, plus outcomes by department: the denominators every other ranking needs. It COUNTS and never writes -- an empty instance reads zero, not an error, because a chokepoint that cannot be measured is the finding |
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
-| `holon help` | any | this command registry (--json: the manifest agents read) |
+| `holon help` | any | this command registry: the default answer is the family index a caller composing one call reads (--full: every command's full schema and help) |
