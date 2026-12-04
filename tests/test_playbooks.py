@@ -5,6 +5,7 @@ from holon.capabilities import playbooks
 from holon.capabilities.decisions import Decider
 from holon.integrity import doctor, lint
 from tests.fake_decisions import FakeDecisions
+from tests.helpers import JD
 from tests.test_lanes import LaneCase
 
 NAME = "operation-inbox-digest"
@@ -374,6 +375,23 @@ class Smoke(LaneCase):
         blocked = {self.k.org.dept(d)["slug"] for d in self.k.smoke_blocked()}
         self.assertIn("eng", blocked)
         self.assertNotIn("it", blocked)
+
+    def test_a_smoke_blocked_department_can_still_claim_its_remediation(self):
+        """The seal this guard exists to break, measured live 2026-12-05: `unit.failed` heal
+        works sat `ready` for days because the smoke gate that detected the broken surface also
+        refused the repair of it. `repair`/`retro` are exempt; every other stage stays gated."""
+        flag = self.tmp / "db-up"
+        self.configure(f'[[smoke.dept.eng.checks]]\nname = "db"\ncmd = "test -f {flag}"\ncritical = true\n'
+                       'reason = "the department reads it"\n')
+        steward = self.k.org.hire(name="Sal", title="Steward", dept="eng", job_description=JD,
+                                  roles=["steward"], driver="fake", reason="capacity",
+                                  status="active")["id"]
+        w = self.add(dept="eng")
+        self.k.work._add_stage(self.k.work.get(w["id"]), "repair", [])
+        self.k.run_smoke()
+        self.assertIsNone(self.k.claim("plan", self.hod), "the department's own work still waits")
+        got = self.k.claim("repair", steward, task_id=w["id"])
+        self.assertIsNotNone(got, "the repair of the broken surface is the one lane the gate cannot hold")
 
     def test_an_unset_incident_department_spares_nobody_and_says_so(self):
         """The default is empty, and empty must mean "nobody is spared" rather than "the first
