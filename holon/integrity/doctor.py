@@ -871,6 +871,42 @@ def _approve_age(k, add) -> None:
             f"{row.get('approver') or 'chair'}`")
 
 
+def _redundancy_sweep(k, add) -> None:
+    """F4 (2026-12-05 audit): THE REDUNDANCY SWEEP RUNS ON THE HEARTBEAT NOW.
+
+    Three readers each detect their own layer's duplicates — `skills.Library.duplicates()` (a
+    skill tailored in two departments), `bylaws.units.audit()` (two units claiming one
+    `function`), and `automations.duplicate_groups()` (one job firing twice) — and
+    `plugins.consolidate` joins them under one rule. None of them had a cadence consumer: the
+    only callers were the manual `holon skill audit` / `holon cap audit` /
+    `holon plugin consolidate` commands, so agent-minted duplicate skills and units were never
+    surfaced between hands-on runs. Doctor already runs on the heartbeat, so the joined report
+    becomes one warning per non-empty layer. Every row stays a CANDIDATE — the same judgement
+    `consolidate`'s docstring insists on — and a layer that cannot be read is reported, not
+    skipped, for the same reason.
+    """
+    try:
+        from holon.capabilities.plugins import consolidate as _consolidate
+        red = _consolidate(k)
+    except Exception as e:  # noqa: BLE001 — a sensor that cannot read reports, never disappears
+        red = {"rows": {}, "unmeasured": [{"source": "plugins.consolidate",
+                                           "reason": f"{type(e).__name__}: {e}"}]}
+    for u in red.get("unmeasured") or []:
+        add("warning", "redundancy.unmeasured",
+            f"the {u.get('source', 'redundancy')} reader could not be measured "
+            f"({u.get('reason', 'no reason recorded')}) — that layer's duplicates are unknown, "
+            "not absent")
+    for layer, found in (red.get("rows") or {}).items():
+        if not found:
+            continue
+        names = ", ".join(str(r.get("name") or r.get("function") or r.get("purpose")
+                              or r.get("kind") or r)[:60] for r in found[:4])
+        add("warning", "redundancy.duplicate",
+            f"{len(found)} {layer} duplicat{'y' if len(found) == 1 else 'ies'} candidate(s): "
+            f"{names}{' …' if len(found) > 4 else ''} — each is a candidate, not a verdict; "
+            "`holon plugin consolidate` shows the full groups")
+
+
 def _telegram_surface(k, add) -> None:
     """Every configured Telegram surface: messages ARRIVE and buttons WORK, or this is an error.
 
@@ -2718,6 +2754,8 @@ def run(k) -> list[dict]:
                 f"{', '.join(_g['refs'])} — one job is probably being done twice. If both are wanted, "
                 "rename one's purpose so the difference is visible (`holon lifecycle dedup` proposes "
                 "nothing for this case: which one is right is a judgement, not a rule)")
+
+    _redundancy_sweep(k, add)
 
     # Work in the wrong tier: a systemd unit that calls the kernel is an operation wearing a unit
     # file, and it has no approval, no ledger and no isolation.

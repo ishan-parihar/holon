@@ -922,13 +922,18 @@ class DoctorDisarmedBody(KernelCase):
         ledger = tmp / "docs" / "REGRESSION.md"
         text = ledger.read_text()
         rows = text.splitlines()
+        # The fixture row this test used to mutate rotated to docs/archive/REGRESSION-archive.md
+        # in the F12 rotation, and lint reads only the live ledger — so the fixture is now a
+        # synthetic row appended to the COPY. Same mutation, no dependence on which round is
+        # still inside the retention window.
+        rows.append("| Fixture | a row naming "
+                    "`test_a_ledger_row_naming_no_existing_test_fails_the_lint` so the "
+                    "mutation has a target |")
         for i, r in enumerate(rows):
-            if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
-                rows[i] = r.replace("`test_a_ledger_row_naming_no_existing_test_fails_the_lint`",
-                                    "`test_this_guard_does_not_exist_anywhere`")
+            if "test_a_ledger_row_naming_no_existing_test_fails_the_lint" in r:
+                rows[i] = r.replace("test_a_ledger_row_naming_no_existing_test_fails_the_lint",
+                                    "test_this_guard_does_not_exist_anywhere")
                 break
-        else:
-            self.fail("the fixture row is gone: this guard proves nothing")
         ledger.write_text("\n".join(rows) + "\n")
         with mock.patch.object(lint, "DIST", tmp):
             findings = lint.run(self.k)
@@ -938,9 +943,12 @@ class DoctorDisarmedBody(KernelCase):
         hit = [f for f in findings
                if name_of(f) == "ref.guard" and "names no test that exists" in f.get("message", "")]
         self.assertTrue(hit, "a row naming a test that does not exist is not a guard")
-        # and the real ledger was never touched
-        self.assertIn("test_a_ledger_row_naming_no_existing_test_fails_the_lint",
-                      (ROOT / "docs" / "REGRESSION.md").read_text())
+        # and the real ledger was never touched — the fake name lives only in the tmp copy
+        # (the fixture row itself rotated to docs/archive/REGRESSION-archive.md in F12, so the
+        # check is that the INVENTED name reached neither tracked file)
+        for rel in ("docs/REGRESSION.md", "docs/archive/REGRESSION-archive.md"):
+            self.assertNotIn("test_this_guard_does_not_exist_anywhere",
+                             (ROOT / rel).read_text(), rel)
     def test_a_row_naming_a_test_MODULE_is_a_guard_too(self):
         """MEASURED 2026-11-25: `holon lint --strict` reported 6 `ref.guard` errors --
         `test_breaker`, `test_loops`, `test_window`, `test_dossier`, `test_classify_sweep`,
@@ -965,14 +973,17 @@ class DoctorDisarmedBody(KernelCase):
         ledger = tmp / "docs" / "REGRESSION.md"
         text = ledger.read_text()
         rows = text.splitlines()
+        # Same F12 note as the sibling test: the fixture row rotated to the archive, so the
+        # mutation target is a synthetic row appended to the COPY.
+        rows.append("| Fixture | a row naming "
+                    "`test_a_ledger_row_naming_no_existing_test_fails_the_lint` so the "
+                    "mutation has a target |")
         # a module that exists as a file, and a name that is neither a function nor a module
         for i, r in enumerate(rows):
-            if r.startswith("| Red-team round 3, 2026-11-14 | **the ledger's guard check"):
-                rows[i] = r.replace("`test_a_ledger_row_naming_no_existing_test_fails_the_lint`",
-                                    "`test_breaker` and `test_no_such_module_or_function`")
+            if "test_a_ledger_row_naming_no_existing_test_fails_the_lint" in r:
+                rows[i] = r.replace("test_a_ledger_row_naming_no_existing_test_fails_the_lint",
+                                    "test_breaker` and `test_no_such_module_or_function")
                 break
-        else:
-            self.fail("the fixture row is gone: this guard proves nothing")
         ledger.write_text("\n".join(rows) + "\n")
         with mock.patch.object(lint, "DIST", tmp):
             findings = lint.run(self.k)
@@ -6526,6 +6537,53 @@ class TheGlobalsRowIsNotACommand(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("(globals)", out)
         self.assertIn("every command", out, "the row explains the flags it carries")
+
+class TheRedundancySweepIsOnACadence(KernelCase):
+    """F4 (2026-12-05 audit): the three duplicate readers had no cadence consumer.
+
+    `plugins.consolidate` joins `skills.Library.duplicates`, `units.audit` and
+    `automations.duplicate_groups` under one rule, but the only callers were the manual
+    `holon skill audit` / `holon units audit` / `holon plugin consolidate` commands — so a
+    skill an agent tailors into two departments was never surfaced between hands-on runs.
+    `_redundancy_sweep` puts the joined report on the doctor's heartbeat. This drives the
+    real check function, the same entry point `doctor.run` calls.
+    """
+
+    def _findings(self):
+        from holon.integrity import doctor as doc
+        found = []
+        doc._redundancy_sweep(self.k, lambda sev, check, msg: found.append(
+            {"severity": sev, "check": check, "message": msg}))
+        return found
+
+    def test_a_skill_tailored_in_two_departments_is_a_finding(self):
+        self.k.skills.new("release-checklist", "protocol", "How this department ships",
+                          dept="eng")
+        self.k.skills.new("release-checklist", "protocol", "How this department ships",
+                          dept="ops")
+        found = [f for f in self._findings() if f["check"] == "redundancy.duplicate"]
+        self.assertTrue(found, "a skill duplicated across two departments passed silent")
+        self.assertTrue(any("skill" in f["message"] for f in found), found)
+        self.assertIn("release-checklist", found[0]["message"])
+
+    def test_a_clean_instance_reports_no_duplicate_finding(self):
+        found = [f for f in self._findings() if f["check"] == "redundancy.duplicate"]
+        self.assertEqual([], found, f"a fresh instance reported duplicates: {found}")
+
+    def test_an_unreadable_layer_is_reported_not_skipped(self):
+        """A report that omits a layer reads as 'that layer has no duplicates' — the one claim
+        the kernel must not make about a sensor it did not read."""
+        from unittest import mock
+        from holon.integrity import doctor as doc
+        found = []
+        with mock.patch("holon.capabilities.plugins.consolidate",
+                        side_effect=RuntimeError("boom")):
+            doc._redundancy_sweep(self.k, lambda sev, check, msg: found.append(
+                {"severity": sev, "check": check, "message": msg}))
+        unmeasured = [f for f in found if f["check"] == "redundancy.unmeasured"]
+        self.assertTrue(unmeasured, "a crashed sweep reported nothing at all")
+        self.assertIn("boom", unmeasured[0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
