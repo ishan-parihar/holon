@@ -25,8 +25,9 @@ from holon import __version__
 from holon.core import vocab
 from holon.core.paths import Home, HomeNotSet
 
+import holon.cli._core as _core
 from holon.cli._core import (ARG_META, FORBIDDEN, NOTHING, Command, GLOBAL_ARGS, REGISTRY,
-                            UsageError, _FILES, _admit_command, _out)
+                            UsageError, _admit_command, _out)
 
 # ── parser and dispatch ───────────────────────────────────────────────────
 def _global_parent() -> argparse.ArgumentParser:
@@ -227,7 +228,6 @@ def _parse(argv: list[str]):
 def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
-    global _FILES
     from holon.execution.security import AuthError
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
     args = _parse(argv)
@@ -260,7 +260,12 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         if tuple(cmd.path) not in agent_commands():
             print(f"holon: `{' '.join(cmd.path)}` is not available to agents", file=sys.stderr)
             return FORBIDDEN
-        _FILES = broker.get("files") or {}
+        # `_core._FILES`, not a local: `_read` lives in `_core` and consults ITS module
+        # global. Binding the name here rebound only this module's import, so under the
+        # broker `_read` saw `_FILES is None` and read the broker's own filesystem --
+        # the "only what the client sent" fence was dead after the cli split (measured
+        # 2026-12-04: `msg send org @/path` exited 0 with files={} instead of 4).
+        _core._FILES = broker.get("files") or {}
     # `help` is the registry, not the instance: it answers with no home configured, which is
     # exactly when an agent needs it. Measured: `holon help` with no home and no $HOLON_HOME
     # exited 2 ("HOLON_HOME is not set"), so the one command that describes the surface was
@@ -377,7 +382,7 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     finally:
-        _FILES = None
+        _core._FILES = None
         if k is not None:
             k.close()
 

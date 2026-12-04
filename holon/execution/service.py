@@ -2236,7 +2236,7 @@ class Kernel:
         contradictions = evidence.detect_contradictions(env.get("claims") or [])
         if stage != "execute":
             pre_admission = evidence.classify_output_status(stage, env, witness_report=witness_report)
-            if contradictions or not evidence.durable_admission_allowed(pre_admission, env):
+            if contradictions or not evidence.memory_admission_allowed(pre_admission, env):
                 env = {**env, "_admission_blocked": True}
         elif contradictions:
             env = {**env, "_admission_blocked": True}
@@ -2402,7 +2402,7 @@ class Kernel:
                 stage, env, checks=out.get("checks"),
                 verified=bool((out.get("work") or {}).get("status") == "done"),
                 witness_report=witness_report)
-            if contradictions or not evidence.durable_admission_allowed(pre_admission, env):
+            if contradictions or not evidence.memory_admission_allowed(pre_admission, env):
                 env = {**env, "_admission_blocked": True}
             if (out.get("promotion") or {}).get("reason") == "audit_required":
                 env = {**env, "_admission_blocked": True}

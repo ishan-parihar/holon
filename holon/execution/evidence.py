@@ -90,6 +90,25 @@ def durable_admission_allowed(status_info: dict, env: dict) -> bool:
     return status_info.get("claim_support_status") == "independently_supported"
 
 
+def memory_admission_allowed(status_info: dict, env: dict) -> bool:
+    """The narrower gate `Memory.consolidate` needs: a run that did not fail, degrade,
+    contradict itself, or hit blockers may record what it learned.
+
+    `durable_admission_allowed` is stricter on purpose -- only independently supported
+    output earns the *reported* durable-admission verdict. But plan, research, shape and
+    approve stages have no evidence channel at all (no `[checks]`, no verify stage, and a
+    plan envelope carries no `outcome`), so under the strict predicate their learnings could
+    NEVER consolidate: measured 2026-12-04, `tests/test_pipeline` lost every lesson a
+    planner, executor or verifier wrote. The defect the admission gate exists for is a
+    FAILED, PARTIAL or CONTRADICTED run promoting its claims -- worker-asserted success is
+    none of those, and an unverified lesson in the employee's own scope is what the
+    collective-memory loop is for. Durable-fact promotion stays strict; this gate only
+    decides whether the annotation is recorded at all."""
+    if status_info.get("execution_status") in ("failed", "degraded"):
+        return False
+    return not env.get("blockers")
+
+
 def _read_bounded_slice(root: Path, selector: str) -> str:
     root_resolved = root.resolve(strict=True)
     parts = selector.rsplit(":", 2)
