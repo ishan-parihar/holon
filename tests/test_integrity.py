@@ -2258,6 +2258,27 @@ class Doctor(KernelCase):
         self.assertIn("120s budget", msg,
                       f"the finding names the budget the check was given: {msg}")
 
+    def test_a_check_whose_subject_tree_moved_is_named_as_such(self):
+        """Measured live 2026-12-05: `my-projects/oss-growth` was deleted outright and two of its
+        critical smoke checks kept failing on paths under it — gating the department forever on a
+        subject that no longer exists. The check still fails (silence would be worse); what was
+        missing is the finding that says WHY it can never pass."""
+        gone = self.tmp / "moved-away" / "sub"
+        k = self.k
+        k.config["smoke"] = {"every_min": 5, "dept": {"eng": {"checks": [
+            {"name": "dead-subject", "cmd": f"python3 {gone}/scripts/health.py", "critical": True,
+             "reason": "the department's own probe"},
+            {"name": "missing-leaf-live-parent",
+             "cmd": f"test -f {self.tmp}/present-dir/token.json", "critical": True,
+             "reason": "a missing leaf under a live parent is the check doing its job"},
+        ]}}}
+        (self.tmp / "present-dir").mkdir()
+        findings = doctor.run(k)
+        dead = [f for f in findings if f["check"] == "smoke.dead_subject"]
+        self.assertEqual(len(dead), 1, f"only the moved-subject check is named: {dead}")
+        self.assertIn("dead-subject", dead[0]["message"])
+        self.assertIn("retired", dead[0]["message"], "the finding names the remedy")
+
     # ── the clock columns had no reader ──────────────────────────────────────────────────────
     # Measured 2026-11-15: `grep next_run_at|last_run_at integrity/doctor.py` returned nothing.
     # Every schedule check is about whether the work CAN be done; none is about whether the row
