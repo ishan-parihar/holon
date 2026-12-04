@@ -55,7 +55,7 @@ department goes dark.
 ### 2b. Agent permission grant
 
 `config/` was unreadable by the agent user, causing
-`Permission denied: '/home/ishanp/holon/config/drivers'` failures. Applied the
+`Permission denied: '~/holon/config/drivers'` failures. Applied the
 owner-side ACL and added `config` to `[isolation] reads` so it survives
 `holon isolation apply`. Verified: the agent can now read `deepseek-harness.toml`.
 

@@ -1,7 +1,7 @@
 # Job-outreach pipeline: end-to-end seam audit
 
 Date: 2026-11-18
-Instance root: `/home/ishanp/holon`
+Instance root: `~/holon`
 Method: every claim below is a `file:line` citation plus a command I actually ran.
 DB reads used `mode=ro&immutable=1`. Nothing was modified.
 
@@ -30,14 +30,14 @@ chain, so everything below it starves.**
 `departments/opportunity-recon/scripts/feed_bridge.py:35` computes
 `ORGANISM = RECON.parent.parent` and `:54` builds the consumer KB path as
 `ORGANISM / "ventures" / "career-pipeline" / "kb"`. On this instance
-`RECON = /home/ishanp/holon/departments/opportunity-recon`, so the target is
-`/home/ishanp/holon/ventures/career-pipeline/kb`. That directory does not exist:
+`RECON = ~/holon/departments/opportunity-recon`, so the target is
+`~/holon/ventures/career-pipeline/kb`. That directory does not exist:
 
 ```
-$ ls -d /home/ishanp/holon/ventures
-ls: cannot access '/home/ishanp/holon/ventures': No such file or directory
+$ ls -d ~/holon/ventures
+ls: cannot access '~/holon/ventures': No such file or directory
 $ python3 -c "...print(F.CONSUMERS['job'].kb, F.CONSUMERS['job'].kb.exists())"
-/home/ishanp/holon/ventures/career-pipeline/kb False False
+~/holon/ventures/career-pipeline/kb False False
 ```
 
 The bridge's `--dry-run` still looks healthy because `kb_index()` (`:130`) globs a
@@ -63,8 +63,8 @@ And `--commit` cannot even fail loudly, because `upsert()` (`feed_bridge.py:349`
 shells to `cfg.kb / "kb.py"`, which is the same missing path:
 
 ```
-$ python3 /home/ishanp/holon/ventures/career-pipeline/kb/kb.py upsert --title x
-python3: can't open file '/home/ishanp/holon/ventures/career-pipeline/kb/kb.py':
+$ python3 ~/holon/ventures/career-pipeline/kb/kb.py upsert --title x
+python3: can't open file '~/holon/ventures/career-pipeline/kb/kb.py':
 [Errno 2] No such file or directory
 ```
 
@@ -113,15 +113,15 @@ requires a draft (`engine_lib.py:161`), so a row with no draft can never be sent
 `departments/career-pipeline/scripts/enrich_drafts.py:72-84` resolves its root by
 walking up for a directory holding **both** `ventures/` and `foundations/`. Neither
 exists at any level here, so the loop falls through to the hardcoded
-`return Path("/home/ishanp/holon")` at `:84`, and `:88` appends
+`return Path("~/holon")` at `:84`, and `:88` appends
 `foundations/opportunity-recon/bin/opprecon`:
 
 ```
 $ python3 -c "import enrich_drafts as E; print(E.ORGANISM_ROOT, E.OPPRECON.exists())"
-/home/ishanp/holon /home/ishanp/holon/foundations/opportunity-recon/bin/opprecon False
+~/holon ~/holon/foundations/opportunity-recon/bin/opprecon False
 
 $ python3 scripts/enrich_drafts.py --dry-run
-EnrichError: opprecon CLI not found at /home/ishanp/holon/foundations/opportunity-recon/bin/opprecon
+EnrichError: opprecon CLI not found at ~/holon/foundations/opportunity-recon/bin/opprecon
 ```
 
 Through the FSM runner it surfaces as a swallowed error string:
@@ -147,7 +147,7 @@ recon_sourced_items: 53   already_drafted: 53   to_write: 0   failures: 0
 
 So the enrich phase is one wrong constant away from functioning, and today it
 writes nothing. Note the contrast: `engine_apply.py:76-77` hardcodes the **correct**
-absolute path `/home/ishanp/holon/departments/opportunity-recon/bin/opprecon`, which
+absolute path `~/holon/departments/opportunity-recon/bin/opprecon`, which
 is why that one works (`provider_judged_order` returned `floor: 40, order entries: 51`).
 Two sibling scripts in the same directory resolve the same provider two different
 ways and only one is right.
@@ -189,7 +189,7 @@ outcome   42
    there; it lives at `capabilities/lead-score/score_lead.py`.
    ```
    $ python3 -c "...print(engine_loop.ENGINE_DIR/'score_lead.py', (…).exists())"
-   /home/ishanp/holon/departments/career-pipeline/scripts/score_lead.py False
+   ~/holon/departments/career-pipeline/scripts/score_lead.py False
    $ python3 -c "import engine_loop; print(engine_loop.phase_score('job', []))"
    ('score_lead.py missing', 0)
    ```
@@ -438,7 +438,7 @@ writes a skeleton where every section body is the literal string `TODO`, `:73`) 
 `grep -rn "grounding.py" --include=*.py` finds no caller other than
 `lint_proposal.py`; no cron, no phase, no script.
 
-The consumer is `/home/ishanp/.agents/skills/proposal-writing/scripts/lint_proposal.py`,
+The consumer is `~/.agents/skills/proposal-writing/scripts/lint_proposal.py`,
 outside the instance tree. `check_grounding` (`:104-121`) requires
 `<draft>.grounding.md` to exist and to pass `grounding.py check`, and returns a
 problem string otherwise. Note `:105-107`: if `grounding.py` is absent it returns
@@ -455,7 +455,7 @@ REVISE  tenor.md  (265 words)
   deslop: score 5/5 CLEAN
 ```
 
-**No dossier exists anywhere on this host.** `find /home/ishanp -name "*.grounding.md"`
+**No dossier exists anywhere on this host.** `find ~ -name "*.grounding.md"`
 returns nothing. So the gate is 100% blocking and 0% satisfiable by any automated
 path. Every one of the three proposals in that directory fails it.
 
@@ -763,7 +763,7 @@ both import `engine_lib`'s `report_failure`, run under the same noise.
 In dependency order, and each item names the finding it closes.
 
 1. **Fix `feed_bridge`'s consumer path** (`feed_bridge.py:35,54,62`) to
-   `/home/ishanp/holon/departments/career-pipeline/kb`, then make `kb_index()`
+   `~/holon/departments/career-pipeline/kb`, then make `kb_index()`
    raise on a missing directory instead of returning empty dicts. Without this the
    pipeline has no intake. (Finding 1)
 2. **Fix `enrich_drafts`'s provider path** (`enrich_drafts.py:72-88`) the same way
@@ -789,7 +789,7 @@ In dependency order, and each item names the finding it closes.
 ## Method notes and limits
 
 - Every DB read used `mode=ro&immutable=1`. No file was written under
-  `/home/ishanp/holon`.
+  `~/holon`.
 - The two `enrich_drafts` experiments (findings 1 and 2) patched a module attribute
   **in memory in a `python3 -c` process only**, to prove the seam is the path and
   not the logic. Nothing was persisted.

@@ -1,3 +1,8 @@
+---
+status: proposed
+date: 2026-11-14
+---
+
 # The system-integrity coupling: AD/RG records bound to executable checks
 
 **Date:** 2026-11-14 · **Status:** design, nothing here is built · **Scope:** the Holon instance

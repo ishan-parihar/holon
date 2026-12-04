@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Porting the five systems — core and information, recreate the rest
 
 **Written 2026-10-23T22:59Z, from measurement, not inference.** This supersedes the

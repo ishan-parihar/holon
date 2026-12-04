@@ -1,3 +1,8 @@
+---
+status: proposed
+date: 2026-11-07
+---
+
 # The goal-pipeline genome, and the compass that does not exist yet
 
 2026-11-07. What this record is: the answer to "does the compass/strategic layer exist in

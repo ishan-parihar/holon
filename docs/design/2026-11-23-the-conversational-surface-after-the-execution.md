@@ -5,7 +5,7 @@ description: "What remains on the Chair's conversational surface after the 2026-
 tags: [plan, outline, telegram, conversational, gaps, redundancy, operational-readiness]
 ---
 
-# Outline plan — the conversational surface, after the execution
+# Outline plan — the conversational (chair-channel) surface, after the execution
 
 **Status:** proposed · **Date:** 2026-11-23 · **Supersedes:** nothing.
 

@@ -13,6 +13,19 @@ tags: [lifeos, goal-pipeline, stage-diagnostics, operations, weekly-report, asse
 
 ---
 
+## Contents
+
+- §0 the operator's ask, verbatim · §1 the thesis in one line · §2 the six use cases, mapped
+  and measured · §3 the five transit mechanisms · §4 what is genuinely sound · §5 the waves ·
+  §6 what I refuse
+- §7 the execution record — rounds 7.1 through 7.49, one dated section per round, interleaved
+  with the review's `Needs the operator` / `Candidates for Focus` / `Waiting` / `Genome: stage
+  goals` blocks; §7.17 is the four-empty-mechanisms conclusion, §7.42 the closing statement,
+  §7.46–7.49 the round-41 re-derivations and corrections
+- §8 resume here
+
+---
+
 ## 0 · The operator's ask, verbatim
 
 > *"I want weekly reports, and to be able to manually update the logbook, manage the [tasks,

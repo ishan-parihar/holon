@@ -37,9 +37,15 @@ a `deprecated: true` line.
   status-line notes and successor records.
 - **`docs/plans/`** — outline-plans: the ordered gap lists a proposed plan and a proposed outline
   both live here, because an outline is a plan for work and a design record is a record of a
-  decision. Today's two:
-  [`plans/2026-10-27-gap-closure-and-architecture-library.md`](../plans/2026-10-27-gap-closure-and-architecture-library.md)
-  (the S1–S8 integration gaps and the documentation library) and, in `docs/design/`, this plan's
+  decision. The live chain, newest first:
+  [`plans/2026-12-04-aos-full-audit.md`](../plans/2026-12-04-aos-full-audit.md) (the round-4
+  full-surface audit and its execution order),
+  [`plans/2026-12-02-remaining-gaps-outline.md`](../plans/2026-12-02-remaining-gaps-outline.md)
+  (round 3),
+  [`plans/2026-11-27-remaining-gaps-outline.md`](../plans/2026-11-27-remaining-gaps-outline.md)
+  (round 2),
+  [`plans/2026-11-27-freelance-agency-lead-surface.md`](../plans/2026-11-27-freelance-agency-lead-surface.md)
+  (the freelance-agency lead surface), and, in `docs/design/`, this plan's
   own reach-and-staffing successor
   [`2026-10-27-remaining-gaps-outline-plan.md`](2026-10-27-remaining-gaps-outline-plan.md).
   Every page in this tree is linked from this README or from a record that names it

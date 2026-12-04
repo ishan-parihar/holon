@@ -1,3 +1,8 @@
+---
+status: executing
+date: 2026-11-27
+---
+
 # Outline-plan — the remaining implementation gaps (2026-11-27)
 
 Categories the Chair named: **bottlenecks, fragmentations/integration gaps; redundancy
@@ -250,7 +255,7 @@ config.toml.`
 **Four reproductions, all negative** — which is the answer, not a gap:
 
 1. The kernel DOES pass the driver's env: `drivers.driver_env` on the installed driver resolves
-   `JCODE_HOME=/home/ishanp/holon/adapters/jcode/home` into the run environment.
+   `JCODE_HOME=~/holon/adapters/jcode/home` into the run environment.
 2. The installed `JCODE_HOME/config.toml` DOES carry `[providers.holon]` (21 lines, `openai-compatible`,
    `default_model = "large-stack"`).
 3. The **pinned** binary the driver runs (`adapters/jcode/bin/jcode`, wrapper from 2026-11-20)

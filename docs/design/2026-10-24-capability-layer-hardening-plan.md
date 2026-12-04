@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # The capability-layer hardening plan
 
 **Written:** 2026-10-24
@@ -265,7 +270,7 @@ only finds things I already knew when I wrote the code is not a red-team.
 
 1. **My first attack-6 test ran `setfacl`.** It applied the plan's ACL list to a real tree, and
    `setup_plan` resolves the agent's home through `pwd.getpwuid`, so the test reached
-   `/home/ishanp` and its `.jcode` sibling. Fortunately no `holon-attack6` user existed, so every
+   `~` and its `.jcode` sibling. Fortunately no `holon-attack6` user existed, so every
    command failed and `getfacl` confirms the directory's ACL is unchanged (no named-user entry).
    The test was withdrawn and rewritten to inspect `plan["acl"]` as data. The lesson is not "be
    careful": a test that mutates the operator's home has no place in a suite that runs unattended.

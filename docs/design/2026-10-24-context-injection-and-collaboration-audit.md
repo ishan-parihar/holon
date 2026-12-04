@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # Context injection at routine runtime: how critical intelligence reaches a body
 
 **Written 2026-10-24, after the integration-and-evolution outline.** The Chair's follow-up

@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-26
+---
+
 # Fourth pass — the estate's 32 doctor errors, triaged (2026-11-26)
 
 Load assumed: one operator, one live instance, one tick at a time (flock-serialised), broker serving

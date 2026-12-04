@@ -5,7 +5,7 @@ description: "The Life-OS lines of development, derived from first principles vi
 tags: [life-os, lines, sub-axes, first-principles, atlas]
 ---
 
-# The lines, derived — not inherited
+# Sixteen lines of development across five axes
 
 2026-11-18. **Status: proposed, for ratification.**
 

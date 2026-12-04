@@ -1,5 +1,5 @@
 ---
-status: executed (mine) + awaiting the Chair (the rest)
+status: executed
 date: 2026-10-22
 description: "The readiness fixes: what the audit executed end to end (supersede remedy, hygiene, the staged venture pool) and the Chair's remaining actions with their exact commands — the four-step isolation procedure the earlier record got wrong (apply does not create the agent user; the root script does, and the broker unit must exist before agents can reach the organization)."
 tags: [readiness, chair-actions, isolation, hygiene]

@@ -1,7 +1,7 @@
 ---
-status: proposed (successor to the 2026-10-24 outline, which lives in the operator's overlay)
+status: executed
 date: 2026-10-25
-description: "The outline-plan for the remaining implementation gaps, re-measured the day after the predecessor's own execution audit. The re-measurement reopened two rows this record's own first draft had wrongly closed (its lint reading measured a scratch home, which cannot see instance state; one reopened row is a new gap, F1, whose repair migration ships in the same commit); the staffing red-team landed between the two measurements and changed the plan's own gates (a routine is now staffed before it is lit); the install-time lifecycle fix landed and A1's step 0 can no longer rot in /tmp. Every fix-command this record names was verified by running --help against the live registry before it was written down."
+description: "The outline-plan for the remaining implementation gaps, re-measured the day after the predecessor's own execution audit. The re-measurement reopened two rows this record's own first draft had wrongly closed (its lint reading measured a scratch home, which cannot see instance state; one reopened row is a new gap, F1, whose repair migration ships in the same commit); the staffing red-team landed between the two measurements and changed the plan's own gates (a routine is now staffed before it is lit); the install-time lifecycle fix landed and A1's step 0 can no longer rot in /tmp. Every fix-command this record names was verified by running --help against the live registry before it was written down. — successor to the 2026-10-24 outline, which lives in the operator's overlay"
 tags: [outline, plan, gaps, isolation, scheduling, jcode, inbound, staffing]
 supersedes: the 2026-10-24 remaining-gaps outline, which lives in the operator's overlay (archived there 2026-10-25 in the overlay's docs/archive/, with a tombstone)
 related: []

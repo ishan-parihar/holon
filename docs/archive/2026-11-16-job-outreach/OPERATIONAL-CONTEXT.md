@@ -21,7 +21,7 @@ asserts it stays that way.
 ## 2. What was broken when this started, and is now fixed
 
 Four defects made the job pipeline structurally unable to see its own work. All four are repaired
-on the live instance at `/home/ishanp/holon`.
+on the live instance at `~/holon`.
 
 | # | defect | evidence before | after |
 |---|---|---|---|
@@ -41,7 +41,7 @@ column. It is still a tautology. That is a decision for you: repoint it or retir
 
 ## 3. What was built
 
-All of it lives in the instance at `/home/ishanp/holon`.
+All of it lives in the instance at `~/holon`.
 
 ### 3.1 offer-desk — `capabilities/offer-desk/`
 
@@ -248,7 +248,7 @@ rubric silently changes its scores.
 ## 10. How to verify any of this
 
 ```sh
-H=/home/ishanp/holon; PY=/home/ishanp/organism/mcp-venv/bin/python
+H=~/holon; PY=~/organism/mcp-venv/bin/python
 
 # the repaired pipeline
 $PY $H/capabilities/infra/scripts/engine_lib.py phase-evidence --domain job --phase enrich

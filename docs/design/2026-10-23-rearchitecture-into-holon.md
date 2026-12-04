@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Re-architecting the five systems into Holon — the final plan
 
 **Written 2026-10-23T23:22Z.** This is the third revision, and it supersedes the two

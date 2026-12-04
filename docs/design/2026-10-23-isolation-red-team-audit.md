@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # The isolation red-team audit — measured, and the gap in its operationalization
 
 Status: 2026-10-23. Live instance `$HOLON_HOME` (read-only). Repo public `793f60e`.

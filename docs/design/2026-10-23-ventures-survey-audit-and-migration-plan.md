@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Ventures survey audit and migration plan
 
 **Scope:** read-only survey of the B-side ventures corpus plus the Paperclip live

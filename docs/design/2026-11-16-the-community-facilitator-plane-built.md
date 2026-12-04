@@ -1,3 +1,8 @@
+---
+status: built
+date: 2026-11-16
+---
+
 # The community facilitator plane — the built implementation, and the CRM as its interaction surface
 
 **Status:** built and verified in the live instance (`$HOLON_HOME`). The operation is declared and

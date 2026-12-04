@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # Packet — architectural-leads (Phase 4)
 
 **Pool:** `organism/organism/ventures/architectural-leads`
@@ -71,10 +76,10 @@ hazard is purely the status field.
 ## The `$HOME` corruption was repaired, not merely found
 
 The survey resolved 8 conflicts in this pool's files where the VPS had written a
-literal double-slash expansion (`$HOME//home/ishanp/cron/jobs.json`) while the
+literal double-slash expansion (`$HOME//home/<user>/cron/jobs.json`) while the
 local copy carried the correct portable `$HOME/cron/jobs.json`. Local's version
 won in the convergence merge `ed8d379b6a`. **Verify the repaired state held**: a
-corpus-wide scan now finds **0** files containing `/home/ishanp`. If any remain in
+corpus-wide scan now finds **0** files containing `/home/`. If any remain in
 this pool, they are new writes since the merge.
 
 ## Deliver

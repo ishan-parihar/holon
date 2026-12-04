@@ -1,7 +1,12 @@
+---
+status: executed
+date: 2026-11-25
+---
+
 # Outline — the remaining gaps, and why the estate is not autonomous
 
 2026-11-25. Written after a `/ponytail-audit` pass over the tree **and** a read-only measurement
-of the live instance (`HOLON_HOME=/home/ishanp/holon`). Every number below is measured, not
+of the live instance (`HOLON_HOME=~/holon`). Every number below is measured, not
 inferred; the commands are named so the next session re-derives them instead of trusting them.
 
 **The owner's question first, because it is the one that matters:** the system was supposed to be

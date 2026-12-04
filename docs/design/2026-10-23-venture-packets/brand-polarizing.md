@@ -1,4 +1,9 @@
-# Packet — brand-polarizing (Phase 5)
+---
+status: executed
+date: 2026-10-23
+---
+
+# Packet — brand-polarizing venture: the undercurrent research surface (Phase 5)
 
 **Pool:** `organism/organism/ventures/brand-polarizing`
 **Charter:** Polarizing brand surface (undercurrent).

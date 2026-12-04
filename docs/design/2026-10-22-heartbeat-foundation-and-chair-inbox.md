@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-22
+---
+
 # Holon: the heartbeat, `holon-agent`, and your two-faceted channel
 
 Status: measured, fixed where the fix is the kernel's, offered where it is yours

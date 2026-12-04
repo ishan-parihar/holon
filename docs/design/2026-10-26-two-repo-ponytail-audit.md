@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-26
+---
+
 # /ponytail-audit: the two repos and their integration seam
 
 Status: **audit only — nothing applied.**

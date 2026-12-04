@@ -3,7 +3,7 @@
 @@ -56,7 +56,7 @@
  # Both roots are needed: config/jobs live at the checkout root, the system
  # pools one level deeper.
- CHECKOUT_ROOT = Path("/home/ishanp/holon")
+ CHECKOUT_ROOT = Path("~/holon")
 -POOL_ROOT = CHECKOUT_ROOT / "organism"
 +POOL_ROOT = CHECKOUT_ROOT / "departments"
  # Kept as an alias for back-compat with callers that import these names.

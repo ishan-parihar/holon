@@ -170,7 +170,7 @@ reader does not attribute it to this record.
 
 ### A6 — P3, tested: a tracked suite hard-codes the operator's instance path and opens it read-write
 
-`tests/test_rule_coupling.py:21` sets `INSTANCE = Path("/home/ishanp/holon")` — the
+`tests/test_rule_coupling.py:21` sets `INSTANCE = Path("~/holon")` — the
 default instance location on the author's machine — and `setUp` opens it through
 `Kernel(Home(INSTANCE))`, which connects `work.db` **read-write** (the WAL pragma at
 `holon/core/db.py:55` fails on any read-only or absent home). Every test in the module

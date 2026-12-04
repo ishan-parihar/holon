@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-23
+---
+
 # The Chair channel as a live control surface — architecture, measured
 
 Status: 2026-10-23. Repo `cf26467`. Live instance `$HOLON_HOME`.

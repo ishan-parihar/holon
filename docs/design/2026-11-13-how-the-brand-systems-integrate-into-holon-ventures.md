@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-13
+---
+
 # How the brand systems integrate into the Holon ventures — 2026-11-13
 
 **The question.** The two brand pools (`brand-integrating` — "Ishan Parihar", and

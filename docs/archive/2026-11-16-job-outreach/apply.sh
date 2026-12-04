@@ -15,7 +15,7 @@
 
 set -uo pipefail
 
-HOLON="${HOLON_HOME:-/home/ishanp/holon}"
+HOLON="${HOLON_HOME:-$HOME/holon}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE="$HOLON/capabilities/infra/scripts/engine_lib.py"
 SHIMS=(

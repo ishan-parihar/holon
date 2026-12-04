@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-24
+---
+
 # The port, answered in three parts
 
 **Written 2026-10-24T00:17Z, after the Chair's rulings.** Three questions were asked and

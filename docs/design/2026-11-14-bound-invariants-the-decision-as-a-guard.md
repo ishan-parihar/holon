@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-14
+---
+
 # Bound invariants: the decision as a guard — 2026-11-14
 
 **The question.** The organism carried 67 architecture decisions (ADs) and 29 regression

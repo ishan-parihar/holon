@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-05
+---
+
 # The Chair's four decisions, executed (2026-11-05)
 
 **Status: executed.** The 2026-10-31 remaining-gaps outline left four rows that were not

@@ -1,3 +1,8 @@
+---
+status: executing
+date: 2026-11-15
+---
+
 # Module segregation and the AD/RG coupling: the architecture
 
 **Date:** 2026-11-15 · **Status:** design, first section executed · **Scope:** the Holon instance

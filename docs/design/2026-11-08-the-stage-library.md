@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-11-08
+---
+
 # The stage library: KosmOS → the Life-OS, and what it found
 
 2026-11-08. The first deliverable of the approved plan. No kernel code changed, no guard

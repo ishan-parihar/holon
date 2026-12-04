@@ -1,3 +1,8 @@
+---
+status: executed
+date: 2026-10-22
+---
+
 # The heartbeat, the channel, and the live activation — measured
 
 Status: 2026-10-22T20:46Z. Live instance `$HOLON_HOME`. Repo public `563bb2c` · 598 tests ·
