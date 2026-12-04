@@ -533,6 +533,61 @@ class Breaker:
             "UPDATE automation_gates SET state='gated', probe_at=NULL, gated_at=? "
             "WHERE subject_key=? AND stage=?", (now(), subject, stage))
 
+    # ── orphan gates: the unreleasable legacy population ─────────────────────────
+    #
+    # A gate recorded before `check_id` binding existed has `check_id IS NULL`, and
+    # `enter_probing` refuses to open a gate that names no check -- correctly, because a gate that
+    # opens on nothing is the old clock-ladder's failure in new clothing. So those gates could only
+    # be opened by the Chair's `release()`, one subject at a time, forever: measured as 63
+    # unreleasable gates on the live estate. Two deterministic paths clear them -- BIND a check by
+    # subject kind so the normal probe path can release them, and RELEASE the whole legacy backlog
+    # in bulk for the gates that predate binding and name no check at all.
+
+    # The check whose passing re-arms a gate, by the KIND of subject it is about. A schedule gate
+    # is about a schedule that stopped firing; an adopted gate is about a unit that is failing.
+    ORPHAN_CHECK_BY_KIND = {"schedule": "schedule.stalled", "adopted": "unit.failed"}
+
+    def bind_orphan_checks(self) -> int:
+        """Bind a deterministic check to every open gate whose `check_id` is empty. Returns the count.
+
+        Only kinds with a known re-arm check are bound (see `ORPHAN_CHECK_BY_KIND`); the rest are
+        left for the bulk release, because inventing a check name for them would make `check_id`
+        decorative -- the exact failure the column exists to prevent.
+        """
+        n = 0
+        for row in self.gated_subjects():
+            if (row.get("check_id") or "").strip():
+                continue
+            kind = row["subject_key"].split(":", 1)[0] if ":" in row["subject_key"] else ""
+            check = self.ORPHAN_CHECK_BY_KIND.get(kind)
+            if not check:
+                continue
+            self.conn.execute(
+                "UPDATE automation_gates SET check_id=? "
+                "WHERE subject_key=? AND stage=? AND (check_id IS NULL OR check_id='')",
+                (check, row["subject_key"], row["stage"]))
+            n += 1
+        return n
+
+    def release_orphans(self, *, by: str = "chair") -> list[str]:
+        """Release EVERY open gate that names no check (the unreleasable legacy backlog) to one probe.
+
+        Returns the subject keys released. Deterministic and idempotent: a gate with no `check_id`
+        cannot be re-armed by a probe passing, so this is the clean-up path for gates recorded
+        before binding existed -- the alternative was releasing them one `lifecycle release` at a
+        time. A gate that DOES name a check is left alone: it has a repair, and the probe path owns
+        it.
+        """
+        rows = self.conn.execute(
+            "SELECT subject_key FROM automation_gates WHERE state IN ('gated','probing') "
+            "AND (check_id IS NULL OR check_id='') ORDER BY subject_key").fetchall()
+        for (subject,) in rows:
+            self.conn.execute(
+                "UPDATE automation_gates SET state='probing', probe_at=?, note=? "
+                "WHERE subject_key=? AND (check_id IS NULL OR check_id='')",
+                (now(), f"{by} bulk-released an orphan gate (no bound check)", subject))
+        return [r[0] for r in rows]
+
 # ── the join from a run to its subject ────────────────────────────────────────
 #
 # The breaker is keyed on what keeps failing, and a run does not know what that is: it knows its
