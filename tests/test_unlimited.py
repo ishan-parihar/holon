@@ -342,7 +342,9 @@ class AWakeRefusalNamesTheGateCase(unittest.TestCase):
         """
         import inspect
         from holon.execution.service import Kernel
-        whole = inspect.getsource(Kernel)
+        # F6: the arms live in the kernel_* mixins now, so the class body alone no
+        # longer contains them -- walk the MRO and count across every source.
+        whole = "".join(inspect.getsource(c) for c in Kernel.__mro__ if c is not object)
         self.assertEqual(2, whole.count("_refusal_sentence(emp, employee_id, stage, why)"),
                          "the refusal arms must BOTH finish through the one helper: the wake arm "
                          "at `if task_id is None:` and the claim arm -- two occurrences, or one of "
