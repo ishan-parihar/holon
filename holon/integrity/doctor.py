@@ -10,6 +10,7 @@ import json
 import subprocess
 import re
 import os
+import shutil
 import sqlite3
 import stat
 from datetime import datetime, timedelta, timezone
@@ -1349,6 +1350,24 @@ def cold_start(k) -> list[dict]:
         add("error", "coldstart.backup",
             f"{', '.join(unnamed)}/ is instance state no backup rule carries: take a backup "
             "before anything else writes there, or the tree is not in the copy")
+
+    # 7. the watchdog: the N-1 survivor. A heartbeat install whose out-of-tick watchdog unit
+    #    is missing has NO instrument that survives a wedged or dead tick -- the exact gap that
+    #    let the 2026-11-23 outage reach nobody. This is a STATIC config check (is the unit
+    #    installed and enabled?), so the in-tick doctor can raise it while the tick is alive; a
+    #    dead tick cannot, which is why the unit must exist in the first place.
+    if shutil.which("systemctl"):
+        _tick = subprocess.run(["systemctl", "--user", "is-enabled", "holon-tick.timer"],
+                               capture_output=True, text=True)
+        if _tick.stdout.strip() == "enabled":
+            _wd = subprocess.run(["systemctl", "--user", "is-enabled", "holon-watchdog.timer"],
+                                 capture_output=True, text=True)
+            if _wd.stdout.strip() != "enabled":
+                add("error", "watchdog.present",
+                    "the heartbeat timer is enabled but `holon-watchdog.timer` is not: nothing "
+                    "survives a wedged or dead tick to raise the alarm (the N-1 gap that let the "
+                    "2026-11-23 outage reach nobody). Install it: `holon install --heartbeat`, or "
+                    "`systemctl --user enable --now holon-watchdog.timer`")
     return out
 
 

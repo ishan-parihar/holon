@@ -30,6 +30,10 @@ class HealPlanSeverity(unittest.TestCase):
         got = heal.plan([{"severity": "error", "check": "code.root", "message": "stale"}], [])
         self.assertTrue(any(a["kind"] == "auto" for a in got))
 
+    def test_watchdog_present_is_a_chair_act(self):
+        # Installing a host unit is an operator act, not an agent repair (which would starve).
+        self.assertEqual(heal.classify({"check": "watchdog.present"}), "chair")
+
 
 class ScheduleDiagnostics(unittest.TestCase):
     """A schedule row with cumulative `missed` must not be reported as a dead clock when the
