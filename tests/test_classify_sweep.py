@@ -159,7 +159,9 @@ class RateLimitClassified(unittest.TestCase):
             "rate_limit")
 
     def test_a_plain_non_zero_exit_is_still_command_error(self):
-        self.assertEqual(self._classify('boom\n[exit] 3'), "command_error")
+        # the signature is the driver's own header pair -- `[cwd]` then `[exit]` -- so a bare
+        # `[exit]` line (an inner probe's) is deliberately NOT enough (measured 2026-11-25)
+        self.assertEqual(self._classify('boom\n[cwd] /tmp/work\n[exit] 3'), "command_error")
 
     def test_rate_limit_is_in_the_vocabulary(self):
         """A class outside vocab.FAILURE_CLASSES is rewritten to 'unknown' by _known()."""

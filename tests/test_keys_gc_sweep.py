@@ -25,8 +25,9 @@ class TheHeartbeatSweepsOrphanKeys(KernelCase):
         # point the key dir at a scratch dir we control; the running instance's own key is
         # `mine.chair`, and a SEPARATE orphan file (`deadbeef.chair`) is the sweep target — it must
         # not be this instance's key, or `keys.plan` keeps it.
+        # KernelCase already made `self.keydir` (tmp/keys, mode 700) and pointed
+        # HOLON_CHAIR_KEY_FILE at its chair.key; add this instance's live key beside it.
         self.keydir = self.tmp / "keys"
-        self.keydir.mkdir()
         os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.keydir / "mine.chair")
         (self.keydir / "mine.chair").write_text("hck_live\n")
         os.chmod(self.keydir / "mine.chair", 0o600)

@@ -40,7 +40,7 @@ class Security(KernelCase):
         self.assertEqual(rc, 0)
         self.assertIn("open mode", err)
         rc, data, _ = self.cli("init")
-        key = self.tmp / "chair.key"
+        key = self.keydir / "chair.key"   # KernelCase points HOLON_CHAIR_KEY_FILE here
         self.assertEqual(data["chair_key"], str(key))
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
         self.assertEqual(self.cli("task", "add", "x2", "--intent", "y", "--dept", "eng")[0], 0)

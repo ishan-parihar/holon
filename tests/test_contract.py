@@ -38,7 +38,9 @@ class AnAnnotationCannotVoidTheResultCase(unittest.TestCase):
 
     def test_a_malformed_learning_is_dropped(self):
         env = {"decision": "approve", "note": "ok",
-               "learnings": [{"content": "good"}, {"kind": "fact"}, "not-a-dict"]}
+               # a bare STRING is a valid learning (memory.consolidate's documented form);
+               # the malformed entry is a non-string, non-dict
+               "learnings": [{"content": "good"}, {"kind": "fact"}, 123]}
         out = contract._repair_annotations(env)
         self.assertEqual([e["content"] for e in out["learnings"]], ["good"],
                          "entries with no readable text are dropped, not fatal")

@@ -21,7 +21,7 @@ run still cannot see.
 
 from pathlib import Path
 
-from holon import cli
+from holon.execution import ventures
 from holon.execution.ventures import _would_refuse
 from tests.helpers import KernelCase
 
@@ -54,7 +54,7 @@ class ArgumentRefusalsAreReported(KernelCase):
         (pool / "cron-jobs" / "unstated-job.md").write_text(
             "---\nname: unstated-job\nstatus: \n---\n\n## Purpose\nDo the thing.\n"
         )
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         self.assertNotIn("unstated-job", [s["title"] for s in out.get("skipped", [])],
                          "a protocol declaring no schedule is not refused as an argument defect")
 
@@ -63,7 +63,7 @@ class ArgumentRefusalsAreReported(KernelCase):
         The dry run must say so, and it must not consult the decision model to do it,
         because the decision model can be off, rate-limited, or absent."""
         pool, rows = self._protocol_with_cron("unparseable", "not a cron")
-        out = cli.venture_import(pool, "t", dry_run=True, k=self.k)
+        out = ventures.venture_import(self.k, pool, "t", dry_run=True)
         refusals = out.get("skipped", [])
         self.assertIn("unparseable", [s["title"] for s in refusals],
                       "a protocol whose cron does not parse is refused, and named as such")
@@ -197,8 +197,8 @@ class ModelDependentRefusalsArePredicted(KernelCase):
             per_day = self.k._per_day(cron)
             dept = f"t{per_day}"      # an import does not replace a department, so each needs its own
             pool = self._pool("cadence", cron)
-            dry = cli.venture_import(pool, dept, dry_run=True, k=self.k)
-            app = cli.venture_import(pool, dept, dry_run=False, k=self.k)
+            dry = ventures.venture_import(self.k, pool, dept, dry_run=True)
+            app = ventures.venture_import(self.k, pool, dept, dry_run=False)
             self.assertEqual(
                 sorted(s["title"] for s in app["skipped"]),
                 sorted(s["title"] for s in dry["skipped"]),
@@ -213,8 +213,8 @@ class ModelDependentRefusalsArePredicted(KernelCase):
         `source: off` with `lane: None` rather than raising."""
         self.assertFalse(self.k.decider.on, "this guard is about the model being off")
         pool = self._pool("frequent", "*/5 * * * *")
-        dry = cli.venture_import(pool, "t", dry_run=True, k=self.k)
-        app = cli.venture_import(pool, "t", dry_run=False, k=self.k)
+        dry = ventures.venture_import(self.k, pool, "t", dry_run=True)
+        app = ventures.venture_import(self.k, pool, "t", dry_run=False)
         self.assertIn("frequent", [s["title"] for s in dry["skipped"]],
                       "the survey names the cadence refusal with the model off")
         self.assertEqual(app["operations"], 0)
@@ -229,8 +229,8 @@ class ModelDependentRefusalsArePredicted(KernelCase):
             "lane": "script", "confidence": 0.92, "external_p": None, "source": "stub",
             "model_lane": "script", "probabilities": None, "error": None}
         pool = self._pool("scriptish", "0 9 * * 1")
-        dry = cli.venture_import(pool, "t", dry_run=True, k=self.k)
-        app = cli.venture_import(pool, "t", dry_run=False, k=self.k)
+        dry = ventures.venture_import(self.k, pool, "t", dry_run=True)
+        app = ventures.venture_import(self.k, pool, "t", dry_run=False)
         self.assertIn("looks deterministic", self._reason(dry, "scriptish"))
         self.assertEqual(app["operations"], 0)
 
@@ -243,8 +243,8 @@ class ModelDependentRefusalsArePredicted(KernelCase):
         for name, cron in (("bad", "nonsense"), ("fast", "*/5 * * * *"), ("ok", "0 9 * * 1")):
             (pool / "cron-jobs" / f"{name}.md").write_text(
                 f"---\nname: {name}\nstatus: active\nschedule: '{cron}'\n---\n\n## Purpose\nDo the thing.\n")
-        dry = cli.venture_import(pool, "t", dry_run=True, k=self.k)
-        app = cli.venture_import(pool, "t", dry_run=False, k=self.k)
+        dry = ventures.venture_import(self.k, pool, "t", dry_run=True)
+        app = ventures.venture_import(self.k, pool, "t", dry_run=False)
         self.assertEqual(dry["protocols"], 3)
         self.assertEqual(sorted(s["title"] for s in dry["skipped"]), ["bad", "fast"])
         self.assertEqual(app["operations"], 1)

@@ -1179,20 +1179,26 @@ class HandClosedIncidents(KernelCase):
         the `incident.guard` warning on every doctor pass, and the warning named a command the
         Chair must run by hand five times — for closes this mechanism had made correctly every
         other time. The re-check for a doctor incident genuinely exists (the check that just
-        reported clean), so the same waiver is recorded."""
+        reported clean), so the same waiver is recorded.
+
+        UPDATED 2026-11-24 (f118ddd): `incident.guard` now scopes "doctor reports" titles OUT
+        entirely — the doctor check that opened the incident IS the re-check, so no guard or
+        waiver is owed and the finding never fires. The sweep still records the waiver as the
+        audit trail, and the assertion that matters is unchanged: doctor stays silent."""
         first = self._done_doctor_incident("isolation.off")
 
         title = "Incident: doctor reports isolation.off"
         before = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
-        self.assertTrue(any(title in f["message"] for f in before),
-                        f"the hand-closed incident is warned about: {before}")
+        self.assertFalse(any(title in f["message"] for f in before),
+                         f"a doctor-reports incident is structural: the check re-runs itself, "
+                         f"so incident.guard stays silent: {before}")
 
         waived = [t for t in self.k.triggers() if t.get("incident") == first]
 
-        self.assertTrue(waived, f"the sweep records the waiver the close never got: {waived}")
+        self.assertTrue(waived, f"the sweep still records the waiver as the audit trail: {waived}")
         after = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
         self.assertFalse(any(title in f["message"] for f in after),
-                         f"the warning is gone once the waiver exists: {after}")
+                         f"and the warning stays gone: {after}")
 
     def test_the_sweep_never_waives_an_incident_the_chair_wrote(self):
         """Only the population this mechanism opened. An incident the Chair wrote by hand may

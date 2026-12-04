@@ -590,8 +590,7 @@ class TheDossierSweepReachesEveryRowCase(KernelCase):
         refs = []
         for i in range(n):
             s = self.k.schedules.add("wake", f"17 {i} * * *", employee_id=self.hod, stage="plan")
-            self.k.lifecycle.declare("wake", s["id"], actor="chair")
-            self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
+            # schedules.insert declares the lifecycle row itself, already at `testing`
             refs.append(s["id"])
         self.k.wconn.execute("UPDATE automation_lifecycle SET since='2026-11-21 01:23:07' "
                              "WHERE state='testing'")
@@ -638,8 +637,6 @@ class TheDossierSweepReachesEveryRowCase(KernelCase):
     def test_a_sweep_with_one_row_does_not_spin(self):
         """The rotation must not divide by zero or loop when the selection is tiny."""
         s = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.hod, stage="plan")
-        self.k.lifecycle.declare("wake", s["id"], actor="chair")
-        self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
         self.k.wconn.commit()
         for _ in range(3):
             out = self.k._sweep_dossiers(limit=5, refresh_probed=True)
@@ -663,8 +660,6 @@ class AProofThatCannotLapseIsNotEvidenceCase(KernelCase):
 
     def _schedule(self):
         s = self.k.schedules.add("wake", "17 4 * * *", employee_id=self.hod, stage="plan")
-        self.k.lifecycle.declare("wake", s["id"], actor="chair")
-        self.k.lifecycle.set_state("wake", s["id"], "testing", actor="chair")
         self.k.wconn.execute("UPDATE automation_lifecycle SET probed=1 WHERE ref=?", (s["id"],))
         self.k.wconn.commit()
         return s

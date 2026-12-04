@@ -74,7 +74,7 @@ class NoFixtureInTheRepo(unittest.TestCase):
         sandbox_before = planted(sandbox)
         proc = subprocess.run(
             [sys.executable, "-m", "unittest",
-             "tests.test_bylaws.Bylaws.test_the_reachable_command_question_does_not_depend_on_the_cwd"],
+             "tests.test_bylaws.BylawsManifest.test_the_reachable_command_question_does_not_depend_on_the_cwd"],
             cwd=str(sandbox), capture_output=True, text=True, timeout=900,
             env={**os.environ, "PYTHONPATH": str(REPO)},
         )
