@@ -39,6 +39,7 @@ the one it replaces, and the earlier record is left readable so the reasoning su
 | [`install-script-patterns-2026-10-17.md`](install-script-patterns-2026-10-17.md) | LIVE | Install Script Patterns — Compressed Findings | — |
 | [`RECORDS.md`](RECORDS.md) | LIVE | Records — decisions (AD) and regressions (RG) — Generated zones below are written by genome rec emit; never hand-edit them. Topic → governing record… | — |
 | [`ASKS.md`](kb/ASKS.md) | LIVE | Operator questions and rulings — genome q add "<question>" · genome q rule Q1 "<ruling>" --applied <owner path>. A ruling is done onl… | — |
+| [`TRANSIENTS.md`](kb/TRANSIENTS.md) | LIVE | The transients register — dated records adopted into the genome's transient register (E020); a holding register for dated files not yet promoted to a permanent doc. | — |
 | `2026-10-26-two-repo-ponytail-audit.md` | LIVE | 2026-10-26: the two-repo ponytail audit — the integration seam's defects, measured | — |
 | `2026-11-25-the-operational-thesis.md` | EXECUTING | 2026-11-25: the Life-OS operational thesis — six use cases surveyed against the whole architecture, the five transit mechanisms, the waves that build them, and the execution record. Its §7.17 names the four empty relations that remain (Focus, Direction, Condenses Into, Areas.Charter) and §7.20 keeps the record self-consistent with its own retractions. | — |
 | `2026-11-05-the-command-center-red-team.md` | LIVE | 2026-11-05: the Command Center red-team — the defects found by a real run, and the gap list to a full operationalization | — |

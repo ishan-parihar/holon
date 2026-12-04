@@ -531,7 +531,8 @@ class Work:
               task_id: str | None = None, token_hash: str | None = None,
               exclude_depts: list[str] | None = None, smoke_depts: list[str] | None = None,
               max_running: int | None = None,
-              exclude_tasks: list[str] | None = None, kernel: bool = False) -> tuple[dict, dict] | None:
+              exclude_tasks: list[str] | None = None, kernel: bool = False,
+              max_repair_in_flight: int | None = None) -> tuple[dict, dict] | None:
         """Atomically claim the next ready stage this employee may do. A stale execute stage (its plan's
         written paths changed since approval) is cancelled and a fresh plan stage queued instead.
         `max_running`: refuse if the employee already has that many runs in flight (checked atomically).
@@ -622,8 +623,30 @@ class Work:
                           "     AND g.subject_key = 'template:' || substr(t.requested_by, 11)))))")
                     args += list(smoke_depts)
                 if exclude_tasks:
-                    q += f" AND t.id NOT IN ({','.join('?' * len(exclude_tasks))})"
+                    # THE BREAKER HOLDS A SUBJECT, NOT THE REPAIR THAT CLEARS IT. A subject-level
+                    # operational/efficacy gate (raised on a schedule or work) would otherwise
+                    # exclude the very `repair` stage opened to fix it -- the self-sealing
+                    # deadlock. The bypass is scoped to AUTHORIZED remediation: a repair work the
+                    # heal pass opened, marked by its `heal key:` intent. A hand-made repair stage
+                    # is held like any other work. Cordon, max_1_in_flight and the F11 oscillation
+                    # guard still bind it (enforced at heal and claim time); the bounded
+                    # repair-concurrency cap below keeps a failing repair from thrashing.
+                    q += (f" AND (t.id NOT IN ({','.join('?' * len(exclude_tasks))})"
+                          " OR (t.stage='repair' AND t.task_class='repair'"
+                          " AND t.intent LIKE '%heal key:%'))")
                     args += list(exclude_tasks)
+                if max_repair_in_flight is not None:
+                    # BOUNDED REPAIR CONCURRENCY. An authorized repair is claimable only while
+                    # fewer than `max_repair_in_flight` repair runs are going across the estate;
+                    # past the cap the query skips it and picks the next eligible task, so a
+                    # finding that keeps failing cannot buy unbounded bodies. 0 disables repair
+                    # claiming entirely. Per-subject thrash is bounded by the breaker's re-gate on
+                    # failure and the F11 oscillation guard.
+                    q += (" AND (NOT (t.stage='repair' AND t.task_class='repair'"
+                          " AND t.intent LIKE '%heal key:%') OR (SELECT count(*) FROM runs r"
+                          " WHERE r.status='running' AND r.task_id IN (SELECT id FROM tasks"
+                          " WHERE stage='repair')) < ?)")
+                    args += [max_repair_in_flight]
                 row = self.conn.execute(q + " ORDER BY t.priority, t.created_at, t.rowid LIMIT 1", args).fetchone()
                 if row is None:
                     return None
