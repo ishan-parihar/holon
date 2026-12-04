@@ -890,10 +890,12 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if isinstance(stage, str) and missing:
                 raise TransitionError(f"{emp['name']} ({employee_id}) has no role that performs the '{stage}' stage")
         token, token_hash = security.new_token()
+        _mri = (self.config.get("healing", {}) or {}).get("max_repair_in_flight")
         got = self.work.claim(who, stages, driver or (emp["driver"] if emp else None), task_id, token_hash,
                               exclude_depts=self.over_budget(), smoke_depts=self.smoke_blocked(),
                               max_running=max_running,
-                              exclude_tasks=self.backed_off())
+                              exclude_tasks=self.backed_off(),
+                              max_repair_in_flight=_mri if _mri is not None else 2)
         if got is None:
             return None
         node, run = got
