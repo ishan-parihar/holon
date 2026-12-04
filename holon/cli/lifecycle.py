@@ -390,11 +390,23 @@ def cmd_lifecycle_gates(args, k):
         for r in rows) or "nothing is gated")
 
 @command("lifecycle release", "chair",
-         "release a gated automation to ONE probe run: it runs once, and a failure re-locks it",
-         arg("ref"), arg("--stage", default="execute", help="the stage the gate is on"))
+         "release a gated automation to ONE probe run: it runs once, and a failure re-locks it. "
+         "--orphan-gates bulk-releases every gate that names no check (the unreleasable legacy backlog)",
+         arg("ref", nargs="?", help="the gated subject (omit with --orphan-gates)"),
+         arg("--stage", default="execute", help="the stage the gate is on"),
+         arg("--orphan-gates", action="store_true",
+             help="release EVERY open gate with no bound check_id (legacy backlog); ignores ref/--stage"))
 def cmd_lifecycle_release(args, k):
     from holon.execution.breaker import Breaker
     b = getattr(k.work, "breaker", None) or Breaker(k.wconn)
+    if args.orphan_gates:
+        released = b.release_orphans(by=vocab.CHAIR)
+        _out(args, {"released": released},
+             (f"released {len(released)} orphan gate(s) to one probe run: {', '.join(released)}"
+              if released else "no orphan gates to release"))
+        return
+    if not args.ref:
+        raise SystemExit("a ref is required unless --orphan-gates is given")
     ok = b.release(args.ref, args.stage, by=vocab.CHAIR)
     if not ok:
         raise SystemExit(f"{args.ref} is not gated at {args.stage}; nothing to release")
