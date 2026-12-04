@@ -610,8 +610,16 @@ class Work:
                     # were smoke-blocked, so nothing could ever claim the repair. Remediation is
                     # the one lane a smoke gate must never hold; budget ceilings (`exclude_depts`)
                     # still bind it, because a runaway bound is not a measurement of brokenness.
+                    # A PROBING gate is the same shape one level up: the breaker's half-open
+                    # probe IS the recovery run, and a smoke gate that refuses it re-locks the
+                    # subject forever -- `revert_stale_probes` re-gates after 900 s of silence
+                    # the gate itself caused.
                     q += (" AND (t.stage IN ('repair','retro') OR coalesce(t.dept_id, '') NOT IN "
-                          f"({','.join('?' * len(smoke_depts))}))")
+                          f"({','.join('?' * len(smoke_depts))})"
+                          " OR EXISTS (SELECT 1 FROM automation_gates g WHERE g.state='probing' AND ("
+                          "g.subject_key = 'work:' || t.parent_id"
+                          " OR (t.requested_by LIKE 'recurring:%'"
+                          "     AND g.subject_key = 'template:' || substr(t.requested_by, 11)))))")
                     args += list(smoke_depts)
                 if exclude_tasks:
                     q += f" AND t.id NOT IN ({','.join('?' * len(exclude_tasks))})"

@@ -393,6 +393,25 @@ class Smoke(LaneCase):
         got = self.k.claim("repair", steward, task_id=w["id"])
         self.assertIsNotNone(got, "the repair of the broken surface is the one lane the gate cannot hold")
 
+    def test_a_probing_gate_is_not_starved_by_the_smoke_gate_either(self):
+        """The breaker's half-open probe IS the recovery run: `enter_probing` releases the gate so
+        exactly one run may prove the subject. If the smoke gate refuses that run, the probe
+        produces nothing, `revert_stale_probes` re-gates it after 900 s, and the subject is locked
+        by the very gate meant to free it — the same self-seal as repair, one level up."""
+        flag = self.tmp / "db-up"
+        self.configure(f'[[smoke.dept.eng.checks]]\nname = "db"\ncmd = "test -f {flag}"\ncritical = true\n'
+                       'reason = "the department reads it"\n')
+        w = self.add(title="Probe me", dept="eng")
+        self.k.wconn.execute(
+            "INSERT INTO automation_gates (subject_key, stage, state, mode, streak, gated_at,"
+            " probe_at) VALUES (?,?,?,?,?,?,?)",
+            (f"work:{w['id']}", "plan", "probing", "operational", 1,
+             "2026-12-05T00:00:00.000000Z", "2026-12-05T00:00:00.000000Z"))
+        self.k.wconn.commit()
+        self.k.run_smoke()
+        got = self.k.claim("plan", self.hod, task_id=w["id"])
+        self.assertIsNotNone(got, "the probe run is the recovery; the smoke gate cannot starve it")
+
     def test_an_unset_incident_department_spares_nobody_and_says_so(self):
         """The default is empty, and empty must mean "nobody is spared" rather than "the first
         department" or a silent match on every slug."""
