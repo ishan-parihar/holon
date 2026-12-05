@@ -1397,7 +1397,7 @@ def cold_start(k) -> list[dict]:
                 add("error", "watchdog.present",
                     "the heartbeat timer is enabled but `holon-watchdog.timer` is not: nothing "
                     "survives a wedged or dead tick to raise the alarm (the N-1 gap that let the "
-                    "2026-11-23 outage reach nobody). Install it: `holon install --heartbeat`, or "
+                    "2026-11-23 outage reach nobody). Install the watchdog unit: "
                     "`systemctl --user enable --now holon-watchdog.timer`")
     return out
 
@@ -1628,7 +1628,8 @@ def run(k) -> list[dict]:
     # read must not silence the rest of the doctor.
     try:
         from holon.capabilities import plugins as _plugins
-        from holon import __version__ as _kernel_version
+        import holon
+        _kernel_version = holon.__version__
         for _sev, _chk, _msg in _plugins.findings(k.home, _kernel_version):
             add(_sev, _chk, _msg)
     except Exception:

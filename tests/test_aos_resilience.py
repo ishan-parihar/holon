@@ -1003,8 +1003,8 @@ class TheLedgerIsKeptOnPurpose(KernelCase):
         stamp = (datetime.now(timezone.utc) - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with write_txn(self.k.wconn):
             self.k.wconn.execute(
-                "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, outcome) "
-                "VALUES (?,?,?,?,?,?)", (did, None, None, "research", stamp, DISPATCH_OUTCOMES[0]))
+                "INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at, outcome, finished_at) "
+                "VALUES (?,?,?,?,?,?,?)", (did, None, None, "research", stamp, DISPATCH_OUTCOMES[0], stamp))
         return did
 
     def test_the_ledger_is_kept_until_a_window_is_named(self):

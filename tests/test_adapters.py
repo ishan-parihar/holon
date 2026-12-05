@@ -129,11 +129,17 @@ class Shipped(KernelCase):
         zc.mkdir()
         (zc / "config.toml").write_text('[providers.models.openai.main]\nuri = "http://x"\n\n'
                                         '[agents.assistant]\nmodel_provider = "openai.main"\n')
-        sys.path.insert(0, str(ADAPTERS / "zeroclaw"))
-        try:
-            import install
-        finally:
-            sys.path.pop(0)
+        # Load the zeroclaw installer under a DISTINCT module name. A bare `import install`
+        # with the adapter dir on sys.path caches it as sys.modules['install'] for the rest
+        # of the process, so a later test that imports the repo-root install.py (test_install,
+        # test_supervisor_cutover) would get THIS file -- a cross-test pollution that only
+        # surfaces under `unittest discover` import order.
+        import importlib.util
+        _spec = importlib.util.spec_from_file_location(
+            "zeroclaw_install", ADAPTERS / "zeroclaw" / "install.py")
+        assert _spec is not None and _spec.loader is not None
+        install = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(install)
         print(install.set_notify(self.home.root, None, "telegram", "12345", force=False))
         cfg = tomllib.loads(self.home.config_file.read_text())
         self.assertEqual(cfg["notify"]["command"],
