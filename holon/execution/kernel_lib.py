@@ -471,6 +471,11 @@ DEFAULT_CONFIG = {
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
                   "backup_max_age_days": 7, "backup_keep": 3},
+    # Wave 1: database maintenance + contention. `wal_checkpoint_every_min` keeps the -wal file
+    # bounded (0 = never). `lock_contention_ms` / `lock_contention_busy` are the doctor thresholds
+    # for the `db.lock_contention` check: a single write that waited longer than the former, or more
+    # busy writes than the latter, since the last heartbeat flush, is a warning.
+    "db": {"wal_checkpoint_every_min": 60, "lock_contention_ms": 1000, "lock_contention_busy": 200},
     "pilot": {"depts": []},   # pilot departments: outside-reach floors at G4 — the Chair's call, job by job
     # G4 (the Chair-key-free external intake): [intake.dept.<slug>] names the grade floor and
     # the task classes a department's intake key may file. The key itself lives with the

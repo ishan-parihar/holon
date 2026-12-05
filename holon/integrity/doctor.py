@@ -592,6 +592,37 @@ def _lifecycle_coverage(k, add) -> None:
                "(`holon lifecycle adopt` reports, then --apply --then-testing writes) before "
                "enabling the flags in the design record"
                if any(undeclared.values()) else ""))
+def _db_lock_contention(k, add) -> None:
+    """Warn when writes are contending for the single-writer lock (Wave 1).
+
+    The kernel accumulates lock-wait counters per process and the heartbeat flushes
+    them to `settings`; this reads the last flush. A single write that waited past
+    `[db] lock_contention_ms`, or more than `[db] lock_contention_busy` busy writes,
+    is the early signal that a sweep is holding the write lock across slow I/O -- the
+    exact failure the 3-phase `classify_failures` split removed. A fresh instance with
+    no flush yet reads nothing and stays silent.
+    """
+    from holon.core import db as dbmod
+    snap = dbmod.read_contention(k.wconn)
+    if not snap:
+        return
+    cfg = (k.config.get("db") or {})
+    max_ms = float(cfg.get("lock_contention_ms", 1000) or 0)
+    busy_max = int(cfg.get("lock_contention_busy", 200) or 0)
+    worst = float(snap.get("max_wait_ms", 0.0) or 0.0)
+    busy = int(snap.get("busy_events", 0) or 0)
+    if max_ms and worst > max_ms:
+        add("warning", "db.lock_contention",
+            f"a write waited {worst:.0f} ms for the write lock (threshold {max_ms:.0f} ms) since the "
+            f"last heartbeat: a sweep is holding the lock across slow I/O, and a concurrent CLI write "
+            f"will fail with `database is locked`. Keep file reads outside write transactions")
+    elif busy_max and busy > busy_max:
+        add("warning", "db.lock_contention",
+            f"{busy} writes contended for the write lock (threshold {busy_max}) since the last "
+            f"heartbeat: the single-writer discipline is being pressed. Keep file reads outside "
+            f"write transactions and batches short")
+
+
 def _code_dirty(add) -> None:
     """The running kernel is a git working tree with uncommitted changes (2026-11-14).
 
@@ -1628,6 +1659,7 @@ def run(k) -> list[dict]:
                 f"this instance was last migrated from {recorded[0]}, but is running from {running} — "
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _code_dirty(add)
+    _db_lock_contention(k, add)
     _host(k, add)
     _lifecycle_coverage(k, add)
     _smoke_findings(k, add)

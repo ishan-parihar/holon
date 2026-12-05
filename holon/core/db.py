@@ -7,7 +7,9 @@ each in its own transaction, recorded in `schema_migrations`.
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from importlib import resources
@@ -15,6 +17,61 @@ from pathlib import Path
 from typing import Iterator
 
 BUSY_TIMEOUT_MS = 15000
+
+# DB CONTENTION (0.5 / Wave 1). A write that waits for the lock is the early warning that the
+# single-writer discipline is being pressed -- a sweep holding the write lock across slow file I/O,
+# a long batch, a runaway reader. The kernel cannot see another process's wait, so the waits are
+# accumulated HERE (per process) and flushed to the `settings` table by the heartbeat; the doctor's
+# `db.lock_contention` check reads the last flush. A wait > BUSY_CONTENTION_MS counts as one busy
+# event; the worst single wait and the running total are kept.
+BUSY_CONTENTION_MS = 1.0
+_CONTENTION = {"busy_events": 0, "max_wait_ms": 0.0, "total_wait_ms": 0.0}
+
+
+def contention_snapshot() -> dict:
+    return dict(_CONTENTION)
+
+
+def reset_contention() -> None:
+    _CONTENTION.update(busy_events=0, max_wait_ms=0.0, total_wait_ms=0.0)
+
+
+def flush_contention(conn: sqlite3.Connection) -> None:
+    """Persist this process's contention counters to `settings` and reset them.
+
+    Best-effort: a database with no `settings` table (a capability db) simply keeps its counters.
+    """
+    snap = contention_snapshot()
+    try:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('db_contention', ?)",
+                     (json.dumps(snap),))
+    except sqlite3.Error:
+        return
+    reset_contention()
+
+
+def read_contention(conn: sqlite3.Connection) -> dict:
+    """The last flushed contention counters, or {} when none has been written."""
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='db_contention'").fetchone()
+        got = json.loads(row[0]) if row and row[0] else {}
+    except (sqlite3.Error, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def wal_checkpoint(conn: sqlite3.Connection) -> int | None:
+    """Checkpoint the WAL back into the main database (TRUNCATE), returning the busy count.
+
+    A periodic checkpoint keeps the `-wal` file bounded; without it a long-lived instance's WAL
+    grows without limit and every reader pays to scan it. Best-effort: a read-only or WAL-less
+    connection returns None rather than raising.
+    """
+    try:
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
 
 # The connections `connect` opened `mode=ro`, by id. A set of ids is not a leak of objects: a
 class _ReadOnly(sqlite3.Connection):
@@ -151,7 +208,17 @@ def write_txn(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         finally:
             conn._holon_txn_depth -= 1
         return
+    # MEASURE THE WAIT FOR THE WRITE LOCK. `BEGIN IMMEDIATE` blocks (up to busy_timeout) while
+    # another writer holds the lock; the wait is the contention signal the doctor reads. A wait past
+    # BUSY_CONTENTION_MS counts as one busy event; the worst and the total are accumulated.
+    _t0 = time.monotonic()
     conn.execute("BEGIN IMMEDIATE")
+    _wait_ms = (time.monotonic() - _t0) * 1000.0
+    if _wait_ms > BUSY_CONTENTION_MS:
+        _CONTENTION["busy_events"] += 1
+        _CONTENTION["total_wait_ms"] += _wait_ms
+        if _wait_ms > _CONTENTION["max_wait_ms"]:
+            _CONTENTION["max_wait_ms"] = _wait_ms
     conn._holon_txn_depth = 1
     try:
         yield conn

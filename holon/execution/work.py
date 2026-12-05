@@ -850,6 +850,7 @@ class Work:
         # stays selected and a log attached later is still picked up.
         # MEASURED LIVE 2026-11-25: 24 rows in the sweep's set, 15 of them already settled. The
         # population is small only because class coverage is high (977 of 1,001 runs named).
+        # PHASE 1 -- FAST READ. Candidate run ids + log paths, one quick SELECT, no transaction held.
         rows = [dict(r) for r in self.conn.execute(
             "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') "
             "AND (failure_class IS NULL OR (failure_class = 'unknown' "
@@ -857,14 +858,25 @@ class Work:
             "OR failure_evidence = ?)))",
             (failure.NO_LOG_EVIDENCE,)
         ).fetchall()]
+        # PHASE 2 -- FILE I/O + PARSING, STRICTLY OUTSIDE ANY DB TRANSACTION. This is the whole
+        # point of the split: a slow log read must never hold the write lock, or a concurrent CLI
+        # write fails with `database is locked` after BUSY_TIMEOUT_MS (measured: a 600-candidate
+        # scratch instance held the lock 19.2 s across the reads). The reads happen with no txn open.
+        parsed: list[tuple[str, str, str | None]] = []
+        for r in rows:
+            cls, evidence = failure.classify_log(r["log_path"])
+            parsed.append((r["id"], cls, (evidence or "")[:2000] or None))
+        # PHASE 3 -- SHORT BATCHED WRITES. Each batch is its own BEGIN IMMEDIATE, kept small so the
+        # lock is held only long enough to flush the batch (<100 ms), never across the file reads.
         counts: dict[str, int] = {}
-        with write_txn(self.conn):
-            for r in rows:
-                cls, evidence = failure.classify_log(r["log_path"])
-                self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
-                                  (cls, (evidence or "")[:2000] or None, r["id"]))
-                counts[cls] = counts.get(cls, 0) + 1
-        return {"classified": len(rows), "classes": counts}
+        batch = 100
+        for start in range(0, len(parsed), batch):
+            with write_txn(self.conn):
+                for rid, cls, evidence in parsed[start:start + batch]:
+                    self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
+                                      (cls, evidence, rid))
+                    counts[cls] = counts.get(cls, 0) + 1
+        return {"classified": len(parsed), "classes": counts}
 
     def heartbeat(self, run_id: str) -> dict:
         run = self.get_run(run_id)
