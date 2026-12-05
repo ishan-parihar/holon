@@ -142,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--notion-api-base", help=argparse.SUPPRESS)  # tests
     ap.add_argument("--systemd", action="store_true", help="write the user units; enable the Notion sync")
     ap.add_argument("--heartbeat", action="store_true", help="also enable holon-tick (starts dispatching work)")
+    ap.add_argument("--no-watchdog", action="store_true",
+                    help="skip the out-of-tick watchdog units (installed and enabled by default)")
     ap.add_argument("--no-notion", action="store_true", help="skip the Notion check --repair and push on an "
                     "instance that is already mirrored (the mirror keeps its configuration)")
     ap.add_argument("--systemd-dir", default="~/.config/systemd/user")
@@ -226,9 +228,10 @@ def main(argv: list[str] | None = None) -> int:
         isolated = bool(_Kernel(_Home(home)).isolation)
         names = ["holon-tick.service", "holon-tick.timer"] + (["holon-notion.service"] if notion_cfg.exists() else []) \
             + (["holon-broker.service"] if isolated else [])
-        # N-1: the out-of-tick watchdog ships WITH the heartbeat (it watches the heartbeat's clock).
-        # A heartbeat install without it is the exact gap that let a dead tick go unnoticed.
-        if a.heartbeat:
+        # N-1: the out-of-tick watchdog ships and is enabled BY DEFAULT (0.4) -- it is the one unit
+        # that survives a dead tick to say so, so a heartbeat install without it is the exact gap
+        # that let a dead tick go unnoticed. `--no-watchdog` is the deliberate opt-out.
+        if not a.no_watchdog:
             names += ["holon-watchdog.service", "holon-watchdog.timer"]
         for name in names:
             (dest / name).write_text(unit(name, home, {}))
@@ -253,7 +256,10 @@ WantedBy=default.target
             names.append(f"cloudflared-{TUNNEL}.service")
             print(f"  wrote {dest / names[-1]}")
         if not a.no_start:
-            start = (["holon-tick.timer", "holon-watchdog.timer"] if a.heartbeat else []) \
+            # The watchdog timer is enabled by default (it watches the heartbeat's clock); the tick
+            # timer only with --heartbeat. `--no-watchdog` drops both the units and the enable.
+            start = (["holon-tick.timer"] if a.heartbeat else []) \
+                + (["holon-watchdog.timer"] if not a.no_watchdog else []) \
                 + [n for n in names if "notion" in n or "broker" in n]
             run(["systemctl", "--user", "daemon-reload"], env)
             if start:
@@ -261,8 +267,8 @@ WantedBy=default.target
                 run(["systemctl", "--user", "restart", *[n for n in start if n.endswith(".service")]], env)
                 if "holon-tick.timer" in start:
                     run(["systemctl", "--user", "start", "holon-tick.timer"], env)
-                # N-1: the watchdog is enabled and started with the heartbeat, not left for a
-                # manual step -- the whole gap it closes is "nothing was watching when the tick died".
+                # N-1: the watchdog is enabled and started by default, not left for a manual step --
+                # the whole gap it closes is "nothing was watching when the tick died".
                 if "holon-watchdog.timer" in start:
                     run(["systemctl", "--user", "start", "holon-watchdog.timer"], env)
             if not a.heartbeat:

@@ -60,6 +60,7 @@ class ColdStart(unittest.TestCase):
         self.assertEqual(len(self.fake.ds), 4, "the four Notion databases")
         units = {p.name: p.read_text() for p in (self.tmp / "units").iterdir()}
         self.assertEqual(set(units), {"holon-tick.service", "holon-tick.timer", "holon-notion.service",
+                                      "holon-watchdog.service", "holon-watchdog.timer",
                                       "cloudflared-holon-notion.service"})
         tunnel = (self.tmp / ".cloudflared/holon-notion.yml").read_text()
         for line in ("tunnel: tun-1", "hostname: hooks.example.com", "path: ^/notion/", "http://localhost:8787", 'edge-ip-version: "4"'):
@@ -251,20 +252,14 @@ class AUnitThatCannotLoopForeverCase(unittest.TestCase):
                       "install.py's inline cloudflared unit restarts on failure and needs a limit")
 
 
-class TheWatchdogShipsWithTheHeartbeatCase(unittest.TestCase):
-    """The out-of-tick watchdog is a heartbeat unit, so a heartbeat install must write it.
+class TheWatchdogShipsByDefaultCase(unittest.TestCase):
+    """The out-of-tick watchdog is installed and enabled BY DEFAULT (0.4); `--no-watchdog` opts out.
 
-    MEASURED LIVE 2026-11-23 (`code.dirty`): the installer's unit set gained
-    `holon-watchdog.service` and `holon-watchdog.timer` behind `if a.heartbeat`, and the existing
-    test asserted an EXACT set of units written with no `--heartbeat` flag -- so it passed while
-    covering nothing about the new path. Law 9 is about the change being guarded, not about the suite
-    being green; an exact-set assertion whose input never reaches the new branch is a green light
-    over an untested arm.
-
-    N-1's whole claim is that the watchdog watches the heartbeat's clock: "a heartbeat install
-    without it is the exact gap that let a dead tick go unnoticed." So the guard is that the two
-    claims hold together -- with the heartbeat, the watchdog units are written; without it, they are
-    not, because a watchdog with no heartbeat to watch would alarm on its own absence.
+    MEASURED LIVE 2026-11-23 (`code.dirty`): the watchdog is the one unit that survives a dead
+    tick to say so, so a heartbeat install without it is the exact gap that let a dead tick go
+    unnoticed. It is the default now -- a deliberate `--no-watchdog` is the only way to omit it,
+    and the watchdog's own liveness rule treats a never-ticked young instance as `absent` (no
+    incident), so a default install does not alarm on its own absence.
     """
 
     def _install(self, tmp: Path, *extra: str) -> dict:
@@ -282,20 +277,18 @@ class TheWatchdogShipsWithTheHeartbeatCase(unittest.TestCase):
         units = tmp / "units"
         return {p.name: p.read_text() for p in units.iterdir()} if units.is_dir() else {}
 
-    def test_a_heartbeat_install_writes_the_watchdog_units(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            units = self._install(Path(d), "--heartbeat")
-            self.assertIn("holon-watchdog.service", units,
-                          "the watchdog is what notices a dead tick; a heartbeat without it is N-1")
-            self.assertIn("holon-watchdog.timer", units)
-
-    def test_without_the_heartbeat_there_is_nothing_to_watch(self):
-        """A watchdog with no heartbeat to watch would alarm on its own absence, so the units must
-        not be written -- the flag is the honest gate, not a default."""
+    def test_the_watchdog_units_are_written_by_default(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             units = self._install(Path(d))
+            self.assertIn("holon-watchdog.service", units,
+                          "the watchdog is what survives a dead tick; it is on by default")
+            self.assertIn("holon-watchdog.timer", units)
+
+    def test_no_watchdog_is_the_deliberate_opt_out(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            units = self._install(Path(d), "--no-watchdog")
             self.assertNotIn("holon-watchdog.service", units)
             self.assertNotIn("holon-watchdog.timer", units)
 
