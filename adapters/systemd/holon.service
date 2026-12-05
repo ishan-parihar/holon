@@ -1,0 +1,38 @@
+[Unit]
+# The SINGLE host unit (Phase 3). It replaces the per-tick `holon-tick.service`
+# oneshot and the fragmented per-automation `holon-*` units with one long-lived
+# daemon that supervises the kernel's background services (the tick loop, the
+# broker, channel adapters) and a bounded dispatch pool.
+#
+# `Type=notify`: the daemon sends `READY=1` over `NOTIFY_SOCKET` once its children
+# are up; `WatchdogSec` is the out-of-band liveness ping the daemon answers with
+# `WATCHDOG=1` (the N-1 backstop is still `holon-watchdog.{service,timer}`, which
+# reads `.clock/last_tick` and survives a wedged daemon).
+Description=Holon supervisor: the single daemon that runs the organization
+After=network-online.target
+Wants=network-online.target
+# A crash-loop must end in `failed`, not spin forever: the daemon's own child
+# breaker handles the children; this handles the daemon itself.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+Documentation=man:holon(1)
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+Environment=HOLON_HOME=%h/holon
+# systemd's user PATH omits per-user bin dirs; harness CLIs (and `holon` itself) usually live there.
+Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# `holon supervisor` is a kernel command: it authenticates with the Chair key file
+# created by `holon init`. Set HOLON_CHAIR_KEY_FILE if you keep it elsewhere.
+ExecStart=/usr/bin/env holon supervisor
+Restart=always
+RestartSec=5
+# Graceful shutdown: SIGTERM drains the pool and stops the children within
+# [supervisor] drain_timeout_s, then exits; escalate to SIGKILL only past that.
+KillSignal=SIGTERM
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

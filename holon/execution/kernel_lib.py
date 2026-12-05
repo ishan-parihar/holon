@@ -622,6 +622,17 @@ DEFAULT_CONFIG = {
     # [smoke.dept.<slug>] file = "<toml with [[checks]]>" per department; a critical failure blocks the
     # department's agents until it passes; results are cached for every_min
     "smoke": {"checks": [], "every_min": 30, "timeout_s": 60},
+    # the single-daemon supervisor (Phase 3): one long-lived `holon supervisor` that
+    # replaces the per-tick `holon-tick.service` oneshots and the per-automation host
+    # units. `max_workers` bounds the dispatch pool (20-50 in production); `tick_every_s`
+    # is the in-daemon sweep cadence (the old 2-minute tick); `drain_timeout_s` bounds the
+    # graceful-shutdown drain; `restart_backoff_s`/`restart_backoff_max_s` and
+    # `restart_breaker` bound child restarts so a crash-loop cannot spin forever;
+    # `watchdog_every_s` is the in-daemon `WATCHDOG=1` ping cadence (0 = off, the
+    # out-of-tick `holon-watchdog` timer is the N-1 backstop either way).
+    "supervisor": {"max_workers": 24, "per_dept_fairness": 0, "tick_every_s": 120,
+                   "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
+                   "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0},
 }
 OBJECTIVE_PLAN = (
     "This work is an objective: an outcome the organization pursues over time, judged by the key results in its "

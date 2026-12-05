@@ -341,6 +341,11 @@ from .plugins import (
     cmd_plugin_upgrade,
 )
 
+from .supervisor import (
+    cmd_supervisor,
+    cmd_supervisor_tick_loop,
+)
+
 from ._dispatch import (
     _DefaultsFormatter,
     _allowed,
