@@ -8,11 +8,13 @@ dispatch records, worktree salvage and `_spawn`. Every method is a `Kernel` meth
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from holon.core import vocab
 from holon.core.db import now, write_txn
@@ -641,8 +643,23 @@ class DispatchMixin:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 os.close(lock_fd)
+                # THE LOCK IS BUSY. `flock` already releases on process death, so a busy lock is a
+                # LIVE holder -- either a tick in flight (normal) or a HUNG one (the failure mode
+                # nothing surfaced). Read the holder's pid + start time and, if it has held the lock
+                # past `[healing] tick_lock_ttl_s`, open a `tick.lock_hung` incident instead of
+                # silently returning `{"busy": True}` forever.
+                self._tick_lock_busy(lock_path)
                 return {"busy": True, "swept": [], "orphaned": 0, "triggered": 0, "fired": [],
                         "notified": 0, "delivered": 0, "salvaged": 0, "trigger_failures": []}
+            # ACQUIRED: record who holds the lock and since when, so the next tick that finds it busy
+            # can tell a wedged holder from one in flight. Best-effort: a lock that cannot be stamped
+            # still serialises (the flock is the lock); the stamp is only for the hung-holder alarm.
+            try:
+                os.ftruncate(lock_fd, 0)
+                os.write(lock_fd, json.dumps({"pid": os.getpid(), "since": now()}).encode("utf-8"))
+                os.fsync(lock_fd)
+            except OSError:
+                pass
         try:
             return self._tick_locked(foreground)
         finally:
@@ -652,6 +669,41 @@ class DispatchMixin:
                 except OSError:
                     pass
                 os.close(lock_fd)
+
+    def _tick_lock_busy(self, lock_path: Path) -> None:
+        """A tick found `.tick.lock` held: alarm if the live holder has held it past the TTL.
+
+        `flock` auto-releases on process death, so the holder is alive; the real failure is a tick
+        that is running but WEDGED. The holder writes `{"pid", "since"}` into the lock file while it
+        holds it; if `now - since` exceeds `[healing] tick_lock_ttl_s` this opens a `tick.lock_hung`
+        incident (deduped by `_incident`) rather than returning busy on every tick forever. A lock
+        with no readable stamp (a holder that predates stamping, or a foreign writer) is left alone:
+        an unstamped lock is not proof of a hang. 0 TTL disables the alarm.
+        """
+        ttl = int((self.config.get("healing") or {}).get("tick_lock_ttl_s", 900) or 0)
+        if ttl <= 0:
+            return
+        try:
+            raw = lock_path.read_text(encoding="utf-8", errors="replace")
+            info = json.loads(raw)
+            since = info["since"]
+            pid = info.get("pid")
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        try:
+            held = datetime.now(timezone.utc) - datetime.fromisoformat(
+                str(since).replace("Z", "+00:00"))
+        except ValueError:
+            return
+        if held < timedelta(seconds=ttl):
+            return
+        self._incident(
+            "Incident: the tick lock is hung",
+            f"`holon tick` found `.tick.lock` held by pid {pid} for {int(held.total_seconds())}s "
+            f"(ttl {ttl}s): the holder is alive but WEDGED, so no tick has completed and due work "
+            f"never fires. This is the live-holder case `flock` cannot catch (it releases on death). "
+            f"Inspect the holder (`ps -p {pid}`), stop it, and let the next tick take the lock; done "
+            f"when `holon tick` runs and this incident's check is clean.")
 
     def _tick_locked(self, foreground: bool = False) -> dict:
         # The body, under the lock. `_tick_locked` exists so `tick` reads as one policy (lock,

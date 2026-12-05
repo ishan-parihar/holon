@@ -120,3 +120,74 @@ class TheBodyRunsUnderTheLock(KernelCase):
 
         self.assertTrue(seen.get("held_when_body_ran"),
                         "the body ran without the lock held: two ticks could overlap")
+
+
+class TheHungHolderIsNamed(KernelCase):
+    """A busy `.tick.lock` held by a LIVE but wedged tick is an alarm, not a silent skip (0.4).
+
+    `flock` releases on process death, so a busy lock is a live holder. The holder stamps
+    `{"pid", "since"}` into the lock file; a tick that finds it busy past `[healing] tick_lock_ttl_s`
+    opens a `tick.lock_hung` incident instead of returning `{"busy": True}` forever.
+    """
+
+    def _hold_with_stamp(self, since: str, pid: int = 424242):
+        import fcntl
+        import json
+        fd = open(self.home.root / ".tick.lock", "a+", encoding="utf-8")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        fd.seek(0)
+        fd.truncate()
+        fd.write(json.dumps({"pid": pid, "since": since}))
+        fd.flush()
+        return fd
+
+    def test_a_wedged_holder_past_the_ttl_opens_an_incident(self):
+        from datetime import datetime, timedelta, timezone
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=2000)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        held = self._hold_with_stamp(stale)
+        try:
+            out = self.k.tick()
+        finally:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_UN)
+            held.close()
+        self.assertTrue(out.get("busy"))
+        row = self.k.wconn.execute(
+            "SELECT 1 FROM tasks WHERE task_class='incident' AND title='Incident: the tick lock is hung'"
+        ).fetchone()
+        self.assertIsNotNone(row, "a wedged live holder must page, not be skipped silently")
+
+    def test_a_fresh_holder_is_only_busy(self):
+        from datetime import datetime, timezone
+        fresh = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        held = self._hold_with_stamp(fresh)
+        try:
+            out = self.k.tick()
+        finally:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_UN)
+            held.close()
+        self.assertTrue(out.get("busy"))
+        row = self.k.wconn.execute(
+            "SELECT 1 FROM tasks WHERE task_class='incident' AND title='Incident: the tick lock is hung'"
+        ).fetchone()
+        self.assertIsNone(row, "a tick in flight is normal, not a hang")
+
+    def test_the_ttl_zero_disables_the_alarm(self):
+        from datetime import datetime, timedelta, timezone
+        self.k.config["healing"]["tick_lock_ttl_s"] = 0
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=5000)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        held = self._hold_with_stamp(stale)
+        try:
+            out = self.k.tick()
+        finally:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_UN)
+            held.close()
+        self.assertTrue(out.get("busy"))
+        row = self.k.wconn.execute(
+            "SELECT 1 FROM tasks WHERE task_class='incident' AND title='Incident: the tick lock is hung'"
+        ).fetchone()
+        self.assertIsNone(row)
