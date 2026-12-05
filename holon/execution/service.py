@@ -485,10 +485,17 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         return work
 
     def verify(self, ref: str, verdict: str, note: str, run_id: str | None = None) -> dict:
+        # 0.5: AN INCIDENT'S FIX REGISTERS ITS GUARD BEFORE THE CLOSE, so the close is atomic --
+        # a closed incident always leaves something that re-checks it (a guard or a waiver). A
+        # no-guard fix then refuses to close (the law); the kernel's own sweep closes with
+        # actor="kernel" and records its guard/waiver itself, so it is exempt.
+        node = self.work.get(ref)
+        pre = self.work.get(node["parent_id"]) if node and node.get("parent_id") else None
+        if verdict == "pass" and pre and pre.get("task_class") == "incident":
+            self._register_guard(pre)
         out = self.work.verify(ref, verdict, note, run_id)
         if out["work"]["status"] == "done":
             out["skill_changes"] = self.apply_skill_changes(out["work"])
-            self._register_guard(out["work"])
         plan = self.work.approved_plan(out["work"]["id"])
         change = None
         decider = plan["approval"]["decided_by"] if plan else None
@@ -1375,16 +1382,24 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if traj:
                 env["_trajectory"] = traj
             u = self._run_usage(run, env)   # before the judge: its rows carry this run's build (H10)
+            # 0.5: a run the harness MEASURED but did not price (a usage record with no `cost`) is
+            # recorded at an EXPLICIT 0.0, so `cost_per_verified_result` has a sample for it instead
+            # of "no sample". A run with NO usage record at all (a script with no body) stays
+            # genuinely unpriced and is named by `metrics.unpriced` -- 0.0 would read as "free".
+            cost = (u or {}).get("cost")
+            if u and cost is None:
+                cost = 0.0
             if u:
-                self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), u.get("cost"),
+                self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
                                          u.get("tool_calls"), u.get("duration_s"), u.get("build"))
-                if not self.readonly:
+            if not self.readonly:
+                if u:
                     self.budget_ledger.reconcile(
-                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=u.get("cost"))
-            elif not self.readonly:
-                pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
-                if pol is not None:
-                    self.budget_ledger.reconcile(run_id)
+                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=cost)
+                else:
+                    pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
+                    if pol is not None:
+                        self.budget_ledger.reconcile(run_id)
             wt_file = self.home.run_dir(run_id) / "worktree.json"
             wt_info = None
             change_set_data = None
@@ -1476,16 +1491,22 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # its usage before its judge ran, above.
         if stage != "execute":
             u = self._run_usage(run, env)
+            # 0.5: a measured-but-unpriced run (usage with no cost) is recorded at an explicit 0.0;
+            # a run with no usage record stays genuinely unpriced (see the execute branch above).
+            cost = (u or {}).get("cost")
+            if u and cost is None:
+                cost = 0.0
             if u:
-                self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), u.get("cost"),
-                                         u.get("tool_calls"), u.get("duration_s"), u.get("build"))
-                if not self.readonly:
+                self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
+                                        u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+            if not self.readonly:
+                if u:
                     self.budget_ledger.reconcile(
-                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=u.get("cost"))
-            elif not self.readonly:
-                pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
-                if pol is not None:
-                    self.budget_ledger.reconcile(run_id)
+                        run_id, tokens_in=u.get("tokens_in"), tokens_out=u.get("tokens_out"), cost=cost)
+                else:
+                    pol, _ = self._cumulative_budget(self._dept_slug(work.get("dept_id")))
+                    if pol is not None:
+                        self.budget_ledger.reconcile(run_id)
         # H3: refusals the harness recorded under policy.json are blockers, never
         # breaches — surface them on the run's event trail and in the submit output so
         # rework/retro sees why the stage shrank from its plan.

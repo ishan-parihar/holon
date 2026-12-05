@@ -250,7 +250,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon lifecycle gates` | any | every automation the breaker is holding back, with the mode and the reason -- a refusal nothing explains is the failure this surface exists to prevent |
 | `holon lifecycle list` | any | every automation and its lifecycle state (proposed, testing, production, retired) and whether its quality dossier is proved -- a TESTING row with a proved dossier is one the Chair may flip |
 | `holon lifecycle promote` `--kind` `--dossier` <ref> | chair | flip an automation from testing to production: grant it full autonomy (Chair only) |
-| `holon lifecycle release` `--stage` <ref> | chair | release a gated automation to ONE probe run: it runs once, and a failure re-locks it |
+| `holon lifecycle release` `--stage` `--orphan-gates` <ref> | chair | release a gated automation to ONE probe run: it runs once, and a failure re-locks it. --orphan-gates bulk-releases every gate that names no check (the unreleasable legacy backlog) |
 | `holon lifecycle retire` `--kind` `--why` <ref> | chair | take an automation out of service, with a reason |
 | `holon lifecycle show` <ref> | any | one automation's lifecycle row, including its dossier and its note |
 | `holon lifecycle testing` `--kind` <ref> | chair | declare an automation, or move it back to testing (which withdraws autonomy) |
@@ -311,6 +311,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon keys secure` `--apply` | chair | enforce the key dir's invariant: dir 0700, every key 0600, no extended ACL -- measured live 2026-11-23, the dir was 0770 with a DEFAULT ACL granting the agent user rwx, so a chmod alone lasted until the next key is minted. Dry run unless --apply |
 | `holon guards` | chair | the registered incident guards (K-2): what re-checks a fixed defect on every heartbeat, and the incident each came from |
 | `holon incident waive` `--note` <work_id> | chair | record why a closed incident's fix carries no guard (a deliberate decision, not an omission; `holon doctor` checks for it) |
+| `holon incident waive-legacy` | chair | record a waiver for every closed incident that has neither a guard nor a waiver (the legacy backlog; `holon doctor` checks for it) |
 
 ## isolation: the trust boundary
 

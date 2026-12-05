@@ -297,6 +297,7 @@ from .integrity import (
     cmd_guards,
     cmd_help,
     cmd_incident_waive,
+    cmd_incident_waive_legacy,
     cmd_isolation_apply,
     cmd_isolation_plan,
     cmd_keys_gc,

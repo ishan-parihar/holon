@@ -1328,9 +1328,34 @@ class Work:
         return [s for s in self.stages(work_id) if s["status"] in ("ready", "claimed")]
 
     # ── settling: completion flows up (parents) and across (dependents) ───
+    def _incident_close_guarded(self, work_id: str) -> bool:
+        """Whether a closed incident leaves a re-check: a registered guard or a recorded waiver.
+
+        The same two artefacts doctor's `incident.guard` reads, asked at close time so an unguarded
+        close is refused rather than warned about afterwards. The kernel's own sweep records one of
+        the two for every close it makes, so this is the predicate that keeps a hand close honest.
+        """
+        if self.conn.execute("SELECT 1 FROM guards WHERE work_id=?", (work_id,)).fetchone():
+            return True
+        row = self.conn.execute("SELECT value FROM settings WHERE key=?",
+                                (f"incident:{work_id}:waived",)).fetchone()
+        return bool(row and row[0])
+
     def _finish(self, work: dict, status: str, note: str | None, actor: str | None = None, **cols: Any) -> None:
         work = self.get(work["id"])
         terminal = work["status"] in TERMINAL
+        # 0.5: AN INCIDENT CLOSES ATOMICALLY GUARDED. A closed incident must leave something that
+        # re-checks the fix -- a registered guard or a recorded waiver -- or the regression returns
+        # silently (doctor's `incident.guard`). Enforced HERE, at the close, so no path can leave an
+        # unguarded closed incident. The kernel's own sweep closes with `actor="kernel"` and records
+        # the guard/waiver itself, so it is exempt; a person or agent closing by hand must have one.
+        if (not terminal and status == "done" and work.get("task_class") == "incident"
+                and work.get("stage") is None and actor != "kernel"
+                and not self._incident_close_guarded(work["id"])):
+            raise TransitionError(
+                f"incident {work['id']} cannot close without a registered guard or a recorded "
+                f"waiver; run `holon incident waive {work['id']} --note \"...\"` first, or fix the "
+                f"result so a guard can be registered")
         if status == "cancelled":
             # A withdrawn work offers nothing: every live stage goes with it, the retro stage
             # included. It used to survive here, so a cancelled refinement left a claimable
