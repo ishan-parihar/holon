@@ -268,6 +268,20 @@ def cmd_queues(args, k):
         lines.append(f"      {n:>4}  {st:<10} {dept(d)}")
     _out(args, data, "\n".join(lines))
 
+# The command that clears a check, for the collapsed doctor default. Only checks
+# with a confident, real remedy are listed; the rest carry no hint rather than a
+# guess. (Runtime text, not help -- `ref.cli` reads the generated reference, not this.)
+_DOCTOR_REMEDIATION = {
+    "smoke.critical": "holon smoke",
+    "smoke.verdicts": "holon smoke",
+    "schedule.skipping": "holon schedule list",
+    "schedule.stalled": "holon schedule list",
+    "schedule.dead": "holon schedule list",
+    "code.dirty": "commit the working tree (the heartbeat imports it live)",
+    "scope.drift": "holon adapter test",
+}
+
+
 @command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the "
          "operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). "
          "It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; "
@@ -277,6 +291,8 @@ def cmd_queues(args, k):
          arg("--cold-start", action="store_true",
              help="ask the other question: is this instance actually stood up (boundary, "
                   "departments, people, a dispatch that landed), not merely consistent"),
+         arg("--detail", action="store_true",
+             help="one line per finding (the default collapses repeats to 'N× check')"),
          mutates=False, readonly=True)
 def cmd_doctor(args, k):
     from holon.integrity import doctor
@@ -284,9 +300,44 @@ def cmd_doctor(args, k):
     # fresh instance is CONSISTENT and EMPTY, so it reports clean. Measured 2026-11-14.
     findings = doctor.cold_start(k) if args.cold_start else doctor.run(k)
     errors = [f for f in findings if f["severity"] == "error"]
-    _out(args, {"errors": len(errors), "findings": findings},
-         "\n".join(f"{f['severity'][:4].upper()} {f['check']:<22} {f['message']}" for f in findings)
-         + f"\n{len(errors)} errors, {len(findings) - len(errors)} warnings")
+    data = {"errors": len(errors), "findings": findings}
+    rc = 1 if errors else 0
+    if args.json:
+        _out(args, data, None)
+        return rc
+    totals = f"\n{len(errors)} errors, {len(findings) - len(errors)} warnings"
+    if getattr(args, "full", False):
+        # the most verbose text form: every (capped) finding with its structured extras
+        lines = [f"{f['severity'][:4].upper()} {f['check']:<22} {f['message']}"
+                 + (f"  [{', '.join(f'{k}={f[k]}' for k in ('subject', 'path', 'key') if f.get(k))}]"
+                    if any(f.get(k) for k in ('subject', 'path', 'key')) else "")
+                 for f in findings]
+        _out(args, data, "\n".join(lines) + totals)
+        return rc
+    if getattr(args, "detail", False):
+        # one line per finding (the pre-collapse default)
+        _out(args, data, "\n".join(
+            f"{f['severity'][:4].upper()} {f['check']:<22} {f['message']}" for f in findings) + totals)
+        return rc
+    # DEFAULT: collapse repeats to one summary line per check, with a count and the
+    # command that clears it. A report whose length tracks HISTORY is one nobody reads;
+    # this is the same answer at the resolution a cold agent acts on. `--detail`/`--full`
+    # are the escape hatches back to per-finding lines.
+    order: list[str] = []
+    groups: dict[str, list[dict]] = {}
+    for f in findings:
+        if f["check"] not in groups:
+            groups[f["check"]] = []
+            order.append(f["check"])
+        groups[f["check"]].append(f)
+    lines = []
+    for check in order:
+        rows = groups[check]
+        sev = "WARN" if all(r["severity"] == "warning" for r in rows) else "ERR "
+        head = f"{sev} {check}" + (f"  ×{len(rows)}" if len(rows) > 1 else "")
+        rem = _DOCTOR_REMEDIATION.get(check)
+        lines.append(f"{head:<26} {rows[0]['message']}" + (f"\n{'':<26} fix: {rem}" if rem else ""))
+    _out(args, data, "\n".join(lines) + totals)
     return 1 if errors else 0
 
 @command("merge-audit list", "chair", "critical diffs waiting for an independent merge auditor "
@@ -297,11 +348,25 @@ def cmd_merge_audit_list(args, k):
     from holon.execution import workspace
     status = None if args.status in ("any", "all") else args.status
     rows = workspace.list_merge_audits(k.home.runtime_dir, status=status)
-    _out(args, rows, "\n".join(
-        f"{r['id']}  {r.get('status')}  {r.get('branch')}  {len(r.get('paths') or [])} path(s)\n"
-        f"   {r.get('work_id') or '-'}  " + ", ".join((r.get('paths') or [])[:6])
-        + (" …" if len(r.get('paths') or []) > 6 else "")
-        for r in rows) or "no critical merges waiting")
+
+    def _row(r: dict) -> str:
+        # A graduation item (OPEN-5) is an auditor/Chair REVIEW of a promoted
+        # capability, not a git ff-merge: it has no paths and no diff. Presenting
+        # it in the merge shape ("0 path(s)") read as an empty merge; name it for
+        # what it is so an operator never confuses the two kinds in one list.
+        if r.get("kind") == "graduation":
+            cand = r.get("candidate") or {}
+            return (f"{r['id']}  {r.get('status')}  GRADUATION REVIEW  "
+                    f"{cand.get('kind', '?')} {cand.get('name', '?')}  "
+                    f"score={cand.get('score', '?')}  runs={cand.get('runs', '?')}"
+                    f"  -> {cand.get('proposed', r.get('repo', '-'))}")
+        return (f"{r['id']}  {r.get('status')}  {r.get('branch')}  "
+                f"{len(r.get('paths') or [])} path(s)\n"
+                f"   {r.get('work_id') or '-'}  "
+                + ", ".join((r.get("paths") or [])[:6])
+                + (" …" if len(r.get("paths") or []) > 6 else ""))
+
+    _out(args, rows, "\n".join(_row(r) for r in rows) or "no critical merges waiting")
 
 @command("merge-audit approve", "chair", "accept a queued critical merge (the auditor's merge)",
          arg("audit_id"), arg("--note", default=""))
