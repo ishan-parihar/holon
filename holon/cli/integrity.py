@@ -1325,3 +1325,50 @@ def cmd_help(args, k):
                            + "\n\nexit codes:\n"
                            + "\n".join(f"  {c:>2}  {means}" for c, means in EXIT_CODES))
 
+
+
+# The cold-start orientation: a compact, token-bounded first read for an agent
+# that has never seen the surface. `holon --help` is the full grouped index; this
+# is the 60-second path and the handful of workflows that cover most calls, so a
+# fresh body spends the fewest tokens to become useful. `--json` returns the same
+# content structured, for a caller that renders it rather than reads it.
+_GUIDE_WORKFLOWS = (
+    ("stand the instance up", "init"),
+    ("see what needs a human now", "status"),
+    ("file a unit of work", "task add"),
+    ("do the next ready step", "claim"),
+    ("hand in a result", "submit"),
+    ("is the instance healthy", "doctor"),
+    ("what automations run, and are they healthy", "automation list"),
+    ("run the single daemon (cutover target)", "supervisor status"),
+)
+
+
+def _guide_payload() -> dict:
+    from holon.cli._dispatch import HELP_GROUPS
+    return {
+        "what": "Holon is an agentic OS that runs as an organization: a work "
+                "graph, departments and employees, a Chair key, and a heartbeat "
+                "that runs it.",
+        "groups": [{"title": title, "families": list(fams)} for title, fams in HELP_GROUPS],
+        "workflows": [{"task": task, "command": f"holon {cmd}"} for task, cmd in _GUIDE_WORKFLOWS],
+        "next": ["holon --help", "holon help --json", "holon <command> --help"],
+    }
+
+
+@command("guide", "any", "a compact cold-start orientation: what Holon is, the task "
+         "groups, and the common workflows -- the fewest tokens to become useful "
+         "(--json for the structured form)", mutates=False)
+def cmd_guide(args, k):
+    payload = _guide_payload()
+    lines = [
+        payload["what"],
+        "",
+        "Common tasks:",
+    ]
+    lines += [f"  {w['task']:<42} {w['command']}" for w in payload["workflows"]]
+    lines += ["", "Command groups:"]
+    for g in payload["groups"]:
+        lines.append(f"  {g['title']}: " + ", ".join(g["families"]))
+    lines += ["", "Next: " + " · ".join(payload["next"])]
+    _out(args, payload, "\n".join(lines))
