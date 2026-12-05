@@ -1,3 +1,8 @@
+---
+verified: "70b95dfc45c4572cb8a66610a2905628fd334305"
+covers: "holon/**,tools/**,bin/**,goal-pipeline/**"
+---
+
 # Architecture
 
 One page for the question "how does this thing work?" Written for an agent arriving to change
