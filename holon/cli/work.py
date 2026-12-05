@@ -664,18 +664,28 @@ def cmd_operation_add(args, k):
     command = args.command
     if getattr(args, "entrypoint", None):
         if command:
-            raise SystemExit("holon: --entrypoint and --command are two addresses for one "
-                             "command; pass one")
+            # Two addresses for one command. The governed one wins: --entrypoint
+            # resolves a DECLARED address and keeps the scope fence, while a raw
+            # --command is un-governed. Say which to drop, not merely "pass one".
+            raise UsageError(
+                "--entrypoint and --command both name the command. Keep "
+                f"--entrypoint {args.entrypoint} (the governed address) and drop "
+                "--command; or drop --entrypoint to run the raw command line.")
         try:
             slug, _, name = args.entrypoint.partition(":")
             if not slug or not name:
                 raise ValueError("expected <dept>:<name>")
             ep = k.dept_entrypoint(slug, name)
         except (LookupError, ValueError) as exc:
-            raise SystemExit(f"holon: {exc}")
+            raise UsageError(
+                f"--entrypoint {args.entrypoint!r} did not resolve: {exc}. "
+                "Use the form <dept>:<name> naming a declared entry point "
+                "(`holon dept entrypoints <dept>` lists them).")
         if not ep["exists"]:
-            raise SystemExit(f"holon: {slug}:{name} is declared but its script is missing: "
-                             f"{ep['path']}")
+            raise UsageError(
+                f"--entrypoint {args.entrypoint} is declared but its script is "
+                f"missing: {ep['path']}. Fix the entrypoint's command, or pass "
+                "--command with the script to run.")
         command = ep["path"]
     a = k.add_operation(args.title, _text_arg(args.intent), dept=args.dept, cron=args.cron, event=args.on,
                       lane=args.lane,
