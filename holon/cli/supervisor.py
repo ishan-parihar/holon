@@ -118,6 +118,11 @@ def _code_root(k) -> str:
 # here: it is the N-1 out-of-tick backstop and stays.
 LEGACY_UNITS = ("holon-tick.service", "holon-tick.timer", "holon-broker.service")
 
+# The N-1 survivor: the out-of-tick liveness backstop that must stay active alongside
+# holon.service. A cutover that dropped it would leave a wedged daemon with no one to
+# open the incident, so install/cutover/status all name it and warn when it is absent.
+WATCHDOG_UNITS = ("holon-watchdog.service", "holon-watchdog.timer")
+
 
 def _systemd_user_dir() -> Path:
     return Path("~/.config/systemd/user").expanduser()
@@ -132,21 +137,32 @@ def cmd_supervisor_install(args, k):
     src = distribution_root() / "adapters" / "systemd" / "holon.service"
     dest = Path(args.systemd_dir).expanduser() if args.systemd_dir else _systemd_user_dir()
     target = dest / "holon.service"
+    # The watchdog is the N-1 survivor: report whether its units are present so an
+    # install never silently leaves the daemon without an out-of-tick backstop.
+    watchdog_present = [u for u in WATCHDOG_UNITS if (dest / u).exists()]
+    watchdog_ok = len(watchdog_present) == len(WATCHDOG_UNITS)
+    survivor = ("holon-watchdog N-1 survivor present"
+                if watchdog_ok else
+                "WARN: holon-watchdog units absent -- the daemon has no out-of-tick "
+                "backstop; re-run the heartbeat install")
     text = src.read_text().replace("Environment=HOLON_HOME=%h/holon",
                                    f"Environment=HOLON_HOME={k.home.root}")
     if args.dry_run:
-        _out(args, {"unit": str(target), "source": str(src), "dry_run": True},
-             f"would write {target} (from {src}); keep holon-watchdog as the N-1 backstop")
+        _out(args, {"unit": str(target), "source": str(src), "dry_run": True,
+                    "n1_survivor": "holon-watchdog", "watchdog_units_present": watchdog_present},
+             f"would write {target} (from {src}); {survivor}")
         return
     dest.mkdir(parents=True, exist_ok=True)
     target.write_text(text)
-    _out(args, {"unit": str(target), "written": True},
-         f"wrote {target}; enable it: systemctl --user enable --now holon.service")
+    _out(args, {"unit": str(target), "written": True, "n1_survivor": "holon-watchdog",
+                "watchdog_units_present": watchdog_present},
+         f"wrote {target}; enable it: systemctl --user enable --now holon.service; {survivor}")
 
 
 @command("supervisor cutover", "chair", "plan (or, with --apply, perform) the transition off the legacy "
          "fragmented holon-* units onto the single holon.service: disable the legacy units once the "
-         "daemon is enabled. Default is a dry-run plan; plugin-tier rows are never touched",
+         "daemon is enabled. holon-watchdog is the N-1 survivor and is KEPT, never disabled. Default "
+         "is a dry-run plan; plugin-tier rows are never touched",
          arg("--apply", action="store_true", help="actually disable the legacy units (needs a real session)"),
          arg("--dry-run", action="store_true", help="plan only (the default); write nothing"),
          mutates=True)
@@ -154,6 +170,9 @@ def cmd_supervisor_cutover(args, k):
     import shutil
     do_apply = args.apply and not args.dry_run
     have_systemctl = bool(shutil.which("systemctl"))
+    dest = _systemd_user_dir()
+    watchdog_present = [u for u in WATCHDOG_UNITS if (dest / u).exists()]
+    watchdog_ok = len(watchdog_present) == len(WATCHDOG_UNITS)
     plan = []
     for unit in LEGACY_UNITS:
         step = {"unit": unit, "action": "disable --now",
@@ -164,27 +183,53 @@ def cmd_supervisor_cutover(args, k):
                                capture_output=True, text=True, timeout=15)
             step["result"] = "disabled" if r.returncode == 0 else f"could not: {r.stderr.strip()[:160]}"
         plan.append(step)
+    # The survivor is KEPT: an explicit no-op step so the plan shows the watchdog is
+    # preserved, and a warning line when it is missing (the cutover must not drop it).
+    survivor_step = {"unit": "holon-watchdog", "action": "keep (N-1 survivor)",
+                     "present": watchdog_ok}
     out = {"dry_run": not do_apply, "systemctl_available": have_systemctl,
-           "enable_daemon": "systemctl --user enable --now holon.service", "steps": plan}
+           "enable_daemon": "systemctl --user enable --now holon.service",
+           "n1_survivor": "holon-watchdog", "watchdog_units_present": watchdog_present,
+           "steps": plan, "survivor": survivor_step}
+    warn = ([] if watchdog_ok else
+            ["  WARN: holon-watchdog units absent -- re-run the heartbeat install before cutover"])
     _out(args, out, "\n".join(
-        [f"cutover {'PLAN' if not do_apply else 'APPLY'}: enable {out['enable_daemon']}"]
+        [f"cutover {'PLAN' if not do_apply else 'APPLY'}: enable {out['enable_daemon']}",
+         f"  keep holon-watchdog (N-1 survivor): {'present' if watchdog_ok else 'ABSENT'}"]
         + [f"  {s['cmd']}" + (f"  -> {s['result']}" if "result" in s else "") for s in plan]
+        + warn
         + ([] if have_systemctl else ["  (systemctl not on PATH: plan only)"])))
 
 
 @command("supervisor status", "any", "the supervisor's host-unit state: is holon.service installed/enabled, "
-         "and which legacy holon-* units remain -- the reversible read-back after a cutover",
+         "is the holon-watchdog N-1 survivor present, which supervised child subsystems the daemon runs, "
+         "and which legacy/adapter holon-* units remain -- the reversible read-back with zero blind spots",
          mutates=False)
 def cmd_supervisor_status(args, k):
     import shutil
     have = bool(shutil.which("systemctl"))
     dest = _systemd_user_dir()
     installed = (dest / "holon.service").exists()
+    watchdog_present = [u for u in WATCHDOG_UNITS if (dest / u).exists()]
     legacy_present = [u for u in LEGACY_UNITS if (dest / u).exists()]
+    # supervised child subsystems the daemon would run (broker when the isolation
+    # boundary is configured) -- read from the same default_children the daemon uses.
+    children = []
+    try:
+        children = [s.name for s in default_children(k, k.home.root, dict(k.config.get("supervisor", {})))]
+    except Exception as e:      # a status read must never fail on child enumeration
+        children = [f"(could not enumerate: {type(e).__name__})"]
     rows = {"systemctl_available": have, "holon_service_installed": installed,
             "holon_service_unit": str(dest / "holon.service"),
+            "n1_survivor": "holon-watchdog",
+            "watchdog_units_present": watchdog_present,
+            "watchdog_ok": len(watchdog_present) == len(WATCHDOG_UNITS),
+            "supervised_children": children,
             "legacy_units_present": legacy_present}
     _out(args, rows, "\n".join(
         [f"holon.service installed: {installed}  ({dest / 'holon.service'})",
+         f"holon-watchdog N-1 survivor: {'present' if rows['watchdog_ok'] else 'ABSENT'}"
+         f"  ({', '.join(watchdog_present) or 'none'})",
+         f"supervised child subsystems: {', '.join(children) or 'none'}",
          f"legacy units still present: {', '.join(legacy_present) or 'none'}",
          "systemctl not on PATH: file state only" if not have else "systemctl available"]))
