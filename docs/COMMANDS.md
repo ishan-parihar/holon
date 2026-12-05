@@ -357,4 +357,5 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon queues` | any | read-only depth at the five chokepoints, plus outcomes by department: the denominators every other ranking needs. It COUNTS and never writes -- an empty instance reads zero, not an error, because a chokepoint that cannot be measured is the finding |
 | `holon config set` <section> <key> <value> | chair | set one configuration key in holon.toml (the value is typed by the value already in force, and the file is re-parsed before the change is accepted) |
 | `holon config show` | chair | the effective configuration: every key, its value, and whether holon.toml sets it or the kernel's default applies |
+| `holon guide` | any | a compact cold-start orientation: what Holon is, the task groups, and the common workflows -- the fewest tokens to become useful (--json for the structured form) |
 | `holon help` | any | this command registry: the default answer is the family index a caller composing one call reads (--full: every command's full schema and help) |

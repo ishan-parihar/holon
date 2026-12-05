@@ -294,6 +294,7 @@ from .integrity import (
     cmd_drivers,
     cmd_events,
     cmd_gc,
+    cmd_guide,
     cmd_guards,
     cmd_help,
     cmd_incident_waive,
@@ -349,7 +350,9 @@ from .supervisor import (
 )
 
 from ._dispatch import (
+    HELP_GROUPS,
     _DefaultsFormatter,
+    _RootParser,
     _allowed,
     _global_parent,
     _group_help,
@@ -357,6 +360,7 @@ from ._dispatch import (
     _parse,
     _positional_flags,
     build_parser,
+    grouped_help,
     main,
 )
 

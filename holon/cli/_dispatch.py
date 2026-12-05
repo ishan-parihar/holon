@@ -94,9 +94,97 @@ def _group_help(key: tuple) -> str:
     named = [f"{k} (group)" if k in nested else k for k in kids]
     return f"{key[-1]} commands: {', '.join(named)}" if named else f"{key[-1]} commands"
 
+# ── task-oriented root `--help` ───────────────────────────────────────────
+# The root help was one flat block: a 75-token usage line and every family
+# listed in registration order, 185 lines a cold agent had to scan top to
+# bottom to find the one verb it needed. The grouping below is the SAME
+# registry read by task: a family appears under exactly one heading, the
+# heading is the task, and the line under it is the door and what is behind
+# it. `test_command_catalogue` pins that every top-level family lands in
+# exactly one group, so a new command cannot ship ungrouped.
+HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Execution & Work", (
+        "task", "plan", "claim", "submit", "run", "run-script", "verify",
+        "dispatch", "dispatches", "tick", "schedule", "operation",
+        "post-execute", "classify", "window", "objective", "smoke")),
+    ("Org & People", (
+        "org", "dept", "venture", "hr", "emp", "intake")),
+    ("Comms & the Chair", (
+        "msg", "topic", "status", "digest", "chair-channels", "chair-check",
+        "whoami")),
+    ("Capabilities, Skills & Plugins", (
+        "skill", "plugin", "cap", "capability", "playbook", "law", "charter",
+        "bylaws", "variation", "dream", "recall", "memory", "manifest",
+        "census", "lifecycle")),
+    ("Supervisor & Automations", (
+        "supervisor", "automation", "adapter", "broker", "isolation",
+        "watchdog")),
+    ("Integrity, Doctor & Merge Audit", (
+        "doctor", "lint", "audit", "merge-audit", "queues", "events",
+        "metrics", "incident", "guards", "scope", "route", "drivers")),
+    ("Setup & Reference", (
+        "init", "config", "contract", "migrate", "mcp", "ad", "kb", "help",
+        "guide", "backup", "restore", "gc", "keys")),
+)
+
+
+def _family_line(name: str) -> str:
+    """One scannable line for a top-level family: the door, then what is behind it.
+
+    A family of one command carries that command's help; a family of many carries
+    its subcommand NAMES, where the names are the answer and a help paragraph is
+    not. The shape is `_compact_manifest`'s, reused so `holon --help` and
+    `holon help` never disagree about what a family holds.
+    """
+    kids = sorted((c for c in REGISTRY if len(c.path) > 1 and c.path[0] == name),
+                  key=lambda c: (len(c.path), c.path))
+    direct = [c for c in kids if len(c.path) == 2]
+    if not kids:
+        leaf = next((c for c in REGISTRY if c.path == (name,)), None)
+        return f"  {name:<14} {(leaf.help if leaf else '')[:74]}"
+    subs = [c.path[1] for c in direct]
+    nested = sorted({c.path[1] for c in kids if len(c.path) > 2 and c.path[1] not in subs})
+    shown = subs + [f"{n} (group)" for n in nested]
+    return f"  {name:<14} " + ", ".join(shown)
+
+
+def grouped_help() -> str:
+    """The root `--help` body: task-oriented groups over the whole registry."""
+    lines = [
+        "Holon: an agentic OS that runs as an organization.",
+        "",
+        "usage: holon [global flags] <group> <command> [options]",
+        "       holon <command> --help     one command's options",
+        "       holon guide                a compact cold-start orientation",
+        "",
+    ]
+    for title, families in HELP_GROUPS:
+        lines.append(title)
+        for name in families:
+            lines.append(_family_line(name))
+        lines.append("")
+    n = len(REGISTRY)
+    lines.append(f"{n} commands in {len(HELP_GROUPS)} groups; full schema: holon help --json")
+    return "\n".join(lines)
+
+
+class _RootParser(argparse.ArgumentParser):
+    """The root parser, whose `--help` is the task-oriented grouped index.
+
+    Only the ROOT parser is this class; every subcommand keeps argparse's own
+    per-command help (`holon <cmd> --help`), which `_DefaultsFormatter` already
+    renders. `print_help` calls `self.format_help()`, so overriding it here
+    changes `holon --help` and `-h` without touching usage errors (those go
+    through `format_usage`, unchanged).
+    """
+
+    def format_help(self) -> str:  # noqa: D401 - argparse signature
+        return grouped_help()
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
-                                formatter_class=_DefaultsFormatter)
+    p = _RootParser(prog="holon", description="Holon: an agentic OS that runs as an organization",
+                    formatter_class=_DefaultsFormatter)
     # the globals, ONE declaration, from GLOBAL_ARGS -- the same tuple `_global_parent()` builds
     # its repeat-after-the-subcommand copies from and the manifest reads its reference from. The
     # root used to re-declare `--home/--token/--json` by hand, so a flag added for the parents
@@ -110,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     # instead -- which is what a probe of this distribution did to itself.
     # `--version` is the one root-only flag: it exits during parsing, so no command uses it.
     p.add_argument("--version", action="version", version=f"holon {__version__}")
-    root = p.add_subparsers(dest="cmd", required=True)
+    root = p.add_subparsers(dest="cmd", required=True, parser_class=argparse.ArgumentParser)
     groups: dict[tuple, argparse._SubParsersAction] = {(): root}
     for c in REGISTRY:
         parent = groups[()]
@@ -271,7 +359,7 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     # exited 2 ("HOLON_HOME is not set"), so the one command that describes the surface was
     # unreadable before `holon init` -- and `--home <any dir>` was the undocumented workaround.
     # Nothing else here is special-cased: every other command needs an instance to answer.
-    if cmd.path == ("help",):
+    if cmd.path in (("help",), ("guide",)):
         cmd.fn(args, None)
         return 0
     k = None

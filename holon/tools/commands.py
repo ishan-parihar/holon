@@ -80,7 +80,7 @@ FAMILY_ORDER = [
     # resolution: status says whether the instance is alive, queues says how deep the five
     # chokepoints are. It is read-only and answers a question every ranking needs.
     ("the instance", "init", "status", "tick", "events", "charter", "metrics", "queues", "config",
-     "help"),
+     "guide", "help"),
 ]
 
 # Each family's one-line framing, so a reader knows why these commands are together.
