@@ -1177,6 +1177,11 @@ class MemoryIsNeverOnTheCriticalPath(KernelCase):
 
     def test_a_binding_budget_truncates_stage_material_and_not_memory(self):
         m = self.k.memory
+        # A steering constraint is routed by the M-5 portfolio into the PROTECTED
+        # "Constraints, decisions, preferences" heading (never cut). A non-steering,
+        # transferable item (a fact/lesson) is what the recall family renders under
+        # "Relevant memory" -- the section the budget must cut LAST (M-8). Both must
+        # survive a crowded bundle; the stage material is what yields.
         m.add_item("org", "constraint", "Memory section survives a crowded bundle and binds future runs",
                    "chair")
         m.add_item("org", "lesson", "Memory section survives a crowded bundle: what was learned here",
@@ -1188,6 +1193,9 @@ class MemoryIsNeverOnTheCriticalPath(KernelCase):
                                    recall_floor=900,
                                    extra=[("Playbook: a long protocol", "x" * 1200),
                                           ("Playbook: a second protocol", "y" * 400)])
+        self.assertIn("## Relevant memory", md,
+                      "the recall family never rendered; the fixture must recall a "
+                      f"transferable item into it: {meta['degraded']}")
         memory_block = md[md.index("## Relevant memory"):]
         memory_block = memory_block[:memory_block.index("\n## ", 1)] if "\n## " in memory_block[1:] else memory_block
         self.assertNotIn("truncated to fit budget", memory_block,

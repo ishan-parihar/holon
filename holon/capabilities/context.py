@@ -668,10 +668,17 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     for title, body in b.sections:
         block = f"\n## {title}\n\n{body}\n"
         remaining = budget - used
-        if remaining <= 200:
+        is_keep = _is_keep(title)
+        # A keep section (the recall family + the protected headings) is what the reservation
+        # above carved room for, so the global `remaining` guard must not drop it: `used` already
+        # counts the stage material, which was capped to `other_allowance` precisely so the keep
+        # sections fit. Dropping a recall block here on `remaining <= 200` is the M-8 defect in its
+        # second form -- the reservation exists and then the render loop ignores it. Only a
+        # non-keep (stage material) section is turned away when the budget is gone.
+        if not is_keep and remaining <= 200:
             b.degraded.append(f"budget exhausted before '{title}'")
             continue
-        if not _is_keep(title):
+        if not is_keep:
             room = other_allowance - other_used
             if room <= 200:
                 b.degraded.append(f"reserved for recall before '{title}'")

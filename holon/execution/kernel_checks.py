@@ -18,6 +18,7 @@ from pathlib import Path
 
 from holon.bylaws import units
 from holon.core.db import now, write_txn
+from holon.execution import staleness
 from holon.execution.briefs import kernel_env
 from holon.execution.kernel_lib import _smoke_payload
 
