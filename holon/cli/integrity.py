@@ -538,61 +538,185 @@ def cmd_audit_receipt(args, k):
     _out(args, rcp, f"receipt {rcp['receipt_digest'][:16]}  events={len(rcp['events'])}  breaks={rcp['chain_breaks']}")
 
 @command("cap graduate", "chair", "scan the instance for department capabilities that are general "
-         "enough to graduate into the universal kernel, and score them (portability, reuse, PII). "
-         "Read-only: it proposes; a human (or the merge auditor) lands the port",
-         arg("--scan", action="store_true", help="scan $HOLON_HOME/skills/@* and bylaws/units/*.toml"),
-         arg("--emit", path=True, help="write the staged graduation proposal JSON into this directory"),
+         "enough to graduate into the universal kernel, score them by real execution telemetry, "
+         "scrub host paths, and queue clean proposals into `merge-audit list` (the single intake)",
+         arg("--scan", action="store_true", help="scan skills/@*, bylaws/units, departments/*/scripts, automations"),
+         arg("--emit", path=True, help="also write the staged proposal JSON into this directory (diagnostic only)"),
          mutates=False)
 def cmd_cap_graduate(args, k):
-    home = k.home.root
-    personal = re.compile(r"/home/|/Users/|~/|\b[A-Z][a-z]+ [A-Z][a-z]+@|Law of One|LifeOS|KosmOS", re.I)
-    rows: list[dict] = []
-    by_name: dict[str, list[str]] = {}
-    skills_root = home / "skills"
-    if skills_root.is_dir():
-        for dept_dir in sorted(skills_root.glob("@*")):
-            if not dept_dir.is_dir():
-                continue
-            for skill in sorted(p for p in dept_dir.iterdir() if p.is_dir()):
-                by_name.setdefault(skill.name, []).append(dept_dir.name.lstrip("@"))
-    for name, depts in sorted(by_name.items()):
-        files = [p for p in (skills_root).glob(f"@*/{name}/**/*") if p.is_file()]
-        hits = [str(p) for p in files if personal.search(p.read_text(errors="replace"))]
-        rows.append({
-            "kind": "skill", "name": name, "departments": sorted(depts),
-            "reuse": len(depts), "files": len(files),
-            "portable": not hits,
-            "blockers": [f"personal/host text in {Path(h).relative_to(home)}" for h in hits[:3]],
-            "score": len(depts) * 2 + (2 if files else 0) - (10 if hits else 0),
-            "proposed": f"holon/skills/{name}",
-        })
-    units_root = home / "bylaws" / "units"
-    if units_root.is_dir():
-        for unit in sorted(units_root.glob("*.toml")):
-            text = unit.read_text(errors="replace")
-            hits = bool(personal.search(text))
-            rows.append({
-                "kind": "unit", "name": unit.stem, "departments": [], "reuse": 1,
-                "files": 1, "portable": not hits,
-                "blockers": ["personal/host text in the unit manifest"] if hits else [],
-                "score": 1 - (10 if hits else 0),
-                "proposed": f"holon/bylaws/units/{unit.stem}.toml",
-            })
-    candidates = sorted((r for r in rows if r["portable"] and r["score"] > 0),
-                        key=lambda r: (-r["score"], r["name"]))
-    out = {"scanned": len(rows), "candidates": candidates,
-           "rejected": [r for r in rows if not r["portable"]],
-           "home": str(home)}
+    proposal = _graduate_scan(k)
+    # ONE INTAKE OWNER: clean candidates are queued into merge-audit list, not a loose JSON dump.
+    queued = []
+    for cand in proposal["candidates"]:
+        item = queue_graduation(k, cand)
+        queued.append(item["id"])
+    out = {**proposal, "queued": queued}
     if args.emit:
         target = Path(args.emit).expanduser().resolve()
         target.mkdir(parents=True, exist_ok=True)
         (target / "graduation-proposal.json").write_text(json.dumps(out, indent=2))
         out["emitted"] = str(target / "graduation-proposal.json")
     _out(args, out, "\n".join(
-        [f"{len(candidates)} candidate(s) of {len(rows)} scanned:"]
-        + [f"  {c['kind']} {c['name']}  score={c['score']}  reuse={c['reuse']}  -> {c['proposed']}"
-           for c in candidates]
-        + ([f"  {len(out['rejected'])} rejected (not portable)"] if out["rejected"] else [])))
+        [f"{len(proposal['candidates'])} candidate(s) of {len(proposal['scanned_rows'])} scanned, "
+         f"{len(queued)} queued for merge audit:"]
+        + [f"  {c['kind']} {c['name']}  score={c['score']}  runs={c['runs']}  -> {c['proposed']}"
+           for c in proposal["candidates"]]
+        + ([f"  {len(proposal['rejected'])} rejected (not portable / no telemetry)"]
+           if proposal["rejected"] else [])))
+
+
+# Host-path shapes a candidate must not carry into the universal kernel. The same two the
+# scrub lint pack reads: a home directory, and the `Home(root=...)` repr-as-path shape.
+_GRAD_HOME = re.compile(r"/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/|~/")
+
+
+def _parametrize_paths(text: str, home: Path) -> tuple[str, int]:
+    """Replace host-specific paths with `{workdir}` / `$HOLON_HOME`, returning (text, n).
+
+    A capability graduates by becoming host-independent; a literal `/home/<user>/...` or
+    the instance root baked into a script is the thing that stops it. Parametrizing before
+    scoring means the score reflects the portable form, not the operator's machine.
+    """
+    n = 0
+    text, k1 = _GRAD_HOME.subn("{workdir}/", text)
+    n += k1
+    text, k2 = re.subn(re.escape(str(home)), "$HOLON_HOME", text)
+    n += k2
+    return text, n
+
+
+def _scrub_clean(text: str) -> list[str]:
+    """Blockers a candidate still carries after parametrization (the pack_scrub shapes)."""
+    out = []
+    if _GRAD_HOME.search(text):
+        out.append("a host home path survives parametrization")
+    if "Home(root=" in text or "PosixPath(" in text:
+        out.append("a stringified Home/PosixPath repr survives (scrub.path shape)")
+    return out
+
+
+def _graduate_scan(k) -> dict:
+    """Scan every graduation source, score by runs telemetry, scrub, and stage candidates."""
+    from holon.execution import automations
+    home = k.home.root
+    rows: list[dict] = []
+    by_name: dict[str, list[str]] = {}
+
+    # source 1: department-tailored skills
+    skills_root = home / "skills"
+    if skills_root.is_dir():
+        for dept_dir in sorted(skills_root.glob("@*")):
+            if dept_dir.is_dir():
+                for skill in sorted(p for p in dept_dir.iterdir() if p.is_dir()):
+                    by_name.setdefault(skill.name, []).append(dept_dir.name.lstrip("@"))
+    for name, depts in sorted(by_name.items()):
+        files = [p for p in skills_root.glob(f"@*/{name}/**/*") if p.is_file()]
+        text, nparam = _parametrize_paths(
+            "\n".join(p.read_text(errors="replace") for p in files), home)
+        blockers = _scrub_clean(text)
+        rows.append({"kind": "skill", "name": name, "departments": sorted(depts),
+                     "reuse": len(depts), "files": len(files), "proposed": f"holon/skills/{name}",
+                     "portable": not blockers, "blockers": blockers, "parametrized": nparam,
+                     "_text": text})
+
+    # source 2: unit manifests
+    units_root = home / "bylaws" / "units"
+    if units_root.is_dir():
+        for unit in sorted(units_root.glob("*.toml")):
+            text, nparam = _parametrize_paths(unit.read_text(errors="replace"), home)
+            blockers = _scrub_clean(text)
+            rows.append({"kind": "unit", "name": unit.stem, "departments": [], "reuse": 1,
+                         "files": 1, "proposed": f"holon/bylaws/units/{unit.stem}.toml",
+                         "portable": not blockers, "blockers": blockers, "parametrized": nparam,
+                         "_text": text})
+
+    # source 3: department scripts ($HOLON_HOME/departments/*/scripts)
+    dept_root = home / "departments"
+    if dept_root.is_dir():
+        for dept_dir in sorted(p for p in dept_root.iterdir() if p.is_dir()):
+            scripts = dept_dir / "scripts"
+            if not scripts.is_dir():
+                continue
+            for sc in sorted(scripts.glob("*.py")):
+                if sc.name == "__init__.py":
+                    continue
+                text, nparam = _parametrize_paths(sc.read_text(errors="replace"), home)
+                blockers = _scrub_clean(text)
+                rows.append({"kind": "script", "name": f"{dept_dir.name}/{sc.stem}",
+                             "departments": [dept_dir.name], "reuse": 1, "files": 1,
+                             "proposed": f"holon/departments/{dept_dir.name}/scripts/{sc.name}",
+                             "portable": not blockers, "blockers": blockers, "parametrized": nparam,
+                             "_text": text})
+
+    # source 4: the automations registry (adopted + native rows). Always emits a summary
+    # row so the source is visibly consulted -- an empty registry is a fact, not an absence.
+    try:
+        reg = automations.list_all(k)
+        for a in reg:
+            rows.append({"kind": "automation", "name": a.get("title") or a.get("ref"),
+                         "departments": [a["dept"]] if a.get("dept") else [], "reuse": 1,
+                         "files": 1, "proposed": f"holon/automations/{a.get('ref')}",
+                         "portable": True, "blockers": [], "parametrized": 0,
+                         "_text": json.dumps(a, default=str)})
+        if not reg:
+            rows.append({"kind": "automation", "name": "(registry empty)", "departments": [],
+                         "reuse": 0, "files": 0, "proposed": "", "portable": True,
+                         "blockers": [], "parametrized": 0, "_text": ""})
+    except Exception as e:
+        rows.append({"kind": "automation", "name": "(registry unreadable)", "departments": [],
+                     "reuse": 0, "files": 0, "proposed": "", "portable": False,
+                     "blockers": [f"automations registry unreadable: {type(e).__name__}: {e}"],
+                     "parametrized": 0, "_text": ""})
+
+    # score by REAL execution telemetry: runs that exercised this capability's work
+    telemetry = _graduate_telemetry(k)
+    candidates, rejected = [], []
+    for r in rows:
+        runs = telemetry.get(r["name"], 0)
+        r["runs"] = runs
+        # reuse*2 + files + log(runs) - blockers; no telemetry -> not a candidate (OPEN-5)
+        import math
+        r["score"] = (r["reuse"] * 2 + (2 if r["files"] else 0)
+                      + (int(math.log2(runs + 1)) if runs else 0)
+                      - (10 if r["blockers"] else 0))
+        r.pop("_text", None)
+        if r["portable"] and r["score"] > 0 and runs > 0:
+            candidates.append(r)
+        else:
+            rejected.append(r)
+    candidates.sort(key=lambda r: (-r["score"], r["name"]))
+    return {"scanned_rows": rows, "candidates": candidates, "rejected": rejected,
+            "home": str(home)}
+
+
+def _graduate_telemetry(k) -> dict[str, int]:
+    """How many runs exercised each capability, from work.db `runs` (not fs mtimes).
+
+    A skill/script graduates on PROVEN use. The join is runs -> the work's task_class/skill
+    attribution recorded at compile (`run_skills`) plus the capability closure
+    (`run_capabilities`); a name's count is the number of runs that loaded or could use it.
+    """
+    counts: dict[str, int] = {}
+    try:
+        for name, n in k.wconn.execute(
+                "SELECT skill, count(DISTINCT run_id) FROM run_skills GROUP BY skill"):
+            counts[name] = n
+        for unit, n in k.wconn.execute(
+                "SELECT unit, count(DISTINCT run_id) FROM run_capabilities GROUP BY unit"):
+            counts[unit] = counts.get(unit, 0) + n
+    except Exception:
+        pass
+    return counts
+
+
+def queue_graduation(k, cand: dict) -> dict:
+    """Enqueue one clean graduation candidate into merge-audit list (the single intake owner)."""
+    from holon.execution import workspace
+    return workspace.queue_merge_audit(k.home.runtime_dir, {
+        "repo": cand["proposed"], "branch": f"graduate/{cand['kind']}/{cand['name']}",
+        "commit": "", "work_id": None, "kind": "graduation",
+        "candidate": {kk: vv for kk, vv in cand.items()},
+        "note": f"cap graduate: {cand['kind']} {cand['name']} score={cand['score']} runs={cand['runs']}"})
 
 @command("cap graph", "any", "the capability graph: every unit, its services, and its consumes/pool edges "
          "(the registry as a graph rather than a directory)",
