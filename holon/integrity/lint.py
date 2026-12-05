@@ -47,7 +47,7 @@ from holon.core.db import checksum, migration_files
 
 PACKS = ("schema", "ref", "tests", "bind", "names", "record", "redundancy", "depth", "dry", "agnostic", "adapters", "api", "bylaws", "drift",
          "extstore", "boundary", "reference", "genome", "manifest", "register", "scrub", "tables",
-         "surface", "ad", "imports", "ssql")
+         "surface", "ad", "imports", "ssql", "plugin")
 PKG = Path(__file__).resolve().parents[1]
 _REPO = PKG.parent
 DIST = PKG.parent          # the source checkout (docs/, schemas/, README.md) when present
@@ -1186,6 +1186,53 @@ def pack_redundancy(k, f: Findings) -> None:
                           "tombstone to docs/archive/ -- the record's evidence stays, it just stops "
                           "claiming to be current",
               command=f"grep -l '<the question they both answer>' docs/design/{shlex.quote(a)} docs/design/{shlex.quote(b)}")
+
+
+def pack_plugin(k, f: Findings) -> None:
+    """Run the lint packs a plugin ships (OPEN-2 / F3).
+
+    A plugin may declare a `lint` hook whose target is a Python file exposing `check(k) ->
+    list[dict]`. THIS pack is the one reader that runs it, so a packaged lint rule fires on the
+    same `holon lint` sweep as the builtin packs rather than being a dead manifest. The plugin's
+    payload is imported by path and its `check` called; a rule that raises, or a payload that does
+    not expose `check`, is itself a finding -- a plugin lint that cannot run says so, it is never
+    silently skipped (the `consolidate` contract: a sensor that was not read is reported).
+    """
+    import importlib.util
+    from holon.capabilities import plugins
+    for h in plugins.hooks(k.home, "lint"):
+        if h["error"] or h["path"] is None:
+            if h["error"]:
+                f.add("warning", "plugin.lint", h["plugin"], h["error"],
+                      remediation="fix the manifest or ship the payload, then `holon plugin check`",
+                      command="holon plugin check")
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(f"holon_plugin_lint_{h['plugin']}", h["path"])
+            if spec is None or spec.loader is None:
+                f.add("warning", "plugin.lint", str(h["path"]),
+                      f"plugin lint {h['name']!r} is not an importable Python module",
+                      remediation="ship a .py payload with a `check(k)` callable",
+                      command="holon plugin check")
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            check = getattr(mod, "check", None)
+            if not callable(check):
+                f.add("warning", "plugin.lint", str(h["path"]),
+                      f"plugin lint {h['name']!r} exposes no `check(k)` callable",
+                      remediation="add a `check(k) -> list[dict]` to the payload, or drop the hook",
+                      command="holon plugin check")
+                continue
+            for row in check(k) or []:
+                f.add(row.get("severity", "warning"), row.get("rule", "plugin.lint"),
+                      row.get("where", str(h["path"])), row.get("message", ""),
+                      remediation=row.get("remediation", ""), command=row.get("command", ""))
+        except Exception as e:
+            f.add("warning", "plugin.lint", str(h["path"]),
+                  f"plugin lint {h['name']!r} raised {type(e).__name__}: {e}",
+                  remediation="fix the payload, or remove the hook from holon.plugin.toml",
+                  command="holon plugin check")
 
 
 def pack_record(k, f: Findings) -> None:

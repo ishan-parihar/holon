@@ -119,6 +119,20 @@ def available(home: Home) -> dict[str, Driver]:
         for f in sorted(home.drivers_dir.glob("*.toml")):
             d = Driver.from_toml(f.read_text(), str(f))
             found[d.name] = d  # instance drivers override examples
+    # OPEN-2: a plugin may declare a `driver` hook; its TOML is read by THIS loader (the only
+    # reader of the driver layout), so a packaged harness is a real driver rather than a dead
+    # manifest. A plugin driver overrides an instance one of the same name only if it loads; an
+    # unreadable plugin hook is reported by `plugin check` / doctor `plugin.load`, never silently
+    # dropped here -- a loader that cannot read a payload says so elsewhere, it does not vanish it.
+    from holon.capabilities import plugins
+    for h in plugins.hooks(home, "driver"):
+        if h["error"] or h["path"] is None:
+            continue
+        try:
+            d = Driver.from_toml(h["path"].read_text(), str(h["path"]))
+        except DriverError:
+            continue   # `plugin check` names the broken manifest; the driver surface stays loadable
+        found[d.name] = d
     return found
 
 

@@ -167,6 +167,24 @@ def list_all(k, *, tier: str | None = None, dept: str | None = None,
     without knowing which scheduler they live in.
     """
     rows = _native(k) + _adopted(k.wconn)
+    # OPEN-2: a plugin may declare a `scheduler` hook (a cadence the plugin ships). It joins the
+    # registry as a plugin-tier row, read by THIS registry (the one reader of the automation
+    # surface), so a packaged clock is a managed automation rather than a dead manifest. An
+    # unreadable plugin is reported by `plugin check` / doctor `plugin.load`, never silently
+    # skipped -- the registry does not claim what it has not observed.
+    from holon.capabilities import plugins
+    for h in plugins.hooks(k.home, "scheduler"):
+        if h["error"] or h["path"] is None:
+            continue
+        rows.append({
+            "ref": f"plugin:{h['plugin']}:{h['name']}", "tier": "plugin", "backend": "plugin",
+            "title": h["name"], "purpose": None, "owner": None, "dept": None,
+            "cadence": None, "state": "on", "next": None, "last": None,
+            "missed": 0, "streak": 0, "stage": None, "employee_id": None,
+            "last_seen_at": None, "health": None, "kind": "plugin",
+            "lane": None, "command": None, "plan": None, "work": None, "workdir": None,
+            "log": str(h["path"]),
+        })
     if tier:
         rows = [r for r in rows if r["tier"] == tier]
     if dept:
