@@ -267,6 +267,49 @@ def installed(home: Home) -> list[dict]:
     return out
 
 
+def hooks(home: Home, kind: str) -> list[dict]:
+    """Every installed plugin's declared hook of ONE kind, resolved to its payload path.
+
+    This is the subscriber seam (OPEN-2 / F3). The five loaders each already read their own
+    payload layout -- `drivers.available` globs `*.toml`, `skills.Library` walks `<skill>/SKILL.md`,
+    `bylaws.units.load` globs `*.toml`, `automations` reads the registry, `lint.PACKS` is a tuple.
+    A plugin declares a payload of one of those kinds in `holon.plugin.toml`; this reader returns
+    the declared hooks so a loader can MERGE them with its native payloads instead of growing a
+    second, divergent reader. The payload stays in the plugin's own directory and is read by its
+    own loader -- this only resolves "which file, for which name".
+
+    A kind not in `HOOK_KINDS` yields nothing: a caller asking for a kind the schema does not
+    define is asking for a payload nothing loads.
+
+    An installed plugin whose manifest will not parse, or whose hook target is absent, is REPORTED
+    as a diagnostic row rather than skipped -- the same contract `consolidate` keeps: a loader that
+    cannot read a plugin says so, because a silent skip reads as "that plugin declares no hook",
+    which is the one claim this kernel must not make about a sensor it did not read. The diagnostic
+    rides on `{"kind", "name", "target", "path", "plugin", "error"}` with `error` set and `path`
+    None, so a loader can surface it (doctor `plugin.load` already names the same faults).
+    """
+    if kind not in HOOK_KINDS:
+        return []
+    out: list[dict] = []
+    for row in installed(home):
+        v = row["verdict"]
+        pid = row["id"]
+        if not v["ok"]:
+            out.append({"kind": kind, "name": pid, "target": "", "path": None, "plugin": pid,
+                        "error": "; ".join(v["errors"]) or f"{pid}: manifest is invalid"})
+            continue
+        for h in v["hooks"]:
+            if h["kind"] != kind:
+                continue
+            payload = plugins_dir(home) / pid / h["target"] if h["target"] else None
+            present = payload is not None and payload.exists()
+            out.append({"kind": kind, "name": h["name"], "target": h["target"],
+                        "path": payload if present else None, "plugin": pid,
+                        "error": None if present else
+                        f"{pid}: hook {h['name']!r} targets {h['target']!r}, which is absent"})
+    return out
+
+
 def add(home: Home, source_dir: str | Path, kernel_version: str) -> dict:
     """Install a plugin from a directory, after rehearsing it in an isolated temp home.
 

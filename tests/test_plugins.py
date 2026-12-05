@@ -199,5 +199,123 @@ class PluginLifecycleCase(unittest.TestCase):
             k.close()
 
 
+class PluginHooksFireInRuntimeLoaders(unittest.TestCase):
+    """OPEN-2 / F3: a plugin's declared hook is read by the loader that owns its payload kind.
+
+    The file's own law (AGENTS.md): "an interface package is done only when one test crosses the
+    seam with the other side's real artifact." Each test installs a REAL plugin into a temp
+    `$HOLON_HOME` and proves the matching loader — `drivers.available`, `skills.Library`,
+    `bylaws.units.load`, `automations.list_all`, `lint.run` — surfaces the plugin's payload. A
+    green `plugin check` with a dead capability is the defect these five tests close.
+    """
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="holon-hook-test-"))
+        self.home = Home(self.tmp / "home")
+        self.home.root.mkdir(parents=True)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _install(self, manifest: str, files: dict[str, str]) -> dict:
+        src = self.tmp / f"src-{abs(hash(manifest)) % 100000}"
+        src.mkdir()
+        (src / plugins.PLUGIN_FILE).write_text(manifest)
+        for rel, body in files.items():
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body)
+        return plugins.add(self.home, src, KERNEL_VERSION)
+
+    # ── 1. driver ────────────────────────────────────────────────────────────────────
+    def test_a_driver_hook_appears_in_drivers_available(self):
+        manifest = ('id = "acme-harness"\nversion = "1.0.0"\nkind = "driver"\n'
+                    'target = "acme.toml"\nmin_kernel_version = "0.0.0"\nhealth_cmd = "true"\n')
+        drv = ('name = "acme-harness"\ncommand = "acme --prompt {prompt}"\n'
+               'result = "stdout-json"\ntimeout_s = 60\n')
+        r = self._install(manifest, {"acme.toml": drv})
+        self.assertEqual(r["installed"], "acme-harness")
+        from holon.execution import drivers
+        found = drivers.available(self.home)
+        self.assertIn("acme-harness", found, found)
+        self.assertEqual(found["acme-harness"].command, "acme --prompt {prompt}")
+
+    # ── 2. skill ─────────────────────────────────────────────────────────────────────
+    def test_a_skill_hook_resolves_in_the_library(self):
+        manifest = ('id = "acme-skill"\nversion = "1.0.0"\nkind = "skill"\n'
+                    'target = "acme-skill/SKILL.md"\nmin_kernel_version = "0.0.0"\nhealth_cmd = "true"\n')
+        skill = "---\nname: acme-skill\nroles: [research]\n---\n\n# Acme skill\n\nDo the acme thing.\n"
+        self._install(manifest, {"acme-skill/SKILL.md": skill})
+        from holon.capabilities.skills import Library
+        lib = Library(self.home)
+        self.assertIn("acme-skill", lib.names(), lib.names())
+        text = lib.read("acme-skill")
+        self.assertIn("Do the acme thing", text)
+
+    # ── 3. unit ──────────────────────────────────────────────────────────────────────
+    def test_a_unit_hook_loads_in_units_load(self):
+        manifest = ('id = "acme-unit"\nversion = "1.0.0"\nkind = "unit"\n'
+                    'target = "acme.toml"\nmin_kernel_version = "0.0.0"\nhealth_cmd = "true"\n')
+        unit = ('charter = "The acme capability"\nscope = "org"\n\n'
+                '[[services]]\nid = "ping"\ncommand = "acme ping"\n')
+        self._install(manifest, {"acme.toml": unit})
+        from holon.bylaws import units
+        loaded, problems = units.load(self.home)
+        self.assertEqual(problems, [], problems)
+        self.assertIn("acme-unit", loaded, loaded)
+        self.assertEqual(loaded["acme-unit"]["charter"], "The acme capability")
+
+    # ── 4. scheduler ─────────────────────────────────────────────────────────────────
+    def test_a_scheduler_hook_appears_in_the_automations_registry(self):
+        manifest = ('id = "acme-clock"\nversion = "1.0.0"\nkind = "scheduler"\n'
+                    'target = "clock.toml"\nmin_kernel_version = "0.0.0"\nhealth_cmd = "true"\n')
+        self._install(manifest, {"clock.toml": 'cadence = "*/5 * * * *"\n'})
+        from holon.execution.service import Kernel
+        from tests.helpers import MINIMAL
+        k = Kernel(self.home)
+        try:
+            k.home.config_file.write_text(MINIMAL)
+            from holon.execution import automations
+            rows = automations.list_all(k)
+            refs = [r["ref"] for r in rows]
+            self.assertIn("plugin:acme-clock:acme-clock", refs, refs)
+        finally:
+            k.close()
+
+    # ── 5. lint ──────────────────────────────────────────────────────────────────────
+    def test_a_lint_hook_runs_on_the_lint_sweep(self):
+        manifest = ('id = "acme-lint"\nversion = "1.0.0"\nkind = "lint"\n'
+                    'target = "pack.py"\nmin_kernel_version = "0.0.0"\nhealth_cmd = "true"\n')
+        pack = ("def check(k):\n"
+                "    return [{'severity': 'warning', 'rule': 'plugin.acme',"
+                " 'where': 'acme', 'message': 'the acme lint fired'}]\n")
+        self._install(manifest, {"pack.py": pack})
+        from holon.execution.service import Kernel
+        from tests.helpers import MINIMAL
+        k = Kernel(self.home)
+        try:
+            k.home.config_file.write_text(MINIMAL)
+            from holon.integrity import lint
+            found = lint.run(k, ["plugin"])
+            rules = [x["rule"] for x in found]
+            self.assertIn("plugin.acme", rules, found)
+        finally:
+            k.close()
+
+    # ── the unmeasured contract holds across the seam ────────────────────────────────
+    def test_an_unreadable_plugin_is_reported_not_skipped(self):
+        # A plugin directory whose manifest is broken is a diagnostic row from hooks(), never a
+        # silent absence -- the consolidate contract, carried to the subscriber seam.
+        bad = plugins.plugins_dir(self.home) / "broken"
+        bad.mkdir(parents=True)
+        (bad / plugins.PLUGIN_FILE).write_text("not = = toml")
+        rows = plugins.hooks(self.home, "driver")
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIsNone(rows[0]["path"])
+        self.assertIn("broken", rows[0]["error"], rows[0])
+
+
 if __name__ == "__main__":
     unittest.main()

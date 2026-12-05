@@ -54,42 +54,69 @@ def load(home) -> tuple[dict[str, dict], list[str]]:
     units: dict[str, dict] = {}
     problems: list[str] = []
     d = home.bylaws_units_dir
-    if not d.is_dir():
-        return units, problems
-    for f in sorted(d.glob("*.toml")):
-        try:
-            m = tomllib.loads(f.read_text())
-        except (tomllib.TOMLDecodeError, OSError) as e:
-            problems.append(f"{f.name}: {e}")
+    if d.is_dir():
+        for f in sorted(d.glob("*.toml")):
+            try:
+                m = tomllib.loads(f.read_text())
+            except (tomllib.TOMLDecodeError, OSError) as e:
+                problems.append(f"{f.name}: {e}")
+                continue
+            slug = f.stem
+            services = m.get("services") or []
+            if not isinstance(m.get("charter", ""), str) or not services:
+                problems.append(f"{f.name}: needs a charter and at least one [[services]] entry")
+                continue
+            for s in services:
+                if not s.get("id") or not s.get("command"):
+                    problems.append(f"{f.name}: a service needs an id and a command (its entry point)")
+            # `scope` names which of the two kinds of capability this is: `org` (a shared
+            # capability any entitled run may use) or `dept` (a department's own automation, pooled
+            # by exactly one). It defaults to `org`, which is what every unit was before the column
+            # existed -- so the default is not a guess, it is the history.
+            scope = m.get("scope") or "org"
+            if scope not in ("org", "dept"):
+                problems.append(f"{f.name}: scope must be 'org' or 'dept' (got {scope!r})")
+                continue
+            units[slug] = {"charter": m.get("charter", ""), "category": m.get("category", ""),
+                           "tier": m.get("tier", ""), "roots": m.get("roots") or [],
+                           "owner": m.get("owner", ""), "scope": scope,
+                           # a capability whose store is not beside its brick SAYS SO, and the
+                           # resolver reads this rather than guessing a sibling: the logbook's split
+                           # put `store/` beside `brick/`, which a `<root>/store` rule would miss.
+                           "store": (m.get("store") or None),
+                           # a version is the operator's own mark on a change, so a manifest may
+                           # omit it; `updated_at` is always stamped by sync.
+                           "version": (m.get("version") or None),
+                           "pool_of": m.get("pool_of") or [], "consumed": m.get("consumed") or [],
+                           "services": services, "mtime": _mtime(f), "file": f.name}
+    # OPEN-2: a plugin may declare a `unit` hook; its manifest is read by THIS loader (the only
+    # reader of the unit layout), so a packaged capability is a real unit rather than a dead
+    # manifest. The plugin's own directory is the manifest's home, so the same parse applies; an
+    # unparseable plugin unit becomes a problem string (sync refuses on any problem), never a
+    # silent skip -- the capability layer's deletion is never a loader's job.
+    from holon.capabilities import plugins
+    for h in plugins.hooks(home, "unit"):
+        if h["error"] or h["path"] is None:
+            if h["error"]:
+                problems.append(h["error"])
             continue
-        slug = f.stem
+        try:
+            m = tomllib.loads(h["path"].read_text())
+        except (tomllib.TOMLDecodeError, OSError) as e:
+            problems.append(f"{h['plugin']}/{h['name']}: {e}")
+            continue
+        slug = h["name"]
         services = m.get("services") or []
         if not isinstance(m.get("charter", ""), str) or not services:
-            problems.append(f"{f.name}: needs a charter and at least one [[services]] entry")
-            continue
-        for s in services:
-            if not s.get("id") or not s.get("command"):
-                problems.append(f"{f.name}: a service needs an id and a command (its entry point)")
-        # `scope` names which of the two kinds of capability this is: `org` (a shared
-        # capability any entitled run may use) or `dept` (a department's own automation, pooled
-        # by exactly one). It defaults to `org`, which is what every unit was before the column
-        # existed -- so the default is not a guess, it is the history.
-        scope = m.get("scope") or "org"
-        if scope not in ("org", "dept"):
-            problems.append(f"{f.name}: scope must be 'org' or 'dept' (got {scope!r})")
+            problems.append(f"{h['plugin']}/{h['name']}: needs a charter and at least one [[services]] entry")
             continue
         units[slug] = {"charter": m.get("charter", ""), "category": m.get("category", ""),
                        "tier": m.get("tier", ""), "roots": m.get("roots") or [],
-                       "owner": m.get("owner", ""), "scope": scope,
-                       # a capability whose store is not beside its brick SAYS SO, and the
-                       # resolver reads this rather than guessing a sibling: the logbook's split
-                       # put `store/` beside `brick/`, which a `<root>/store` rule would miss.
-                       "store": (m.get("store") or None),
-                       # a version is the operator's own mark on a change, so a manifest may
-                       # omit it; `updated_at` is always stamped by sync.
-                       "version": (m.get("version") or None),
+                       "owner": m.get("owner", ""), "scope": m.get("scope") or "org",
+                       "store": (m.get("store") or None), "version": (m.get("version") or None),
                        "pool_of": m.get("pool_of") or [], "consumed": m.get("consumed") or [],
-                       "services": services, "mtime": _mtime(f), "file": f.name}
+                       "services": services, "mtime": _mtime(h["path"]), "file": str(h["path"]),
+                       "plugin": h["plugin"]}
     return units, problems
 
 

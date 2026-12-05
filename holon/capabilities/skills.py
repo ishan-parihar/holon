@@ -69,6 +69,19 @@ class Library:
                 out.append((f"dept:{dept}", self.instance / f"@{dept}"))
             out.append(("instance", self.instance))
         out.append(("stdlib", self.stdlib))
+        # OPEN-2: a plugin may declare a `skill` hook whose target is a directory holding SKILL.md.
+        # Its parent becomes a plugin layer, read by THIS loader (the only reader of the skill
+        # layout), so a packaged skill resolves by name like any other -- not a dead manifest. A
+        # plugin layer sorts AFTER stdlib so a tailored instance skill still wins; an absent target
+        # is reported by `plugin check`, never silently dropped (the layer simply is not added).
+        if self.home is not None:
+            from holon.capabilities import plugins
+            for h in plugins.hooks(self.home, "skill"):
+                if h["error"] or h["path"] is None:
+                    continue
+                skill_root = h["path"] if h["path"].is_dir() else h["path"].parent
+                if (skill_root / "SKILL.md").is_file():
+                    out.append((f"plugin:{h['plugin']}", skill_root.parent))
         return out
 
     def names(self, dept: str | None = None) -> list[str]:
