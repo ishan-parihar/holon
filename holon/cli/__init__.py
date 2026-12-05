@@ -343,6 +343,9 @@ from .plugins import (
 
 from .supervisor import (
     cmd_supervisor,
+    cmd_supervisor_install,
+    cmd_supervisor_cutover,
+    cmd_supervisor_status,
 )
 
 from ._dispatch import (

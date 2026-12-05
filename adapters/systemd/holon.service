@@ -26,7 +26,7 @@ Environment=HOLON_HOME=%h/holon
 Environment=PATH=%h/bin:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 # `holon supervisor` is a kernel command: it authenticates with the Chair key file
 # created by `holon init`. Set HOLON_CHAIR_KEY_FILE if you keep it elsewhere.
-ExecStart=/usr/bin/env holon supervisor
+ExecStart=/usr/bin/env holon supervisor run
 Restart=always
 RestartSec=5
 # Graceful shutdown: SIGTERM drains the pool and stops the children within
