@@ -2,47 +2,70 @@
 
 `holon supervisor` builds the supervised child set from `[supervisor]` config, a
 bounded `WorkerPool`, and a `Supervisor` whose in-daemon sweep is `Kernel.tick`,
-then runs until `SIGTERM`/`SIGINT`. The tick itself runs as its OWN child process
-(`holon supervisor _run-tick-loop`) so a wedged tick is killed and restarted
-without taking the daemon down -- the isolation the oneshot `holon-tick.service`
-never had. `holon supervisor install` / `cutover` / `status` (Task 3) manage the
+then runs until `SIGTERM`/`SIGINT`. The sweep fires due schedules; instead of a
+cold detached `python -m holon dispatch` per firing, the daemon routes each
+dispatch through its OWN bounded worker pool (prepare + submit + finish) via the
+kernel's `_spawn_override` seam -- the pool is the executor. The long-running
+services (the broker, when the isolation boundary is configured) are supervised
+children. `holon supervisor install` / `cutover` / `status` (Task 3) manage the
 host unit and the transition off the legacy per-automation units.
 """
 
 from __future__ import annotations
 
-import os
 import sys
-import time
 from pathlib import Path
 
 from holon.cli._core import arg, command, _out
 
 
-def _tick_loop_child(home: Path, tick_every_s: float):
-    """The argv of the in-daemon tick child: a separate process that sweeps on a
-    cadence, so a wedged tick dies and is restarted without killing the daemon."""
-    return [sys.executable, "-m", "holon", "--home", str(home), "supervisor-tick-loop",
-            "--every", str(tick_every_s)]
-
-
 def default_children(k, home: Path, cfg: dict) -> list:
-    """The background services the daemon supervises, from config + isolation.
+    """The long-running background services the daemon supervises.
 
-    The tick loop is always present (it is the heartbeat). The broker is added when
-    the isolation boundary is configured (it is the agents' only door). A channel
-    adapter is added per configured `[conversational]`/channel entry. Each child is
-    a `ChildSpec` with its own process group; the supervisor owns their lifecycle.
+    The tick runs INLINE in the daemon (a bounded sweep that feeds the pool), so it
+    is not a child. The broker is added when the isolation boundary is configured (it
+    is the agents' only door). A channel adapter is added per configured channel
+    entry. Each child is a `ChildSpec` with its own process group.
     """
     from holon.execution.supervisor import ChildSpec
-    every = float(cfg.get("tick_every_s", 120))
-    children = [ChildSpec(name="tick", argv=_tick_loop_child(home, every), required=True)]
+    children = []
     iso = k.isolation or {}
     if iso.get("broker"):
         children.append(ChildSpec(name="broker",
                                   argv=[sys.executable, "-m", "holon", "--home", str(home), "broker"],
                                   required=True))
     return children
+
+
+def _make_spawn_override(k, pool):
+    """A `_spawn_override` that runs a dispatch through the pool: prepare the body,
+    submit it to the pool, and finish the run with its exit code when it completes.
+
+    The kernel's `_spawn_dispatch` calls this in place of the detached spawn; the
+    dispatch row (`did`) is already written, and `finish_run` records the outcome and
+    runs what follows (checks, the judge) -- preserving run_skills/run_capabilities.
+    """
+    def override(employee_id, stage, schedule_id, did):
+        prepared = k.prepare_dispatch(employee_id, stage)
+        if prepared is None:
+            return
+        run_id = prepared["run"]
+
+        def _beat():
+            k.work.heartbeat(run_id)
+
+        dept = (k.org.employee(employee_id) or {}).get("dept_slug")
+        fut = pool.submit(prepared, dept=dept, heartbeat=_beat)
+
+        def _finish(f):
+            try:
+                outcome = f.result()
+                k.finish_run(run_id, outcome.exit_code)
+            except Exception as e:
+                k._dispatch_log(f"pool dispatch {did} failed to finish: {e}")
+
+        fut.add_done_callback(_finish)
+    return override
 
 
 @command("supervisor", "kernel", "run the single long-lived daemon that supervises the kernel's "
@@ -64,17 +87,20 @@ def cmd_supervisor(args, k):
         cm.add(spec)
     pool = WorkerPool(max_workers=int(cfg.get("max_workers", 24)),
                       per_dept_fairness=int(cfg.get("per_dept_fairness", 0)))
-    # the daemon does NOT tick inline: the tick is its own supervised child, so a
-    # wedged sweep is restarted in isolation rather than blocking the supervisor.
-    sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=None,
+    # the daemon's sweep runs inline and routes each dispatch through the pool
+    k._spawn_override = _make_spawn_override(k, pool)
+    sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=k.tick,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
                      watchdog_every_s=float(cfg.get("watchdog_every_s", 0)))
     install_signal_handlers(sup)
-    out = sup.run(max_seconds=args.max_seconds or None)
+    try:
+        out = sup.run(max_seconds=args.max_seconds or None)
+    finally:
+        k._spawn_override = None
     _out(args, out, f"supervisor stopped: {len(out['children'])} children, "
-                    f"{out['reloads']} reload(s)"
+                    f"{out['reloads']} reload(s), {out.get('dispatched', 0)} pool run(s)"
                     + (f"; BROKEN: {', '.join(out['broken'])}" if out["broken"] else ""))
 
 
@@ -86,17 +112,3 @@ def _code_root(k) -> str:
         return root
     from holon.core.paths import distribution_root
     return str(distribution_root())
-
-
-@command("supervisor-tick-loop", "kernel", "the daemon's own tick child: sweep on a cadence "
-         "in its own process group (internal; started by `holon supervisor`)",
-         arg("--every", type=float, default=120.0), mutates=True)
-def cmd_supervisor_tick_loop(args, k):
-    """A child process that calls `Kernel.tick` every `--every` seconds until killed."""
-    every = max(1.0, float(args.every))
-    while True:
-        try:
-            k.tick(foreground=True)
-        except Exception as e:  # a tick fault is logged, never fatal to the child loop
-            print(f"tick fault: {type(e).__name__}: {e}", file=sys.stderr)
-        time.sleep(every)

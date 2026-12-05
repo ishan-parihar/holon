@@ -307,9 +307,14 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
     if log is not None:
         log.parent.mkdir(parents=True, exist_ok=True)
     fh = open(log, "ab") if log else None
+    # a prepared command from `Kernel.prepare_dispatch` is a shell string (the driver's
+    # rendered command); a synthetic argv list is run directly. Both get their own
+    # session so `killpg` reaches the whole tree.
+    command = prepared["command"]
+    shell = isinstance(command, str)
     try:
         proc = subprocess.Popen(
-            prepared["command"], cwd=prepared.get("cwd"), env=prepared.get("env", {}),
+            command, cwd=prepared.get("cwd"), env=prepared.get("env", {}), shell=shell,
             stdout=fh if fh is not None else subprocess.DEVNULL,
             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True)
@@ -422,6 +427,7 @@ class Supervisor:
 
     def __init__(self, home: str | Path, *, child_manager: ChildManager,
                  pool: WorkerPool | None = None, tick_fn: Callable[[], dict] | None = None,
+                 dispatch_fn: Callable[[], list] | None = None,
                  code_root: str | Path | None = None, tick_every_s: float = 120.0,
                  drain_timeout_s: float = 30.0, drift_check_s: float = 10.0,
                  watchdog_every_s: float = 0.0):
@@ -429,6 +435,7 @@ class Supervisor:
         self.cm = child_manager
         self.pool = pool or WorkerPool()
         self.tick_fn = tick_fn
+        self.dispatch_fn = dispatch_fn
         self.code_root = str(code_root) if code_root else str(self.home)
         self.tick_every_s = tick_every_s
         self.drain_timeout_s = drain_timeout_s
@@ -436,6 +443,7 @@ class Supervisor:
         self.watchdog_every_s = watchdog_every_s
         self.digest = code_digest(self.code_root)
         self.events: list[dict] = []
+        self.dispatched: list[RunOutcome] = []
         self._stop = threading.Event()
         self._last_tick = 0.0
         self._last_drift = 0.0
@@ -481,6 +489,16 @@ class Supervisor:
                         self.tick_fn()
                     except Exception as e:  # a tick fault must not kill the daemon
                         self.events.append({"event": "tick_fault", "error": str(e)})
+                    # claim + prepare ready dispatches and run them through the pool
+                    if self.dispatch_fn is not None:
+                        try:
+                            for prepared in self.dispatch_fn():
+                                fut = self.pool.submit(
+                                    prepared, dept=prepared.get("dept"),
+                                    heartbeat=prepared.get("heartbeat"))
+                                fut.add_done_callback(self._record_dispatch)
+                        except Exception as e:
+                            self.events.append({"event": "dispatch_fault", "error": str(e)})
                 if self.drift_check_s and now - self._last_drift >= self.drift_check_s:
                     self._last_drift = now
                     self._maybe_reload()
@@ -497,8 +515,15 @@ class Supervisor:
             self._checkpoint_wal()
             notify_stopping()
         return {"children": list(self.cm.children), "events": self.events,
-                "reloads": self.reloads,
+                "reloads": self.reloads, "dispatched": len(self.dispatched),
                 "broken": [n for n, c in self.cm.children.items() if c.broken]}
+
+    def _record_dispatch(self, fut: "_futures.Future") -> None:
+        """A pool worker finished: capture its outcome (the run's exit is recorded)."""
+        try:
+            self.dispatched.append(fut.result())
+        except Exception as e:
+            self.events.append({"event": "dispatch_worker_fault", "error": str(e)})
 
     def _maybe_reload(self) -> None:
         new = code_digest(self.code_root)
