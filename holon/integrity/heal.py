@@ -38,7 +38,8 @@ CHAIR_CHECKS = {"audit.chain", "graph.approval_stale", "isolation.secrets", "sec
                 "security.auth", "card.authority", "watchdog.present"}
 AGENT_CHECKS = {"unit.dead_path", "unit.failed", "launcher.dead", "schedule.dead",
                 "schedule.stalled", "schedule.unstaffed", "schedule.nowake", "smoke.critical",
-                "isolation.reach", "isolation.broker", "isolation.runner", "notion.mirror",
+                "isolation.reach", "isolation.broker", "isolation.broker_stale",
+                "isolation.runner", "notion.mirror",
                 "telegram.serve", "telegram.contract", "breaker.unreleasable",
                 "lifecycle.coverage", "artifacts.dangling", "bylaws.stale", "bylaws.registry"}
 
@@ -48,6 +49,17 @@ AGENT_CHECKS = {"unit.dead_path", "unit.failed", "launcher.dead", "schedule.dead
 # record by definition, so shadowing it would only delay a repair whose answer is known. Every
 # other auto rule has to earn the right to mutate live state: see `shadow_verdict`.
 DETERMINISTIC_AUTO = {"code.root"}
+
+# Agent-class checks whose fix is a FACT the kernel can apply deterministically WHEN THE RUNTIME
+# CONDITIONS HOLD -- a dead-path tail that resolves uniquely under the live root and names a file
+# inside `$HOLON_HOME` (relocate); a stale daemon that is safe to restart only on a clean tree and
+# inside a cooldown (restart); a reach drift `isolation apply` can re-assert (isolation). The
+# kernel attempts the deterministic `auto` act first and falls back to opening `repair` work when
+# the conditions do not hold, so an ambiguous relocate or a dirty tree still reaches a body.
+AUTO_RELOCATE_CHECKS = {"smoke.critical", "unit.dead_path", "artifacts.dangling"}
+AUTO_RESTART_CHECKS = {"isolation.broker_stale", "telegram.serve"}
+AUTO_ISOLATION_CHECKS = {"isolation.reach"}
+AUTO_CAPABLE_CHECKS = AUTO_RELOCATE_CHECKS | AUTO_RESTART_CHECKS | AUTO_ISOLATION_CHECKS
 
 # The shadow window. A rule is measured for five observations; four wins promotes it, one or
 # fewer retires it. Anything between is still undecided -- and an undecided rule keeps running in
@@ -198,7 +210,8 @@ def _agent_action(finding: dict, roots: list[Path]) -> dict:
                f"retire the reference if the thing it named no longer exists.")
     return {"kind": "agent", "key": key(finding), "check": finding.get("check"),
             "subject": finding.get("subject") or "", "path": dead,
-            "replacement": replacement, "fix": fix}
+            "replacement": replacement, "fix": fix,
+            "auto_capable": finding.get("check") in AUTO_CAPABLE_CHECKS}
 
 
 def plan(findings: list[dict], roots: list[Path]) -> list[dict]:

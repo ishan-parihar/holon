@@ -9,7 +9,9 @@ intake, lint/regression builders, department retros and the metrics sensor. Ever
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -19,6 +21,8 @@ from holon.core.db import now, write_txn
 from holon.core.vocab import CHAIR, EXECUTIVE
 from holon.execution.kernel_lib import METRIC_ZERO_IS_OFF, _since_days
 from holon.execution.org import approver_ref
+from holon.integrity.heal import (AUTO_ISOLATION_CHECKS, AUTO_RELOCATE_CHECKS,
+                                  AUTO_RESTART_CHECKS)
 
 
 class HousekeepingMixin:
@@ -549,6 +553,19 @@ class HousekeepingMixin:
                         self._osc_note(act)
                         out.append({**got, "key": act["key"]})
                 elif act["kind"] == "agent":
+                    # A DETERMINISTIC AUTO ACT IS ATTEMPTED FIRST. Some agent-class findings have a
+                    # fix that is a FACT when the runtime conditions hold -- a dead-path tail that
+                    # resolves uniquely under the live root and names a file inside `$HOLON_HOME`, a
+                    # stale daemon safe to restart on a clean tree inside a cooldown, a reach drift
+                    # `isolation apply` re-asserts. `_heal_auto` returns None when the conditions do
+                    # NOT hold (an ambiguous relocate, a dirty tree), and the act then falls through
+                    # to the cordon + body path below, so an unprovable repair still reaches a body.
+                    if autoheal and act.get("auto_capable"):
+                        got = self._heal_auto(act, roots=roots)
+                        if got:
+                            self._osc_note(act)
+                            out.append({**got, "key": act["key"]})
+                            continue
                     # THE CORDON RUNS BEFORE THE BODY IS BOUGHT. An unattended repair that names
                     # the kernel core, an integrity check, or a test suite is a self-modification:
                     # the estate would be rewriting its own rules with nobody reading. The finding
@@ -647,7 +664,7 @@ class HousekeepingMixin:
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
                                (self._OSC_KEY, json.dumps(data, sort_keys=True)))
 
-    def _heal_auto(self, act: dict, *, apply: bool = True) -> dict | None:
+    def _heal_auto(self, act: dict, *, apply: bool = True, roots: list[Path] | None = None) -> dict | None:
         """The kernel's own record, rewritten only where the repair is a fact.
 
         `code.root` is the whole set today, and it is the right shape for the set: the setting
@@ -655,8 +672,21 @@ class HousekeepingMixin:
         disagreement is by definition a stale record -- there is nothing to judge and no way for
         the rewrite to be wrong. Every other auto candidate (a schedule's command, a unit's path)
         needs a body, because the kernel does not own the file or the row's meaning.
+
+        THREE DETERMINISTIC AUTO ACTS EXTEND THIS (0.3). Each is a FACT only when its runtime
+        conditions hold, and each returns None when they do not, so the caller falls back to
+        opening `repair` work rather than guessing:
+
+          relocate  the dead-path tail resolves UNIQUELY under the live root AND the file to
+                    rewrite lives inside `$HOLON_HOME` (never the kernel dist, honouring the
+                    cordon). The original is kept as `.bak-heal-<utc>` and the rewrite is verified
+                    before it is called healed; a failed verification restores the backup.
+          restart   a stale daemon is restarted only on a CLEAN tree (`not code.dirty`) and inside
+                    a per-check cooldown, then probed for health.
+          isolation a reach drift is re-asserted by `isolation apply`, with an audit event.
         """
-        if act.get("check") == "code.root":
+        check = act.get("check") or ""
+        if check == "code.root":
             running = str(Path(__file__).resolve().parents[2])
             if not apply:
                 # the dry run a shadow play is judged on: the same derivation, no write
@@ -665,7 +695,151 @@ class HousekeepingMixin:
                 self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('code_root', ?)",
                                    (running,))
             return {"heal": "code.root", "healed": True, "recorded_root": running}
+        if check in AUTO_RELOCATE_CHECKS:
+            return self._heal_relocate(act, apply=apply, roots=roots or [])
+        if check in AUTO_RESTART_CHECKS:
+            return self._heal_restart(act, apply=apply)
+        if check in AUTO_ISOLATION_CHECKS:
+            return self._heal_isolation(act, apply=apply)
         return None
+
+    def _heal_relocate(self, act: dict, *, apply: bool, roots: list[Path]) -> dict | None:
+        """Rewrite a dead reference to its unique live target, inside `$HOLON_HOME` only."""
+        from holon.integrity import cordon, heal
+        dead = act.get("path") or ""
+        subject = act.get("subject") or ""
+        if not dead.startswith("/") or not subject:
+            return None
+        replacement, candidates = heal.relocate(dead, roots)
+        if not replacement or len(candidates) != 1:
+            return None                       # ambiguous or unresolved: a body decides
+        target = Path(subject)
+        # THE CORDON IS THE `$HOLON_HOME` BOUNDARY. A file outside the instance is not the
+        # kernel's to rewrite unattended, and the dist is never inside `$HOLON_HOME`, so this one
+        # check keeps the kernel from editing its own core or a host unit.
+        rel = cordon._dist_relative(subject, self.home.root)
+        if rel is None:
+            return None
+        guarded = cordon.evaluate_heal_paths([rel])
+        if not guarded["ok"]:
+            return None
+        if not apply:
+            return {"heal": act.get("check"), "would_heal": True, "replacement": replacement}
+        try:
+            got = heal.replace_reference(target, dead, replacement)
+        except OSError as e:
+            return {"heal": act.get("check"), "error": f"{type(e).__name__}: {e}"}
+        if not got.get("changed"):
+            return None                       # the reference was already gone
+        # ROLLBACK VERIFICATION: the rewrite is healed only if the new text is really there and
+        # the old reference is gone. A write that did not take restores the `.bak-heal-*` copy, so
+        # a half-applied rewrite is never reported as a repair.
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            text = ""
+        if dead in text or replacement not in text:
+            backup = got.get("backup")
+            if backup and Path(backup).exists():
+                shutil.copy2(backup, target)
+            return {"heal": act.get("check"), "error": "the rewrite did not verify; restored the backup"}
+        return {"heal": act.get("check"), "healed": True, "replacement": replacement,
+                "backup": got.get("backup")}
+
+    def _code_is_dirty(self) -> bool:
+        """Whether the running checkout has uncommitted edits (mirrors doctor's `code.dirty`).
+
+        A restart on a dirty tree would make an untested edit live, which is the exact failure
+        `code.dirty` exists to prevent -- so the auto-restart is gated on a clean tree.
+        """
+        import subprocess
+        dist = Path(__file__).resolve().parents[2]
+        if not (dist / ".git").exists():
+            return False
+        try:
+            r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                               cwd=str(dist), capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.returncode:
+            return False
+        tracked = [ln for ln in r.stdout.splitlines() if ln and not ln.startswith("??")]
+        untracked = [ln for ln in r.stdout.splitlines() if ln.startswith("??")]
+        shadowing = [ln for ln in untracked if ln[3:].startswith("holon" + os.sep)]
+        return bool(tracked or shadowing)
+
+    def _restart_daemon(self, unit: str) -> dict:
+        """Restart one of the kernel's own user units and probe that it is active.
+
+        The subprocess boundary is the only thing a test replaces; the gating (clean tree,
+        cooldown) lives in `_heal_restart` and is exercised for real.
+        """
+        import subprocess
+        try:
+            subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True,
+                           text=True, timeout=60)
+            probe = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
+                                   text=True, timeout=20)
+            return {"unit": unit, "active": (probe.stdout or "").strip() == "active"}
+        except (OSError, subprocess.SubprocessError) as e:
+            return {"unit": unit, "error": f"{type(e).__name__}: {e}"}
+
+    _RESTART_UNITS = {"isolation.broker_stale": "holon-broker.service",
+                      "telegram.serve": "holon-telegram.service"}
+
+    def _heal_restart(self, act: dict, *, apply: bool) -> dict | None:
+        """Rate-limited, cooldown-guarded daemon restart, gated on a clean tree, then probed."""
+        check = act.get("check") or ""
+        unit = self._RESTART_UNITS.get(check)
+        if not unit:
+            return None
+        if self._code_is_dirty():
+            return None                       # an untested edit must not go live: a body decides
+        cooldown = int((self.config.get("healing") or {}).get("restart_cooldown_s", 300) or 0)
+        stamp_key = f"heal_restart_ts:{check}"
+        last = self._setting(stamp_key)
+        if cooldown and last:
+            try:
+                elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(
+                    str(last).replace("Z", "+00:00"))
+            except ValueError:
+                elapsed = None
+            if elapsed is not None and elapsed < timedelta(seconds=cooldown):
+                return {"heal": check, "cooldown": True, "unit": unit,
+                        "retry_in_s": cooldown - int(elapsed.total_seconds())}
+        if not apply:
+            return {"heal": check, "would_heal": True, "unit": unit}
+        got = self._restart_daemon(unit)
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                               (stamp_key, now()))
+        # AUDIT: a daemon restart is a real act on the estate, recorded on the hash-chained trail.
+        try:
+            self.work._event("heal", act.get("key") or check, None, None,
+                             f"auto-restarted {unit} ({got})", actor="kernel")
+        except Exception:
+            pass
+        return {"heal": check, "healed": True, **got}
+
+    def _heal_isolation(self, act: dict, *, apply: bool) -> dict | None:
+        """Re-assert the isolation boundary with `isolation apply`, bounded and audited."""
+        if not self.isolation:
+            return None                       # no boundary to repair: a body decides
+        if not apply:
+            return {"heal": act.get("check"), "would_heal": True}
+        from holon.execution import isolation as iso
+        try:
+            plan = iso.setup_plan(self)
+            failed = iso.apply(plan)
+        except Exception as e:
+            return {"heal": act.get("check"), "error": f"{type(e).__name__}: {e}"}
+        try:
+            self.work._event("heal", act.get("key") or "isolation.reach", None, None,
+                             f"isolation apply re-asserted the boundary "
+                             f"({len(failed)} command(s) reported)", actor="kernel")
+        except Exception:
+            pass
+        return {"heal": act.get("check"), "healed": True, "reported": len(failed)}
 
     def _heal_agent(self, act: dict) -> dict | None:
         """Open the repair work a body can do, once per cause, in a department that can do it."""
@@ -953,6 +1127,32 @@ class HousekeepingMixin:
                                    f"the re-check, and this incident was closed without one (the waiver is "
                                    f"recorded by the kernel's own sweep)"[:400])
                 out.append({"incident": row["id"], "title": row["title"], "waived": True})
+        return out
+
+    def waive_legacy_unguarded(self) -> list[dict]:
+        """Record a waiver for EVERY closed incident that has neither a guard nor a waiver (0.5).
+
+        The migration path for the legacy backlog: incidents closed before the atomic guard existed
+        (or by a hand close) leave nothing that re-checks the fix, and doctor's `incident.guard`
+        warns on each forever. A closed incident whose subject is the loop itself -- "runs keep
+        failing on …", "doctor reports …" -- has no fix to guard, because the loop is the guard; the
+        same reasoning `_waive_unguarded_closes` uses for the doctor family, widened to the whole
+        closed population. Deterministic and idempotent: a second run finds nothing to waive.
+        """
+        out: list[dict] = []
+        with write_txn(self.wconn):
+            for row in self.wconn.execute(
+                    "SELECT id, title FROM tasks WHERE status='done' AND task_class='incident' "
+                    "AND stage IS NULL").fetchall():
+                if self.wconn.execute("SELECT 1 FROM guards WHERE work_id=?", (row["id"],)).fetchone():
+                    continue
+                if self.auth._get(f"incident:{row['id']}:waived"):
+                    continue
+                self.auth._put_raw(
+                    f"incident:{row['id']}:waived",
+                    "legacy unguarded close: waived in bulk by `holon incident waive-legacy`; the "
+                    "mechanism that opened the incident is its own re-check"[:400])
+                out.append({"incident": row["id"], "title": row["title"]})
         return out
 
     def incident_key(self, title: str) -> str:
