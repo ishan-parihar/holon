@@ -259,14 +259,67 @@ class BylawsManifest(KernelCase):
         c = self.k.claim("execute", self.maker)
         ctx = (c.brief_dir / "context.md").read_text()
         self.assertIn("Capabilities", ctx, "presence: the executor sees what it can call (U2)")
-        self.assertIn("vault:kosmos", ctx)
+        # OPEN-4: the catalog (Tier 1) names the unit and its service names; the full route
+        # `vault:kosmos` is served on demand by `capability show`, not carried in every brief.
+        self.assertIn("vault", ctx)
+        self.assertIn("kosmos", ctx)
+        self.assertIn("capability show", ctx,
+                      "the brief names the command that serves full route detail on demand")
         self.assertIn("msg request", ctx, "writes to a pooled unit go through a request, never the pen")
+        # OPEN-4 brief-size ceiling: a pooled unit renders as ~1 catalog line, not a full route
+        # block. The whole capabilities section stays well under the 16 KB MCP bar (test_mcp).
+        cap_section = ctx[ctx.index("## Capabilities"):]
+        self.assertLess(len(cap_section), 16 * 1024,
+                        f"the capabilities section is {len(cap_section)} chars; the 2-tier catalog "
+                        "must keep it to ~1 line per unit")
         self.assertIn("You may read (never write)", (c.brief_dir / "BRIEF.md").read_text(),
                       "the brief lists a pooled root as a read, not a place to work")
         w2 = self.add("fresh plan", dept="ops", task_class="demo")
         pc = self.k.claim("plan", self.maker, task_id=w2["id"])
         self.assertIn("Capabilities", (pc.brief_dir / "context.md").read_text(),
                       "the planner chooses tools and grades knowing what its department pools (R-01)")
+
+    def test_a_task_that_names_a_unit_gets_its_full_route_inlined(self):
+        """OPEN-4 Tier 2: a unit the task explicitly names is inlined in full; others stay catalog."""
+        self._sync()
+        w = self.add("query the vault with kosmos", dept="ops", task_class="demo")
+        self.plan_and_approve(w, planner=self.maker, assignee=self.maker, writes=[])
+        c = self.k.claim("execute", self.maker)
+        ctx = (c.brief_dir / "context.md").read_text()
+        # the matched unit's full route (slug:service + command) is inlined
+        self.assertIn("vault:kosmos", ctx, "a unit this task named is rendered in full (Tier 2)")
+        self.assertIn("kosmos query", ctx, "the route carries its command")
+        self.assertIn("Matched capability detail", ctx)
+
+    def test_the_catalog_stays_small_with_many_pooled_units(self):
+        """OPEN-4: N pooled units cost ~N catalog lines, not N full route blocks.
+
+        Ten units each with several services used to put every route (command + args/output +
+        note) in the brief. The catalog is one line per unit, so the capabilities section grows
+        linearly with a small constant rather than with the route count.
+        """
+        d = self.home.bylaws_units_dir
+        for i in range(10):
+            (d / f"unit{i}.toml").write_text(
+                f'charter = "capability number {i}"\ncategory = "service"\n'
+                f'pool_of = ["ops"]\nconsumed = []\n\n'
+                + "".join(
+                    f'[[services]]\nid = "svc{j}"\ncommand = "unit{i} svc{j}"\n'
+                    f'args = "unit{i} <a> <b> <c>"\noutput = "json"\neffect = "read"\n'
+                    f'note = "prefer this route for task kind {i} when the body needs a real call"\n'
+                    for j in range(6)))
+        self._sync()
+        w = self.add(dept="ops", task_class="demo")
+        self.plan_and_approve(w, planner=self.maker, assignee=self.maker, writes=[])
+        c = self.k.claim("execute", self.maker)
+        ctx = (c.brief_dir / "context.md").read_text()
+        cap_section = ctx[ctx.index("## Capabilities"):]
+        # 10 units cataloged; the full route blocks (60 of them) are NOT all carried.
+        self.assertLess(len(cap_section), 16 * 1024,
+                        f"{len(cap_section)} chars for 10 pooled units -- the catalog must stay ~1 "
+                        "line per unit, not one full route block per service")
+        self.assertEqual(cap_section.count("**unit"), 10,
+                         "each pooled unit appears once, as a catalog line")
 
     def test_pooled_roots_are_read_only_in_policy_grading_and_isolation(self):
         from holon.execution import isolation
@@ -377,8 +430,9 @@ class BylawsManifest(KernelCase):
                          if f["rule"] != "bylaws.command"], [],
                        "the fixture declares a tool (kosmos) this machine has not installed, "
                        "which Fix 2 correctly reports; every other finding must stay empty")
-        # a plan (observe) sees the read route named to prefer, never the write one (R-03)
-        w = self.add("choose a tool", dept="ops", task_class="demo")
+        # a plan (observe) sees the read route named to prefer, never the write one (R-03).
+        # OPEN-4: the task names the surface so its full route detail is inlined (Tier 2).
+        w = self.add("choose sourcehound for the web", dept="ops", task_class="demo")
         pc = self.k.claim("plan", self.maker, task_id=w["id"])
         ctx = (pc.brief_dir / "context.md").read_text()
         self.assertIn("Capabilities", ctx)
@@ -392,7 +446,7 @@ class BylawsManifest(KernelCase):
         self.k.approve(approval["id"])
         # department-less work sees the org-wide surface too (C-G4) — claimed through the
         # executive seat: org-level work is the Chair's own (a dept-less task has no dept claim)
-        w2 = self.add("org-level research", dept=None, task_class="demo")
+        w2 = self.add("org-level sourcehound research", dept=None, task_class="demo")
         pc2 = self.k.claim("plan", self.ceo, task_id=w2["id"])
         self.assertIsNotNone(pc2, "a plan run is claimable now that the maker is free")
         self.assertIn("browser:sourcehound", (pc2.brief_dir / "context.md").read_text())

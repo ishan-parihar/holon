@@ -471,14 +471,45 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                                  if not r.get("retired") and r.get("ok") is False}
                 except ValueError:
                     unhealthy = set()
-            blocks = []
+            # OPEN-4 / F8: TWO-TIER CAPABILITY CATALOG.
+            #
+            # Tier 1 (catalog) is what every brief carries: one line per pooled unit -- slug,
+            # charter, and the NAMES of its services -- in the deterministic order
+            # `capabilities_for` already returns (surfaces first, then slug). A department pooling
+            # 10 units x 6 services used to put ~60 full route descriptions (command + args/output
+            # shape + note) in EVERY plan/execute/research/shape/verify brief whether the task
+            # needed 2 or none. The catalog is ~1 line per unit, and its static ordering keeps the
+            # prompt-cache prefix stable across runs.
+            #
+            # Tier 2 (matched detail) is inlined ONLY for a unit the task explicitly names -- its
+            # slug or one of its service names appears in the task's own words (title + intent +
+            # acceptance). Every other unit's full route list is served on demand by
+            # `holon capability show <unit>:<service>`, named in the footer, so detail is one
+            # command away rather than carried everywhere. This changes `compile_context` once;
+            # every stage renderer inherits it (no call-site patching).
+            need_text = f"{task['title']} {task['intent']} {task.get('acceptance') or ''}".lower()
+
+            def _matched(u: dict) -> bool:
+                if u["slug"].lower() in need_text:
+                    return True
+                return any(s["service"].lower() in need_text for s in u["services"])
+
+            catalog: list[str] = []
+            detail: list[str] = []
             for u in caps:
-                head = (f"**{u['slug']}**" + (f" (kept true by {u['owner']})" if u["owner"] else "")
+                names = [s["service"] for s in u["services"]
+                         if not (posture == "observe" and s["effect"] == "write")]
+                svc = (", ".join(names) if names else "no routes offered at this stage")
+                catalog.append(
+                    f"- **{u['slug']}**"
+                    + (f" (kept true by {u['owner']})" if u["owner"] else "")
+                    + f" — {u['charter']} [services: {svc}]")
+                if not _matched(u):
+                    continue
+                # Tier 2: the full route detail, only for a unit this task named.
+                head = (f"**{u['slug']}**"
+                        + (f" (kept true by {u['owner']})" if u["owner"] else "")
                         + f" — {u['charter']}")
-                # WHAT IT RUNS ON, named because a capability whose substrate moved is a
-                # capability whose behaviour moved with it. Rendered only when there is something
-                # to say: a unit with no declared `consumes` gets no line, so this costs nothing
-                # on the 0-edge instance of 2026-11-14 and starts paying when the edges are real.
                 deps = u.get("deps") or []
                 if deps:
                     head += ("\n  runs on: " + ", ".join(
@@ -498,11 +529,17 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
                                  + (f" — prefer: {s['note']}" if s["note"] else "")
                                  + (" **(down — route around it)**" if route in unhealthy else ""))
                 if len(lines) > 1:
-                    blocks.append("\n".join(lines))
-            if blocks:
-                blocks.append("Writes to a unit go through `msg request --service <unit>:<service>`"
-                              " — pooling grants presence and reads, never the pen.")
-                b.add("Capabilities (what this run may use — prefer the named route)", "\n\n".join(blocks))
+                    detail.append("\n".join(lines))
+            block = list(catalog)
+            block.append("Full route detail for any unit: `holon capability show <unit>:<service>`"
+                         " — inlined below only for the units this task named.")
+            if detail:
+                block.append("Matched capability detail (named by this task):")
+                block.extend(detail)
+            block.append("Writes to a unit go through `msg request --service <unit>:<service>`"
+                         " — pooling grants presence and reads, never the pen.")
+            b.add("Capabilities (what this run may use — prefer the named route)",
+                  "\n".join(block))
     if stage == "retro":
         b.add("History of this work", _history(work, task_id))
         if task.get("task_class") == "retro" and task_dept:
