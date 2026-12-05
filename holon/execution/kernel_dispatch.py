@@ -1481,6 +1481,13 @@ class DispatchMixin:
 
     def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> None:
         did = self.begin_dispatch(schedule_id, employee_id, stage)
+        # Phase 3: the supervisor sets `_spawn_override` to run the dispatch through its
+        # bounded worker pool (prepare + submit + finish) instead of a cold detached
+        # `python -m holon dispatch`. None (the default) is the unchanged oneshot path.
+        override = getattr(self, "_spawn_override", None)
+        if override is not None:
+            override(employee_id, stage, schedule_id, did)
+            return
         self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "dispatch", "--as", employee_id,
                      "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
 
