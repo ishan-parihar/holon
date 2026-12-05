@@ -1,3 +1,8 @@
+---
+verified: "70b95dfc45c4572cb8a66610a2905628fd334305"
+covers: "tools/**,bin/**"
+---
+
 # TOOLS — the distribution's own scripts, and where each one is declared
 
 **What this repo does:** `holon` is the kernel of an agentic-OS: departments, employees,
