@@ -104,8 +104,11 @@ def plan(k) -> dict:
     # the agents doing", so it is the LAST thing that should be collected and the FIRST thing
     # that should be readable.
     if disp_days > 0:
+        # ONLY TERMINAL dispatches are archived. An active row (finished_at IS NULL) is a live
+        # dispatch the reaper owns, not history; archiving it would erase the evidence the doctor's
+        # `dispatch.dead` check reads. Recent rows (spawned_at >= cutoff) are kept by the window.
         out["dispatches"] = k.wconn.execute(
-            "SELECT count(*) FROM dispatches WHERE spawned_at < ?",
+            "SELECT count(*) FROM dispatches WHERE spawned_at < ? AND finished_at IS NOT NULL",
             (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
     out["memory_logs"] = _memory_log_plan(k, r, now)
     out["aos_stores"] = _aos_plan(k, r, now)
@@ -219,7 +222,9 @@ def apply(k, p: dict, force: bool = False) -> dict:
     disp = 0
     if p.get("dispatches_days", 0) > 0 and p.get("dispatches"):
         cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=p["dispatches_days"]))
-        cur = k.wconn.execute("DELETE FROM dispatches WHERE spawned_at < ?", (cutoff,))
+        # terminal rows only: an active dispatch (finished_at IS NULL) is never archived (see plan())
+        cur = k.wconn.execute(
+            "DELETE FROM dispatches WHERE spawned_at < ? AND finished_at IS NOT NULL", (cutoff,))
         disp = cur.rowcount
     # M-4: the memory windows are collected by memory's own writer, not by this module (law 3).
     logs = {}

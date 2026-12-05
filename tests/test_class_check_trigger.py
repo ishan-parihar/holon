@@ -166,7 +166,7 @@ class AClassCheckBindingRuns(KernelCase):
         """
         self.configure('[checks.class.reach]\ncommands = ["false"]\n')
         w = self.add("Incident: the ledger writer dropped a row", task_class="incident")
-        self.k.work._finish(w, "done", "closed by the test")
+        self.k.work._finish(w, "done", "closed by the test", actor="kernel")
         self.k.wconn.execute(
             "INSERT OR REPLACE INTO guards (work_id, name, \"check\", timeout, created_at) "
             "VALUES (?, ?, ?, ?, ?)",

@@ -832,6 +832,11 @@ class DispatchMixin:
         # the dead count stops growing and the breaker sees it. Fault-isolated like every housekeeping
         # step: a reap that raises is named in `degraded`, never takes the tick with it.
         _housekeep("reap_dead_dispatches", self._reap_dead_dispatches)
+        # WAVE 1: DB MAINTENANCE ON THE HEARTBEAT. Flush this process's lock-contention counters to
+        # `settings` (the doctor's `db.lock_contention` reads them) and, every
+        # `[db] wal_checkpoint_every_min`, checkpoint the WAL back into the main database so the
+        # `-wal` file stays bounded. Fault-isolated like every housekeeping step.
+        _housekeep("db_maintenance", self._db_maintenance)
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()
@@ -1398,6 +1403,28 @@ class DispatchMixin:
             except Exception:
                 continue
         return [{"trigger": "dispatch_reaper", "reaped": len(reaped)}] if reaped else []
+
+    def _db_maintenance(self) -> None:
+        """Flush lock-contention counters and, on a cadence, checkpoint the WAL (Wave 1).
+
+        The contention counters are per-process; the heartbeat is the only thing that runs
+        often enough to persist them where the doctor (a separate process) can read them. The
+        WAL checkpoint is cadence-gated by `[db] wal_checkpoint_every_min` (0 = never) so a
+        long-lived instance's `-wal` file stays bounded. Best-effort by contract.
+        """
+        from holon.core import db as dbmod
+        dbmod.flush_contention(self.wconn)
+        every = int((self.config.get("db") or {}).get("wal_checkpoint_every_min", 60) or 0)
+        if not every:
+            return
+        last = self._setting("db_checkpoint_ts")
+        if last and last > (datetime.now(timezone.utc) - timedelta(minutes=every)).strftime(
+                "%Y-%m-%dT%H:%M:%S.%fZ"):
+            return
+        dbmod.wal_checkpoint(self.wconn)
+        with write_txn(self.wconn):
+            self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('db_checkpoint_ts', ?)",
+                               (now(),))
 
     def _subject_succeeded_since(self, schedule_id: str, since: str) -> bool:
         """Did this schedule produce a SUCCEEDED run at or after `since`?
