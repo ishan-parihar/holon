@@ -455,7 +455,18 @@ DEFAULT_CONFIG = {
                 # doctor, and 0 turns it off. Measured cost of leaving it manual, this session: a
                 # schema/vocabulary split, a ledger row naming a test that did not exist, and a
                 # config key with no BYLAWS row all sat in the tree while the heartbeat ran clean.
-                "lint_every_min": 30, "dossier_per_tick": 2},
+                "lint_every_min": 30, "dossier_per_tick": 2,
+                # 0.3: how long a daemon auto-restart (a stale broker or telegram unit) is rate-
+                # limited to, per check. A restart is a real act on the estate, and a finding that
+                # keeps returning must not restart in a loop; 300 s is the floor between two ticks
+                # and the ceiling on how often one cause may bounce a service. 0 = no cooldown.
+                "restart_cooldown_s": 300,
+                # 0.4: how long a held `.tick.lock` may belong to one live holder before the next
+                # tick that finds it busy treats the holder as HUNG and opens a `tick.lock_hung`
+                # incident. `flock` releases on process death; this is the live-but-wedged case.
+                # 900 s is fifteen minutes -- far past a healthy tick, well inside an operator's
+                # patience. 0 = never alarm.
+                "tick_lock_ttl_s": 900},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
