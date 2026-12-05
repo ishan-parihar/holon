@@ -1,0 +1,219 @@
+"""Phase 3 Task 1: the single-daemon `holon supervisor` core.
+
+Zero-mock, real processes and real sockets throughout (TMPDIR is a writable scratch):
+
+    sd_notify         a real AF_UNIX datagram listener receives READY / WATCHDOG /
+                      STATUS / STOPPING; with no NOTIFY_SOCKET it is a clean no-op.
+    ChildManager      a real child that exits is captured, restarted with backoff,
+                      and after the threshold the breaker opens (no infinite spin).
+    drift reload      a real code-root git digest change on a CLEAN tree reloads the
+                      children; a DIRTY tree defers.
+    graceful shutdown a real SIGTERM to the supervisor drains the pool and stops the
+                      children within the bounded timeout.
+"""
+
+import os
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from holon.execution import supervisor as S
+
+
+class SdNotify(unittest.TestCase):
+    def test_ready_reaches_a_real_listener(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "notify.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        srv.bind(path)
+        srv.settimeout(2.0)
+        os.environ["NOTIFY_SOCKET"] = path
+        try:
+            S.notify_ready()
+            data, _ = srv.recvfrom(4096)
+            self.assertEqual(data, b"READY=1")
+        finally:
+            os.environ.pop("NOTIFY_SOCKET", None)
+            srv.close()
+
+    def test_all_states_serialize(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "n.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        srv.bind(path)
+        srv.settimeout(2.0)
+        os.environ["NOTIFY_SOCKET"] = path
+        got = []
+        try:
+            for fn, want in ((S.notify_watchdog, b"WATCHDOG=1"),
+                             (S.notify_stopping, b"STOPPING=1")):
+                fn()
+                got.append(srv.recvfrom(4096)[0])
+            S.notify_status("draining")
+            got.append(srv.recvfrom(4096)[0])
+        finally:
+            os.environ.pop("NOTIFY_SOCKET", None)
+            srv.close()
+        self.assertEqual(got, [b"WATCHDOG=1", b"STOPPING=1", b"STATUS=draining"])
+
+    def test_no_socket_is_a_clean_noop(self):
+        os.environ.pop("NOTIFY_SOCKET", None)
+        self.assertFalse(S.sd_notify("READY=1"))   # must not raise
+
+
+def _py(code: str) -> list[str]:
+    import sys
+    return [sys.executable, "-c", code]
+
+
+class ChildManagerLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.cm = S.ChildManager(self.home, backoff_base=0.05, backoff_max=0.2,
+                                 breaker_threshold=3, breaker_window_s=100.0)
+
+    def _drive(self, seconds: float):
+        """Poll the manager for `seconds`, collecting events."""
+        end = time.monotonic() + seconds
+        events = []
+        while time.monotonic() < end:
+            events += self.cm.poll()
+            time.sleep(0.02)
+        return events
+
+    def test_a_child_that_exits_is_captured_and_restarted(self):
+        # a child that exits immediately: captured, restarted with backoff
+        self.cm.add(S.ChildSpec(name="flapper", argv=_py("import sys; sys.exit(7)")))
+        self.cm.start_all()
+        events = self._drive(0.5)
+        child = self.cm.children["flapper"]
+        self.assertIn("exited", [e["event"] for e in events], events)
+        self.assertEqual(child.last_exit, 7)
+        self.assertGreaterEqual(child.restarts, 1, "a dead child must be restarted")
+
+    def test_the_circuit_breaker_opens_after_the_threshold(self):
+        self.cm.add(S.ChildSpec(name="storm", argv=_py("import sys; sys.exit(1)")))
+        self.cm.start_all()
+        events = self._drive(2.0)
+        child = self.cm.children["storm"]
+        self.assertTrue(child.broken, "a crash-loop past the threshold must trip the breaker")
+        self.assertIn("breaker_open", [e["event"] for e in events], events)
+        # once broken, no further restarts
+        restarts = child.restarts
+        self._drive(0.3)
+        self.assertEqual(child.restarts, restarts, "a broken child is not restarted again")
+
+    def test_a_healthy_child_is_left_alone(self):
+        self.cm.add(S.ChildSpec(name="steady", argv=_py("import time; time.sleep(30)")))
+        self.cm.start_all()
+        events = self._drive(0.3)
+        child = self.cm.children["steady"]
+        self.assertTrue(child.alive)
+        self.assertEqual(child.restarts, 0)
+        self.assertFalse(child.broken)
+        self.cm.stop_all(grace_s=2.0)
+        self.assertFalse(child.alive, "stop_all must end a healthy child")
+
+    def test_a_failed_health_probe_marks_the_child_unhealthy(self):
+        self.cm.add(S.ChildSpec(name="wedged", argv=_py("import time; time.sleep(30)"),
+                                health=lambda c: False))
+        self.cm.start_all()
+        events = self._drive(0.3)
+        self.assertIn("unhealthy", [e["event"] for e in events], events)
+        self.cm.stop_all(grace_s=2.0)
+
+
+class DriftReload(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.code = Path(tempfile.mkdtemp())
+        # a real git tree so code_digest reads a commit + dirty state
+        import subprocess
+        (self.code / "seed.txt").write_text("seed")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t"],
+                    ["git", "config", "user.name", "t"], ["git", "add", "-A"],
+                    ["git", "commit", "-qm", "init"]):
+            subprocess.run(cmd, cwd=str(self.code), capture_output=True)
+
+    def test_a_clean_digest_change_reloads(self):
+        cm = S.ChildManager(self.home)
+        cm.add(S.ChildSpec(name="svc", argv=_py("import time; time.sleep(30)")))
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999)
+        sup._maybe_reload()  # no change yet
+        self.assertEqual(sup.reloads, 0)
+        # commit a change -> clean digest moves
+        import subprocess
+        (self.code / "f.txt").write_text("x")
+        for cmd in (["git", "add", "-A"], ["git", "commit", "-qm", "c2"]):
+            subprocess.run(cmd, cwd=str(self.code), capture_output=True)
+        sup._maybe_reload()
+        self.assertEqual(sup.reloads, 1, "a clean digest change must reload")
+        self.assertIn("drift_reload", [e["event"] for e in sup.events], sup.events)
+
+    def test_a_dirty_tree_defers_the_reload(self):
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code, drift_check_s=0.0)
+        # modify a TRACKED file so the tree is dirty (an untracked file is ignored by the digest)
+        (self.code / "seed.txt").write_text("uncommitted change")
+        before = sup.digest
+        sup._maybe_reload()
+        self.assertEqual(sup.reloads, 0, "a dirty tree must not reload")
+        self.assertEqual(sup.digest, before)
+        self.assertIn("drift_deferred", [e["event"] for e in sup.events], sup.events)
+
+
+class GracefulShutdown(unittest.TestCase):
+    def test_sigterm_drains_and_stops_within_the_timeout(self):
+        self.home = Path(tempfile.mkdtemp())
+        cm = S.ChildManager(self.home)
+        cm.add(S.ChildSpec(name="svc", argv=_py("import time; time.sleep(30)")))
+        pool = S.WorkerPool(max_workers=2)
+        sup = S.Supervisor(self.home, child_manager=cm, pool=pool, tick_every_s=999,
+                           drift_check_s=0.0, drain_timeout_s=2.0)
+        S.install_signal_handlers(sup)
+        # run in a thread, then deliver a real SIGTERM to this process
+        result = {}
+        t = threading.Thread(target=lambda: result.update(sup.run(max_seconds=30)))
+        t.start()
+        time.sleep(0.4)
+        self.assertTrue(cm.children["svc"].alive, "the child should be up before shutdown")
+        os.kill(os.getpid(), 15)  # SIGTERM -> request_stop -> graceful drain
+        t.join(timeout=6.0)
+        self.assertFalse(t.is_alive(), "the supervisor must exit after SIGTERM")
+        self.assertFalse(cm.children["svc"].alive, "the child must be stopped on shutdown")
+
+    def test_stopping_status_is_emitted(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "n.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        srv.bind(path)
+        srv.settimeout(3.0)
+        os.environ["NOTIFY_SOCKET"] = path
+        self.home = Path(tempfile.mkdtemp())
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, tick_every_s=999, drift_check_s=0.0)
+        states = []
+        try:
+            t = threading.Thread(target=lambda: sup.run(max_seconds=30))
+            t.start()
+            time.sleep(0.3)
+            sup.request_stop()
+            t.join(timeout=5.0)
+            while True:
+                try:
+                    states.append(srv.recvfrom(4096)[0])
+                except socket.timeout:
+                    break
+        finally:
+            os.environ.pop("NOTIFY_SOCKET", None)
+            srv.close()
+        self.assertIn(b"READY=1", states, states)
+        self.assertIn(b"STOPPING=1", states, states)
+
+
+if __name__ == "__main__":
+    unittest.main()

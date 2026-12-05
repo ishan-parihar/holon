@@ -1,0 +1,547 @@
+"""The single-daemon supervisor: one long-lived process that replaces the per-tick
+`holon-tick.service` oneshots and the fragmented per-automation host units.
+
+Three subsystems, all pure stdlib (law 1):
+
+  sd_notify         the `Type=notify` handshake (`READY=1`, `WATCHDOG=1`, `STATUS=`,
+                    `STOPPING=1`) over a Unix datagram socket, degrading to a no-op
+                    when `NOTIFY_SOCKET` is unset (containers, macOS, the test suite).
+  ChildManager      supervises the kernel's background loops/services (the tick loop,
+                    the broker, the feed bridge, liveness, instance-autocommit, and any
+                    configured channel adapters) as managed child processes: per-child
+                    log capture, a health probe, exponential restart backoff, and a
+                    restart circuit breaker so a crash-loop cannot spin forever.
+  WorkerPool        a bounded (20-50) pool that runs prepared dispatches in isolated
+                    process groups (`start_new_session` / `os.killpg`), with per-run
+                    cwd + `$HOLON_HOME` env isolation, a wall-clock timeout that
+                    `killpg`s a hung body, and lease renewal while a body runs.
+
+The `Supervisor` ties them together: it starts the children, runs the pool, stamps
+the liveness clock, watches the code digest for a clean drift reload, and on
+`SIGTERM`/`SIGINT` stops accepting new runs, drains the pool within a bounded
+timeout, `killpg`s stragglers, checkpoints the WAL and emits `STOPPING=1`.
+
+Nothing here is a daemon package: the whole thing is `subprocess`, `socket`,
+`signal`, `threading` and `concurrent.futures` from the standard library.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures as _futures
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+# ── sd_notify ─────────────────────────────────────────────────────────────────
+def sd_notify(state: str) -> bool:
+    """Send one `sd_notify` datagram to `$NOTIFY_SOCKET`. False when there is no socket.
+
+    A no-op (returns False) whenever `NOTIFY_SOCKET` is unset or the platform has no
+    `AF_UNIX` -- so the same code path runs under systemd (`Type=notify`) and in a
+    container, on macOS, or in the test suite where nothing is listening. The socket
+    may be an abstract `@name` (Linux) or a filesystem path; both are handled.
+    """
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr or not hasattr(socket, "AF_UNIX"):
+        return False
+    payload = state.encode()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            target = "\0" + addr[1:] if addr.startswith("@") else addr
+            s.connect(target)
+            s.send(payload)
+        return True
+    except OSError:
+        return False
+
+
+def notify_ready() -> None:
+    sd_notify("READY=1")
+
+
+def notify_watchdog() -> None:
+    sd_notify("WATCHDOG=1")
+
+
+def notify_status(text: str) -> None:
+    sd_notify(f"STATUS={text}")
+
+
+def notify_stopping() -> None:
+    sd_notify("STOPPING=1")
+
+
+# ── code digest (drift reload) ────────────────────────────────────────────────
+def code_digest(code_root: str | Path) -> str:
+    """A digest of the running code: its commit and whether the tree is dirty.
+
+    The supervisor reloads its children when this changes AND the tree is CLEAN
+    (`not code.dirty`): a half-finished edit that imports must not trigger a reload
+    that puts untested code into production. A missing git tree (an installed
+    package) digests to its own path, so a move is still a change worth reloading on.
+    """
+    root = Path(code_root)
+    if not (root / ".git").exists():
+        return f"pkg:{root}"
+    head = "none"
+    dirty = "clean"
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root),
+                           capture_output=True, text=True, timeout=15)
+        if r.returncode == 0:
+            head = r.stdout.strip()
+        s = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                          cwd=str(root), capture_output=True, text=True, timeout=15)
+        dirty = "dirty" if (s.returncode == 0 and s.stdout.strip()) else "clean"
+    except (OSError, subprocess.SubprocessError):
+        return f"nogit:{root}"
+    return f"{head}:{dirty}"
+
+
+def code_is_clean(code_root: str | Path) -> bool:
+    return code_digest(code_root).endswith(":clean")
+
+
+# ── child manager ─────────────────────────────────────────────────────────────
+@dataclass
+class ChildSpec:
+    """One supervised background service. `name` is the log/probe key; `argv` is the
+    command; `health` is an optional probe returning True while the child is healthy
+    (default: the process is alive). `required` children that exhaust their restarts
+    mark the supervisor degraded rather than silently absent."""
+
+    name: str
+    argv: list[str]
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str | None = None
+    health: Callable[["Child"], bool] | None = None
+    required: bool = True
+
+
+@dataclass
+class Child:
+    spec: ChildSpec
+    proc: subprocess.Popen | None = None
+    log_path: Path | None = None
+    restarts: int = 0
+    consecutive_crashes: int = 0
+    last_exit: int | None = None
+    started_at: float = 0.0
+    backoff_until: float = 0.0
+    broken: bool = False           # circuit breaker open: do not restart
+    last_health_ok: bool = True
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+
+class ChildManager:
+    """Supervises a set of `ChildSpec`s: starts them, captures their output, restarts
+    a crashed child with exponential backoff, and trips a circuit breaker after
+    `breaker_threshold` consecutive crashes so a crash-loop cannot spin forever.
+
+    `backoff_base`/`backoff_max` bound the exponential delay; `breaker_threshold`
+    consecutive crashes (a crash before the child stayed up `breaker_window_s`)
+    open the breaker and the child is left stopped with `broken=True`.
+    """
+
+    def __init__(self, home: Path, *, backoff_base: float = 1.0, backoff_max: float = 60.0,
+                 breaker_threshold: int = 5, breaker_window_s: float = 30.0,
+                 log_dir: Path | None = None):
+        self.home = Path(home)
+        self.backoff_base = backoff_base
+        self.backoff_max = backoff_max
+        self.breaker_threshold = breaker_threshold
+        self.breaker_window_s = breaker_window_s
+        self.log_dir = Path(log_dir) if log_dir else self.home / "supervisor" / "logs"
+        self.children: dict[str, Child] = {}
+        self._lock = threading.Lock()
+
+    def add(self, spec: ChildSpec) -> Child:
+        child = Child(spec=spec)
+        with self._lock:
+            self.children[spec.name] = child
+        return child
+
+    def start_all(self) -> list[str]:
+        started = []
+        for name in list(self.children):
+            if self._start(name):
+                started.append(name)
+        return started
+
+    def _log_file(self, name: str) -> Path:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        return self.log_dir / f"{name}.log"
+
+    def _start(self, name: str) -> bool:
+        child = self.children[name]
+        if child.broken or child.alive:
+            return child.alive
+        log = self._log_file(name)
+        child.log_path = log
+        env = {**os.environ, **child.spec.env}
+        try:
+            fh = open(log, "ab")
+            child.proc = subprocess.Popen(
+                child.spec.argv, cwd=child.spec.cwd, env=env,
+                stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True)
+            fh.close()
+            child.last_health_ok = True
+            child.started_at = time.monotonic()
+            child.last_exit = None
+            return True
+        except (OSError, ValueError):
+            child.proc = None
+            return False
+
+    def _trip_if_needed(self, child: Child) -> None:
+        """Count a crash and open the breaker past the threshold."""
+        child.consecutive_crashes += 1
+        if child.consecutive_crashes >= self.breaker_threshold:
+            child.broken = True
+
+    def poll(self) -> list[dict]:
+        """One supervision pass: reap dead children, restart with backoff, probe health.
+
+        Returns a list of state-change records (for the caller to log / route into the
+        failure classifier). A child that crashed increments the crash counter and is
+        restarted after `backoff_base * 2**(restarts-1)` seconds (capped); a child that
+        stayed up past `breaker_window_s` resets its crash counter.
+        """
+        events: list[dict] = []
+        now = time.monotonic()
+        for name, child in list(self.children.items()):
+            if child.broken:
+                continue
+            if child.proc is not None and child.proc.poll() is None:
+                # alive: health probe (a wedged child is restarted like a dead one)
+                if child.spec.health is not None:
+                    try:
+                        ok = bool(child.spec.health(child))
+                    except Exception:
+                        ok = False
+                    if not ok and child.last_health_ok:
+                        child.last_health_ok = False
+                        events.append({"child": name, "event": "unhealthy"})
+                continue
+            # the child is not running: a fresh crash, or waiting out a backoff
+            if child.proc is not None and child.last_exit is None:
+                child.last_exit = child.proc.returncode
+                # a child that stayed up past the window is not a crash-loop: reset the counter.
+                # one that died young is a crash: count it toward the breaker.
+                if time.monotonic() - child.started_at >= self.breaker_window_s:
+                    child.consecutive_crashes = 0
+                else:
+                    self._trip_if_needed(child)
+                events.append({"child": name, "event": "exited", "code": child.last_exit})
+                child.proc = None
+            if child.broken:
+                events.append({"child": name, "event": "breaker_open"})
+                continue
+            if now < child.backoff_until:
+                continue
+            if self._start(name):
+                child.restarts += 1
+                # exponential backoff until the child proves it can stay up
+                delay = min(self.backoff_max, self.backoff_base * (2 ** (child.restarts - 1)))
+                child.backoff_until = now + delay
+                events.append({"child": name, "event": "started", "restarts": child.restarts})
+        return events
+
+    def stop_all(self, sig: int = signal.SIGTERM, grace_s: float = 5.0) -> None:
+        """Signal every child's process group, then `SIGKILL` the survivors."""
+        for child in self.children.values():
+            if child.alive and child.proc is not None:
+                try:
+                    os.killpg(os.getpgid(child.proc.pid), sig)
+                except (OSError, ProcessLookupError):
+                    pass
+        deadline = time.monotonic() + grace_s
+        while time.monotonic() < deadline and any(c.alive for c in self.children.values()):
+            time.sleep(0.05)
+        for child in self.children.values():
+            if child.alive and child.proc is not None:
+                try:
+                    os.killpg(os.getpgid(child.proc.pid), signal.SIGKILL)
+                except (OSError, ProcessLookupError):
+                    pass
+
+
+# ── worker pool ────────────────────────────────────────────────────────────────
+@dataclass
+class RunOutcome:
+    run: str
+    exit_code: int
+    timed_out: bool
+    pid: int
+    started_at: float
+    finished_at: float
+
+
+def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
+                 heartbeat_s: float = 5.0) -> RunOutcome:
+    """Run one prepared dispatch body in its own process group, isolated cwd + env,
+    with a wall-clock timeout that `killpg`s a hung body. Renews the lease via
+    `heartbeat` on a thread while the body runs (CONTRACT §12 lease clause).
+
+    `prepared` is the dict `Kernel.prepare_dispatch` returns: `command`, `cwd`,
+    `env`, `timeout_s`, `run`. The body's stdout/stderr go to the run directory's
+    `driver.log`; nothing of the supervisor's own environment reaches it beyond what
+    `prepared["env"]` already carries.
+    """
+    run = prepared["run"]
+    started = time.time()
+    log_dir = Path(prepared.get("result_path", "")).parent if prepared.get("result_path") else None
+    log = (log_dir / "driver.log") if log_dir else None
+    if log is not None:
+        log.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(log, "ab") if log else None
+    try:
+        proc = subprocess.Popen(
+            prepared["command"], cwd=prepared.get("cwd"), env=prepared.get("env", {}),
+            stdout=fh if fh is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=True)
+    finally:
+        if fh is not None:
+            fh.close()
+    pid = proc.pid
+    timed_out = False
+    stop = threading.Event()
+
+    def _beat():
+        while not stop.wait(heartbeat_s):
+            if heartbeat is not None:
+                try:
+                    heartbeat()
+                except Exception:
+                    pass
+
+    ticker = threading.Thread(target=_beat, daemon=True)
+    ticker.start()
+    timeout_s = float(prepared.get("timeout_s") or 0) or None
+    try:
+        exit_code = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+        exit_code = proc.wait()
+    finally:
+        stop.set()
+    return RunOutcome(run=run, exit_code=exit_code, timed_out=timed_out, pid=pid,
+                      started_at=started, finished_at=time.time())
+
+
+class WorkerPool:
+    """A bounded pool of 20-50 workers, each running one prepared dispatch at a time
+    in an isolated process group. Concurrency is capped by `max_workers`; an optional
+    per-department semaphore enforces fairness so one department cannot starve the rest.
+
+    `submit(prepared)` returns a `Future[RunOutcome]`; `drain(timeout)` waits for the
+    in-flight runs to finish (the graceful-shutdown path). A hung worker is `killpg`ed
+    by `run_prepared` on its own timeout and never takes the pool -- or the supervisor
+    -- down with it.
+    """
+
+    def __init__(self, max_workers: int = 24, *, per_dept_fairness: int = 0):
+        self.max_workers = max(1, int(max_workers))
+        self.per_dept_fairness = max(0, int(per_dept_fairness))
+        self._ex = _futures.ThreadPoolExecutor(max_workers=self.max_workers)
+        self._dept_sems: dict[str, threading.Semaphore] = {}
+        self._sem_lock = threading.Lock()
+        self._inflight: set[_futures.Future] = set()
+        self._inflight_lock = threading.Lock()
+
+    def _dept_sem(self, dept: str) -> threading.Semaphore | None:
+        if not self.per_dept_fairness:
+            return None
+        with self._sem_lock:
+            return self._dept_sems.setdefault(dept, threading.Semaphore(self.per_dept_fairness))
+
+    def submit(self, prepared: dict, *, dept: str | None = None,
+               heartbeat: Callable[[], None] | None = None) -> "_futures.Future":
+        sem = self._dept_sem(dept) if dept else None
+
+        def _run():
+            if sem is not None:
+                with sem:
+                    return run_prepared(prepared, heartbeat=heartbeat)
+            return run_prepared(prepared, heartbeat=heartbeat)
+
+        fut = self._ex.submit(_run)
+        with self._inflight_lock:
+            self._inflight.add(fut)
+        fut.add_done_callback(lambda f: self._inflight.discard(f))
+        return fut
+
+    def drain(self, timeout: float | None = None) -> list[RunOutcome]:
+        """Wait for every in-flight run, up to `timeout` seconds. Returns the outcomes
+        that finished; a run still going at the deadline is left to its own timeout."""
+        with self._inflight_lock:
+            pending = list(self._inflight)
+        done, not_done = _futures.wait(pending, timeout=timeout)
+        out = []
+        for f in done:
+            try:
+                out.append(f.result())
+            except Exception:
+                pass
+        return out
+
+    def shutdown(self, wait: bool = False) -> None:
+        self._ex.shutdown(wait=wait)
+
+
+# ── the supervisor ─────────────────────────────────────────────────────────────
+class Supervisor:
+    """The long-lived daemon. It owns a `ChildManager` (the background services) and
+    a `WorkerPool` (the dispatch runners), stamps the liveness clock each pass, and
+    reloads the children on a clean code-digest change.
+
+    `tick_fn` is the kernel's own sweep (`Kernel.tick`), called once per `tick_every_s`
+    to fire due schedules and recover dead runs -- the work the oneshot
+    `holon-tick.service` used to do every two minutes, now done inside the daemon.
+
+    The run loop is `run(max_seconds=...)`, which returns a summary dict; tests drive
+    it for a bounded number of seconds and assert on the captured events.
+    """
+
+    def __init__(self, home: str | Path, *, child_manager: ChildManager,
+                 pool: WorkerPool | None = None, tick_fn: Callable[[], dict] | None = None,
+                 code_root: str | Path | None = None, tick_every_s: float = 120.0,
+                 drain_timeout_s: float = 30.0, drift_check_s: float = 10.0,
+                 watchdog_every_s: float = 0.0):
+        self.home = Path(home)
+        self.cm = child_manager
+        self.pool = pool or WorkerPool()
+        self.tick_fn = tick_fn
+        self.code_root = str(code_root) if code_root else str(self.home)
+        self.tick_every_s = tick_every_s
+        self.drain_timeout_s = drain_timeout_s
+        self.drift_check_s = drift_check_s
+        self.watchdog_every_s = watchdog_every_s
+        self.digest = code_digest(self.code_root)
+        self.events: list[dict] = []
+        self._stop = threading.Event()
+        self._last_tick = 0.0
+        self._last_drift = 0.0
+        self._last_watchdog = 0.0
+        self.reloads = 0
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
+    def _stamp_clock(self) -> None:
+        """The liveness stamp the out-of-tick watchdog reads (`.clock/last_tick`)."""
+        try:
+            clock = self.home / ".clock"
+            clock.mkdir(exist_ok=True)
+            (clock / "last_tick").write_text(str(int(datetime.now(timezone.utc).timestamp())))
+        except OSError:
+            pass
+
+    def _drain_active(self) -> None:
+        """Stop accepting new runs and drain the pool within the bounded timeout."""
+        notify_status("draining")
+        self.pool.drain(timeout=self.drain_timeout_s)
+
+    def run(self, max_seconds: float | None = None) -> dict:
+        """The supervision loop. Runs until `request_stop()` (SIGTERM/SIGINT) or, when
+        `max_seconds` is set, that long -- the bounded form the tests drive."""
+        started = self.cm.start_all()
+        self.events.append({"event": "started_children", "children": started})
+        self._stamp_clock()
+        self._last_tick = time.monotonic()
+        notify_ready()
+        notify_status(f"supervising {len(self.cm.children)} children")
+        deadline = (time.monotonic() + max_seconds) if max_seconds else None
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                for ev in self.cm.poll():
+                    self.events.append(ev)
+                if self.tick_fn is not None and now - self._last_tick >= self.tick_every_s:
+                    self._last_tick = now
+                    self._stamp_clock()
+                    try:
+                        self.tick_fn()
+                    except Exception as e:  # a tick fault must not kill the daemon
+                        self.events.append({"event": "tick_fault", "error": str(e)})
+                if self.drift_check_s and now - self._last_drift >= self.drift_check_s:
+                    self._last_drift = now
+                    self._maybe_reload()
+                if self.watchdog_every_s and now - self._last_watchdog >= self.watchdog_every_s:
+                    self._last_watchdog = now
+                    notify_watchdog()
+                if deadline is not None and now >= deadline:
+                    break
+                self._stop.wait(0.2)
+        finally:
+            self._drain_active()
+            self.cm.stop_all(grace_s=self.drain_timeout_s)
+            self.pool.shutdown(wait=False)
+            self._checkpoint_wal()
+            notify_stopping()
+        return {"children": list(self.cm.children), "events": self.events,
+                "reloads": self.reloads,
+                "broken": [n for n, c in self.cm.children.items() if c.broken]}
+
+    def _maybe_reload(self) -> None:
+        new = code_digest(self.code_root)
+        if new == self.digest:
+            return
+        # only reload onto a CLEAN tree: an untested edit must not go live by reload
+        if not new.endswith(":clean"):
+            self.events.append({"event": "drift_deferred", "digest": new})
+            return
+        self.events.append({"event": "drift_reload", "from": self.digest, "to": new})
+        self.digest = new
+        self.reloads += 1
+        self._drain_active()
+        for name in list(self.cm.children):
+            child = self.cm.children[name]
+            child.broken = False
+            child.consecutive_crashes = 0
+            child.backoff_until = 0.0
+            if child.alive and child.proc is not None:
+                try:
+                    os.killpg(os.getpgid(child.proc.pid), signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    pass
+            child.proc = None
+        self.cm.start_all()
+        self._stamp_clock()
+
+    def _checkpoint_wal(self) -> None:
+        """Checkpoint the work.db WAL back into the main file on shutdown."""
+        try:
+            import sqlite3
+            conn = sqlite3.connect(str(self.home / "execution" / "runtime" / "work.db"))
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+
+def install_signal_handlers(sup: Supervisor) -> None:
+    """Route `SIGTERM`/`SIGINT` to a clean `request_stop()` (the graceful drain)."""
+    def _handler(signum, frame):
+        sup.request_stop()
+    signal.signal(signal.SIGTERM, _handler)
+    signal.signal(signal.SIGINT, _handler)

@@ -143,7 +143,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon capability show` <id> | any | one capability in full: its route, its contract, its taxonomy, and the note that says which to prefer |
 | `holon cap audit` `--days` | any | the daily infrastructure audit: which bricks were exercised, which look redundant, which are missing, and which nobody has used -- each with the decision it implies |
 | `holon cap fetch` <unit> | any | a capability and everything it depends on: the unit, its services, and its transitive closure, each with its version and whether it is pooled by a department |
-| `holon cap graduate` `--scan` `--emit` | chair | scan the instance for department capabilities that are general enough to graduate into the universal kernel, and score them (portability, reuse, PII). Read-only: it proposes; a human (or the merge auditor) lands the port |
+| `holon cap graduate` `--scan` `--emit` | chair | scan the instance for department capabilities that are general enough to graduate into the universal kernel, score them by real execution telemetry, scrub host paths, and queue clean proposals into `merge-audit list` (the single intake) |
 | `holon cap graph` `--unit` `--format` | any | the capability graph: every unit, its services, and its consumes/pool edges (the registry as a graph rather than a directory) |
 | `holon cap impact` <unit> | any | what a change to a capability touches: everything that transitively consumes it |
 | `holon cap integrity` `--unit` | any | the AD/RG coupling: every decision and regression record resolved to the check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, and the one number that matters -- how many records the system actually enforces |
@@ -210,7 +210,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon skill audit` | any | the distillation queue: skills tailored in more than one department, and whether the organization layer already carries them (the redundancy `cap audit` cannot see) |
 | `holon skill check` `--dept` | any | validate every skill (frontmatter, links, roles) |
-| `holon skill evidence` `--dept` <name> | any | what the runs that loaded a skill show: runs, verify failures, rework (the evidence a refinement loop reads) |
+| `holon skill evidence` `--dept` <name> | any | what the runs that loaded a skill show: runs, verify failures, rework |
 | `holon skill export` `--to` `--name` `--dept` | chair | write resolved, rendered skills to a directory a harness loads skills from |
 | `holon skill fork` `--file` `--dept` <name> | chair | copy a skill (or one file) into the instance or --dept layer to tailor it |
 | `holon skill invoke` `--as` `--dept` <name> <file> | any | render a skill for an employee and record the use |
@@ -304,6 +304,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon lint` `--pack` `--strict` `--owner` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
 | `holon doctor` `--cold-start` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon watchdog` | any | an OUT-OF-TICK liveness check: if the heartbeat's clock (.clock/last_tick) has stopped, open an incident the dead tick could not open for itself. Meant to run on its OWN timer, independent of `holon tick`, so a wedged or crash-looping heartbeat still reaches the Chair. Silent and exit 0 when the clock is fresh; exit 1 when it opened an incident |
+| `holon supervisor` `--max-seconds` | kernel | run the single long-lived daemon that supervises the kernel's background services and a bounded dispatch pool (the one host unit that replaces the per-tick oneshots and the per-automation units); SIGTERM/SIGINT drains and stops cleanly |
+| `holon supervisor-tick-loop` `--every` | kernel | the daemon's own tick child: sweep on a cadence in its own process group (internal; started by `holon supervisor`) |
 | `holon gc` `--apply` `--force` | chair | collect what [retention] says is expired: run directories of closed work (a gold standard's and a judged run's result.json and trajectory.json are kept) and old messages. Dry run by default; --apply refuses without a recent backup |
 | `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |
