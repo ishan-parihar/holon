@@ -210,6 +210,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 |---|---|---|
 | `holon skill audit` | any | the distillation queue: skills tailored in more than one department, and whether the organization layer already carries them (the redundancy `cap audit` cannot see) |
 | `holon skill check` `--dept` | any | validate every skill (frontmatter, links, roles) |
+| `holon skill evidence` `--dept` <name> | any | what the runs that loaded a skill show: runs, verify failures, rework (the evidence a refinement loop reads) |
 | `holon skill export` `--to` `--name` `--dept` | chair | write resolved, rendered skills to a directory a harness loads skills from |
 | `holon skill fork` `--file` `--dept` <name> | chair | copy a skill (or one file) into the instance or --dept layer to tailor it |
 | `holon skill invoke` `--as` `--dept` <name> <file> | any | render a skill for an employee and record the use |

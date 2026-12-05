@@ -123,6 +123,50 @@ class HousekeepingMixin:
                 "disagreements": sorted(judged_pass & {f["parent_id"] for f in fails}), "criteria": criteria,
                 "last": runs[-1] if runs else None}
 
+    def skill_evidence(self, name: str, dept_id: str | None, since: str = "") -> dict:
+        """What the runs that LOADED one skill show (OPEN-3), the sibling of `playbook_evidence`.
+
+        `playbook_evidence` keys on `tasks.playbook`; a stage brief has no such column, so this
+        keys on `run_skills` -- the set `briefs.build` resolved at compile and `_record_skills`
+        persisted. A run "loaded" a skill when the row exists; its verify failures, rework, and
+        executor learnings are the evidence a refinement loop needs. A skill no run loaded returns
+        zero runs -- the honest "no sensor fired", never a guess.
+        """
+        run_rows = [dict(r) for r in self.wconn.execute(
+            "SELECT r.* FROM runs r JOIN run_skills s ON s.run_id=r.id "
+            "WHERE s.skill=? AND (s.dept IS NULL OR s.dept=?) AND r.started_at>? ORDER BY r.started_at",
+            (name, dept_id, since))]
+        # verify/rework evidence hangs off the WORK. A run's task_id is the STAGE row it ran
+        # (e.g. the execute task); the work is that stage's parent_id, which is what a verify
+        # stage names as its own parent_id.
+        stage_ids = sorted({r["task_id"] for r in run_rows})
+        smarks = ",".join("?" * len(stage_ids)) or "''"
+        work_ids = sorted({r[0] for r in self.wconn.execute(
+            f"SELECT parent_id FROM tasks WHERE id IN ({smarks}) AND parent_id IS NOT NULL", stage_ids)})
+        marks = ",".join("?" * len(work_ids)) or "''"
+        fails = [dict(r) for r in self.wconn.execute(
+            f"SELECT v.parent_id, o.body FROM tasks v JOIN outputs o ON o.task_id=v.id WHERE v.stage='verify' "
+            f"AND v.outcome='fail' AND v.parent_id IN ({marks})", work_ids)]
+        # rework: a work that was replanned or reopened after a run that loaded this skill
+        reworked = {f["parent_id"] for f in fails} & {
+            r[0] for r in self.wconn.execute(
+                f"SELECT entity_id FROM events WHERE entity='task' AND note LIKE 'replan%' AND entity_id IN ({marks})",
+                work_ids)}
+        learned = []
+        for r in run_rows:
+            ex = self.work.last_execute_output(r["id"])
+            body = (ex or {}).get("body") or {}
+            for x in (body.get("learnings") or []) + (body.get("proposals") or []):
+                text = x if isinstance(x, str) else x.get("content") or f"{x.get('title', '')}: {x.get('intent', '')}"
+                learned.append(f"{r['id']}: {text}")
+        return {"skill": name, "runs": len(run_rows),
+                "done": sum(r["status"] == "succeeded" for r in run_rows),
+                "failed": sum(r["status"] in ("failed", "timeout") for r in run_rows),
+                "verify_fails": [{"work": f["parent_id"], "note": json.loads(f["body"]).get("note", "")}
+                                 for f in fails],
+                "reworked": sorted(reworked), "learned": learned,
+                "last": run_rows[-1] if run_rows else None}
+
     def _playbook_refinements(self) -> list[dict]:
         """Each playbook in use gets refinement work when its evidence calls for it: a verifier failed a
         run, the judge and a verifier disagreed, a criterion keeps scoring below the bar, or enough runs
@@ -210,6 +254,51 @@ class HousekeepingMixin:
                                acceptance=f"skill:{name} is updated, `holon skill check --dept {slug}` is clean, and "
                                           "each change cites the evidence it answers")
         return {"refinement": w["id"], "playbook": name, "why": why}
+
+    def _skill_refinements(self) -> list[dict]:
+        """Each stage-brief skill in use gets refinement work when its evidence calls for it (OPEN-3).
+
+        The sibling of `_playbook_refinements` for the skills every agent reads. A skill whose runs
+        keep failing verification, or whose loaded runs were reworked past the configured bar, opens
+        a `skill-refinement` task through the full pipeline; the change lands only once verified. A
+        skill no run loaded has no evidence and is never guessed at.
+        """
+        c = self.config.get("skills", {})
+        bar = int(c.get("refine_after_failures", 3))
+        rework_bar = int(c.get("refine_after_rework", 2))
+        out: list[dict] = []
+        for name, dept in self.wconn.execute(
+                "SELECT DISTINCT skill, dept FROM run_skills").fetchall():
+            slug = self._dept_slug(dept) if dept else None
+            title = f"Refine skill: {name}"
+            if self._incident_open(title):
+                continue
+            last = self.wconn.execute(
+                "SELECT max(created_at) FROM tasks WHERE stage IS NULL AND title=?", (title,)).fetchone()[0] or ""
+            ev = self.skill_evidence(name, dept, last)
+            why = []
+            if len(ev["verify_fails"]) >= bar:
+                why.append(f"{len(ev['verify_fails'])} run(s) that loaded it failed verification")
+            if len(ev["reworked"]) >= rework_bar:
+                why.append(f"{len(ev['reworked'])} loaded run(s) were reworked")
+            if not why:
+                continue
+            intent = (f"The skill `{name}` needs refining: {'; '.join(why)}.\n\n"
+                      f"Runs that loaded it: {ev['runs']} ({ev['done']} succeeded, {ev['failed']} failed).\n\n"
+                      f"Verifier failures:\n" + ("\n".join(f"- {f['work']}: {f['note'][:400]}"
+                                                        for f in ev["verify_fails"][:5]) or "- none") + "\n\n"
+                      f"What those runs learned:\n" + ("\n".join(f"- {x[:400]}" for x in ev["learned"][-12:])
+                                                       or "- none recorded") + "\n\n"
+                      f"Current skill (`holon skill show {name}`):\n\n"
+                      + (self.skills.read(name, dept=slug)[:3000] if slug else ""))
+            w = self.work.add_work(
+                title, intent[:20000],
+                dept=slug, source="kernel", requested_by="kernel", priority=2,
+                task_class="skill-refinement",
+                acceptance=f"skill:{name} is updated, `holon skill check` is clean, and each change cites "
+                           "the evidence it answers")
+            out.append({"refinement": w["id"], "skill": name, "why": why})
+        return out
 
     # ── the objective loop: a pool of work and operations steered toward key results ──
     def add_objective(self, title: str, intent: str, *, dept: str, key_results: list[str],

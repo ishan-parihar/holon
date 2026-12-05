@@ -1052,6 +1052,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # `wconn`: two connections writing one SQLite file in WAL would take the lock twice.
         with write_txn(self.work.conn):
             self._record_capabilities(run["id"], slug)
+            self._record_skills(run["id"], bdir, slug)
         if self.isolation:
             isolation.share_run_dir(bdir, self.isolation["agent_user"])
         self.work.set_run_paths(run["id"], str(bdir), str(bdir / "driver.log"))
@@ -1141,6 +1142,27 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         self.work.conn.executemany(
             "INSERT OR IGNORE INTO run_capabilities (run_id, unit, version) VALUES (?,?,?)",
             [(run_id, u["slug"], u.get("version")) for u in offered])
+
+    def _record_skills(self, run_id: str, bdir, slug: str | None) -> None:
+        """Write the run's resolved skill set (OPEN-3), so skill evidence has a join.
+
+        The set is read from the run's own `brief.json` (`resolved_skills`), written by
+        `briefs.build` at compile -- the same artifact the body was handed, so the rows and the
+        brief cannot disagree. A missing key or table (a build path that did not resolve skills, or
+        an instance whose migrations have not run) is swallowed: an instrumentation fault must not
+        fail a dispatch, and the gap reads as "runs with no skill rows", the same way
+        `_record_capabilities` treats its own absence.
+        """
+        try:
+            brief = json.loads((Path(bdir) / "brief.json").read_text())
+            names = brief.get("resolved_skills") or []
+        except (OSError, ValueError):
+            return
+        if not names:
+            return
+        self.work.conn.executemany(
+            "INSERT OR IGNORE INTO run_skills (run_id, skill, dept) VALUES (?,?,?)",
+            [(run_id, s, slug) for s in names])
 
     def _dept_secrets(self, slug: str | None) -> dict[str, str]:
         """G8: a department's secrets, resolved from 0600 key files into the run's environment at
@@ -3622,6 +3644,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                          ("keys gc", self._keys_gc),
                          ("expiry", self._memory_expiry),
                          ("playbook refinements", self._playbook_refinements),
+                         ("skill refinements", self._skill_refinements),
                          ("objective reviews", self._objective_reviews)):
             run(name, fn)
         self._trigger_failures = failed

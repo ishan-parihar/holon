@@ -101,3 +101,15 @@ def cmd_skill_invoke(args, k):
     r = k.invoke_skill(args.name, args.file, _me(args, k, required=False), args.dept)
     _out(args, r, r["text"])
 
+@command("skill evidence", "any", "what the runs that loaded a skill show: runs, verify failures, rework",
+         arg("name"), arg("--dept"), mutates=False)
+def cmd_skill_evidence(args, k):
+    dept = _skill_dept(args, k)
+    ev = k.skill_evidence(args.name, dept)
+    if not ev["runs"]:
+        return _out(args, ev, f"no run has loaded `{args.name}` yet — no evidence, not a clean bill")
+    lines = [f"{args.name}: {ev['runs']} run(s) ({ev['done']} succeeded, {ev['failed']} failed), "
+             f"{len(ev['verify_fails'])} verify failure(s), {len(ev['reworked'])} reworked"]
+    lines += [f"  - verify fail {f['work']}: {f['note'][:200]}" for f in ev["verify_fails"][:8]]
+    _out(args, ev, "\n".join(lines))
+

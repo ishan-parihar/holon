@@ -249,6 +249,8 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[playbooks]` | `refine_after` | 5 | runs on one playbook version before its refinement is due anyway (§12) |
 | `[playbooks]` | `min_judged` | 2 | judged results a criterion needs before a low average makes refinement due |
 | `[playbooks]` | `class_after` | 3 | verified results in a department's task class before its first playbook is written |
+| `[skills]` | `refine_after_failures` | 3 | runs that loaded a stage-brief skill before its refinement is due anyway (§12) |
+| `[skills]` | `refine_after_rework` | 2 | loaded runs of one skill that were reworked before its refinement is due |
 | `[objectives]` | `review_every_days` | 7 | an objective is reviewed when its pool finishes a cycle, and at least this often while anything moves |
 | `[classes]` | `org`, `<dept slug>` | (any) | the task classes work may carry, organization-wide and per department; agents proposing work with another class breach the contract, `holon doctor` warns about open work outside it. Track records (novelty floors, earned authority, sampling) accrue per class, so a small shared taxonomy is what lets trust grow |
 
