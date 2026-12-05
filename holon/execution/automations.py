@@ -29,6 +29,7 @@ running them. Three rules hold it together.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -508,3 +509,111 @@ def _cron_daemon_running() -> bool:
         if r.returncode == 0 and r.stdout.strip():
             return True
     return False
+
+
+# ── internalize (Phase 3): foreign unit -> native schedule ─────────────────────────
+# A five-field cron is the only cadence a native schedule can take directly; a systemd
+# OnCalendar is not, so it is carried verbatim in the entrypoint and the operator sets
+# the cron. The entrypoint is the durable record of what was internalized and why.
+_CRON5 = re.compile(r"^\S+\s+\S+\s+\S+\s+\S+\s+\S+$")
+
+
+def _entrypoint_path(home, ref: str) -> Path:
+    """The declarative entrypoint file for an internalized automation (in $HOLON_HOME)."""
+    safe = ref.replace(":", "_").replace("/", "_")
+    d = Path(home) / "automations" / "internalized"
+    return d / f"{safe}.toml"
+
+
+def _disable_command(backend: str, unit: str) -> str:
+    """The command that disables the redundant host entry (never run by internalize itself)."""
+    if backend in ("systemd-user", "systemd-system"):
+        flag = "--user" if backend == "systemd-user" else "--system"
+        return f"systemctl {flag} disable --now {unit}"
+    return f"# remove this crontab line: {unit}"
+
+
+def internalize_plan(k, ref: str) -> dict:
+    """The plan to convert one adopted foreign automation into a native schedule. Read-only.
+
+    A plugin-tier row has no host unit to disable and is never internalized: the plan
+    refuses it by name. The proposed native operation is a script-lane job whose command
+    is the foreign unit's own command when it is readable, else the entrypoint the
+    operator fills in.
+    """
+    row = next((r for r in list_all(k) if r["ref"] == ref), None)
+    if row is None:
+        raise ValueError(f"no automation {ref!r}")
+    if row["tier"] == "plugin":
+        raise ValueError(f"{ref} is a plugin-tier row: it has no host unit to internalize")
+    if row["tier"] != "adopted":
+        raise ValueError(f"{ref} is already native (tier={row['tier']}); nothing to internalize")
+    cadence = (row.get("cadence") or "").strip()
+    cron = cadence if _CRON5.match(cadence) else ""
+    # the command: a crontab row carries it after the five time fields; a systemd row
+    # keeps it in the unit file's ExecStart (not readable here), so it is left for the
+    # operator to fill in the entrypoint.
+    command = row.get("command") or None
+    if not command and row["backend"] == "crontab":
+        parts = (row.get("unit") or "").split()
+        if len(parts) > 5:
+            command = " ".join(parts[5:])
+    dept = row.get("dept") or None
+    return {
+        "ref": ref, "backend": row["backend"], "unit": row.get("unit"),
+        "title": row.get("title") or ref, "purpose": row.get("purpose"),
+        "dept": dept, "cadence": cadence, "cron": cron, "command": command,
+        "cron_needs_review": bool(cadence) and not cron,
+        "entrypoint": str(_entrypoint_path(k.home.root, ref)),
+        "proposed_operation": {"title": f"Internalized: {row.get('title') or ref}",
+                               "lane": "script", "cron": cron or None,
+                               "command": command},
+        "disable_command": _disable_command(row["backend"], row.get("unit") or ""),
+    }
+
+
+def internalize(k, ref: str, *, approve: bool = False) -> dict:
+    """Convert one adopted foreign automation into a native operation + entrypoint, and
+    (best-effort) disable the redundant host entry. The native schedule starts on approval.
+
+    The host unit is disabled only after the native operation exists; a systemd disable
+    that needs a real session is reported as a command for the operator, never faked.
+    """
+    plan = internalize_plan(k, ref)
+    ep = Path(plan["entrypoint"])
+    ep.parent.mkdir(parents=True, exist_ok=True)
+    ep.write_text(
+        "# internalized by `holon automation internalize` -- the native schedule is the source of truth\n"
+        f"# source: {plan['backend']} {plan['unit']}\n"
+        f"# cadence: {plan['cadence'] or '(none readable)'}\n"
+        f"# disable the old entry: {plan['disable_command']}\n"
+        f"title = {plan['title']!r}\n"
+        f"cron = {plan['cron']!r}\n")
+    # the native operation (script lane); its schedule starts on approval
+    from holon.core.vocab import EXECUTIVE
+    op = k.add_operation(plan["proposed_operation"]["title"], plan["purpose"] or "internalized",
+                         dept=plan.get("dept") or EXECUTIVE, cron=plan["cron"] or None, lane="script",
+                         command=plan["proposed_operation"]["command"], task_class="operation")
+    if approve and plan["cron"]:
+        plan_row = k.work.plan_for_approval(op["id"])
+        k.work.decide(plan_row["id"], "approve", note="internalized from a foreign unit", recurring=True)
+    # best-effort disable of the redundant host entry (reported, never faked)
+    disabled = _try_disable(plan["backend"], plan["unit"] or "")
+    _event(k, ref, f"internalized -> operation {op['id']}")
+    return {**plan, "operation": op["id"], "entrypoint_written": str(ep),
+            "host_entry_disabled": disabled, "approved": approve}
+
+
+def _try_disable(backend: str, unit: str) -> str:
+    """Attempt to disable the host entry; return what happened (a command when it cannot)."""
+    if not unit:
+        return "no host entry to disable"
+    if backend in ("systemd-user", "systemd-system") and shutil.which("systemctl"):
+        flag = ["--user"] if backend == "systemd-user" else ["--system"]
+        try:
+            r = subprocess.run(["systemctl", *flag, "disable", "--now", unit],
+                               capture_output=True, text=True, timeout=15)
+            return "disabled" if r.returncode == 0 else f"could not disable: {r.stderr.strip()[:200]}"
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"could not disable: {e}"
+    return _disable_command(backend, unit) + "   (run by the operator)"
