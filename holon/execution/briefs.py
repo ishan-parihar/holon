@@ -215,6 +215,10 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
                       | by_frontmatter
                       | set(employee.get("skills") or []) | {skill})
     lib.export(d / "skills", variables, names=names, dept=dept)
+    # OPEN-3: the resolved skill set this run loaded, recorded on the run so skill evidence has a
+    # join. `names` is None for a body with no employee (the whole instance library); resolve it
+    # the same way `export` does so the recorded set is exactly what was materialized, not a guess.
+    resolved_skills = sorted(names if names is not None else lib.names(dept))
     # The envelope's schema, written beside the brief rather than pointed at in the distribution.
     # A body that has to know the exact shape it must write was previously told "do not read
     # Holon's source" while the distribution — which holds schemas/ — was in its read reach, so the
@@ -243,6 +247,7 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
         "envelope": str(d / "envelope.schema.json"), "skill": skill, "scope": scope or {"name": "org"},
         "policy": str(d / "policy.json") if policy else None,
         "secrets": secrets or {},   # G8: dept key files, resolved at claim; 0600 like the token above
+        "resolved_skills": resolved_skills,   # OPEN-3: the skill set this run loaded, for skill evidence
         "created_at": now()}, indent=2))
     bj.chmod(0o600)
     return d

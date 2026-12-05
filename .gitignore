@@ -43,3 +43,6 @@ adapters/telegram/offset
 
 # the Life-OS data-source ids: instance state the schema tool reads from its config
 .instance/
+
+# test scratch (TMPDIR for the suite; never tracked)
+.test-tmp/
