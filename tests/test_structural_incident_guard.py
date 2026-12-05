@@ -36,7 +36,7 @@ class StructuralIncidentsDoNotRaiseAGuardFinding(KernelCase):
                       source="kernel", requested_by="kernel", priority=1,
                       task_class="incident",
                       acceptance="the cause is fixed and the failing path works again")
-        self.k.work._finish(w, "done", "closed by the test")
+        self.k.work._finish(w, "done", "closed by the test", actor="kernel")
         return w["id"]
 
     def _guard_findings(self) -> list[dict]:

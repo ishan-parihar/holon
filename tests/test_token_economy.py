@@ -492,6 +492,15 @@ class TheCostSensorSaysWhenItIsBlind(TokenEconomy):
                           "an unpriced department reads 0.0, which means 'free' and not 'unmeasured'")
         self.assertGreater(m["unpriced_runs"], 0, "the metric says how many runs carried no cost")
 
+    def test_a_measured_run_the_harness_did_not_price_is_recorded_at_zero(self):
+        """0.5: a run with a USAGE record but no `cost` is recorded at an explicit 0.0 -- the
+        harness measured a body run and reported it free, so the bound has a sample. A run with no
+        usage record at all (the no-usage case above) stays genuinely unpriced."""
+        self._executed(usage={"tokens_in": 100, "tokens_out": 50})   # measured, no cost
+        priced = self.k.wconn.execute(
+            "SELECT count(*) FROM runs WHERE cost IS NOT NULL").fetchone()[0]
+        self.assertGreater(priced, 0, "the measured-but-unpriced run carries an explicit 0.0")
+
     def test_a_priced_run_gives_the_metric_a_sample(self):
         self._executed(usage={"tokens_in": 100, "tokens_out": 50, "cost": 0.25})
         m = self.k.metrics(self.dept)["cost_per_verified_result"]

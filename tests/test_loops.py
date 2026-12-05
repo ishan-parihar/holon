@@ -776,12 +776,20 @@ class GuardLoop(Loops):
         self.assertIn("no longer exists", self.k.work.get(opened[0]["incident"])["intent"])
 
     def test_a_closed_incident_needs_a_guard_or_a_waiver(self):
-        w, out = self._fixed_incident()                     # fixed, but registered no guard
-        findings = [f for f in doctor.run(self.k) if f["check"] == "incident.guard"]
-        self.assertEqual(len(findings), 1, "doctor warns: the fix leaves nothing that re-checks it")
-        self.k.auth._put(f"incident:{w['id']}:waived", "the disk fills and empties by design")
-        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "incident.guard"], [],
-                         "a recorded waiver is a decision, not an omission")
+        # 0.5: the close is ATOMIC now -- an incident whose fix registers no guard cannot close
+        # at all until a waiver is recorded (the old "close, then warn forever" is gone). The
+        # waiver-lets-it-close path is proved in tests/test_incident_close_guard.py.
+        from holon.execution.work import TransitionError
+        w = self.add(dept="ops", task_class="incident")
+        self.plan_and_approve(w, planner=self.maker, assignee=self.maker, writes=[])
+        c = self.k.claim("execute", self.maker)
+        self.k.submit(c.run["id"], self.exec_env())          # fixed, but registered no guard
+        v = self.k.claim("verify", self.checker)
+        with self.assertRaises(TransitionError):
+            self.k.submit(v.run["id"], {"verdict": "pass", "note": "fixed"})
+        self.assertNotEqual(self.status(w), "done", "an unguarded incident cannot close")
+        # it is still OPEN, so incident.guard (which warns on a CLOSED unguarded incident) is silent
+        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "incident.guard"], [])
 
     def _open_doctor_incident(self, check):
         """An incident exactly as `_doctor` opens it: source='kernel', a title the sweep's own

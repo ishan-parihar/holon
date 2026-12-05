@@ -417,6 +417,14 @@ def cmd_incident_waive(args, k):
     _out(args, {"work": args.work_id, "waived": args.note[:400]},
          f"waived: {args.note[:80]}")
 
+@command("incident waive-legacy", "chair", "record a waiver for every closed incident that has neither a "
+         "guard nor a waiver (the legacy backlog; `holon doctor` checks for it)")
+def cmd_incident_waive_legacy(args, k):
+    out = k.waive_legacy_unguarded()
+    _out(args, out, "\n".join(f"waived: {r['title']}" for r in out)
+         or "no unguarded closed incidents")
+
+
 @command("guards", "chair", "the registered incident guards (K-2): what re-checks a fixed defect on "
          "every heartbeat, and the incident each came from", mutates=False)
 def cmd_guards(args, k):
