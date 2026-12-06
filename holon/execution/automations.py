@@ -351,6 +351,37 @@ def retire(k, ref: str) -> dict:
     return {"ref": ref, "retired": True}
 
 
+def unadopt(k, ref: str, *, reason: str | None = None, dry_run: bool = False) -> dict:
+    """Detach an ADOPTED automation from the registry, leaving the host unit UNTOUCHED.
+
+    `retire` is adopt's inverse for a unit this instance asked to run. `unadopt` is the deliberate
+    removal of a unit that was never this estate's to govern — a pure host-OS or personal-hardware
+    job (a disk backup, a battery sampler). It deletes the registry row ONLY: the underlying
+    systemd unit / crontab entry is NEVER disabled, stopped, edited or removed. A `plugin:` row is
+    not adopted from the host and is refused; a native schedule is disabled with
+    `holon schedule disable`, not here. Every removal records an explicit reason in the event log
+    (never a silent delete).
+    """
+    row = next((r for r in list_all(k) if r["ref"] == ref), None)
+    if row is None:
+        raise ValueError(f"no automation {ref!r}")
+    if row["tier"] == "plugin":
+        raise ValueError(f"{ref} is a plugin-tier row: it was not adopted from the host and cannot be unadopted")
+    if row["tier"] != "adopted":
+        raise ValueError(f"{ref} is native (tier={row['tier']}); `holon schedule disable` turns it off")
+    if dry_run:
+        return {"ref": ref, "dry_run": True, "host_unit_untouched": True,
+                "would_remove": {"backend": row["backend"], "unit": row.get("unit"),
+                                 "purpose": row.get("purpose"), "dept": row.get("dept")}}
+    note = f"unadopted: {reason}" if reason else "unadopted: not this estate's to govern"
+    with write_txn(k.wconn):
+        k.wconn.execute("DELETE FROM adopted_automations WHERE backend=? AND unit=?",
+                        (row["backend"], row["unit"]))
+    _event(k, ref, note)
+    return {"ref": ref, "unadopted": True, "host_unit_untouched": True, "reason": reason,
+            "backend": row["backend"], "unit": row.get("unit")}
+
+
 def scan(k=None) -> list[dict]:
     """Every foreign unit this machine has, whether or not it is registered.
 
