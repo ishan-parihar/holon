@@ -27,6 +27,13 @@ from tests.helpers import KernelCase
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def audit_scratch(prefix: str | None = None) -> Path:
+    """A temp dir under `/tmp/holon-audit-scratch`, creating the root if a host tmp reaper
+    removed it since the last run — `mkdtemp(dir=...)` does not create its parent."""
+    Path("/tmp/holon-audit-scratch").mkdir(exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp/holon-audit-scratch"))
+
+
 def rules(findings, severity="error"):
     return {f["rule"] if "rule" in f else f["check"] for f in findings if f["severity"] == severity}
 
@@ -4088,7 +4095,7 @@ class TheVocabPackSaysOnlyWhatACallerCanDo(unittest.TestCase):
     def setUp(self):
         import tempfile
 
-        self.tmp = Path(tempfile.mkdtemp(prefix="holon-surf-", dir="/tmp/holon-audit-scratch"))
+        self.tmp = audit_scratch(prefix="holon-surf-")
 
     def tearDown(self):
         import shutil
@@ -4154,7 +4161,7 @@ class TestScrubDatedRecords(unittest.TestCase):
         import tempfile
         from unittest import mock
         from holon.integrity import lint
-        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
+        d = audit_scratch()
         (d / "docs" / "design" / "2026-01-02-old-record").mkdir(parents=True)
         # assembled at runtime so the literal host-path shape never sits in a tracked file --
         # the scrub rule reads the SOURCE too, and a test that plants /home/<user>/ in its own
@@ -4205,7 +4212,7 @@ class TestScrubDatedRecords(unittest.TestCase):
         import tempfile
         from unittest import mock
         from holon.integrity import lint
-        d = Path(tempfile.mkdtemp(dir="/tmp/holon-audit-scratch"))
+        d = audit_scratch()
         # assembled at runtime so the literal host-path shape never sits in a tracked file --
         # the scrub rule reads the SOURCE too (plan §4 guardrail 2 permits it in test isolation)
         host = "/" + "home" + "/someone/holon"
