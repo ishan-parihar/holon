@@ -391,6 +391,23 @@ def cmd_automation_retire(args, k):
     out = automations.retire(k, args.ref)
     _out(args, out, f"{out['ref']} retired (its history stays in the audit trail)")
 
+@command("automation unadopt", "chair", "detach an adopted automation from the registry WITHOUT touching the "
+         "host's systemd/cron unit (for pure host-OS or personal-hardware jobs this estate should not "
+         "govern). Refuses plugin-tier rows; a native schedule is disabled with `holon schedule disable`. "
+         "Dry run by default; --apply removes the registry row",
+         arg("ref", help="the adopted ref, e.g. sys:foo.timer"),
+         arg("--reason", help="why it is being detached; recorded in the audit trail"),
+         arg("--apply", action="store_true", help="remove the registry row (default is a dry run)"))
+def cmd_automation_unadopt(args, k):
+    from holon.execution import automations
+    out = automations.unadopt(k, args.ref, reason=args.reason, dry_run=not args.apply)
+    if not args.apply:
+        w = out["would_remove"]
+        _out(args, out, f"{args.ref}: would unadopt ({w['unit']}); the host unit is untouched. "
+                        "--apply removes the registry row")
+        return
+    _out(args, out, f"unadopted {args.ref} ({out['unit']}); the host unit is untouched")
+
 @command("automation reconcile", "chair", "observe every adopted unit and write what was seen: the only "
          "writer of last_seen, because an agent cannot run systemctl and the registry must not claim "
          "what it has not looked at")
