@@ -184,6 +184,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # G5: scoped rules are off unless armed. A mechanism that changes what every brief says is
         # deliberate, not an upgrade side effect.
         self.memory.rules_enabled = bool(self.config["memory"].get("rules_enabled", False))
+        # Q6: the write door's posture toward credential shapes — "scrub" redacts (the G2
+        # contract), "reject" refuses the write and names the indirection to store instead.
+        self.memory.secret_guard = str(
+            self.config["memory"].get("secret_guard", mem.DEFAULT_SECRET_GUARD) or "scrub")
         self.org = Org(self.wconn, actor, self.config, self.home)
         # An approved widening CHANGES THE TABLE, so it re-derives like every other writer:
         # the rows naming that approver were addressed to the ceiling it just moved.
@@ -3640,6 +3644,11 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                          # this loop acts on the number `graph.approval_stale` already reports --
                          # one threshold, one reader that acts, so they cannot disagree.
                          ("aged approvals", self._aged_approvals),
+                         # Q5: the approval ROW's own TTL, off unless `[graph]
+                         # approval_stale_ttl_h` names a window. Runs after aged approvals so
+                         # the work is already needs_input when its stale delegated approval
+                         # is retired — one threshold family, never two writers racing.
+                         ("approval expiry", self._approval_expiry),
                          ("backup", self._backup),
                          ("keys gc", self._keys_gc),
                          ("expiry", self._memory_expiry),

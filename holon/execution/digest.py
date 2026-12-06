@@ -285,3 +285,48 @@ def aged_approvals(k) -> list[dict]:
         )
         asked.append({"approval": r["appr"], "work": r["work"], "approver": r["approver"], "grade": r["grade"]})
     return asked
+
+
+def expire_stale_approvals(k, older_than_hours: float, *, dry_run: bool = False) -> dict:
+    """Expire DELEGATED approvals that have waited past `older_than_hours`.
+
+    `aged_approvals` escalates a stale approval's WORK to `needs_input`; the approval row
+    itself stays `ready` forever — the rot `graph.approval_stale` keeps reporting and
+    `plan queue` keeps listing. This sweep retires the row: the approve stage is cancelled
+    with an explicit reason (the hash-chained event and `decision_note`, never a silent
+    delete) and a work that is not already terminal or `needs_input` is moved there, where
+    the Chair's `answer`/`replan` gives it a fresh plan stage.
+
+    STRICTLY DELEGATED: only approvals routed to an employee (`emp:`) are eligible, and
+    only while `ready` — a `claimed` approval has a body on it. An approval waiting on the
+    Chair is NEVER expired: `awaiting_chair` is the Chair's own queue, and ageing there is
+    a fact to report, not rot to clear.
+    """
+    hours = float(older_than_hours)
+    if hours <= 0:
+        raise ValueError("older_than_hours must be positive")
+    rows = [
+        dict(r)
+        for r in k.wconn.execute(
+            "SELECT a.id AS appr, a.approver, a.grade, a.created_at, w.id AS work, w.status AS wstatus, "
+            "       w.title FROM tasks a JOIN tasks w ON w.id=a.parent_id "
+            "WHERE a.stage='approve' AND a.status='ready' AND a.approver LIKE 'emp:%' AND a.created_at < "
+            "      strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)",
+            (f"-{hours} hours",),
+        )
+    ]
+    terminal = set(vocab.TERMINAL)
+    out = {"older_than_hours": hours, "dry_run": dry_run, "expired": [], "candidates": rows}
+    if dry_run:
+        return out
+    for r in rows:
+        reason = (f"expired: a delegated approval waited {hours:g}h+ for {r['approver']} "
+                  f"(G{r['grade']}); the seat never decided, so the plan returns to needs_input")
+        with write_txn(k.wconn):
+            k.work._set(r["appr"], "cancelled", reason, "kernel",
+                        decided_by="kernel", decided_at=now(), decision_note=reason)
+            if r["wstatus"] not in terminal and r["wstatus"] != "needs_input":
+                k.work._set(r["work"], "needs_input", reason, "kernel", blocked_reason=reason)
+        out["expired"].append({"approval": r["appr"], "work": r["work"],
+                               "approver": r["approver"], "grade": r["grade"]})
+    return out

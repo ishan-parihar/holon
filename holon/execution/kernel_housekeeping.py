@@ -46,6 +46,25 @@ class HousekeepingMixin:
         return [{"trigger": "expiry", "quarantined": len(got),
                  "oldest": min(i["valid_from"] for i in got)[:10]}]
 
+    def _approval_expiry(self) -> list[dict]:
+        """`[graph] approval_stale_ttl_h`: retire delegated approvals older than the TTL.
+
+        `aged_approvals` escalates the WORK; this retires the approval ROW — the rot
+        `graph.approval_stale` keeps counting. 0 = off, the file's convention for an unnamed
+        window: expiry is a Chair act (`holon approval expire-stale`) until an operator names
+        a number, and Chair-routed approvals are never eligible either way.
+        """
+        hours = float((self.config.get("graph") or {}).get("approval_stale_ttl_h", 0) or 0)
+        if hours <= 0:
+            return []
+        from holon.execution import digest
+        out = digest.expire_stale_approvals(self, hours)
+        expired = out.get("expired") or []
+        if not expired:
+            return []
+        return [{"trigger": "approval expiry", "expired": len(expired),
+                 "approvals": [e["approval"] for e in expired]}]
+
     def _keys_gc(self) -> list[dict]:
         """Every `[healing] keys_gc_every_h`, quarantine the orphan Chair key files (O-1's completion).
 

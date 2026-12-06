@@ -6,11 +6,16 @@ Three subsystems, all pure stdlib (law 1):
   sd_notify         the `Type=notify` handshake (`READY=1`, `WATCHDOG=1`, `STATUS=`,
                     `STOPPING=1`) over a Unix datagram socket, degrading to a no-op
                     when `NOTIFY_SOCKET` is unset (containers, macOS, the test suite).
-  ChildManager      supervises the kernel's background loops/services (the tick loop,
-                    the broker, the feed bridge, liveness, instance-autocommit, and any
-                    configured channel adapters) as managed child processes: per-child
-                    log capture, a health probe, exponential restart backoff, and a
-                    restart circuit breaker so a crash-loop cannot spin forever.
+  ChildManager      supervises the kernel's long-running background services — today the
+                    broker, when the isolation boundary is configured — as managed child
+                    processes: per-child log capture, a health probe, exponential restart
+                    backoff, and a restart circuit breaker so a crash-loop cannot spin
+                    forever. The tick loop is NOT a child: it runs inline in the daemon
+                    (`tick_fn`). Nor are the per-department and per-channel host units —
+                    feed bridges, liveness probes, `instance-autocommit`, and the channel
+                    adapters (notion, telegram, web-console) are adopted automations or
+                    channel surfaces, not kernel loops: `holon automation
+                    internalize`/`unadopt` and `holon supervisor cutover` are their doors.
   WorkerPool        a bounded (20-50) pool that runs prepared dispatches in isolated
                     process groups (`start_new_session` / `os.killpg`), with per-run
                     cwd + `$HOLON_HOME` env isolation, a wall-clock timeout that

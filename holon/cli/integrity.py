@@ -399,11 +399,15 @@ def cmd_watchdog(args, k):
         return 1
     _out(args, out, f"the heartbeat's clock is {hb}")
 
-@command("backup", "chair", "a consistent copy of this instance (databases, config, skills, bylaws; never secrets)",
-         arg("--to", required=True, metavar="DIR", path=True), arg("--with-runs", action="store_true", help="include run directories"))
+@command("backup", "chair", "a consistent copy of this instance (databases, config, skills, bylaws; never secrets). "
+         "Refuses a destination inside $HOLON_HOME or on the instance's own device — a same-disk copy does "
+         "not survive the disk it protects; --allow-same-device overrides",
+         arg("--to", required=True, metavar="DIR", path=True), arg("--with-runs", action="store_true", help="include run directories"),
+         arg("--allow-same-device", action="store_true",
+             help="permit a destination inside $HOLON_HOME or on the instance's filesystem (default refuses)"))
 def cmd_backup(args, k):
     from holon.integrity import backup
-    out = backup.backup(k, args.to, args.with_runs)
+    out = backup.backup(k, args.to, args.with_runs, off_device=not args.allow_same_device)
     _out(args, out, f"backed up {out['files']} files to {out['path']}")
 
 @command("gc", "chair", "collect what [retention] says is expired: run directories of closed work "

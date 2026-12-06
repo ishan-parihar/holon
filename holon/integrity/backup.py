@@ -350,8 +350,44 @@ def _copy_tree_tolerant(src: Path, dst: Path) -> tuple[list[str], list[dict]]:
 
 
 
-def backup(k, dest: str, with_runs: bool = False) -> dict:
+def _off_device_dest(k, dest: Path) -> Path:
+    """Resolve `dest` for an OFF-DEVICE backup, refusing a copy that cannot survive the disk.
+
+    Two refusals, one rule: the destination must not sit inside `$HOLON_HOME` (the tree it
+    protects) and must not share the instance's filesystem (`st_dev`) — a dead disk takes a
+    same-device backup with it, which doctor's `backup.same_device` already warns about. The
+    check walks up to the nearest EXISTING ancestor for the device compare, because `--to` may
+    name a directory that does not exist yet.
+
+    The library default stays permissive (`off_device=False`): the heartbeat's
+    `[healing] backup_to` may legitimately point inside the instance, and the doctor check —
+    not a raise — is the right posture there. `holon backup` asks for this check, because an
+    operator typing `--to` by hand is the moment a same-disk copy stops being deliberate.
+    """
+    resolved = dest.expanduser().resolve()
+    home = k.home.root.resolve()
+    if resolved == home or home in resolved.parents:
+        raise ValueError(
+            f"refusing to back up inside the instance ({resolved} is under {home}): the copy "
+            "would live on the tree it protects. Point --to at another disk or a synced mount, "
+            "or pass --allow-same-device to override.")
+    probe = resolved
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.exists() and os.stat(probe).st_dev == os.stat(home).st_dev:
+        raise ValueError(
+            f"refusing to back up onto the instance's own device ({resolved} shares a "
+            f"filesystem with {home}): a dead disk takes the backups too. Point --to at another "
+            "disk or a synced mount, or pass --allow-same-device to override.")
+    return resolved
+
+
+def backup(k, dest: str, with_runs: bool = False, *, off_device: bool = False) -> dict:
     """A consistent copy of the instance.
+
+    `off_device=True` refuses a destination inside `$HOLON_HOME` or on the instance's own
+    filesystem — the `holon backup` command's posture; the heartbeat's scheduled copy leaves
+    it off and relies on doctor's `backup.same_device` warning instead.
 
     FIRST: the agent re-states its OWN ACLs, as the agent. Only the owner of a file may set
     its ACL, and the harness creates its session files 0700 — a chmod 0700 on a file carrying
@@ -368,7 +404,7 @@ def backup(k, dest: str, with_runs: bool = False) -> dict:
     repair = getattr(k, "_repair_agent_state", None)
     if callable(repair):
         repair()
-    root = Path(dest).expanduser().resolve()
+    root = _off_device_dest(k, Path(dest)) if off_device else Path(dest).expanduser().resolve()
     stamp = now()[:19].replace(":", "").replace("-", "")
     out, n = root / f"holon-backup-{stamp}", 0
     while out.exists():

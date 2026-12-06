@@ -409,7 +409,12 @@ DEFAULT_CONFIG = {
                   # convention every other retention window uses.
                   "expire_days": 0,
                   # G5: whether stage/path/playbook-scoped rules reach a brief. Off by default.
-                  "rules_enabled": False},
+                  "rules_enabled": False,
+                  # Q6: what a write carrying a credential shape does. "scrub" redacts it to
+                  # [REDACTED:<kind>] (the HOLON-MEM v2 G2 contract); "reject" refuses the write
+                  # and names the indirection (an env-var NAME via [secrets.dept.<slug>]) to
+                  # store instead.
+                  "secret_guard": "scrub"},
     # The dream pass (0009). `enabled` is the only key that decides whether the loop runs it at all;
     # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
     # reader is exactly the unattended write this whole subsystem exists to avoid.
@@ -467,6 +472,12 @@ DEFAULT_CONFIG = {
                 # 900 s is fifteen minutes -- far past a healthy tick, well inside an operator's
                 # patience. 0 = never alarm.
                 "tick_lock_ttl_s": 900},
+    # Work-graph hygiene sweeps. `approval_stale_ttl_h` retires DELEGATED approvals older than
+    # the TTL (the approve row is cancelled with a recorded reason; its work goes to
+    # needs_input). 0 = off, the file's convention for an unnamed window: expiry is a Chair
+    # act (`holon approval expire-stale`) until an operator names a number. Chair-routed
+    # approvals are never expired either way.
+    "graph": {"approval_stale_ttl_h": 0},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,

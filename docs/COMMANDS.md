@@ -73,6 +73,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon plan queue` `--approver` | any | plans awaiting approval |
 | `holon plan reject` `--note` <ref> | chair | reject a plan with what must change |
 | `holon plan show` <ref> | any | a plan awaiting (or past) approval: by approval, plan or work id |
+| `holon approval expire-stale` `--older-than-hours` `--apply` | chair | expire DELEGATED approvals that have waited past --older-than-hours: the approve row is cancelled with a recorded reason and its work moves to needs_input for a fresh plan. Approvals waiting on the Chair are NEVER expired, and a claimed approval (a body is on it) is left alone. Dry run by default; --apply writes. The [graph] approval_stale_ttl_h sweep runs the same rule on a cadence |
 | `holon claim` `--as` `--stage` `--driver` `--task` | employee | claim the next ready stage you may do (exit 3 if none) |
 | `holon submit` `--file` <run_id> | employee | hand in a run's result (result.json, or --file) |
 | `holon run classify` | chair | classify the failed runs' logs and write the cause on their rows (the Command Center's run ledger reads it) |
@@ -129,7 +130,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | Command | Actor | What it does |
 |---|---|---|
 | `holon migrate` `--to` `--yes` | chair | apply pending schema migrations explicitly, snapshotting first |
-| `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
+| `holon backup` `--to` `--with-runs` `--allow-same-device` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets). Refuses a destination inside $HOLON_HOME or on the instance's own device — a same-disk copy does not survive the disk it protects; --allow-same-device overrides |
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |
 | `holon doctor` `--cold-start` `--detail` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon lint` `--pack` `--strict` `--owner` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
@@ -311,7 +312,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon supervisor run` `--max-seconds` | kernel | run the single long-lived daemon that supervises the kernel's background services and a bounded dispatch pool (the one host unit that replaces the per-tick oneshots and the per-automation units); SIGTERM/SIGINT drains and stops cleanly |
 | `holon supervisor status` | any | the supervisor's host-unit state: is holon.service installed/enabled, is the holon-watchdog N-1 survivor present, which supervised child subsystems the daemon runs, and which legacy/adapter holon-* units remain -- the reversible read-back with zero blind spots |
 | `holon gc` `--apply` `--force` | chair | collect what [retention] says is expired: run directories of closed work (a gold standard's and a judged run's result.json and trajectory.json are kept) and old messages. Dry run by default; --apply refuses without a recent backup |
-| `holon backup` `--to` `--with-runs` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets) |
+| `holon backup` `--to` `--with-runs` `--allow-same-device` | chair | a consistent copy of this instance (databases, config, skills, bylaws; never secrets). Refuses a destination inside $HOLON_HOME or on the instance's own device — a same-disk copy does not survive the disk it protects; --allow-same-device overrides |
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |
 | `holon keys gc` `--keep` `--apply` `--force` | chair | collect Chair key files no live instance claims (a key whose own instance database is still here is live, wherever the sweep runs from): they move to keys.quarantine/, so a recovery is a mv |
 | `holon keys list` `--orphans` | chair | the Chair key files in the default key dir, and which belong to this instance -- a scratch instance's key outlives it; deletion is yours, by hand |

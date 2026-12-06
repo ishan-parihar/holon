@@ -24,8 +24,10 @@ def default_children(k, home: Path, cfg: dict) -> list:
 
     The tick runs INLINE in the daemon (a bounded sweep that feeds the pool), so it
     is not a child. The broker is added when the isolation boundary is configured (it
-    is the agents' only door). A channel adapter is added per configured channel
-    entry. Each child is a `ChildSpec` with its own process group.
+    is the agents' only door). Channel adapters and per-department units are NOT
+    children: they are adopted automations or channel surfaces with their own doors
+    (`automation internalize`/`unadopt`, the adapter installers). Each child is a
+    `ChildSpec` with its own process group.
     """
     from holon.execution.supervisor import ChildSpec
     children = []
