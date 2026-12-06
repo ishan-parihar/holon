@@ -127,9 +127,11 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b")),
     ("api_key", re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9]{16,}\b")),
-    # `api_key = value`, `password: value` -- the shape a config file and a lesson both use
+    # `api_key = value`, `password: value` -- the shape a config file and a lesson both use.
+    # A value that is itself a REFERENCE (`$VAR`, `${VAR}`, `name://...`) is not a secret: the
+    # indirection is exactly what the reject guard's remediation teaches, so it must pass.
     ("assigned_secret", re.compile(
-        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)\S{6,}")),
+        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)(?!\$|//)\S{6,}")),
 )
 
 
@@ -144,6 +146,25 @@ def scrub_text(text: str) -> str:
         else:
             out = pattern.sub(f"[REDACTED:{kind}]", out)
     return out
+
+
+# Q6: what the write door does with a credential shape. "scrub" is the G2 contract — redact,
+# never drop. "reject" refuses the write outright and names the indirection to store instead
+# (an environment variable's NAME, resolved by `[secrets.dept.<slug>]`), for an instance that
+# would rather an agent learn the pointer than have the secret neutralised after the fact.
+# The default holds: scrubbing keeps the lesson ("a key was mishandled here") that a rejection
+# would lose.
+DEFAULT_SECRET_GUARD = "scrub"
+
+
+def secret_violation(text: str) -> str | None:
+    """The credential shape `text` carries, or None — the ONE definition the write guard and
+    doctor's `memory.plaintext_secret` audit share, so the door and the check cannot disagree
+    about what a secret is."""
+    for kind, pattern in _SECRET_PATTERNS:
+        if pattern.search(text):
+            return kind
+    return None
 
 
 # "read prev from the row" -- distinct from an explicit None, which means "nothing preceded this".
@@ -220,6 +241,9 @@ class Memory:
         # R1: and the characters those slots may spend. Slots alone measured ~11,100 chars live —
         # 46% of a 24,000-char bundle — which is what starved the plan and the gold standard.
         self.steering_chars = DEFAULT_STEERING_CHARS
+        # Q6: "scrub" (default) or "reject" — see `DEFAULT_SECRET_GUARD`. Set by the kernel from
+        # `[memory] secret_guard`; a bare `Memory(conn)` keeps the conservative default.
+        self.secret_guard = DEFAULT_SECRET_GUARD
 
     def _review_by(self, kind: str, review_by: str | None) -> str | None:
         """A decaying kind gets a review date unless the caller named one (M-7).
@@ -355,7 +379,18 @@ class Memory:
         # BEFORE the strip-check and the fingerprint: a row is redacted once, at the door every
         # writer uses (add_item, add_items and therefore consolidate), and two items differing only
         # in a secret then dedupe to one.
-        content = scrub_text(content.strip())
+        content = content.strip()
+        if self.secret_guard == "reject":
+            shape = secret_violation(content)
+            if shape:
+                raise ValueError(
+                    f"refusing to store a plaintext credential ({shape}): memory is readable by "
+                    "every brief in scope, so a secret written here is a secret published. Store an "
+                    "indirection instead — the environment variable's NAME (never its value), "
+                    "resolved by [secrets.dept.<slug>] or the run's environment, e.g. `deploy "
+                    "key: $PROD_DEPLOY_KEY`. Set [memory] secret_guard = \"scrub\" to restore "
+                    "redaction-on-write.")
+        content = scrub_text(content)
         if not content:
             raise ValueError("content is empty")
         f = fp(content)

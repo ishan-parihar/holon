@@ -216,6 +216,30 @@ def cmd_plan_grade(args, k):
     a = k.regrade(args.ref, args.grade, args.note)
     _out(args, a, f"{a['id']} regraded to {GRADE[a['grade']]} → {a['approver']}")
 
+@command("approval expire-stale", "chair", "expire DELEGATED approvals that have waited past "
+         "--older-than-hours: the approve row is cancelled with a recorded reason and its work "
+         "moves to needs_input for a fresh plan. Approvals waiting on the Chair are NEVER "
+         "expired, and a claimed approval (a body is on it) is left alone. Dry run by default; "
+         "--apply writes. The [graph] approval_stale_ttl_h sweep runs the same rule on a cadence",
+         arg("--older-than-hours", type=float, default=24.0,
+             help="a delegated approval older than this many hours is expired (default 24)"),
+         arg("--apply", action="store_true",
+             help="cancel the stale approvals (default is a dry-run list)"))
+def cmd_approval_expire_stale(args, k):
+    from holon.execution import digest
+    out = digest.expire_stale_approvals(k, args.older_than_hours, dry_run=not args.apply)
+    if not args.apply:
+        cands = out["candidates"]
+        _out(args, out, "\n".join(
+            f"{c['appr']}  G{c['grade']} → {c['approver']:<10} {c['title']}  (created {c['created_at'][:16]})"
+            for c in cands) + (f"\n{len(cands)} delegated approval(s) older than "
+                               f"{args.older_than_hours:g}h would expire; --apply writes"
+                               if cands else "\nnothing stale"))
+        return
+    exp = out["expired"]
+    _out(args, out, f"expired {len(exp)} stale delegated approval(s)"
+                    + (f": {', '.join(e['approval'] for e in exp)}" if exp else ""))
+
 @command("claim", "employee", "claim the next ready stage you may do (exit 3 if none)",
          AS, arg("--stage", choices=list(vocab.STAGES), help="only this stage (default: any of your roles' stages)"),
          arg("--driver", help="the harness driver to run the stage with; `holon drivers` lists them"),

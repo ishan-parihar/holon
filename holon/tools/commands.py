@@ -20,7 +20,8 @@ from holon import cli
 # flows through it, then how it stays healthy, then how the machine it runs on is managed.
 FAMILY_ORDER = [
     ("getting started", "org", "hr", "emp", "intake", "whoami", "chair-channels", "drivers"),
-    ("the work graph", "task", "plan", "claim", "submit", "run", "run-script", "verify", "dispatch",
+    ("the work graph", "task", "plan", "approval", "claim", "submit", "run", "run-script",
+     "verify", "dispatch",
      "dispatches", "post-execute", "audit", "merge-audit"),
     # `topic` sits here because a topic binding IS a department-shaped thing -- it points a
     # conversation at the employee who holds it, and AD-007's whole point is that the kernel mints

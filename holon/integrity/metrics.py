@@ -31,7 +31,7 @@ from holon.capabilities import dream
 # lesson: one definition, not two that can drift). The old copy here was a second, narrower
 # regex -- it did not know `api_key = …`, `password: …` or a credential inside a URL -- so a
 # store the scrub had redacted could still be reported as leaking, or vice versa.
-from holon.capabilities.memory import _SECRET_PATTERNS
+from holon.capabilities.memory import secret_violation
 
 
 def _days_since(text: str) -> float | None:
@@ -78,11 +78,9 @@ def plaintext_secrets(conn) -> list[dict]:
     """Rows whose content still matches a credential shape after the write-side scrub."""
     out = []
     for r in conn.execute("SELECT id, scope, content FROM items WHERE content IS NOT NULL"):
-        text = r["content"] or ""
-        for kind, pattern in _SECRET_PATTERNS:
-            if pattern.search(text):
-                out.append({"item_id": r["id"], "scope": r["scope"], "shape": kind})
-                break
+        shape = secret_violation(r["content"] or "")
+        if shape:
+            out.append({"item_id": r["id"], "scope": r["scope"], "shape": shape})
     return out
 
 

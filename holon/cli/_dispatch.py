@@ -104,7 +104,7 @@ def _group_help(key: tuple) -> str:
 # exactly one group, so a new command cannot ship ungrouped.
 HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Execution & Work", (
-        "task", "plan", "claim", "submit", "run", "run-script", "verify",
+        "task", "plan", "approval", "claim", "submit", "run", "run-script", "verify",
         "dispatch", "dispatches", "tick", "schedule", "operation",
         "post-execute", "classify", "window", "objective", "smoke")),
     ("Org & People", (
