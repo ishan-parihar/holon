@@ -130,8 +130,11 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # `api_key = value`, `password: value` -- the shape a config file and a lesson both use.
     # A value that is itself a REFERENCE (`$VAR`, `${VAR}`, `name://...`) is not a secret: the
     # indirection is exactly what the reject guard's remediation teaches, so it must pass.
+    # A `[REDACTED:...]` placeholder is this module's own scrub output: without the exclusion a
+    # scrubbed row re-violates forever (`token = [REDACTED:secret]` still matches), so the
+    # write-side redaction would never satisfy the audit that shares this predicate.
     ("assigned_secret", re.compile(
-        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)(?!\$|//)\S{6,}")),
+        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)(?!\$|//|\[REDACTED:)\S{6,}")),
 )
 
 

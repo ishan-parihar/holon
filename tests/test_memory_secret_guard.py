@@ -86,6 +86,16 @@ class TheGuardIsOneDefinition(KernelCase):
         # and the predicate itself sees the raw shape
         self.assertIsNotNone(secret_violation(f"token {secret}"))
 
+    def test_a_scrubbed_row_does_not_re_violate(self):
+        """`assigned_secret` scrub output is `name = [REDACTED:secret]` -- the placeholder
+        itself must not satisfy the pattern, or every scrubbed row fails the audit forever."""
+        from holon.capabilities.memory import scrub_text, secret_violation
+        secret = "cfg-" + "9f8e7d6c5b4a3210"
+        scrubbed = scrub_text(f"the api_key = {secret} lives on the box")
+        self.assertIn("[REDACTED:secret]", scrubbed)
+        self.assertIsNone(secret_violation(scrubbed),
+                          "scrub output is clean: the audit shares this predicate")
+
 
 if __name__ == "__main__":
     unittest.main()
