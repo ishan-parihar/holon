@@ -67,24 +67,54 @@ def _make_spawn_override(k, pool, writer):
     kernel, which also keeps `submit`'s checks-and-judge off the supervision loop.
     """
     def override(employee_id, stage, schedule_id, did):
-        prepared = k.prepare_dispatch(employee_id, stage)
+        emp = k.org.employee(employee_id)
+        try:
+            prepared = k.prepare_dispatch(employee_id, stage)
+        except Exception as e:
+            # `dispatch()` records a raise as a crashed dispatch; the pool path
+            # owes the ledger the same row.
+            k.record_dispatch(did, "crashed", f"{type(e).__name__}: {e}")
+            if schedule_id:
+                k.schedules.record_outcome(schedule_id, False)
+            raise
         if prepared is None:
+            # The detached `holon dispatch` child recorded this refusal itself;
+            # the pool path must write the same row or the dispatch sits open
+            # until the reaper calls it a crash. Measured live on cutover: every
+            # pool dispatch was reaped `crashed` — runs that had succeeded.
+            why = k._refusal_reason(emp, employee_id, stage)
+            why = k._refusal_sentence(emp, employee_id, stage, why)
+            k.record_dispatch(did, "refused", why)
+            if schedule_id:
+                k.work._event("schedule", schedule_id, None, None,
+                              f"skipped: {why or 'the dispatch was refused'}", actor="kernel")
+                k.schedules.record_outcome(schedule_id, True)
             return
         run_id = prepared["run"]
+        # Recorded BEFORE the body runs, exactly as `_dispatch` does: a dispatch
+        # that dies inside the harness still has a row saying it claimed work.
+        k.record_dispatch(did, "dispatched", None, run_id)
 
         def _beat():
             writer.heartbeat(run_id)
 
-        dept = (k.org.employee(employee_id) or {}).get("dept_slug")
+        dept = (emp or {}).get("dept_slug")
         fut = pool.submit(prepared, dept=dept, heartbeat=_beat)
 
         def _finish(f):
             try:
                 outcome = f.result()
             except Exception as e:
-                k._dispatch_log(f"pool dispatch {did} failed to finish: {e}")
+                msg = f"{type(e).__name__}: {e}"
+                k._dispatch_log(f"pool dispatch {did} failed to finish: {msg}")
+
+                def _crashed(wk, _msg=msg):
+                    wk.record_dispatch(did, "crashed", _msg)
+                    if schedule_id:
+                        wk.schedules.record_outcome(schedule_id, False)
+                writer.call(_crashed)
                 return
-            writer.finish(run_id, outcome.exit_code)
+            writer.finish(run_id, outcome.exit_code, dispatch_id=did, schedule_id=schedule_id)
 
         fut.add_done_callback(_finish)
     return override

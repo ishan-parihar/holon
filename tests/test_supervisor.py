@@ -12,6 +12,8 @@ Zero-mock, real processes and real sockets throughout (TMPDIR is a writable scra
                       children within the bounded timeout.
 """
 
+import concurrent.futures as futures
+import json
 import os
 import socket
 import tempfile
@@ -20,6 +22,7 @@ import time
 import unittest
 from pathlib import Path
 
+from holon.core.db import write_txn
 from holon.execution import supervisor as S
 from tests.helpers import KernelCase
 
@@ -283,6 +286,9 @@ class KernelWriterRouting(unittest.TestCase):
             def heartbeat(self, rid):
                 calls.append(("heartbeat", rid, threading.get_ident()))
 
+            def get_run(self, rid):
+                return {"status": "running"}
+
         class _K:
             work = _W()
 
@@ -385,6 +391,102 @@ class KernelWriterLive(KernelCase):
         finally:
             w.stop()
         self.assertEqual(errors, [])
+
+
+class PoolDispatchLedger(KernelCase):
+    """The pool path writes the same dispatch ledger the detached `holon dispatch`
+    child did. Measured live on the single-daemon cutover: the spawn override never
+    called `record_dispatch`, so every pool dispatch sat `finished_at IS NULL` until
+    the reaper closed it `crashed` ("never claimed a run") — 50 `dispatch.crashed`
+    findings for runs that had in fact succeeded."""
+
+    @staticmethod
+    def _pool(result=None, exc=None):
+        class _Pool:
+            def submit(self, prepared, *, dept=None, heartbeat=None):
+                if result is not None:
+                    rp = Path(prepared["result_path"])
+                    rp.parent.mkdir(parents=True, exist_ok=True)
+                    rp.write_text(json.dumps(result))
+                fut = futures.Future()
+                if exc is not None:
+                    fut.set_exception(exc)
+                else:
+                    fut.set_result(S.RunOutcome(run=prepared["run"], exit_code=0,
+                                                 timed_out=False, pid=0,
+                                                 started_at=time.time(),
+                                                 finished_at=time.time()))
+                return fut
+        return _Pool()
+
+    def _fire(self, employee_id, stage, schedule_id, pool):
+        from holon.cli.supervisor import _make_spawn_override
+        errors = []
+        writer = S.KernelWriter(self.home, actor=self.k.actor, on_error=errors.append)
+        writer.start()
+        self.addCleanup(writer.stop)
+        override = _make_spawn_override(self.k, pool, writer)
+        did = self.k.begin_dispatch(schedule_id, employee_id, stage)
+        override(employee_id, stage, schedule_id, did)
+        return did, errors
+
+    def _row(self, did):
+        return dict(self.k.wconn.execute(
+            "SELECT outcome, why, run_id, finished_at FROM dispatches WHERE id=?",
+            (did,)).fetchone())
+
+    def _streak(self, sid):
+        return self.k.wconn.execute(
+            "SELECT failure_streak FROM schedules WHERE id=?", (sid,)).fetchone()[0]
+
+    def _wait(self, pred, timeout=15.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if pred():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_a_claimed_dispatch_is_a_dispatched_row_carrying_its_run(self):
+        self.add(dept="eng")
+        sid = self.k.schedules.add("wake", "*/15 * * * *",
+                                   employee_id=self.hod, stage="plan")["id"]
+        with write_txn(self.k.wconn):
+            self.k.wconn.execute("UPDATE schedules SET failure_streak=5 WHERE id=?", (sid,))
+        did, errors = self._fire(self.hod, "plan", sid, self._pool(result=self.plan_env()))
+        row = self._row(did)
+        self.assertEqual(row["outcome"], "dispatched")
+        self.assertIsNotNone(row["run_id"])
+        self.assertIsNotNone(row["finished_at"])
+        run_id = row["run_id"]
+        self.assertTrue(self._wait(
+            lambda: self.k.work.get_run(run_id)["status"] != "running"))
+        # the schedule's outcome is written by the finish: a clean submit resets
+        # the streak the way the detached child's `record_outcome(True)` did
+        self.assertTrue(self._wait(lambda: self._streak(sid) == 0))
+        self.assertEqual(errors, [])
+
+    def test_a_refusal_is_a_refused_row_with_its_reason(self):
+        sid = self.k.schedules.add("wake", "*/15 * * * *",
+                                   employee_id=self.dev1, stage="execute")["id"]
+        did, errors = self._fire(self.dev1, "execute", sid, self._pool())
+        row = self._row(did)
+        self.assertEqual(row["outcome"], "refused")
+        self.assertIsNone(row["run_id"])
+        self.assertTrue(row["why"])
+        self.assertEqual(self._streak(sid), 0)
+        self.assertEqual(errors, [])
+
+    def test_a_pool_fault_crashes_the_dispatch_and_the_schedule(self):
+        self.add(dept="eng")
+        sid = self.k.schedules.add("wake", "*/15 * * * *",
+                                   employee_id=self.hod, stage="plan")["id"]
+        did, errors = self._fire(self.hod, "plan", sid,
+                                 self._pool(exc=RuntimeError("body died")))
+        self.assertTrue(self._wait(lambda: self._row(did)["outcome"] == "crashed"))
+        row = self._row(did)
+        self.assertIn("RuntimeError", row["why"])
+        self.assertTrue(self._wait(lambda: self._streak(sid) == 1))
 
 
 class ArmedWatchdog(unittest.TestCase):
