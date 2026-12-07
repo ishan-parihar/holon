@@ -452,7 +452,6 @@ class Supervisor:
         self._stop = threading.Event()
         self._last_tick = 0.0
         self._last_drift = 0.0
-        self._last_watchdog = 0.0
         self.reloads = 0
 
     def request_stop(self) -> None:
@@ -472,6 +471,19 @@ class Supervisor:
         notify_status("draining")
         self.pool.drain(timeout=self.drain_timeout_s)
 
+    def _watchdog_loop(self) -> None:
+        """Answer systemd's watchdog on its own thread.
+
+        The pings must not ride the main loop: a `tick_fn` sweep can legitimately
+        run longer than `WatchdogSec`, and a ping queued behind it reads as a dead
+        daemon (the shipped unit was SIGABRT'd every window on a healthy tick).
+        Work progress is the N-1 `holon-watchdog` timer's job (`.clock/last_tick`),
+        not this one's -- this ping proves the daemon's notify path is alive.
+        """
+        notify_watchdog()
+        while not self._stop.wait(self.watchdog_every_s):
+            notify_watchdog()
+
     def run(self, max_seconds: float | None = None) -> dict:
         """The supervision loop. Runs until `request_stop()` (SIGTERM/SIGINT) or, when
         `max_seconds` is set, that long -- the bounded form the tests drive."""
@@ -481,6 +493,9 @@ class Supervisor:
         self._last_tick = time.monotonic()
         notify_ready()
         notify_status(f"supervising {len(self.cm.children)} children")
+        if self.watchdog_every_s:
+            threading.Thread(target=self._watchdog_loop,
+                             name="holon-watchdog-ping", daemon=True).start()
         deadline = (time.monotonic() + max_seconds) if max_seconds else None
         try:
             while not self._stop.is_set():
@@ -507,13 +522,11 @@ class Supervisor:
                 if self.drift_check_s and now - self._last_drift >= self.drift_check_s:
                     self._last_drift = now
                     self._maybe_reload()
-                if self.watchdog_every_s and now - self._last_watchdog >= self.watchdog_every_s:
-                    self._last_watchdog = now
-                    notify_watchdog()
                 if deadline is not None and now >= deadline:
                     break
                 self._stop.wait(0.2)
         finally:
+            self._stop.set()
             self._drain_active()
             self.cm.stop_all(grace_s=self.drain_timeout_s)
             self.pool.shutdown(wait=False)
