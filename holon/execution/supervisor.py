@@ -535,7 +535,7 @@ class KernelWriter:
                 self._kernel = self._factory()
             else:
                 from holon.execution.service import Kernel
-                self._kernel = Kernel(self._home(), actor=self.actor or "kernel")
+                self._kernel = Kernel(self._home(), actor=self.actor or "kernel", readonly=False)
         return self._kernel
 
     def _loop(self) -> None:
