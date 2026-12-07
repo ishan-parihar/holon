@@ -1184,17 +1184,19 @@ class AClockCanBeMoved(KernelCase):
         clock now recomputes the next fire and writes an event that says so.
         """
         emp = self.k.org.employees()[0]
+        # "37 4" can never coincide with a */15 fire (quarter hours only), so the
+        # moved clock's next fire is always a different instant than the old one's
         sid = self.k.schedules.insert("wake", "*/15 * * * *", employee_id=emp["id"],
                                       stage=sorted(emp["stages"])[0])
         before = self.k.schedules.get(sid)
-        moved = self.k.schedules.set_cron(sid, "30 3 * * *")
-        self.assertEqual(moved["cron"], "30 3 * * *")
+        moved = self.k.schedules.set_cron(sid, "37 4 * * *")
+        self.assertEqual(moved["cron"], "37 4 * * *")
         self.assertNotEqual(moved["next_run_at"], before["next_run_at"],
                           "a moved clock must not carry the old clock's next fire")
-        # and the next fire is the 09:00 IST the operator asked for
+        # and the next fire is the 10:07 IST the operator asked for
         from zoneinfo import ZoneInfo
         nxt = datetime.fromisoformat(moved["next_run_at"]).astimezone(ZoneInfo("Asia/Calcutta"))
-        self.assertEqual((nxt.hour, nxt.minute), (9, 0))
+        self.assertEqual((nxt.hour, nxt.minute), (10, 7))
 
     def test_an_event_trigger_has_no_clock_to_move(self):
         """An event trigger fires on a signal, not on a time: moving its clock is a"
