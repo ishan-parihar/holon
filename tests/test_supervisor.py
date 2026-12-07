@@ -118,6 +118,21 @@ class ChildManagerLifecycle(unittest.TestCase):
         self.cm.stop_all(grace_s=2.0)
         self.assertFalse(child.alive, "stop_all must end a healthy child")
 
+    def test_restart_ends_the_old_child_and_the_next_poll_brings_a_new_one(self):
+        self.cm.add(S.ChildSpec(name="svc", argv=_py("import time; time.sleep(30)")))
+        self.cm.start_all()
+        child = self.cm.children["svc"]
+        old_pid = child.proc.pid
+        self.assertTrue(child.alive)
+        self.assertTrue(self.cm.restart("svc"))
+        self.assertIsNone(child.proc, "a heal restart is not a crash: poll must not count one")
+        self._drive(0.5)
+        self.assertTrue(child.alive)
+        self.assertNotEqual(child.proc.pid, old_pid)
+        self.assertFalse(child.broken)
+        self.assertFalse(self.cm.restart("nonexistent"))
+        self.cm.stop_all(grace_s=2.0)
+
     def test_a_failed_health_probe_marks_the_child_unhealthy(self):
         self.cm.add(S.ChildSpec(name="wedged", argv=_py("import time; time.sleep(30)"),
                                 health=lambda c: False))

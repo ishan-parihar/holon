@@ -139,6 +139,22 @@ class RestartAuto(KernelCase):
             "SELECT 1 FROM events WHERE entity='heal' AND note LIKE 'auto-restarted%'").fetchone()
         self.assertIsNotNone(row, "a daemon restart is a real act and must be audited")
 
+    def test_a_supervised_broker_restarts_its_child_not_the_retired_unit(self):
+        # under `holon supervisor run` the broker is a ChildManager child; restarting
+        # holon-broker.service would start a SECOND broker outside the daemon
+        self.k._code_is_dirty = lambda: False
+        self.k.config["healing"]["restart_cooldown_s"] = 0
+        child_calls = []
+        self.k._broker_restarter = lambda: (child_calls.append("broker"),
+                                            {"unit": "supervisor:broker", "active": True})[1]
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertTrue(got[0].get("healed"), got)
+        self.assertEqual(child_calls, ["broker"])
+        self.assertEqual(self.calls, [], "the retired unit must not be restarted")
+        row = self.k.wconn.execute(
+            "SELECT note FROM events WHERE entity='heal' ORDER BY seq DESC LIMIT 1").fetchone()
+        self.assertIn("supervisor:broker", row[0])
+
 
 class IsolationAuto(KernelCase):
     """A reach drift re-asserts the boundary with `isolation apply`, audited."""
