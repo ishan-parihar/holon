@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 
 from holon.execution import supervisor as S
+from tests.helpers import KernelCase
 
 
 class SdNotify(unittest.TestCase):
@@ -248,6 +249,127 @@ class WatchdogThread(unittest.TestCase):
             os.environ.pop("NOTIFY_SOCKET", None)
             srv.close()
         self.assertGreaterEqual(states.count(b"WATCHDOG=1"), 2, states)
+
+
+class KernelWriterRouting(unittest.TestCase):
+    """The writer's contract: producers only enqueue; the consumer applies each item
+    on its OWN thread against its OWN kernel — the pool threads must never touch the
+    daemon kernel's sqlite connections (same-thread rule; measured live as every
+    pool finish crashing and the runs being reaped as dispatch crashes)."""
+
+    def _writer(self, factory=None):
+        errors = []
+        return S.KernelWriter(tempfile.mkdtemp(), kernel_factory=factory,
+                              on_error=errors.append), errors
+
+    @staticmethod
+    def _stub_kernel(calls):
+        class _W:
+            def heartbeat(self, rid):
+                calls.append(("heartbeat", rid, threading.get_ident()))
+
+        class _K:
+            work = _W()
+
+            def finish_run(self, rid, code):
+                calls.append(("finish", rid, code, threading.get_ident()))
+
+            def close(self):
+                calls.append(("close",))
+        return _K()
+
+    def _wait_for(self, pred, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_items_run_on_the_writer_thread_and_stop_flushes_and_closes(self):
+        calls = []
+        w, errors = self._writer(lambda: self._stub_kernel(calls))
+        main_ident = threading.get_ident()
+        w.start()
+        try:
+            w.heartbeat("run_1")
+            w.finish("run_1", 0)
+            self.assertTrue(self._wait_for(lambda: len(calls) >= 2))
+        finally:
+            w.stop()
+        self.assertEqual(errors, [])
+        self.assertEqual(w.processed, 2)
+        self.assertEqual(w.errors, 0)
+        hb, fin = calls[0], calls[1]
+        self.assertEqual(hb[:2], ("heartbeat", "run_1"))
+        self.assertEqual(fin[:3], ("finish", "run_1", 0))
+        self.assertNotEqual(hb[-1], main_ident)
+        self.assertNotEqual(fin[-1], main_ident)
+        self.assertIn(("close",), calls)
+
+    def test_a_failing_item_is_logged_and_the_writer_survives(self):
+        calls = []
+
+        class _W:
+            def heartbeat(self, rid):
+                calls.append(rid)
+                if rid == "bad":
+                    raise RuntimeError("boom")
+
+        class _K:
+            work = _W()
+
+            def finish_run(self, rid, code):
+                pass
+
+            def close(self):
+                pass
+
+        kernel = _K()
+        w, errors = self._writer(lambda: kernel)
+        w.start()
+        try:
+            w.heartbeat("bad")
+            w.heartbeat("good")
+            self.assertTrue(self._wait_for(lambda: w.processed >= 1))
+        finally:
+            w.stop()
+        self.assertEqual(w.errors, 1)
+        self.assertEqual(w.processed, 1)
+        self.assertEqual(calls, ["bad", "good"])
+        self.assertTrue(any("boom" in e for e in errors))
+
+
+class KernelWriterLive(KernelCase):
+    """Against a real kernel on a real home: the writer's own connections do the work
+    the pool threads cannot — a lease renewal lands, and a finish closes the run."""
+
+    def test_a_heartbeat_lands_and_a_finish_closes_the_run(self):
+        work = self.add(dept="eng")
+        claimed = self.k.claim("plan", self.hod, task_id=work["id"])
+        run_id = claimed.run["id"]
+        errors = []
+        w = S.KernelWriter(self.home, actor=self.k.actor, on_error=errors.append)
+        w.start()
+        try:
+            before = self.k.work.get_run(run_id)["heartbeat_at"]
+            w.heartbeat(run_id)
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if self.k.work.get_run(run_id)["heartbeat_at"] != before:
+                    break
+                time.sleep(0.05)
+            self.assertNotEqual(self.k.work.get_run(run_id)["heartbeat_at"], before)
+            w.finish(run_id, 0)
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if self.k.work.get_run(run_id)["status"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertNotEqual(self.k.work.get_run(run_id)["status"], "running")
+        finally:
+            w.stop()
+        self.assertEqual(errors, [])
 
 
 class ArmedWatchdog(unittest.TestCase):

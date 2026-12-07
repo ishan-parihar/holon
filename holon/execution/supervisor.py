@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import concurrent.futures as _futures
 import os
+import queue
 import signal
 import socket
 import subprocess
@@ -414,6 +415,121 @@ class WorkerPool:
 
     def shutdown(self, wait: bool = False) -> None:
         self._ex.shutdown(wait=wait)
+
+
+# ── kernel writer ──────────────────────────────────────────────────────────────
+class KernelWriter:
+    """A second `Kernel` on its own thread, fed by a FIFO queue.
+
+    The daemon's pool workers finish dispatches on THEIR threads, but the kernel's
+    sqlite connections are bound to the thread that opened them — a `finish_run`
+    or lease `heartbeat` issued from a pool thread raises `sqlite3.ProgrammingError`
+    ("objects created in a thread can only be used in that same thread"). Measured
+    live on the cutover: every pool finish crashed that way and the reaper counted
+    each run as a dispatch crash. Routing the work through this writer gives it the
+    isolation the old detached `holon dispatch` process had — its own connections —
+    without putting `submit`'s checks-and-judge on the supervision loop's main
+    thread, where a promotion or a judge call would stall every tick behind it.
+
+    Producers (`heartbeat`, `finish`) are safe from any thread: they only `put`.
+    The single consumer builds the `Kernel` lazily on first use and closes it on
+    `stop`, which also flushes everything already queued (FIFO) before the sentinel.
+    """
+
+    _STOP = object()
+
+    def __init__(self, home, *, actor: str | None = None, kernel_factory=None,
+                 on_error: Callable[[str], None] | None = None):
+        self.home = home
+        self.actor = actor
+        self._factory = kernel_factory
+        self._on_error = on_error
+        self._q: "queue.Queue" = queue.Queue()
+        self._kernel = None
+        self._home_obj = None
+        self._thread: threading.Thread | None = None
+        self.processed = 0
+        self.errors = 0
+
+    # producers — any thread
+    def heartbeat(self, run_id: str) -> None:
+        """Queue a lease renewal for `run_id` (the pool's `_beat` calls this)."""
+        self._q.put(("heartbeat", run_id))
+
+    def finish(self, run_id: str, exit_code: int) -> None:
+        """Queue `finish_run` for a body whose process has exited."""
+        self._q.put(("finish", run_id, exit_code))
+
+    # lifecycle — the daemon's main thread
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="holon-kernel-writer",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 120.0) -> None:
+        """Flush the queue, then stop the thread. Items already queued are honoured
+        before the sentinel is read (FIFO); `timeout` bounds the wait for a finish
+        still running its checks and judge."""
+        self._q.put(self._STOP)
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+        if self._kernel is not None:
+            try:
+                self._kernel.close()
+            except Exception:
+                pass
+            self._kernel = None
+
+    # the consumer
+    def _home(self):
+        if self._home_obj is None:
+            from holon.core.paths import Home
+            self._home_obj = self.home if isinstance(self.home, Home) else Home(self.home)
+        return self._home_obj
+
+    def _ensure_kernel(self):
+        if self._kernel is None:
+            if self._factory is not None:
+                self._kernel = self._factory()
+            else:
+                from holon.execution.service import Kernel
+                self._kernel = Kernel(self._home(), actor=self.actor or "kernel")
+        return self._kernel
+
+    def _loop(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is self._STOP:
+                return
+            kind = item[0]
+            try:
+                k = self._ensure_kernel()
+                if kind == "heartbeat":
+                    k.work.heartbeat(item[1])
+                elif kind == "finish":
+                    k.finish_run(item[1], item[2])
+                else:
+                    raise ValueError(f"unknown kernel work {kind!r}")
+                self.processed += 1
+            except Exception as e:
+                self.errors += 1
+                self._log(f"kernel writer {kind} {item[1:]} failed: {e}")
+
+    def _log(self, line: str) -> None:
+        if self._on_error is not None:
+            try:
+                self._on_error(line)
+                return
+            except Exception:
+                pass
+        try:
+            log = self._home().runtime_dir / "dispatch.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            with open(log, "a") as fh:
+                fh.write(f"{stamp} {line}\n")
+        except OSError:
+            pass
 
 
 # ── the supervisor ─────────────────────────────────────────────────────────────
