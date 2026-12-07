@@ -215,6 +215,41 @@ class GracefulShutdown(unittest.TestCase):
         self.assertIn(b"STOPPING=1", states, states)
 
 
+class WatchdogThread(unittest.TestCase):
+    """The systemd `WATCHDOG=1` ping rides its own thread: a `tick_fn` sweep that
+    runs longer than `WatchdogSec` must not read as a dead daemon (the in-loop
+    ping used to queue behind the tick and the unit was killed every window)."""
+
+    def test_pings_continue_while_a_tick_blocks(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "n.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        srv.bind(path)
+        srv.settimeout(0.5)
+        os.environ["NOTIFY_SOCKET"] = path
+        home = Path(tempfile.mkdtemp())
+        cm = S.ChildManager(home)
+        sup = S.Supervisor(home, child_manager=cm, tick_every_s=0.3,
+                           watchdog_every_s=0.2,
+                           tick_fn=lambda: time.sleep(1.2))
+        states = []
+        try:
+            t = threading.Thread(target=lambda: sup.run(max_seconds=30))
+            t.start()
+            time.sleep(0.4)
+            sup.request_stop()
+            t.join(timeout=10.0)
+            while True:
+                try:
+                    states.append(srv.recvfrom(4096)[0])
+                except socket.timeout:
+                    break
+        finally:
+            os.environ.pop("NOTIFY_SOCKET", None)
+            srv.close()
+        self.assertGreaterEqual(states.count(b"WATCHDOG=1"), 2, states)
+
+
 class ArmedWatchdog(unittest.TestCase):
     """`holon.service` ships `WatchdogSec`, so systemd exports `WATCHDOG_USEC` and
     kills the daemon without a `WATCHDOG=1` inside the window. A configured
