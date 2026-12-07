@@ -639,8 +639,10 @@ DEFAULT_CONFIG = {
     # is the in-daemon sweep cadence (the old 2-minute tick); `drain_timeout_s` bounds the
     # graceful-shutdown drain; `restart_backoff_s`/`restart_backoff_max_s` and
     # `restart_breaker` bound child restarts so a crash-loop cannot spin forever;
-    # `watchdog_every_s` is the in-daemon `WATCHDOG=1` ping cadence (0 = off, the
-    # out-of-tick `holon-watchdog` timer is the N-1 backstop either way).
+    # `watchdog_every_s` is the in-daemon `WATCHDOG=1` ping cadence (0 = off, except
+    # under an armed systemd watchdog -- `WATCHDOG_USEC` exported -- where the daemon
+    # pings at a quarter of the armed window; the out-of-tick `holon-watchdog` timer
+    # is the N-1 backstop either way).
     "supervisor": {"max_workers": 24, "per_dept_fairness": 0, "tick_every_s": 120,
                    "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
                    "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0},

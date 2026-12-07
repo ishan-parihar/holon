@@ -215,5 +215,30 @@ class GracefulShutdown(unittest.TestCase):
         self.assertIn(b"STOPPING=1", states, states)
 
 
+class ArmedWatchdog(unittest.TestCase):
+    """`holon.service` ships `WatchdogSec`, so systemd exports `WATCHDOG_USEC` and
+    kills the daemon without a `WATCHDOG=1` inside the window. A configured
+    `watchdog_every_s` of 0 must not leave an armed watchdog unanswered: the
+    daemon pings at a quarter of the armed period instead."""
+
+    def test_unset_or_invalid_means_off(self):
+        from holon.cli.supervisor import _armed_watchdog_s
+        os.environ.pop("WATCHDOG_USEC", None)
+        self.assertEqual(_armed_watchdog_s(), 0.0)
+        os.environ["WATCHDOG_USEC"] = "not-a-number"
+        try:
+            self.assertEqual(_armed_watchdog_s(), 0.0)
+        finally:
+            os.environ.pop("WATCHDOG_USEC", None)
+
+    def test_armed_window_pings_at_a_quarter_period(self):
+        from holon.cli.supervisor import _armed_watchdog_s
+        os.environ["WATCHDOG_USEC"] = str(120 * 1_000_000)  # WatchdogSec=120
+        try:
+            self.assertEqual(_armed_watchdog_s(), 30.0)
+        finally:
+            os.environ.pop("WATCHDOG_USEC", None)
+
+
 if __name__ == "__main__":
     unittest.main()

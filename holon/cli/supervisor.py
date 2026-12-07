@@ -13,10 +13,27 @@ host unit and the transition off the legacy per-automation units.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 from holon.cli._core import arg, command, _out
+
+
+def _armed_watchdog_s() -> float:
+    """The ping cadence an armed systemd watchdog demands, else 0.
+
+    The shipped `holon.service` sets `WatchdogSec`, so systemd exports
+    `WATCHDOG_USEC` and kills the daemon when `WATCHDOG=1` does not arrive inside
+    the window. A configured `watchdog_every_s` of 0 means "off" for a bare
+    `supervisor run`, but under an armed watchdog "off" is a guaranteed kill every
+    window -- so an armed watchdog pings at a quarter of its own period instead.
+    """
+    try:
+        usec = int(os.environ.get("WATCHDOG_USEC", ""))
+    except ValueError:
+        return 0.0
+    return usec / 4e6 if usec > 0 else 0.0
 
 
 def default_children(k, home: Path, cfg: dict) -> list:
@@ -95,7 +112,8 @@ def cmd_supervisor(args, k):
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
-                     watchdog_every_s=float(cfg.get("watchdog_every_s", 0)))
+                     watchdog_every_s=float(cfg.get("watchdog_every_s", 0))
+                     or _armed_watchdog_s())
     install_signal_handlers(sup)
     try:
         out = sup.run(max_seconds=args.max_seconds or None)
