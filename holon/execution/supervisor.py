@@ -490,9 +490,17 @@ class KernelWriter:
         """Queue a lease renewal for `run_id` (the pool's `_beat` calls this)."""
         self._q.put(("heartbeat", run_id))
 
-    def finish(self, run_id: str, exit_code: int) -> None:
-        """Queue `finish_run` for a body whose process has exited."""
-        self._q.put(("finish", run_id, exit_code))
+    def finish(self, run_id: str, exit_code: int, *,
+               dispatch_id: str | None = None, schedule_id: str | None = None) -> None:
+        """Queue `finish_run` for a body whose process has exited, with the ledger
+        writes the detached `holon dispatch` child made itself: the schedule's
+        outcome, and a `crashed` override if the finish itself raises."""
+        self._q.put(("finish", run_id, exit_code, dispatch_id, schedule_id))
+
+    def call(self, fn: Callable) -> None:
+        """Queue one kernel call for the writer thread — the ledger writes a pool
+        thread must not make itself (a refusal row, a schedule outcome)."""
+        self._q.put(("call", fn))
 
     # lifecycle — the daemon's main thread
     def start(self) -> None:
@@ -541,13 +549,48 @@ class KernelWriter:
                 if kind == "heartbeat":
                     k.work.heartbeat(item[1])
                 elif kind == "finish":
-                    k.finish_run(item[1], item[2])
+                    self._finish(k, item[1], item[2], item[3], item[4])
+                elif kind == "call":
+                    item[1](k)
                 else:
                     raise ValueError(f"unknown kernel work {kind!r}")
                 self.processed += 1
             except Exception as e:
                 self.errors += 1
                 self._log(f"kernel writer {kind} {item[1:]} failed: {e}")
+
+    @staticmethod
+    def _finish(k, run_id: str, exit_code: int,
+                dispatch_id: str | None, schedule_id: str | None) -> None:
+        """Close a finished body and write the ledger rows the detached dispatch
+        child wrote: the schedule's outcome, and `crashed` if the finish raises.
+
+        A body that submitted itself already (pull-in-push) has nothing to finish —
+        `run_driver` returns early on the same check — so a non-running run is a
+        success, not a crash.
+        """
+        from holon.execution.work import TransitionError
+        try:
+            if k.work.get_run(run_id)["status"] == "running":
+                k.finish_run(run_id, exit_code)
+        except TransitionError as e:
+            if "nothing to finish" in str(e):
+                pass
+            else:
+                KernelWriter._finish_crashed(k, dispatch_id, schedule_id, e)
+                raise
+        except Exception as e:
+            KernelWriter._finish_crashed(k, dispatch_id, schedule_id, e)
+            raise
+        if schedule_id:
+            k.schedules.record_outcome(schedule_id, True)
+
+    @staticmethod
+    def _finish_crashed(k, dispatch_id: str | None, schedule_id: str | None, e: Exception) -> None:
+        if dispatch_id:
+            k.record_dispatch(dispatch_id, "crashed", f"{type(e).__name__}: {e}")
+        if schedule_id:
+            k.schedules.record_outcome(schedule_id, False)
 
     def _log(self, line: str) -> None:
         if self._on_error is not None:
