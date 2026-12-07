@@ -901,6 +901,27 @@ def _under_dept_root(p: Path, dept_roots: set) -> bool:
     return False
 
 
+# A login/group name is capped at 32 chars, and `useradd` does NOT refuse a longer one: it
+# creates the entry, and the stock `shadow.service` (pwck/grpck) then fails on every boot.
+# Measured live 2026-12-07: `holon-agent-<26-char ULID>` is 38 chars, `useradd` accepted it,
+# and grpck reported `invalid group name` at every boot since. The suffix is the ULID's
+# random tail — its first ten characters are the timestamp, shared by every instance booted
+# in the same window — so uniqueness comes from the part that is actually random, and
+# 12 + 16 = 28 stays under the limit.
+_AGENT_USER_PREFIX = "holon-agent-"
+_AGENT_USER_TAIL = 16
+
+
+def proposed_agent_user(instance_id: str) -> str:
+    """The account name `isolation plan` proposes for a fresh instance: `holon-agent-<tail>`.
+
+    `holon-agent` is the name every record uses and the tail keeps several instances on one
+    host unambiguous; the cap is what makes the tail 16 characters rather than the whole id.
+    """
+    tail = "".join(c for c in str(instance_id)[-_AGENT_USER_TAIL:] if c.isalnum()) or "x"
+    return f"{_AGENT_USER_PREFIX}{tail}"
+
+
 def setup_plan(k) -> dict:
     """The one-time setup: a script for root (the agent user and its runner service) and the ACLs the
     kernel's user applies (`holon isolation apply`). Inside the kernel user's home, which agents must
@@ -932,10 +953,11 @@ def setup_plan(k) -> dict:
         # the root script ECHOES the block for the Chair to copy, and the Chair writes it
         # into holon.toml (the script runs as root; this config is the kernel user's file) —
         # and everything downstream
-        proposed = f"holon-agent-{k.auth.instance_id}"
-        # `holon-agent-<instance>`: `holon-agent` is the name every record uses, and the id
-        # keeps several instances on one host unambiguous. A suggestion printed for the
-        # operator to write into holon.toml, not a name the kernel keeps to itself.
+        proposed = proposed_agent_user(k.auth.instance_id)
+        # `holon-agent-<tail>`: `holon-agent` is the name every record uses, and the id's
+        # random tail keeps several instances on one host unambiguous inside the 32-char
+        # name cap. A suggestion printed for the operator to write into holon.toml, not a
+        # name the kernel keeps to itself.
     agent = (iso or {}).get("agent_user") or proposed
     me = pwd.getpwuid(os.getuid())
     top = Path(me.pw_dir).resolve()
