@@ -56,13 +56,15 @@ def default_children(k, home: Path, cfg: dict) -> list:
     return children
 
 
-def _make_spawn_override(k, pool):
+def _make_spawn_override(k, pool, writer):
     """A `_spawn_override` that runs a dispatch through the pool: prepare the body,
-    submit it to the pool, and finish the run with its exit code when it completes.
+    submit it to the pool, and hand the finished run to the `KernelWriter`.
 
     The kernel's `_spawn_dispatch` calls this in place of the detached spawn; the
-    dispatch row (`did`) is already written, and `finish_run` records the outcome and
-    runs what follows (checks, the judge) -- preserving run_skills/run_capabilities.
+    dispatch row (`did`) is already written. Neither the lease heartbeat nor
+    `finish_run` may touch `k`'s sqlite connections from a pool thread — they are
+    bound to the thread that opened them — so both are queued for the writer's own
+    kernel, which also keeps `submit`'s checks-and-judge off the supervision loop.
     """
     def override(employee_id, stage, schedule_id, did):
         prepared = k.prepare_dispatch(employee_id, stage)
@@ -71,7 +73,7 @@ def _make_spawn_override(k, pool):
         run_id = prepared["run"]
 
         def _beat():
-            k.work.heartbeat(run_id)
+            writer.heartbeat(run_id)
 
         dept = (k.org.employee(employee_id) or {}).get("dept_slug")
         fut = pool.submit(prepared, dept=dept, heartbeat=_beat)
@@ -79,9 +81,10 @@ def _make_spawn_override(k, pool):
         def _finish(f):
             try:
                 outcome = f.result()
-                k.finish_run(run_id, outcome.exit_code)
             except Exception as e:
                 k._dispatch_log(f"pool dispatch {did} failed to finish: {e}")
+                return
+            writer.finish(run_id, outcome.exit_code)
 
         fut.add_done_callback(_finish)
     return override
@@ -94,8 +97,8 @@ def _make_spawn_override(k, pool):
              help="run for this many seconds then exit (0 = forever; tests use a bounded value)"),
          mutates=True)
 def cmd_supervisor(args, k):
-    from holon.execution.supervisor import (ChildManager, Supervisor, WorkerPool,
-                                            install_signal_handlers)
+    from holon.execution.supervisor import (ChildManager, KernelWriter, Supervisor,
+                                            WorkerPool, install_signal_handlers)
     home = k.home.root
     cfg = dict(k.config.get("supervisor", {}))
     cm = ChildManager(home,
@@ -106,8 +109,12 @@ def cmd_supervisor(args, k):
         cm.add(spec)
     pool = WorkerPool(max_workers=int(cfg.get("max_workers", 24)),
                       per_dept_fairness=int(cfg.get("per_dept_fairness", 0)))
-    # the daemon's sweep runs inline and routes each dispatch through the pool
-    k._spawn_override = _make_spawn_override(k, pool)
+    # the daemon's sweep runs inline and routes each dispatch through the pool;
+    # lease renewals and finishes go through the writer's own kernel — the pool
+    # threads must never touch this process's sqlite connections
+    writer = KernelWriter(k.home, actor=k.actor, on_error=k._dispatch_log)
+    k._spawn_override = _make_spawn_override(k, pool, writer)
+    writer.start()
     sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=k.tick,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
@@ -119,6 +126,9 @@ def cmd_supervisor(args, k):
         out = sup.run(max_seconds=args.max_seconds or None)
     finally:
         k._spawn_override = None
+        # finishes already queued (the pool drained above) still get their checks
+        # and judge; the bound keeps a stuck judge from holding the unit open
+        writer.stop(timeout=120.0)
     _out(args, out, f"supervisor stopped: {len(out['children'])} children, "
                     f"{out['reloads']} reload(s), {out.get('dispatched', 0)} pool run(s)"
                     + (f"; BROKEN: {', '.join(out['broken'])}" if out["broken"] else ""))
