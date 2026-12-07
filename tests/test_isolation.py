@@ -1298,6 +1298,28 @@ class Setup(KernelCase):
         self.assertIn("useradd --system", target.read_text(),
                       "the file written is the root script, not the plan's other fields")
 
+    def test_the_proposed_agent_user_fits_the_32_char_name_cap(self):
+        """A real run found this: `useradd` ACCEPTS a name over 32 chars, creates the
+        user+group anyway, and the stock `shadow.service` grpck then fails on every boot
+        (`invalid group name 'holon-agent-<26-char ULID>'`, 38 chars, measured 2026-12-07).
+        The proposal is `holon-agent-<the id's random tail>`: the ULID's first ten characters
+        are its timestamp, so the tail is the part that keeps instances unambiguous — and the
+        name must stay under the cap for EVERY id shape, not only a well-formed ULID."""
+        from holon.execution import isolation
+        for iid in ("01m4sf0wr27mgs9e1327aqxp1z", "x" * 64, "", "a-b_c.d"):
+            name = isolation.proposed_agent_user(iid)
+            self.assertLessEqual(len(name), 32,
+                                 f"{name!r} is {len(name)} chars; useradd accepts it and "
+                                 "grpck fails every boot")
+            self.assertRegex(name, r"^[a-z][a-z0-9-]*$",
+                             f"{name!r} is not a valid login/group name")
+        # uniqueness is the tail's job: two ids differing only in the timestamp's reach
+        # still propose different names, and the prefix is what every record calls it
+        self.assertNotEqual(isolation.proposed_agent_user("01aaaaaaaaaaaaaaaaaaaaaaaaa"),
+                            isolation.proposed_agent_user("01bbbbbbbbbbbbbbbbbbbbbbbbb"))
+        self.assertTrue(isolation.proposed_agent_user("01m4sf0wr27mgs9e1327aqxp1z")
+                        .startswith("holon-agent-"))
+
 
 class PreparedUnderIsolation(Isolated):
     """H-07/H-08 (integration audit): the enforcing harness must be able to read policy.json, and
