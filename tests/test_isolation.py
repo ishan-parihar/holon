@@ -10,6 +10,7 @@ import os
 import secrets
 import sqlite3
 import subprocess
+import tempfile
 import unittest
 import sys
 import threading
@@ -1397,3 +1398,27 @@ class AReachThatSpawnsOncePerRootIsNotPerScope(unittest.TestCase):
         self.assertLessEqual(len(rev), 2,
                              f"two unique roots must cost at most two spawns, not one per scope: "
                              f"{len(rev)} `git rev-parse` calls for {len(rev)} iterations")
+
+
+class CodeFingerprintContent(unittest.TestCase):
+    """The fingerprint hashes file CONTENT, not mtime+size: a byte-identical
+    rewrite must not report the broker stale. Measured live on the cutover: the
+    extstore lint pack rewrites `capabilities/context.py` and restores it on every
+    full-suite run, so `broker_stale` re-fired each time the suite ran — a
+    detector answering a question about bytes with an answer about timestamps."""
+
+    def test_a_same_content_rewrite_keeps_the_digest_and_an_edit_breaks_it(self):
+        pkg = Path(tempfile.mkdtemp(prefix="holon-fp-")) / "holon"
+        (pkg / "sub").mkdir(parents=True)
+        (pkg / "a.py").write_text("x = 1\n")
+        (pkg / "sub" / "b.py").write_text("y = 2\n")
+        d1 = isolation._scan_code_fingerprint(pkg)
+        self.assertEqual(d1["files"], 2)
+        for f in pkg.rglob("*.py"):
+            st = f.stat()
+            os.utime(f, (st.st_atime, st.st_mtime + 60))
+        self.assertEqual(isolation._scan_code_fingerprint(pkg)["digest"], d1["digest"],
+                         "an mtime-only change is not a code change")
+        (pkg / "a.py").write_text("x = 2\n")
+        self.assertNotEqual(isolation._scan_code_fingerprint(pkg)["digest"], d1["digest"],
+                            "a content change must move the digest")
