@@ -898,7 +898,14 @@ class HousekeepingMixin:
     def _heal_restart(self, act: dict, *, apply: bool) -> dict | None:
         """Rate-limited, cooldown-guarded daemon restart, gated on a clean tree, then probed."""
         check = act.get("check") or ""
-        unit = self._RESTART_UNITS.get(check)
+        # Under `holon supervisor run` the broker is a supervised CHILD, not
+        # holon-broker.service: the daemon installs `_broker_restarter` and the
+        # repair restarts the child. Restarting the retired unit here would start
+        # a SECOND broker outside the supervisor. Standalone `holon broker` keeps
+        # the unit mapping.
+        restarter = getattr(self, "_broker_restarter", None) \
+            if check == "isolation.broker_stale" else None
+        unit = "supervisor:broker" if restarter else self._RESTART_UNITS.get(check)
         if not unit:
             return None
         if self._code_is_dirty():
@@ -917,7 +924,7 @@ class HousekeepingMixin:
                         "retry_in_s": cooldown - int(elapsed.total_seconds())}
         if not apply:
             return {"heal": check, "would_heal": True, "unit": unit}
-        got = self._restart_daemon(unit)
+        got = restarter() if restarter else self._restart_daemon(unit)
         with write_txn(self.wconn):
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
                                (stamp_key, now()))

@@ -265,6 +265,40 @@ class ChildManager:
                 events.append({"child": name, "event": "started", "restarts": child.restarts})
         return events
 
+    def restart(self, name: str, grace_s: float = 5.0) -> bool:
+        """Restart one child now: SIGTERM its process group, SIGKILL a survivor, and
+        clear the backoff so the next `poll()` brings it straight back.
+
+        This is the heal path's `isolation.broker_stale` repair under the daemon:
+        the broker is a CHILD here, and restarting `holon-broker.service` would
+        start a second broker outside the supervisor. A heal-initiated restart is
+        not a crash, so the proc is cleared before `poll()` can count one. Returns
+        False when there is no such child or it is not running.
+        """
+        child = self.children.get(name)
+        if child is None or child.broken or child.proc is None or not child.alive:
+            return False
+        try:
+            os.killpg(os.getpgid(child.proc.pid), signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+        deadline = time.monotonic() + grace_s
+        while child.proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if child.proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(child.proc.pid), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+            try:
+                child.proc.wait(timeout=5)
+            except subprocess.SubprocessError:
+                pass
+        child.last_exit = child.proc.returncode
+        child.proc = None
+        child.backoff_until = 0.0
+        return True
+
     def stop_all(self, sig: int = signal.SIGTERM, grace_s: float = 5.0) -> None:
         """Signal every child's process group, then `SIGKILL` the survivors."""
         for child in self.children.values():

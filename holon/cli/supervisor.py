@@ -107,6 +107,13 @@ def cmd_supervisor(args, k):
                       breaker_threshold=int(cfg.get("restart_breaker", 5)))
     for spec in default_children(k, home, cfg):
         cm.add(spec)
+    # under the daemon the broker is a supervised CHILD: the heal path's
+    # isolation.broker_stale repair must restart the child, not the retired
+    # holon-broker.service unit (a `systemctl restart` there would start a second
+    # broker outside the supervisor). Standalone `holon broker` keeps the unit.
+    if "broker" in cm.children:
+        k._broker_restarter = lambda: {"unit": "supervisor:broker",
+                                       "active": cm.restart("broker")}
     pool = WorkerPool(max_workers=int(cfg.get("max_workers", 24)),
                       per_dept_fairness=int(cfg.get("per_dept_fairness", 0)))
     # the daemon's sweep runs inline and routes each dispatch through the pool;
@@ -126,6 +133,7 @@ def cmd_supervisor(args, k):
         out = sup.run(max_seconds=args.max_seconds or None)
     finally:
         k._spawn_override = None
+        k._broker_restarter = None
         # finishes already queued (the pool drained above) still get their checks
         # and judge; the bound keeps a stuck judge from holding the unit open
         writer.stop(timeout=120.0)
