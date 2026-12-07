@@ -163,7 +163,7 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
         _send(conn, {"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()})
 
 
-def _scan_code_fingerprint() -> dict:
+def _scan_code_fingerprint(root=None) -> dict:
     """Fingerprint the `holon` package as it sits ON DISK right now.
 
     WHY A FINGERPRINT AND NOT A STAGE LIST. Round 78 taught the broker to answer with its stage
@@ -174,21 +174,27 @@ def _scan_code_fingerprint() -> dict:
     apply until the broker was restarted, and the doctor's stage comparison could not see it, because
     the stages had not changed.
 
-    So report the code itself. Every `.py` under the package root contributes its relative path, size
-    and mtime; the digest is over that list. Any edit anywhere in the kernel changes it, which is
-    exactly the question -- "is the process running the tree I am looking at?"
+    So report the code itself. Every `.py` under the package root contributes its relative path and
+    a digest of its BYTES; the digest is over that list. Any edit anywhere in the kernel changes it,
+    which is exactly the question -- "is the process running the tree I am looking at?"
+
+    BYTES, NOT MTIME. The first version hashed `size:mtime_ns`, which answers "did a file be
+    touched" rather than "did the code change": MEASURED LIVE 2026-12-07, a lint pack that rewrites
+    `capabilities/context.py` and restores it byte-identically on every full-suite run re-armed
+    `broker_stale` each time, and any `git checkout` or editor save-without-change did the same.
+    A same-content rewrite is not a stale broker.
     """
     import hashlib as _h
     import holon as _holon
-    root = Path(_holon.__file__).resolve().parent
+    root = Path(root) if root else Path(_holon.__file__).resolve().parent
     rows = []
     for f in sorted(root.rglob("*.py")):
         try:
-            st = f.stat()
+            data = f.read_bytes()
         except OSError:
             continue
-        rows.append(f"{f.relative_to(root).as_posix()}:{st.st_size}:{st.st_mtime_ns}")
-    return {"algorithm": "holon-py-v1", "files": len(rows),
+        rows.append(f"{f.relative_to(root).as_posix()}:{_h.sha256(data).hexdigest()}")
+    return {"algorithm": "holon-py-v2", "files": len(rows),
             "digest": _h.sha256("\n".join(rows).encode()).hexdigest()[:32]}
 
 
