@@ -1084,6 +1084,49 @@ def undeclared_capabilities(home, roots: list[str], dept_roots: list[tuple] | No
     return out
 
 
+def dept_declared_scripts(k) -> dict[str, set[str]]:
+    """Each department's DECLARED entry-point script names, keyed by department.
+
+    **The fourth declared set.** `undeclared_capabilities` accepts a unit's service
+    commands as a declaration; a department declares its surface the same way and in
+    its own file -- `[[dept.<slug>.entrypoints]]` in holon.toml. This is the lookup
+    both `lint` and `capability doctor` must apply, or the two surfaces disagree about
+    what "declared" means (they did: doctor reported entry-point-declared scripts as
+    undeclared until 2026-12-08).
+
+    KEYED BY DEPARTMENT, not by bare name: a bare stem let one script excuse a
+    DIFFERENT script of the same name in another department's pool.
+
+    A declaration counts whether or not the file exists: `schema.entrypoint` already
+    reports a declaration naming a missing file, and excusing here too would hide the
+    one finding while the other is read.
+    """
+    out: dict[str, set[str]] = {}
+    try:
+        entries = k.dept_entrypoints()
+    except Exception:
+        return out
+    for e in entries:
+        dept = e.get("dept")
+        if not dept:
+            continue
+        names = out.setdefault(dept, set())
+        # `path` is the script the declaration resolves to (`dept_entrypoints` already
+        # skips an interpreter prefix), so its basename IS the name the walker compares.
+        path = str(e.get("path") or "")
+        if path:
+            name = Path(path).name
+            names.add(name)
+            # a declaration may name an extensionless script (`bin/rotate`); the stem is
+            # how that meets a walker reporting `rotate`
+            names.add(Path(name).stem)
+        for tok in e.get("argv") or []:
+            tok = str(tok)
+            if tok.endswith((".py", ".sh")):
+                names.add(Path(tok).name)
+    return out
+
+
 # ── the registry, queryable (the dimension an agentic loop sorts on) ──────────
 #
 # Before these three functions the registry answered "what exists" and nothing else. A body
@@ -1194,8 +1237,19 @@ def doctor(k) -> dict:
                                     "here — every department pooling this unit is offered a route it cannot run"})
     dept_roots = [(str(r), d["slug"]) for d in k.org.depts()
                     for r in (k.scope(d["slug"]).get("roots") or [])]
+    # THE SAME EXEMPTIONS LINT APPLIES. `undeclared_capabilities` knows unit service
+    # commands and `bylaws/acknowledged/`, but a department's own
+    # `[[dept.<slug>.entrypoints]]` declaration lives one layer up — lint filters on it
+    # (`_dept_declared_scripts`) and this command did not, so `capability doctor` reported
+    # scripts `holon lint` had already excused. Measured 2026-12-08 on the live instance:
+    # 6 of 61 findings named an entry point the department had declared (the daily
+    # `capability doctor` schedule's rc=1 was partly this). One finding, one answer — the
+    # fleet gate and the lint must not disagree about what "declared" means.
+    declared = dept_declared_scripts(k)
     for cap in undeclared_capabilities(k.home, k.config.get("capability", {}).get("roots") or [],
                                        dept_roots):
+        if cap["name"] in declared.get(cap.get("dept") or "", set()):
+            continue
         problems.append({"kind": "capability.undeclared", "where": cap["name"],
                          "message": (f"{cap.get('dept')} writes it and runs it, and no unit offers it"
                                      if cap.get("dept") else
