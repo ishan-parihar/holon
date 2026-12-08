@@ -298,6 +298,28 @@ class DispatchMixin:
         self.work.breaker.enter_probing(key, stage, check_passed=True,
                                         check=check_name)
 
+    def _record_swept_usage(self, swept: list[dict]) -> None:
+        """Recover `<run>/usage.json` for runs the lease sweep just closed.
+
+        A dead run cannot submit, so `set_run_usage` never ran for it -- but a harness that
+        streams its own telemetry may have left `usage.json` behind anyway. Reading it here is
+        the difference between a timeout row that says "unknown" and one that says what the
+        body actually burned. One bad run dir must not stop the rest, so each read is contained.
+        """
+        for s in swept:
+            rid = s.get("run") if isinstance(s, dict) else None
+            if not rid:
+                continue
+            try:
+                run = self.work.get_run(rid)
+                u = self._run_usage(run, {})
+                if u:
+                    self.work.set_run_usage(rid, u.get("tokens_in"), u.get("tokens_out"),
+                                            u.get("cost"), tool_calls=u.get("tool_calls"),
+                                            duration_s=u.get("duration_s"), build=u.get("build"))
+            except Exception:
+                continue
+
     def is_gated(self, kind: str, ref: str) -> bool:
         """Is this automation stopped by the breaker? Lenient where a question is asked.
 
@@ -812,6 +834,12 @@ class DispatchMixin:
                 return None
 
         swept = _housekeep("sweep_leases", self.work.sweep_leases) or []
+        # A swept run never reached the submit path, so the only telemetry it can still give is
+        # the file its harness managed to write before dying: `<run>/usage.json`. Recover it here,
+        # where `self.home` and `isolation.read_agent_file` exist -- coalesce means a value the
+        # driver already recorded is never overwritten.
+        if swept:
+            _housekeep("swept_usage", lambda: self._record_swept_usage(swept))
         # The routine right after the one that ends runs: a reservation whose run is
         # gone is the same kind of orphan, and the same sweep window is the right one.
         _housekeep("budget_reconcile", self._reconcile_budget_orphans)

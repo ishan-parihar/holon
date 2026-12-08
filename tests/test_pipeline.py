@@ -255,6 +255,30 @@ class Rework(KernelCase):
         with self.assertRaises(TransitionError):
             self.k.submit(c.run["id"], self.plan_env())
 
+    def test_a_swept_run_still_records_its_wall_clock_and_usage_file(self):
+        """A run closed by the lease sweep never reaches `set_run_usage` -- the submit path that
+        writes telemetry is exactly what a dead run cannot take. Measured live 2026-12-08: every
+        recent run was `timeout` with NULL duration_s/tokens/tool_calls, so the population that
+        most needs telemetry was the one recording none. The kernel's own clock (started_at ->
+        ended_at) fills duration_s on EVERY terminal close, and the dispatch layer recovers
+        `<run>/usage.json` -- the file a killed harness still managed to write."""
+        t = self.add(dept="eng")
+        c = self.k.claim("plan", self.hod)
+        rid = c.run["id"]
+        (self.home.run_dir(rid) / "usage.json").write_text(
+            json.dumps({"tokens_in": 321, "tokens_out": 12, "tool_calls": 4}))
+        self.k.wconn.execute("UPDATE runs SET lease_until='2000-01-01T00:00:00.000000Z' WHERE id=?", (rid,))
+        swept = self.k.work.sweep_leases()
+        self.assertEqual(len(swept), 1)
+        run = self.k.work.get_run(rid)
+        self.assertEqual(run["status"], "timeout")
+        self.assertIsNotNone(run["duration_s"], "a swept run must still record its wall-clock duration")
+        self.assertGreaterEqual(run["duration_s"], 0.0)
+        self.k._record_swept_usage(swept)
+        run = self.k.work.get_run(rid)
+        self.assertEqual((run["tokens_in"], run["tokens_out"], run["tool_calls"]), (321, 12, 4),
+                         "the harness's own usage.json is recovered for a run that never submitted")
+
     def test_execute_contract_breach_becomes_partial_for_the_verifier(self):
         t = self.add(dept="eng", task_class="demo")
         self.plan_and_approve(t, assignee=self.dev1, writes=[])
