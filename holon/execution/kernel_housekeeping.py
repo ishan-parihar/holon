@@ -1699,7 +1699,15 @@ class HousekeepingMixin:
         gov = self.config.get("governance") or {}
         max_grade = int(gov.get("internal_approve_max_grade", 0) or 0)
         classes = list(gov.get("internal_approve_classes") or [])
-        if max_grade > 0 and classes:
+        # Hourly, like every other sweep in this function: `_efficiency_audit` itself runs
+        # every tick, and an ungated decide loop would spend the whole ready queue in minutes.
+        ia_due = not self._setting("internal_approve_ts") or self._setting(
+            "internal_approve_ts") <= (now - timedelta(hours=1)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        if max_grade > 0 and classes and ia_due:
+            with write_txn(self.wconn):
+                self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('internal_approve_ts', ?)",
+                                   (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
             marks = ",".join("?" * len(classes))
             rows = self.wconn.execute(
                 "SELECT id, grade, coalesce(task_class,'*') AS tc FROM tasks "
