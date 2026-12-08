@@ -478,6 +478,12 @@ DEFAULT_CONFIG = {
     # act (`holon approval expire-stale`) until an operator names a number. Chair-routed
     # approvals are never expired either way.
     "graph": {"approval_stale_ttl_h": 0},
+    # Pre-authorized classes (docs/BYLAWS.md §6). `operation_auto_approve` decides, as
+    # `policy:operation_auto_approve`, the approval of an operation that is risk=low AND the
+    # script lane AND a command the outside-reach witnesses cleared AND judged internal — the
+    # class a delegated queue was measured to starve (2026-12-07). False = every operation waits
+    # for its approver, which is every instance that never names the key.
+    "governance": {"operation_auto_approve": False},
     # The breaker's unbound-gate recovery (2026-12-08). A gate whose failure class the Chair never
     # bound (`class_checks` unset or silent for it) carries `check_id` NULL, and `enter_probing`
     # refuses to open a gate that names no repair -- so without this every such gate waited on a

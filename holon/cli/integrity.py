@@ -148,7 +148,7 @@ def cmd_metrics(args, k):
              help="only findings whose subject this owner may close. `--owner kernel` is the local "
                   "gate: at 2026-11-20 it returns nothing, because no finding in this tree is a "
                   "kernel defect. The label is on every finding; this is its caller"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_lint(args, k):
     from holon.integrity import lint
     findings = lint.run(k, args.pack)

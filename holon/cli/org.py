@@ -52,7 +52,7 @@ def cmd_init(args, k):
         msg += f"\nChair key written to {path} (mode 0600). Keep it out of every agent's reach."
     _out(args, {"home": str(k.home.root), "chair_key": str(path) if path else None}, msg)
 
-@command("status", "any", "what needs you, and how the organization is doing", mutates=False)
+@command("status", "any", "what needs you, and how the organization is doing", mutates=False, readonly=True)
 def cmd_status(args, k):
     counts = k.work.counts()
     mine = k.work.awaiting_approval(vocab.CHAIR)
@@ -94,7 +94,7 @@ def cmd_status(args, k):
 
 @command("chair-channels", "any",
          "the Chair's channel refs ([chair] channels) — a runtime that fronts a channel runs Chair "
-         "commands only for these identities (H8)", mutates=False)
+         "commands only for these identities (H8)", mutates=False, readonly=True)
 def cmd_chair_channels(args, k):
     _out(args, {"channels": sorted(k.chair_channels())},
          "chair channels: " + (", ".join(sorted(k.chair_channels())) or "(none configured)"))
@@ -103,7 +103,7 @@ def cmd_chair_channels(args, k):
          "kind (decision/question/incident/notice), the id and the verb that resolves it. A "
          "channel renders these; it does not have to parse prose",
          arg("--all", action="store_true", help="everything owed, not only what the last digest covered"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_digest(args, k):
     # The structured twin, readable. Measured live 2026-11-13: `digest_rows()` had NO
     # production caller -- it existed, it was tested, and nothing read it, so the Chair's
@@ -146,7 +146,7 @@ def cmd_digest(args, k):
 
 @command("chair-check", "chair", "is this channel identity the Chair? the seam an inbound channel "
          "adapter resolves a sender through (H8)", arg("identity", metavar="<platform>:<id>"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_chair_check(args, k):
     # ONE store and one rule. A channel adapter that kept its own list of who the Chair is
     # would be the R5 defect: two identity stores, and the adapter that applies the guard
@@ -160,7 +160,7 @@ def cmd_chair_check(args, k):
     _out(args, {"identity": args.identity, "actor": p.kind, "chair": p.kind == "chair"},
          f"{args.identity}: {p.kind}")
 
-@command("org", "any", "the org chart", mutates=False)
+@command("org", "any", "the org chart", mutates=False, readonly=True)
 def cmd_org(args, k):
     out, lines = [], []
     for d in k.org.depts():
@@ -237,7 +237,7 @@ def cmd_dept_remove(args, k):
                   + (" (forced)" if d["leftovers"]["live_employees"] or d["leftovers"]["open_tasks"] else "")
                   + note)
 
-@command("dept list", "any", "departments", mutates=False)
+@command("dept list", "any", "departments", mutates=False, readonly=True)
 def cmd_dept_list(args, k):
     ds = k.org.depts()
     _out(args, ds, "\n".join(f"{d['slug']:<20} {d.get('profile') or '-':<10} head={d['head_name'] or '-'}  {d['name']}"
@@ -280,7 +280,7 @@ def cmd_venture_import(args, k):
     _out(args, out, f"{out['dept']}: {out['operations']} operations, {out['checks']} checks\n"
                     f"{out['note']}")
 
-@command("dept roles", "any", "the department's role slots and who fills them", arg("slug"), mutates=False)
+@command("dept roles", "any", "the department's role slots and who fills them", arg("slug"), mutates=False, readonly=True)
 def cmd_dept_roles(args, k):
     st = k.org.staffing(args.slug)
     lines = [f"{st['dept']}: profile {st['profile']} — {'complete' if st['complete'] else 'INCOMPLETE'}"]
@@ -297,7 +297,7 @@ def cmd_dept_profile(args, k):
     d = k.org.set_profile(args.slug, bylaws.load_profile(args.profile, k.home), args.reason)
     _out(args, d, f"{d['slug']} now follows profile {d['profile']}")
 
-@command("dept profiles", "any", "available bylaws profiles", mutates=False)
+@command("dept profiles", "any", "available bylaws profiles", mutates=False, readonly=True)
 def cmd_dept_profiles(args, k):
     from holon.execution import bylaws
     out = [bylaws.load_profile(n, k.home) for n in sorted(bylaws.profile_paths(k.home))]
@@ -308,7 +308,7 @@ def cmd_dept_profiles(args, k):
          "half of a department beside its reach (`holon scope`). A department whose scripts are "
          "undeclared is invisible here, which is the point: `holon lint` fails on the gap",
          arg("slug", nargs="?", help="one department, or every declared one"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_dept_entrypoints(args, k):
     eps = k.dept_entrypoints(args.slug)
     if not eps:
@@ -570,7 +570,7 @@ def cmd_hr_activate(args, k):
     e = k.org.set_status(args.employee, "active", args.reason)
     _out(args, e, f"{e['id']} -> {e['status']}")
 
-@command("hr review", "any", "an employee's record, computed from evidence", arg("employee"), mutates=False)
+@command("hr review", "any", "an employee's record, computed from evidence", arg("employee"), mutates=False, readonly=True)
 def cmd_hr_review(args, k):
     _out(args, k.org.review(args.employee))
 
@@ -603,20 +603,20 @@ def cmd_intake_key(args, k):
          f"at floor {args.floor}. It is shown once.")
 
 @command("intake list", "chair", "each department's intake key: its floor and its task classes, "
-         "never the key itself", mutates=False)
+         "never the key itself", mutates=False, readonly=True)
 def cmd_intake_list(args, k):
     rows = k.auth.intake_keys()
     _out(args, rows, "\n".join(f"{r['dept']:<24} floor {r['floor']}  classes: "
                                f"{', '.join(r['task_classes']) or 'any'}" for r in rows) or "no intake keys")
 
 @command("emp list", "any", "employees", arg("--dept"), arg("--all", action="store_true", help="include retired"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_emp_list(args, k):
     es = k.org.employees(args.dept, include_retired=args.all)
     _out(args, es, "\n".join(f"{e['id']}  {e['dept']:<14} {e['name']}, {e['title']} [{e['status']}] "
                              f"{','.join(e['roles'])}" for e in es) or "no employees")
 
-@command("emp show", "any", "one employee", arg("employee"), mutates=False)
+@command("emp show", "any", "one employee", arg("employee"), mutates=False, readonly=True)
 def cmd_emp_show(args, k):
     e = k.org.employee(args.employee)
     _out(args, e, f"{e['name']}, {e['title']} ({e['dept']}{', HOD' if e['is_head'] else ''}) [{e['status']}]\n"
@@ -624,7 +624,7 @@ def cmd_emp_show(args, k):
                   f" · reports to: {e['reports_to'] or 'Chair'}\n\n{e['job_description']}")
 
 @command("emp card", "any", "the identity card a harness injects into an employee's system prompt",
-         arg("employee"), mutates=False)
+         arg("employee"), mutates=False, readonly=True)
 def cmd_emp_card(args, k):
     card = k.identity(args.employee)
     _out(args, {"employee": args.employee, "markdown": card}, card)

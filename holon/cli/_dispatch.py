@@ -373,11 +373,21 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         # write side and took the migration path. Under `ro`, a command that must write is
         # refused by name (law 8's own `mutates` declaration is the basis) rather than failing
         # part-way inside sqlite, which is the honest contract: the reader learns its seat.
-        ro = getattr(args, "mode", "rw") == "ro" or getattr(cmd, "readonly", False)
+        explicit_ro = getattr(args, "mode", "rw") == "ro"
+        ro = explicit_ro or getattr(cmd, "readonly", False)
         if ro and cmd.mutates:
             print(f"holon: `{' '.join(cmd.path)}` writes, so it is refused in read-only mode "
                   "(`--mode ro`); drop the flag to run it", file=sys.stderr)
             return FORBIDDEN
+        if ro and not explicit_ro and cmd.readonly \
+                and not (home.work_db.exists() and home.memory_db.exists()):
+            # A DECLARED read-only command on a home with no databases has nothing to protect
+            # and no schema to answer from: `mode=ro` cannot even open a file that does not
+            # exist. It takes the writable path every first command takes (ensure + migrate) —
+            # which is also what `lint --strict` on a scratch home has always done. An explicit
+            # `--mode ro` keeps the strict contract: a probe that cannot open its victim fails
+            # loudly rather than being brought into being.
+            ro = False
         # THE RECOVERY COMMAND MUST BE ABLE TO OPEN ITS OWN VICTIM. `cmd_migrate` is handed a Kernel
         # like every other verb, and the Kernel's schema gate raises on a database with a pending
         # migration -- so `holon migrate` refused on exactly the state it exists to clear, naming

@@ -903,6 +903,71 @@ def _approve_age(k, add) -> None:
             f"{row.get('approver') or 'chair'}`")
 
 
+def _schema_behind(k, add) -> None:
+    """`db.schema_behind`: the checkout is ahead of the database, and every WRITABLE command is
+    refusing until `holon migrate` runs.
+
+    MEASURED LIVE 2026-12-07 (estate-integrity consolidation): pending migration 0043 made every
+    `holon` command — `doctor`, `status`, `schedule list`, `task show`, `lint` — refuse with
+    `SchemaBehind`, so health visibility went blind at exactly the moment it was needed. Read-only
+    diagnostics now open `mode=ro` and answer anyway (this check included); this finding is what
+    tells the operator the answers are coming from a skewed schema and that writes are dead.
+    An ERROR, not a warning: until `holon migrate` runs, the estate cannot write — that is the
+    outage class R7 exists to prevent, and it deserves the severity the heartbeat escalates.
+    """
+    from holon.core import db as _db
+    behind = []
+    for conn, name in ((k.wconn, "work"), (k.mconn, "memory")):
+        try:
+            pending = _db.pending(conn, name)
+        except Exception:
+            continue                      # a store that cannot be read reports elsewhere
+        if pending:
+            shown = ", ".join(pending[:3]) + ("…" if len(pending) > 3 else "")
+            behind.append(f"{name}: {shown}")
+    if behind:
+        add("error", "db.schema_behind",
+            "the database is behind this checkout (" + "; ".join(behind) + ") — every writable "
+            "command refuses with SchemaBehind until `holon migrate` runs (it snapshots first); "
+            "read-only diagnostics still answer, which is how this finding exists at all")
+
+
+def _approval_starvation(k, add) -> None:
+    """`approval.starvation`: works an approve stage pushed to `needs_input` because nobody's
+    seat ever decided — the queue-rot class `approve.age` cannot see (that check fires on a
+    window the Chair configures; this one fires on the ROT, which needs no window).
+
+    MEASURED LIVE 2026-12-07: `tsk_01M944SGD23CJRJMA4AT4S2WE3`, a `risk=low` script operation,
+    sat ~24h in a delegated-approval queue until the expiry sweep retired it — a scheduled job
+    that silently never existed. `aged_approvals`/`expire_stale_approvals` do the moving; this
+    check names what they moved, recurring operations first, because a starved operation is a
+    promise the schedule made and the org broke.
+    """
+    try:
+        rows = [dict(r) for r in k.wconn.execute(
+            "SELECT w.id, w.title, w.blocked_reason, w.recurring, w.updated_at, "
+            "       (SELECT count(*) FROM tasks c WHERE c.parent_id = w.id AND c.recurring = 1) AS recurring_children "
+            "FROM tasks w WHERE w.status = 'needs_input' "
+            "  AND (w.blocked_reason LIKE '%approval%' OR w.blocked_reason LIKE '%approve%')")]
+    except sqlite3.Error:
+        return                                # a schema without the columns reports elsewhere
+    if not rows:
+        return
+    recurring = [r for r in rows if r["recurring"] or r["recurring_children"]
+                 or str(r["title"] or "").startswith("Operation:")]
+    others = [r for r in rows if r not in recurring]
+    named = recurring + others
+    shown = "; ".join(f"{r['title'] or r['id']}" for r in named[:5])
+    more = f"; and {len(named) - 5} more" if len(named) > 5 else ""
+    sev = "error" if recurring else "warning"
+    add(sev, "approval.starvation",
+        f"{len(named)} work(s) sit in needs_input because an approval outlived its seat "
+        f"({len(recurring)} recurring operation(s))" + (f": {shown}{more}" if shown else "")
+        + ". A starved approval is a decision the org promised and never made — replan it "
+          "(`holon task answer`/`replan`), widen the approver's authority, or — for the "
+          "risk=low script class — arm `[governance] operation_auto_approve` (BYLAWS §6)")
+
+
 def _redundancy_sweep(k, add) -> None:
     """F4 (2026-12-05 audit): THE REDUNDANCY SWEEP RUNS ON THE HEARTBEAT NOW.
 
@@ -1409,7 +1474,9 @@ def _unit_command_text(r: dict) -> str | None:
     `.service` suffix. Both are read, because a timer may carry `ExecStart` itself (a `Type=oneshot`
     timer does not, but a malformed one might).
     """
-    base = Path.home() / ".config" / "systemd" / "user"
+    from holon.execution import automations as _auto
+    base = (_auto._systemd_user_dir() if r.get("backend") == "systemd-user"
+            else Path.home() / ".config" / "systemd" / "user")
     name = r["ref"].split(":", 1)[-1]
     candidates = []
     timer = base / name
@@ -1667,6 +1734,8 @@ def run(k) -> list[dict]:
     _notion_mirror(k, add)
     _telegram_surface(k, add)
     _approve_age(k, add)
+    _schema_behind(k, add)
+    _approval_starvation(k, add)
     # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
     # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
     # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are
@@ -2875,6 +2944,12 @@ def run(k) -> list[dict]:
         # check fire on the kernel's own bootstrap on every run, which is how a check gets muted.
         if r["backend"] == "systemd-user" and r["ref"] == "sys:holon-tick.timer":
             continue
+        # A `permanent-*` disposition IS the recorded answer to this check: the row stays on the
+        # operator plane by decision (credentials, channel ingress, the N-1 backstop), not by
+        # neglect — re-arguing it every doctor run is how a true finding gets muted. Only an
+        # `internalize-candidate` (or unclassified legacy row) is still being asked the question.
+        if r.get("disposition") in ("permanent-systemd", "permanent-watchdog"):
+            continue
         if _runs_a_holon_command(body):
             # The message names the DESTINATION COMMAND, not only the destination. The finding is
             # "this work is in the wrong tier", and the governed tier has exactly one door --
@@ -2914,12 +2989,20 @@ def run(k) -> list[dict]:
         _owns = _disp in ("permanent-systemd", "permanent-watchdog") or _state == "active"
         if not _owns:
             continue
+        # `same_args` is the certainty grade: identical invocation = the double-fire itself
+        # (error when both clocks can fire). Same script, different flags is the REVIEW shape —
+        # a `--check` preflight is a different job, but only a human can be sure it never sends.
+        _certain = _p.get("same_args", True)
         _msg = (f"{_p['native']} (native, {_p['native_state'] or 'unknown'}) and {_p['adopted']} "
                 f"(adopted {_a.get('backend') or '?'}, {_disp}, host {_state}) run the same script "
-                f"({_p['script']}): one of them is redundant — retire the adopted row "
+                f"({_p['script']}"
+                + ("" if _certain else f"; native args `{_p.get('native_args')}` vs unit args "
+                                      f"`{_p.get('unit_args')}` — different invocation, verify "
+                                      "it is not a second firing")
+                + "): one of them is redundant — retire the adopted row "
                 "(`holon automation retire`) or the schedule (`holon schedule disable`), never both live")
-        add("error" if _p.get("native_state") == "on" and _state == "active" else "warning",
-            "automation.dual_pair", _msg)
+        add("error" if _certain and _p.get("native_state") == "on" and _state == "active"
+            else "warning", "automation.dual_pair", _msg)
 
     # An estate timer nobody adopted is a blind spot by definition: the registry's whole claim is
     # "one call sees every automation", and a live `holon-*` (or configured-prefix) timer outside
