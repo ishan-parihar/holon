@@ -82,6 +82,21 @@ class DoctorCollapse(unittest.TestCase):
         self.assertIn("skip A", out)
         self.assertIn("skip C", out)
 
+    def test_info_findings_do_not_print_as_errors(self) -> None:
+        """Measured live 2026-12-08: nine `smoke.retired` rows (severity `info`) collapsed into a
+        line printed `ERR smoke.retired ×9` — the group severity was WARN-only-if-all-warning,
+        so informational findings wore the error marker. Info is not an error and must not
+        render as one."""
+        self.findings = [
+            {"severity": "info", "check": "smoke.retired", "message": "retired A"},
+            {"severity": "info", "check": "smoke.retired", "message": "retired B"},
+        ]
+        with mock.patch.object(doctor, "run", lambda k: list(self.findings)):
+            rc, out = _cli("--home", str(self.home.root), "doctor")
+        self.assertEqual(rc, 0, "info findings are not errors")
+        line = next(l for l in out.splitlines() if "smoke.retired" in l)
+        self.assertTrue(line.startswith("INFO"), f"info group must not print ERR: {line!r}")
+
     def test_json_is_the_full_structure(self) -> None:
         with mock.patch.object(doctor, "run", lambda k: list(self.findings)):
             rc, out = _cli("--home", str(self.home.root), "doctor", "--json")

@@ -815,7 +815,7 @@ def _smoke_dead_subjects(k) -> list[dict]:
     for c in checks:
         if c.get("retired"):
             continue
-        cmd = hostcheck._expand(c.get("cmd") or "")
+        cmd = hostcheck._expand(c.get("cmd") or "", holon_home=str(k.home.root))
         # A PATH= export is a colon-joined LIST, and the regex sees it as one path -- split the
         # way `_unit_paths` does, or every check that exports PATH reads as a moved subject.
         paths = sorted({piece for m in hostcheck._PATH_RE.finditer(cmd)

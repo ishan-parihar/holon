@@ -64,8 +64,26 @@ def launchers() -> list[Path]:
     return [Path.home() / "bin" / "holon", Path.home() / ".local" / "bin" / "holon"]
 
 
-def _expand(value: str) -> str:
-    return value.replace("%h", str(Path.home())).replace("%%", "%")
+# The instance's own smoke checks spell a path under the instance root two ways:
+# `os.environ['HOLON_HOME']+'/capabilities/...'` (a concat whose quoted suffix the path
+# regex would otherwise read as an absolute path under `/`) and `$HOLON_HOME/...`.
+# Both are rewritten to the real absolute path BEFORE extraction, so the suffix is not
+# mistaken for a subject that moved. Measured live 2026-12-08: `candidate-profile-parses`
+# reads `os.environ['HOLON_HOME']+'/capabilities/identity/...'` and was reported as a dead
+# subject while its file sat healthy under the instance root.
+_HOLON_HOME_IDIOM = re.compile(
+    r"(?:os\.environ\[(['\"])HOLON_HOME\1\]|os\.environ\.get\((['\"])HOLON_HOME\2(?:\s*,[^)]*)?\)"
+    r"|\$\{HOLON_HOME\}|\$HOLON_HOME)(\s*\+\s*(['\"])(/[\w./@+~:-]*)\4)?")
+
+
+def _expand(value: str, holon_home: str | None = None) -> str:
+    out = value.replace("%h", str(Path.home())).replace("%%", "%")
+    if holon_home:
+        def _sub(m):
+            suffix = m.group(5) or ""
+            return holon_home + suffix
+        out = _HOLON_HOME_IDIOM.sub(_sub, out)
+    return out
 
 
 def _unit_paths(text: str) -> list[tuple[str, str]]:
