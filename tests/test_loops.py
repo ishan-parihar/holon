@@ -480,7 +480,10 @@ class Loops(KernelCase):
 class Notifications(KernelCase):
     def test_the_chair_hears_once_about_what_newly_needs_them(self):
         out = self.tmp / "sent.txt"
-        self.k.config["notify"] = {"command": f"printf '%s\\n---\\n' {{message}} >> {out}"}
+        # briefing_every_h=0: this test is about per-item dedup and failed-delivery retry,
+        # not the Tier-2 batch cadence — every send is due under 0
+        self.k.config["notify"] = {"command": f"printf '%s\\n---\\n' {{message}} >> {out}",
+                                   "briefing_every_h": 0}
         self.assertIsNone(self.k.tick()["notified"], "nothing new yet")
         self.plan(self.add("Rotate keys", dept="eng"))
         n = self.k.tick()["notified"]
@@ -489,7 +492,7 @@ class Notifications(KernelCase):
         self.assertIn("holon plan approve", out.read_text(),
                       "the line names the command that decides it, not only a lookup")
         self.assertIsNone(self.k.tick()["notified"], "each item is announced once")
-        self.k.config["notify"] = {"command": "exit 3"}
+        self.k.config["notify"] = {"command": "exit 3", "briefing_every_h": 0}
         self.plan(self.add("Second", dept="eng"))
         self.assertFalse(self.k.tick()["notified"]["sent"])
         self.assertTrue(any(e["entity"] == "notify" and e["to_status"] == "failed" for e in self.k.work.events()))

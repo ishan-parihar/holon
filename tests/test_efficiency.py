@@ -153,9 +153,12 @@ class IdleBackoff(Efficiency):
 class GraduateSweep(Efficiency):
 
     def _seed_candidate(self):
-        skill = self.home.root / "skills" / "@ops" / "release-checklist"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: release-checklist\n---\n\nRun it.\n")
+        # the admission bar ([governance] graduate_min_reuse=2): a skill must be proven in
+        # two department layers, or run >= graduate_recurring_runs times, before it queues
+        for dept in ("ops", "eng"):
+            skill = self.home.root / "skills" / f"@{dept}" / "release-checklist"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("---\nname: release-checklist\n---\n\nRun it.\n")
         for i in range(3):
             rid = f"grad_run_{i}"
             self.k.wconn.execute(

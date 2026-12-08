@@ -237,10 +237,6 @@ def _current_text(home: Path, cand: dict) -> str | None:
     return None
 
 
-def _source_alive(home: Path, cand: dict) -> bool:
-    return _current_text(home, cand) is not None
-
-
 def _promote_skill(home: Path, cand: dict) -> dict:
     """Copy each `@dept/<name>` layer into the org-wide `skills/<name>/` layer.
 
