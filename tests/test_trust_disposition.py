@@ -178,6 +178,25 @@ class TrustDisposition(KernelCase):
         s = self._recurring("Other", command="/opt/job/unrelated.sh")
         self.assertEqual(self.k.schedules.get(s["id"])["enabled"], 1)
 
+    def test_same_script_different_args_is_a_review_shape_not_a_double_fire(self):
+        """MEASURED LIVE 2026-12-08: a native preflight ran `daily_apply_digest.py
+        --check-forge-tag` beside the timer's bare `daily_apply_digest.py`. Same file, different
+        invocation — `same_args` separates the certain double-fire from the shape only a human
+        can clear, and doctor grades it warning, not error."""
+        from holon.integrity import doctor
+        self._unit(exec_start="/opt/job/digest.py")
+        self._recurring("Preflight", command="python3 /opt/job/digest.py --check-tag")
+        pairs = automations.dual_pairs(self.k, unit_dir=self.units)
+        self.assertEqual(len(pairs), 1)
+        self.assertFalse(pairs[0]["same_args"], "different flags are a different invocation")
+        with mock.patch.object(automations, "host_state", return_value="active"):
+            found = doctor.run(self.k)
+        pair = [f for f in found if f["check"] == "automation.dual_pair"]
+        self.assertEqual(len(pair), 1)
+        self.assertEqual(pair[0]["severity"], "warning",
+                         "a different-mode invocation is reviewed, not declared a double-fire")
+        self.assertIn("--check-tag", pair[0]["message"], "the finding shows both arg tails")
+
     # ── doctor sees the pair and the untracked timer ────────────────────────────
     def test_doctor_reports_the_dual_pair_and_the_untracked_timer(self):
         from holon.integrity import doctor
