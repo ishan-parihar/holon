@@ -446,28 +446,42 @@ def cmd_automation_reconcile(args, k):
 @command("automation internalize", "chair", "convert an adopted foreign automation (a systemd-user / "
          "systemd-system / crontab entry) into a NATIVE operation + a declarative entrypoint in "
          "$HOLON_HOME, and disable the redundant host entry. The native schedule starts on approval. "
-         "Plugin-tier rows are never touched. --dry-run prints the plan and changes nothing",
+         "Plugin-tier rows are never touched. For systemd timers the OnCalendar=/OnUnitActiveSec= "
+         "is translated to cron and ExecStart= becomes the command; --cron/--command override what "
+         "cannot be translated, and ExecStartPre=/EnvironmentFile=/systemctl guards are named as "
+         "warnings. --dry-run prints the plan and changes nothing",
          arg("name", nargs="?", help="the adopted ref, e.g. sys:foo.timer (omit with --all)"),
          arg("--all", action="store_true", help="internalize every adopted row"),
          arg("--dry-run", action="store_true", help="print the plan; write nothing"),
-         arg("--approve", action="store_true", help="also approve the native operation so its schedule starts"))
+         arg("--approve", action="store_true", help="also approve the native operation so its schedule starts"),
+         arg("--cron", help="override the cadence with a 5-field cron (required when the unit's "
+                            "calendar cannot be translated; not valid with --all)"),
+         arg("--command", help="override the job command (required when ExecStart= cannot be read "
+                               "cleanly; not valid with --all)"),
+         arg("--systemd-dir", path=True,
+             help="directory holding the .timer/.service files (default: the real unit dir)"))
 def cmd_automation_internalize(args, k):
     from holon.execution import automations
     if not args.name and not args.all:
         raise SystemExit("holon: name a ref, or pass --all")
+    if args.all and (args.cron or args.command):
+        raise SystemExit("holon: --cron/--command apply to one ref; drop --all or name the ref")
     refs = ([r["ref"] for r in automations.list_all(k, tier="adopted")] if args.all
             else [args.name])
+    udir = Path(args.systemd_dir).expanduser() if args.systemd_dir else None
     plans = []
     for ref in refs:
+        kw = {"cron": args.cron, "command": args.command, "unit_dir": udir}
         if args.dry_run:
-            plans.append(automations.internalize_plan(k, ref))
+            plans.append(automations.internalize_plan(k, ref, **kw))
         else:
-            plans.append(automations.internalize(k, ref, approve=args.approve))
+            plans.append(automations.internalize(k, ref, approve=args.approve, **kw))
     verb = "planned" if args.dry_run else "internalized"
     _out(args, plans, "\n".join(
         f"{verb} {p['ref']}  cron={p['cron'] or '(review)'}  -> {p['entrypoint']}"
         + (f"  op={p['operation']}" if "operation" in p else "")
         + (f"\n  disable: {p['disable_command']}" if p.get("disable_command") else "")
+        + "".join(f"\n  WARNING: {w}" for w in p.get("warnings") or [])
         for p in plans) or "no adopted automations")
 
 @command("run log", "any", "a run's own log, head and tail with the elision named: the read that "
