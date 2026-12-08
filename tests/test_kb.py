@@ -41,6 +41,14 @@ class KnowledgeBases(KernelCase):
             rc = cli.main(["--home", str(self.home.root), *argv])
         return rc, out.getvalue(), err.getvalue()
 
+    def test_kb_list_renders_org_scope_bases(self):
+        # an org-scope KB has dept=None; the text table must not crash on it
+        kb.seed(self.k, self.chair, "software", "orgwide", None)
+        rc, out, _ = self.cli("kb", "list")
+        self.assertEqual(rc, 0)
+        self.assertIn("orgwide", out)
+        self.assertIn("org", out)
+
     def test_seed_binds_to_one_department(self):
         self.assertEqual(kb.listing(self.k, self.cy)[self.slug]["dept"], "eng")
         self.assertEqual(kb.listing(self.k, self.ada), {})
