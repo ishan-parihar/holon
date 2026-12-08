@@ -203,6 +203,21 @@ def _parse(s: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _next_with_backoff(cron: "Cron", at: datetime, backoff: int) -> datetime:
+    """The fire time after `at`, skipping `backoff` extra windows (migration 0045).
+
+    `backoff` is the efficiency audit's idle-schedule lever: a schedule whose recent instances
+    keep producing zero state delta fires every `backoff + 1` windows instead of every one,
+    which is where the wake/eval tokens are actually saved. The skip is computed forward from
+    `at` — the same base `take_due` always used — so a backed-off schedule still fires ONCE per
+    visit and never replays the windows it slept through.
+    """
+    nxt = cron.next_after(at)
+    for _ in range(max(0, int(backoff or 0))):
+        nxt = cron.next_after(nxt)
+    return nxt
+
+
 class Schedules:
     def __init__(self, conn: sqlite3.Connection, actor: str = "chair", home=None, kernel=None):
         self.conn = conn
@@ -307,7 +322,9 @@ class Schedules:
         with write_txn(self.conn):
             # `schedules` carries no `updated_at`: the record of a clock's movement is the
             # event below, and a column nothing reads is a column that lies.
-            self.conn.execute("UPDATE schedules SET cron=?, next_run_at=? WHERE id=?",
+            # A moved clock is a new cadence question: the efficiency audit's backoff was earned
+            # against the OLD windows, so it resets to the authored cadence with the cron.
+            self.conn.execute("UPDATE schedules SET cron=?, next_run_at=?, backoff=0 WHERE id=?",
                               (cron, nxt, sid))
         self.work._event("schedule", sid, s["cron"], cron, "clock moved", actor="kernel")
         return self.get(sid)
@@ -433,7 +450,9 @@ class Schedules:
                                         (_iso(at),)).fetchall():
                 missed = self._missed(s, at)
                 self.conn.execute("UPDATE schedules SET last_run_at=?, next_run_at=?, missed=missed+? WHERE id=?",
-                                  (_iso(at), _iso(Cron(s["cron"]).next_after(at)), missed, s["id"]))
+                                  (_iso(at), _iso(_next_with_backoff(Cron(s["cron"]), at,
+                                                                     int(s["backoff"] or 0))),
+                                   missed, s["id"]))
                 if missed:
                     # The event is the durable half; the column is the queryable half. Both are
                     # written here because a reader that only had the column could not say WHEN
@@ -468,6 +487,25 @@ class Schedules:
         if at - armed < _MISS_FLOOR:
             return 0
         return max(0, Cron(s["cron"]).count_after(armed, at))
+
+    def set_backoff(self, sid: str, backoff: int, *, reason: str | None = None) -> dict:
+        """Set how many extra windows this schedule skips per fire (the efficiency audit's lever).
+
+        Only the column and the audit event move: the armed `next_run_at` is left alone, so a
+        schedule already due still fires once on the new setting's first window and the skip
+        applies from its NEXT advance — cadence changes smoothly, never mid-flight. Every call
+        writes a `schedule` event, so the ledger shows both the backoff and the restore.
+        """
+        s = self.get(sid)
+        new = max(0, int(backoff))
+        old = int(s.get("backoff") or 0)
+        with write_txn(self.conn):
+            self.conn.execute("UPDATE schedules SET backoff=? WHERE id=?", (new, sid))
+            if new != old:
+                self.work._event("schedule", sid, f"backoff {old}", f"backoff {new}",
+                                 reason or "cadence adjusted by the efficiency audit",
+                                 actor="kernel")
+        return self.get(sid)
 
     def record_outcome(self, sid: str, ok: bool) -> None:
         with write_txn(self.conn):

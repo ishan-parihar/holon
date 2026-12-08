@@ -1981,14 +1981,22 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 self.work._event("skill", f"@{slug}/{c['skill']}/{c['file']}", None,
                                  "changed" if applied else "rejected",
                                  (c["why"] if applied else "; ".join(problems))[:500], actor="kernel")
+        versions = {}
         if applied:
             for name in {c["skill"] for c in changes}:
                 pb = playbooks.read(self.skills, slug, name)
                 if pb:
                     v = playbooks.bump(self.skills, slug, name, pb["version"])
+                    versions[name] = v
                     with write_txn(self.wconn):
                         self.work._event("skill", f"@{slug}/{name}", f"v{pb['version']}", f"v{v}",
                                          f"playbook refined by {work['id']}", actor="kernel")
+            # The upgrade guard's record: previous contents + the versions this change minted,
+            # so `efficiency.audit` can judge the upgrade against before/after telemetry and
+            # revert it if the healthy artifact got worse. Recorded only on `applied` — a
+            # rejected change left the files untouched and has nothing to judge.
+            from holon.execution import efficiency
+            efficiency.record_upgrade(self, work, slug, changes, before, versions)
         exported = self.refresh_skill_exports() if applied else []
         return [{"skill": c["skill"], "file": c["file"], "applied": applied, "problems": problems,
                  "exported_to": exported} for c in changes]
@@ -3650,7 +3658,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
     def triggers(self, swept: list[dict] | None = None) -> list[dict]:
         """Every feedback loop, one at a time, each contained (2026-11-15).
 
-        This was a bare chain of nineteen calls, and eight of them had no error handling of their own.
+        This was a bare chain of twenty calls, and eight of them had no error handling of their own.
         A raise in any one skipped every actuator after it -- four of them ran AFTER `_doctor`, the
         backup among them -- and then skipped the schedule firing that follows this call in `tick()`.
         So a single wrong line in one check stopped the heartbeat entirely: no dispatch, no backup,
@@ -3708,6 +3716,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                          ("expiry", self._memory_expiry),
                          ("playbook refinements", self._playbook_refinements),
                          ("skill refinements", self._skill_refinements),
+                         # The proactive half: healthy-side token/idle audit, cadence backoff,
+                         # the upgrade regression guard, and the cap-graduate intake. Cadence-
+                         # gated inside, so registering it costs one settings read per tick.
+                         ("efficiency audit", self._efficiency_audit),
                          ("objective reviews", self._objective_reviews)):
             run(name, fn)
         self._trigger_failures = failed
