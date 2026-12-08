@@ -283,6 +283,10 @@ def _graduation_verdict(k, cand: dict, *, min_runs: int, min_score: float,
     text = _current_text(k.home.root, cand)
     if text is None:
         return "reject", f"{kind}:{name} source artifact no longer exists"
+    # The same pipeline `scan` runs: parametrize host paths FIRST, then scrub what
+    # survives. Scrubbing the raw bytes would reject every candidate that legitimately
+    # carries the instance's own paths — which is nearly all of them.
+    text, _ = _parametrize_paths(text, k.home.root)
     blockers = _scrub_clean(text)
     if blockers:
         return "reject", f"{kind}:{name} scrub regression: {'; '.join(blockers)}"

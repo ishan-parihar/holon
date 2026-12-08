@@ -109,10 +109,10 @@ class TheAuditorDecidesPendingGraduations(KernelCase):
 
     def test_a_scrub_regression_since_queueing_is_rejected(self):
         self._skill()
-        # the candidate was clean at queue time; the file has since grown a host path
-        foreign = "/" + "home" + "/someone/x"   # built, not literal: the scrub law forbids it
+        # the candidate was clean at queue time; the file has since grown a scrub shape that
+        # survives parametrization (a stringified Home/PosixPath repr — the pack_scrub shape)
         (self.home.root / "skills" / "@ops" / "release-checklist" / "SKILL.md").write_text(
-            f"---\nname: release-checklist\n---\n\nROOT = '{foreign}'\n")
+            "---\nname: release-checklist\n---\n\nx = Home(root=PosixPath('/x'))\n")
         self._queue(self._cand())
         rep = graduation.audit(self.k)
         self.assertEqual(len(rep["rejected"]), 1, rep)
@@ -136,6 +136,18 @@ class TheAuditorDecidesPendingGraduations(KernelCase):
         self.assertEqual(len(approved), 1, rep2)
         self.assertFalse((self.home.root / "skills" / "other-skill").exists(),
                          "a single-scope approval must not move files org-wide")
+
+    def test_instance_home_paths_are_parametrized_before_the_scrub(self):
+        # Regression guard: the auditor once scrubbed RAW bytes, so every candidate carrying
+        # the instance's own paths was rejected. The verdict must run the same
+        # parametrize-then-scrub pipeline `scan` does.
+        self._skill()
+        (self.home.root / "skills" / "@ops" / "release-checklist" / "SKILL.md").write_text(
+            f"---\nname: release-checklist\n---\n\nROOT = '{self.home.root}/work'\n")
+        self._queue(self._cand())
+        rep = graduation.audit(self.k)
+        self.assertEqual(len(rep["approved"]), 1, rep)
+        self.assertEqual(rep["rejected"], [])
 
     def test_a_preexisting_org_wide_layer_holds_instead_of_overwriting(self):
         self._skill()
