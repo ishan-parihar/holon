@@ -1,5 +1,5 @@
 ---
-verified: "09663b6"
+verified: "fdff564"
 covers: "holon/**,tools/**,bin/**,goal-pipeline/**"
 ---
 
@@ -29,7 +29,7 @@ graph TB
     EXEC["execution/<br/>work · org · bylaws · service<br/>drivers · isolation"]
     CAP["capabilities/<br/>memory · kb · context · skills<br/>playbooks · decisions"]
     INT["integrity/<br/>lint · doctor · conformance<br/>backup · gc · keys"]
-    CLI["cli.py + mcp.py<br/>the two interfaces"]
+    CLI["cli/ + mcp.py<br/>the two interfaces"]
   end
 
   CLI --> EXEC
@@ -124,7 +124,7 @@ should be injected is a design call, and the pack reports rather than decides it
 | `holon/integrity/doctor.py` | live-state checks | check artifacts |
 | `holon/integrity/conformance.py` | whether a harness speaks the contract | — |
 | `holon/mcp.py` | the organization as MCP tools (stdio) | — |
-| `holon/cli.py` | the command registry and its actor classes | — |
+| `holon/cli/` | the command registry and its actor classes (a package since the W1-3 split: `_core` holds the registry, `_dispatch` the parser) | — |
 | `holon/vendor/genome.py` | the **vendored** project-genome CLI (8,645 lines) that `holon/capabilities/kb.py` drives; pinned, and `scripts/genome` is a symlink to it | be edited in-tree — it is a separate distribution with its own pin |
 
 ## The work graph
@@ -252,7 +252,7 @@ commit.
 
 The three common changes, and the exact seams:
 
-- **A new command.** Add it with `@command(path, actor, help, ...)` in `holon/cli.py`. The actor
+- **A new command.** Add it with `@command(path, actor, help, ...)` in the matching `holon/cli/*.py` module. The actor
   class is required and asserted against `vocab.ACTOR_CLASSES` (law 8). Regenerate
   `docs/COMMANDS.md`; `holon lint` fails if you forget.
 - **A new configuration key.** Add it to `DEFAULT_CONFIG` in `service.py` and a row to

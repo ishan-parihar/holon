@@ -1009,15 +1009,29 @@ class Work:
             self._event("task", approve_id, f"G{a['grade']}", f"G{grade}", f"regraded -> {approver}: {note}")
         return self.get(approve_id)
 
-    def _decider(self, approval: dict, review_run: str | None) -> str:
-        decider = self.actor
+    def _decider(self, approval: dict, review_run: str | None,
+                 decider: str | None = None) -> str:
+        policy = decider is not None
+        if policy:
+            # A POLICY decider is the one override: `[governance]` pre-authorizes a narrow class
+            # (today: risk=low script operations), and the record must say the POLICY decided —
+            # never a person who did not. The prefix is the fence: this path cannot name the
+            # Chair or an employee, so it cannot impersonate a seat. The self-decision rule
+            # still applies below (a policy string never equals an author id, but the check
+            # stays so the rule has one home).
+            if not decider.startswith("policy:"):
+                raise ValueError("a decider override must name a policy (`policy:<name>`), "
+                                 "not a person — person decisions go through the approver chain")
+        else:
+            decider = self.actor
         if review_run:
             run = self.get_run(review_run)
             if run["task_id"] != approval["id"]:
                 raise TransitionError(f"run {review_run} is not a review of {approval['id']}")
             decider = f"emp:{run['employee_id']}"
             self._close_run(review_run, "succeeded")
-        if decider != vocab.CHAIR and decider != approval["approver"]:
+            policy = False
+        if not policy and decider != vocab.CHAIR and decider != approval["approver"]:
             raise TransitionError(f"{decider} may not decide {approval['id']} (requires {approval['approver']})")
         author = self.output(self.needs(approval["id"])[0])["body"].get("author")
         if author and decider == f"emp:{author}":
@@ -1045,10 +1059,13 @@ class Work:
                                                body.get("author"))
 
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
-               review_run: str | None = None) -> dict:
+               review_run: str | None = None, decider: str | None = None) -> dict:
         """Approve or reject a plan. The Chair may decide any; an employee only what is routed to them.
         A decomposition's children that carry a `cron` are operations: returned in `operations` for the kernel to
-        create (it classifies them, which must not happen inside this transaction)."""
+        create (it classifies them, which must not happen inside this transaction).
+        `decider` is the kernel's own escape for a `[governance]` policy (`policy:<name>`): the
+        record then names the policy, and the approver-chain check does not apply — the policy
+        IS the pre-authorization the Chair configured."""
         if decision not in vocab.OUTCOMES["approve"]:
             raise ValueError("decision must be approve or reject")
         if decision == "reject" and not (note and note.strip()):
@@ -1067,7 +1084,7 @@ class Work:
             approval = self.resolve_approval(ref)
             if approval["status"] not in ("ready", "claimed"):
                 raise TransitionError(f"{approval['id']} is '{approval['status']}'")
-            decider = self._decider(approval, review_run)
+            decider = self._decider(approval, review_run, decider)
             work = self.get(approval["parent_id"])
             plan = self.plan_for_approval(approval["id"])
             body = plan["output"]["body"]

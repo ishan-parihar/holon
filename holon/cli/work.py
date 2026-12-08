@@ -100,7 +100,7 @@ def cmd_task_script(args, k):
 @command("task list", "any", "work nodes (or stages with --stages)", arg("--status"), arg("--project"),
          arg("--dept"), arg("--assignee"), arg("--stage", choices=list(vocab.STAGES)),
          arg("--stages", action="store_true", help="list stage nodes instead of work"),
-         arg("--limit", type=int, default=50), mutates=False)
+         arg("--limit", type=int, default=50), mutates=False, readonly=True)
 def cmd_task_list(args, k):
     dept_id = k.org.dept(args.dept)["id"] if args.dept else None
     ts = k.work.list(kind="stage" if (args.stages or args.stage) else "work", status=args.status, stage=args.stage,
@@ -108,7 +108,7 @@ def cmd_task_list(args, k):
     _out(args, ts, "\n".join(_line(t) for t in ts) or "nothing")
 
 @command("task show", "any", "one work node: its pipeline, outputs, children and conversation", arg("task_id"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_task_show(args, k):
     w = k.work
     t = w.work_of(args.task_id)
@@ -122,7 +122,7 @@ def cmd_task_show(args, k):
         return
     _out(args, data, _human_task_detail(t, w, data))
 
-@command("task tree", "any", "the holarchy under a work node", arg("task_id"), mutates=False)
+@command("task tree", "any", "the holarchy under a work node", arg("task_id"), mutates=False, readonly=True)
 def cmd_task_tree(args, k):
     w = k.work
 
@@ -177,14 +177,14 @@ def _plan_text(k, approval: dict) -> str:
     return "\n".join(parts)
 
 @command("plan queue", "any", "plans awaiting approval", arg("--approver", default=vocab.CHAIR,
-                                                              help="chair | emp:<id> | all"), mutates=False)
+                                                              help="chair | emp:<id> | all"), mutates=False, readonly=True)
 def cmd_plan_queue(args, k):
     q = k.work.awaiting_approval(None if args.approver == "all" else args.approver)
     _out(args, q, "\n".join(f"{a['id']}  G{a['grade']} P{a['priority']} → {a['approver']:<10} {a['work_title']}"
                             for a in q) or "nothing awaiting approval")
 
 @command("plan show", "any", "a plan awaiting (or past) approval: by approval, plan or work id", arg("ref"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_plan_show(args, k):
     a = k.work.get(args.ref)
     if a["stage"] != "approve":
@@ -308,7 +308,7 @@ def cmd_submit(args, k):
         msg += f"\nlesson promoted to {p['to']}: {p['item']}"
     _out(args, out, msg)
 
-@command("whoami", "any", "who you are authenticated as, and the run you are in", mutates=False)
+@command("whoami", "any", "who you are authenticated as, and the run you are in", mutates=False, readonly=True)
 def cmd_whoami(args, k):
     p = args.principal
     data = {"principal": p.kind, "employee_id": p.employee_id, "run_id": p.run_id, "home": str(k.home.root)}
@@ -319,7 +319,7 @@ def cmd_whoami(args, k):
         data["brief_md"] = str(k.home.run_dir(p.run_id) / "BRIEF.md")
     _out(args, data, f"{p.kind}" + (f" {p.employee_id}" if p.employee_id else "") + (f", run {p.run_id}" if p.run_id else ""))
 
-@command("run show", "any", "a run and its stage", arg("run_id"), mutates=False)
+@command("run show", "any", "a run and its stage", arg("run_id"), mutates=False, readonly=True)
 def cmd_run_show(args, k):
     r = k.work.get_run(args.run_id)
     r.pop("token_hash", None)
@@ -330,7 +330,7 @@ def cmd_run_show(args, k):
          arg("--tier", choices=["native", "adopted"], help="only one tier"),
          arg("--dept", help="only one department's automations"),
          arg("--state", help="only rows in this state (on/off/active/inactive/failed/unknown)"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_automation_list(args, k):
     from holon.execution import automations
     rows = automations.list_all(k, tier=args.tier, dept=args.dept, state=args.state)
@@ -345,7 +345,7 @@ def cmd_automation_list(args, k):
          "outcomes, its event tail and where its log is read from. Use this when the thing that runs "
          "may not be a Holon schedule at all; `holon schedule show` is the same read restricted to "
          "Holon's own table, and takes the same ref",
-         arg("ref"), mutates=False)
+         arg("ref"), mutates=False, readonly=True)
 def cmd_automation_show(args, k):
     from holon.execution import automations
     r = automations.show(k, args.ref)
@@ -385,7 +385,7 @@ def cmd_automation_adopt(args, k):
     _out(args, r, f"{r['ref']} adopted ({args.backend}): {r['purpose']}")
 
 @command("automation scan", "chair", "every foreign unit this machine has, registered or not: a dry run, "
-         "because a purpose is a human's sentence", mutates=False)
+         "because a purpose is a human's sentence", mutates=False, readonly=True)
 def cmd_automation_scan(args, k):
     from holon.execution import automations
     rows = automations.scan()
@@ -635,7 +635,7 @@ def cmd_dispatch(args, k):
 
 @command("dispatches", "any", "the dispatch ledger: what every dispatch did, and why it refused",
          arg("--limit", type=int, default=20, help="how many rows (default 20)"),
-         arg("--dept", help="only this department"), mutates=False)
+         arg("--dept", help="only this department"), mutates=False, readonly=True)
 def cmd_dispatch_list(args, k):
     # The read side of the ledger the heartbeat writes. Before it, the outcome of a dispatch
     # was a line in `execution/runtime/dispatch.log` with no consumer: the clock ticked, the
@@ -776,6 +776,13 @@ def cmd_operation_add(args, k):
                       workdir=str(Path(args.workdir).expanduser().resolve()) if args.workdir else None,
                       risk=args.risk, project_ref=args.project, deliver=args.deliver, steps=_steps_arg(args.steps))
     plan = k.work.plan_for_approval(a["id"])
+    if a.get("status") == "done":
+        # `[governance] operation_auto_approve` decided it inside `add_operation`: the schedule
+        # already exists, so "the approver is …" would name a queue this operation already left.
+        _out(args, {"approval": a, "plan": plan, "work": a["id"], "auto_approved": True},
+             _plan_text(k, a) + "\n\nAuto-approved by [governance] operation_auto_approve "
+             "(risk=low, script lane, judged internal): the schedule has started.")
+        return
     # Who signs: the chain's answer, named. "goes to its approver" without the name is what made a
     # routed approval read as a request to the operator (the audit's finding 3, 2026-11-14).
     appr = k.work.pending_approval(a["id"])
@@ -952,7 +959,7 @@ def cmd_operation_import(args, k):
                                      else ", starts on approval") if r.get("approval") else "")
                                + (f"  !! {r['error']}" if r.get("error") else "") for r in rows))
 
-@command("operation list", "any", "operations: lane, schedule, firings and outcomes", mutates=False)
+@command("operation list", "any", "operations: lane, schedule, firings and outcomes", mutates=False, readonly=True)
 def cmd_operation_list(args, k):
     rs = k.operations()
     # The row leads with the id a caller can pass to the next command. It used to lead with the same
@@ -1009,13 +1016,13 @@ def cmd_objective_add(args, k):
     _out(args, o, _line(o) + f"\n  first stage: {k.work.stages(o['id'])[0]['stage']}")
 
 @command("objective show", "any", "an objective's dashboard: key results, its work, its operations and their playbooks",
-         arg("objective_id"), mutates=False)
+         arg("objective_id"), mutates=False, readonly=True)
 def cmd_objective_show(args, k):
     text = k.objective_dashboard(args.objective_id)
     _out(args, {"objective": args.objective_id, "dashboard": text}, text)
 
 @command("playbook list", "any", "playbooks: each operation's and task class's protocol and rubric, with its version",
-         arg("--dept"), mutates=False)
+         arg("--dept"), mutates=False, readonly=True)
 def cmd_playbook_list(args, k):
     from holon.capabilities import playbooks
     rows = []
@@ -1032,7 +1039,7 @@ def cmd_playbook_list(args, k):
                                f"{r['runs_on_version']} runs on this version" for r in rows) or "no playbooks")
 
 @command("playbook show", "any", "a playbook: its protocol, rubric, and the evidence its next refinement will read",
-         arg("name"), arg("--dept", required=True), mutates=False)
+         arg("name"), arg("--dept", required=True), mutates=False, readonly=True)
 def cmd_playbook_show(args, k):
     from holon.capabilities import playbooks
     pb = playbooks.read(k.skills, args.dept, args.name)
@@ -1058,7 +1065,7 @@ def cmd_playbook_show(args, k):
 
 @command("classify", "employee", "ask the decision model which lane a job needs (script, fast, full)",
          arg("title"), arg("--intent", required=True, text=True, help="text, '-' for stdin, or @file"), arg("--command", shell=True),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_classify(args, k):
     c = k.classify(args.title, _text_arg(args.intent), args.command)
     _out(args, c, f"lane: {c['lane'] or 'unsure (full)'}" + (
@@ -1080,7 +1087,7 @@ def cmd_run_script(args, k):
     w = out.get("work") or {}
     _out(args, out, f"script run done; work {w.get('id')} -> {w.get('status')}")
 
-@command("schedule list", "any", "schedules", mutates=False)
+@command("schedule list", "any", "schedules", mutates=False, readonly=True)
 def cmd_schedule_list(args, k):
     rows = k.schedules.list()
     _out(args, rows, "\n".join(f"{r['id']}  {r['kind']:<9} '{r['cron']}' {'on ' if r['enabled'] else 'off'} next "
@@ -1092,7 +1099,7 @@ def cmd_schedule_list(args, k):
          "to Holon's own schedule table; `holon automation show` covers adopted systemd and timer "
          "units too, for the same ref",
          arg("schedule_id"), arg("--dispatches", type=int, default=5,
-                                 help="how many recent dispatches to include (default 5)"), mutates=False)
+                                 help="how many recent dispatches to include (default 5)"), mutates=False, readonly=True)
 def cmd_schedule_show(args, k):
     """The one read an agent needs to answer "why didn't my job run?".
 

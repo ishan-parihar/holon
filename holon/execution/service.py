@@ -114,6 +114,13 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             home.ensure()
         self.wconn = connect(home.work_db, readonly=readonly)
         self.mconn = connect(home.memory_db, readonly=readonly)
+        if readonly:
+            # A read-only open skips `init_or_check` entirely — which is what lets a diagnostic
+            # command answer against a schema that is BEHIND (the skew `db.schema_behind`
+            # reports). The OTHER direction is not skew, it is a lie: a database migrated by a
+            # NEWER checkout reads wrong silently, so `check_known` still runs and still refuses.
+            db.check_known(self.wconn, "work")
+            db.check_known(self.mconn, "memory")
         # `if True` was here until 2026-11-04, and it was a lie: this docstring said
         # `readonly=True` "skips migration", the 2026-10-30 ledger row repeated it, and no
         # guard asserted it -- because the one guard that would have (a read-only kernel on an
@@ -448,8 +455,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
 
     # ── decisions (the Chair's gate, and any delegated approver's) ────────
     def decide(self, ref: str, decision: str, note: str | None = None, recurring: bool = False,
-               review_run: str | None = None) -> dict:
-        out = self.work.decide(ref, decision, note, recurring, review_run)
+               review_run: str | None = None, decider: str | None = None) -> dict:
+        out = self.work.decide(ref, decision, note, recurring, review_run, decider=decider)
         work, approval = out["work"], out["approval"]
         if out["operations"]:
             author = (self.work.output(out["plan"]["id"]) or {"body": {}})["body"].get("author")
@@ -2980,7 +2987,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                   if isinstance(s, dict))
             plan_steps = (f"{when[0].upper() + when[1:]}, the operation runs its declared steps ({declared}): "
                           "the kernel runs what it can for free and a body is woken only where a step says so.")
-        return self.work.propose(
+        approval = self.work.propose(
             title=f"Operation: {title}", intent=intent, steps=plan_steps,
             apply={"kind": "operation", "cron": cron, "event": event,
                    # I1: an outside-reach import — or one the kernel could not judge — lands OFF;
@@ -2994,6 +3001,34 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                            **({"operation_steps": steps} if steps else {})},
             acceptance="; ".join(rubric) if rubric else None, workdir=workdir, risk=risk, project_ref=project_ref,
             objective_id=objective_id)
+        if self._operation_auto_approvable(lane=lane, command=command, risk=risk,
+                                           external=external, unjudged=unjudged, floor=floor):
+            # `[governance] operation_auto_approve`: the Chair pre-authorized exactly this class —
+            # risk=low, the script lane, a command the outside-reach witnesses cleared, judged
+            # internal. The decider is `policy:`, so the record says the POLICY signed, never a
+            # person who did not. Everything costlier still waits for its approver.
+            self.decide(approval["id"], "approve",
+                        "auto-approved by [governance] operation_auto_approve: risk=low, lane=script, "
+                        "judged internal — the class the Chair pre-authorized",
+                        decider="policy:operation_auto_approve")
+            approval = self.work.get(approval["id"])
+        return approval
+
+    def _operation_auto_approvable(self, *, lane: str | None, command: str | None, risk: str,
+                                   external: bool, unjudged: bool, floor: int) -> bool:
+        """Is this operation inside the `[governance] operation_auto_approve` class?
+
+        The class is deliberately narrow — the whole point is that everything OUTSIDE it keeps
+        the human gate: `risk=low` only, the `script` lane only (a command the kernel runs, no
+        body), a command present, the outside-reach witnesses clean (`external` False covers the
+        classifier, the job's own words AND the command's verbs), a judged reach (`unjudged`
+        False — an import the kernel could not classify is never pre-authorized), and floor G2
+        (the script lane's own floor; anything priced higher waits for a person).
+        """
+        if not (self.config.get("governance") or {}).get("operation_auto_approve"):
+            return False
+        return (risk == "low" and lane == "script" and bool(command)
+                and not external and not unjudged and floor <= 2)
 
     def _apply_operation(self, a: dict) -> None:
         """On approval: the plan becomes a standing (recurring) plan, its schedule starts, and its playbook
@@ -3052,7 +3087,13 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                        task_class=c.get("task_class"))
                 out.append({"script_work": w["id"], "title": c["title"]})
                 continue
-            if approved_by and approved_by in (CHAIR, a["approver"]):
+            if a.get("status") == "done":
+                # `[governance] operation_auto_approve` already decided it inside `add_operation`
+                # (the policy is the decider, recorded as `policy:`). Deciding again would raise
+                # on a closed approval — report it approved, by the policy.
+                out.append({"operation": a["parent_id"], "title": c["title"],
+                            "approved": True, "auto_approved": True})
+            elif approved_by and approved_by in (CHAIR, a["approver"]):
                 actor = self.work.actor
                 self.work.actor = approved_by
                 try:
