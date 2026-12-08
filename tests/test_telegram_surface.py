@@ -243,6 +243,51 @@ class TheTelegramSurface(unittest.TestCase):
         self.assertEqual(empty[0]["text"], _escape_markdown("Nothing needs you."))
 
 
+class TheDeliverCommandReadsPayloadsOffArgv(unittest.TestCase):
+    """The kernel's `[notify] command` used to interpolate the whole digest into the shell
+    line; past ~128 KiB that is `[Errno 7] E2BIG` and the Chair's digest never lands. The
+    kernel now spills oversized payloads to temp files and marks the argument `@/path`,
+    or pipes a JSON envelope on `{stdin}`. `deliver` must resolve every one of those
+    transports — and still read the plain inline form every older config uses."""
+
+    def test_inline_arguments_still_parse(self):
+        msg, dig = _adapter._deliver_payload(
+            ["--message", "hello", "--digest-json", "[]"])
+        self.assertEqual(msg, "hello")
+        self.assertEqual(dig, "[]")
+
+    def test_at_path_arguments_read_the_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            mp, dp = Path(td) / "m.txt", Path(td) / "d.json"
+            mp.write_text("the digest prose")
+            dp.write_text('[{"text": "row"}]')
+            msg, dig = _adapter._deliver_payload(
+                ["--message", f"@{mp}", "--digest-json", f"@{dp}"])
+        self.assertEqual(msg, "the digest prose")
+        self.assertEqual(dig, '[{"text": "row"}]')
+
+    def test_file_flags_read_the_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            mp, dp = Path(td) / "m.txt", Path(td) / "d.json"
+            mp.write_text("prose")
+            dp.write_text("[]")
+            msg, dig = _adapter._deliver_payload(
+                ["--message-file", str(mp), "--digest-file", str(dp)])
+        self.assertEqual((msg, dig), ("prose", "[]"))
+
+    def test_stdin_carries_the_envelope(self):
+        env = {"message": "prose", "digest": [{"text": "row", "id": None,
+                                               "kind": "notice", "action": None}]}
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(env))):
+            msg, dig = _adapter._deliver_payload(["--stdin"])
+        self.assertEqual(msg, "prose")
+        self.assertEqual(json.loads(dig)[0]["text"], "row")
+
+    def test_a_missing_payload_file_fails_loudly(self):
+        with self.assertRaises(OSError):
+            _adapter._deliver_payload(["--message", "@/nonexistent/holon-msg.txt"])
+
+
 class TestTheKernelStillSpeaksWhatTheRendererReads(KernelCase):
     """THE CROSS-SEAM GUARD. The one test that crosses between the two halves.
 

@@ -2533,6 +2533,55 @@ class Bot:
 
 # ── the two entry points ─────────────────────────────────────────────────────
 
+def _deliver_payload(argv: list[str]) -> tuple[str, str]:
+    """Resolve the `deliver` subcommand's arguments to ``(message, digest_json)``.
+
+    The kernel's `[notify] command` substitutes `{message}`/`{digest_json}` inline when
+    they fit the exec argument budget — and, past ~128 KiB, writes the payload to a temp
+    file and hands this process an `@/path` argument instead (or a `{stdin}` JSON
+    envelope). Every transport lands here: inline values, `@path` references,
+    `--message-file`/`--digest-file`, and `--stdin`. A payload that cannot be read is an
+    OSError, which `main` turns into a non-zero exit — the kernel reads that as "not
+    delivered" and keeps the items owed, which is the honest outcome.
+    """
+    def _value(raw: str) -> str:
+        if raw.startswith("@"):
+            return Path(raw[1:]).read_text(encoding="utf-8")
+        return raw
+
+    def _file(raw: str) -> str:
+        return Path(raw[1:] if raw.startswith("@") else raw).read_text(encoding="utf-8")
+
+    text, digest = "", ""
+    stdin = False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--stdin":
+            stdin = True
+        elif a == "--message" and i + 1 < len(argv):
+            text = _value(argv[i + 1])
+            i += 1
+        elif a == "--message-file" and i + 1 < len(argv):
+            text = _file(argv[i + 1])
+            i += 1
+        elif a == "--digest-json" and i + 1 < len(argv):
+            digest = _value(argv[i + 1])
+            i += 1
+        elif a == "--digest-file" and i + 1 < len(argv):
+            digest = _file(argv[i + 1])
+            i += 1
+        i += 1
+    if stdin:
+        env = json.load(sys.stdin)
+        if not text:
+            text = env.get("message") or ""
+        if not digest:
+            d = env.get("digest")
+            digest = json.dumps(d) if not isinstance(d, str) else d
+    return text, digest
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     home = os.environ.get("HOLON_HOME") or str(Path.home() / "holon")
@@ -2565,14 +2614,13 @@ def main(argv: list[str] | None = None) -> int:
     offset_file, _beat = state_paths(home, bot_id_of(str(cfg.get("bot_token") or "")))
     _seed_legacy_offset(offset_file)
     if argv and argv[0] == "deliver":
-        # the kernel's [notify] command: {message} and {digest_json} are substituted
-        text, digest = "", ""
-        for i, a in enumerate(argv):
-            if a in ("--message", "--digest-json") and i + 1 < len(argv):
-                if a == "--message":
-                    text = argv[i + 1]
-                else:
-                    digest = argv[i + 1]
+        # the kernel's [notify] command: {message} and {digest_json} arrive inline, as
+        # `@file` references, as --*-file paths, or as a {stdin} JSON envelope
+        try:
+            text, digest = _deliver_payload(argv[1:])
+        except (OSError, ValueError) as exc:
+            print(f"holon-telegram: deliver: {exc}", file=sys.stderr)
+            return 1
         bot = Bot(Telegram(cfg["bot_token"]), Holon(home), offset_file, surface=surface)
         # A non-zero exit is the only signal the kernel has that the digest did NOT land: it
         # reads `returncode == 0` as delivered and advances its cursor, so returning 0 here

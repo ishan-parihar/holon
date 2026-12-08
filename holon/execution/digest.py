@@ -5,11 +5,22 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from holon.core import vocab
 from holon.core.db import now, write_txn
+
+# The exec per-argument ceiling is 128 KiB; stay well under it so an inlined
+# payload can never be the reason a send dies on `[Errno 7] E2BIG`.
+_ARG_SAFE = 96 * 1024
+# A digest is a convenience surface, not an archive: cap rows and bytes, and let
+# the tail collapse into one honest "N more" row instead of an unbounded payload.
+_DIGEST_ROWS_MAX = 2000
+_DIGEST_BYTES_MAX = 320 * 1024
 
 
 def cadence(cron: str | None, per_day_fn=None) -> str:
@@ -158,7 +169,67 @@ def digest_rows(k, since_seq: int, *, per_day_fn=None) -> list[dict]:
             row["kind"] = "incident"
         assert row["kind"] in vocab.DIGEST_KINDS
         rows.append(row)
-    return rows
+    return _cap_digest_rows(rows)
+
+
+def _cap_digest_rows(rows: list[dict]) -> list[dict]:
+    """Bound the structured digest so one heartbeat can never emit an unbounded payload.
+
+    Rows past the caps collapse into a single `notice` row that says how many were
+    left out — the Chair sees the shape of the backlog, and `holon digest`/`task show`
+    remain the complete record. The byte budget is verified against the real
+    serialization, not an estimate.
+    """
+    if (len(rows) <= _DIGEST_ROWS_MAX
+            and len(json.dumps(rows, default=str)) <= _DIGEST_BYTES_MAX):
+        return rows
+    marker = {"text": "… digest truncated — the rest is on `holon digest`",
+              "id": None, "kind": vocab.DIGEST_NOTICE, "action": None}
+    budget = _DIGEST_BYTES_MAX - len(json.dumps([marker], default=str)) - 64
+    # Estimate the fitting prefix from a sample, then verify — one serialization per
+    # shrink step, never one per row.
+    sample = rows[:64] or rows
+    per_row = max(1, len(json.dumps(sample, default=str)) // max(1, len(sample)))
+    keep = min(len(rows), _DIGEST_ROWS_MAX - 1, max(0, budget // per_row))
+    while keep > 0 and len(json.dumps(rows[:keep] + [marker], default=str)) > _DIGEST_BYTES_MAX:
+        keep = keep * 3 // 4
+    dropped = len(rows) - keep
+    out = list(rows[:keep])
+    out.append({**marker, "text": f"… {dropped} more item(s) not shown — `holon digest` has them"})
+    return out
+
+
+def _render_command(command: str, payloads: dict[str, tuple[str, str]],
+                    stdin_obj=None) -> tuple[str, str | None, str | None]:
+    """Substitute `{placeholders}` without ever putting a large payload on the command line.
+
+    `payloads` maps a placeholder (`{message}`, `{digest_json}`) to
+    ``(text, filename)``. Text that fits the exec argument budget is inlined exactly as
+    before; anything larger is written to a temp file and the placeholder becomes an
+    `@/path/to/file` argument — the `@` convention a receiver (the Telegram adapter, a
+    test double) resolves by reading the file. `{stdin}` anywhere in the command
+    switches delivery to a JSON envelope piped to the child's stdin.
+
+    Returns ``(command, stdin_text, tmpdir)``; the caller removes `tmpdir` when done.
+    """
+    tmpdir = None
+    stdin_text = None
+    if "{stdin}" in command:
+        command = command.replace("{stdin}", " ")
+        stdin_text = json.dumps(stdin_obj if stdin_obj is not None else {}, default=str)
+    for token, (text, name) in payloads.items():
+        if token not in command:
+            continue
+        if len(text.encode("utf-8", "replace")) <= _ARG_SAFE:
+            command = command.replace(token, shlex.quote(text))
+            continue
+        if tmpdir is None:
+            tmpdir = tempfile.mkdtemp(prefix="holon-notify-")
+        path = Path(tmpdir) / name
+        path.write_text(text, encoding="utf-8")
+        # `@` + a quoted path: the shell hands the receiver one word, `@/tmp/...`.
+        command = command.replace(token, "@" + shlex.quote(str(path)))
+    return command, stdin_text, tmpdir
 
 
 def notify(k, *, run_fn=subprocess.run) -> dict | None:
@@ -184,21 +255,25 @@ def notify(k, *, run_fn=subprocess.run) -> dict | None:
             f"(incidents, failures) — /incidents has them."
         )
     dropped = (k.config.get("notify") or {}).get("dropped_marker")
+    rows = k.digest_rows(last)
+    cmd, stdin_text, tmpdir = _render_command(
+        command,
+        {"{message}": (message, "message.txt"),
+         "{digest_json}": (json.dumps(rows, default=str), "digest.json")},
+        stdin_obj={"message": message, "digest": rows},
+    )
     try:
-        p = run_fn(
-            command.replace("{message}", shlex.quote(message)).replace(
-                "{digest_json}",
-                shlex.quote(json.dumps(k.digest_rows(last), default=str)),
-            ),
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        kwargs = {"shell": True, "capture_output": True, "text": True, "timeout": 60}
+        if stdin_text is not None:
+            kwargs["input"] = stdin_text
+        p = run_fn(cmd, **kwargs)
         overlap = (p.stderr or "") + (p.stdout or "")
         ok, detail = p.returncode == 0 and not (dropped and dropped in overlap), overlap[-300:]
     except (OSError, subprocess.TimeoutExpired) as e:
         ok, detail = False, str(e)
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
     ack = []
     with write_txn(k.wconn):
         if ok:
@@ -241,11 +316,19 @@ def deliver(k, *, run_fn=subprocess.run) -> list[str]:
             continue
         ex = k.work.last_execute_output(w["id"]) or {}
         text = f"{w['title']} [{w['status']}]\n{ex.get('summary') or ''}\n\n{(ex.get('documentation') or '')[:3000]}"
+        cmd, stdin_text, tmpdir = _render_command(command, {"{message}": (text, "message.txt")},
+                                                  stdin_obj={"message": text})
         try:
-            p = run_fn(command.replace("{message}", shlex.quote(text)), shell=True, capture_output=True, text=True, timeout=60)
+            kwargs = {"shell": True, "capture_output": True, "text": True, "timeout": 60}
+            if stdin_text is not None:
+                kwargs["input"] = stdin_text
+            p = run_fn(cmd, **kwargs)
             ok = p.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
+        finally:
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
         with write_txn(k.wconn):
             k.work._event("delivery", w["id"], None, "sent" if ok else "failed", None, actor="kernel")
         if ok:
