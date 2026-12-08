@@ -42,7 +42,7 @@ def cmd_kb_seed(args, k):
 def cmd_kb_list(args, k):
     from holon.capabilities import kb
     rows = kb.listing(k, args.principal)
-    _out(args, rows, "\n".join(f"{s:<24} dept {e['dept']:<14} {e['blueprint']}" for s, e in sorted(rows.items()))
+    _out(args, rows, "\n".join(f"{s:<24} dept {(e['dept'] or 'org'):<14} {e['blueprint']}" for s, e in sorted(rows.items()))
          or "no knowledge bases")
 
 @command("kb run", "any", "one genome verb in a knowledge base: kb run SLUG VERB [ARGS...]",
