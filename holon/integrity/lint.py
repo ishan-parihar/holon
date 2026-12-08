@@ -704,31 +704,14 @@ def _dept_declared_scripts(k) -> dict[str, set[str]]:
     A declaration counts whether or not the file exists: `schema.entrypoint` already
     reports a declaration naming a missing file, and excusing here too would hide the
     one finding while the other is read.
+
+    The implementation lives in `holon.bylaws.units.dept_declared_scripts` because
+    `capability doctor` applies the SAME exemption -- measured 2026-12-08, the doctor
+    reported six entry-point-declared scripts as undeclared that lint had excused,
+    and one finding must have one answer on every surface.
     """
-    out: dict[str, set[str]] = {}
-    try:
-        entries = k.dept_entrypoints()
-    except Exception:
-        return out
-    for e in entries:
-        dept = e.get("dept")
-        if not dept:
-            continue
-        names = out.setdefault(dept, set())
-        # `path` is the script the declaration resolves to (`dept_entrypoints` already
-        # skips an interpreter prefix), so its basename IS the name the walker compares.
-        path = str(e.get("path") or "")
-        if path:
-            name = Path(path).name
-            names.add(name)
-            # a declaration may name an extensionless script (`bin/rotate`); the stem is
-            # how that meets a walker reporting `rotate`
-            names.add(Path(name).stem)
-        for tok in e.get("argv") or []:
-            tok = str(tok)
-            if tok.endswith((".py", ".sh")):
-                names.add(Path(tok).name)
-    return out
+    from holon.bylaws import units as units_mod
+    return units_mod.dept_declared_scripts(k)
 
 
 def _dept_entry_roots(k) -> list[tuple]:

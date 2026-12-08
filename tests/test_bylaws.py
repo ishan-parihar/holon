@@ -705,6 +705,42 @@ class BylawsManifest(KernelCase):
         finally:
             link.unlink(missing_ok=True)
 
+    def test_capability_doctor_excuses_a_declared_department_entrypoint(self):
+        """`capability doctor` must apply the same fourth declared set lint does.
+
+        Measured 2026-12-08 on the live instance: 6 of 61 `capability.undeclared`
+        findings named scripts the department had already declared as
+        `[[dept.<slug>.entrypoints]]` — lint excused them (`_dept_declared_scripts`)
+        and the doctor's own loop did not, so the daily `capability doctor` schedule
+        read rc=1 partly on findings lint called clean. One finding, one answer: the
+        fleet gate and the lint must not disagree about what "declared" means.
+        """
+        import os
+        pool = self.tmp / "dept-pool"
+        scripts = pool / "scripts"
+        scripts.mkdir(parents=True)
+        declared = scripts / "declared_tool.py"
+        declared.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(declared, 0o755)
+        stray = scripts / "stray_tool.py"
+        stray.write_text("#!/usr/bin/env python3\nprint('ok')\n")
+        os.chmod(stray, 0o755)
+        self.configure(f'''
+[scope.dept.ops]
+commands = ["git"]
+roots = ["{pool}"]
+[dept.ops]
+[[dept.ops.entrypoints]]
+name = "declared"
+command = "{declared}"
+''')
+        problems = units.doctor(self.k)["problems"]
+        names = {p["where"] for p in problems if p["kind"] == "capability.undeclared"}
+        self.assertNotIn("declared_tool.py", names,
+                         "a declared department entry point is not an undeclared capability")
+        self.assertIn("stray_tool.py", names,
+                      "the exemption is per-declaration: the stray is still found")
+
     def test_the_completeness_check_is_off_when_no_root_is_declared(self):
         """The default: a kernel that cannot know which trees are first-party must not guess."""
         self.configure("")
