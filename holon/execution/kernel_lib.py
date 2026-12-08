@@ -632,7 +632,7 @@ DEFAULT_CONFIG = {
     # one flag is what an operator flips to stop it.
     "conversational": {"enabled": False, "agents": [], "socket": "", "max_sessions": 8},
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
-    "scope": {"roots": [], "commands": [], "act_commands": []},
+    "scope": {"roots": [], "commands": [], "act_commands": [], "readonly": []},
     # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the
     # utilities this organization owns. lint scans them for an executable that no unit declares —
     # an installed capability nobody declared is invisible to every body, which is how an agent

@@ -115,6 +115,23 @@ class StrayRootDirectories(KernelCase):
         self.assertIn("stray/", msgs, findings)
         self.assertNotIn("declared/", msgs, "a [scope]-covered directory is declared, not stray")
 
+    def test_a_scope_readonly_directory_is_declared_but_not_reachable(self):
+        """`[scope] readonly` is the instance's way to say "this directory exists at the root
+        on purpose and grants nobody write access" — archive/, state/, supervisor/. Doctor's
+        stray check counts it as named (no `scope.stray`), and nothing else reads the key:
+        it is a statement about placement, not a permission."""
+        declared = self.home.root / "archive"
+        declared.mkdir()
+        self.home.config_file.write_text(self.home.config_file.read_text()
+                                        + '\n[scope]\nreadonly = ["' + str(declared) + '"]\n')
+        self.k = type(self.k)(self.home)   # reload config
+        stray = self.home.root / "stray"
+        stray.mkdir()
+        findings = [f for f in doctor.run(self.k) if f["check"] == "scope.stray"]
+        msgs = " ".join(f["message"] for f in findings)
+        self.assertIn("stray/", msgs, findings)
+        self.assertNotIn("archive/", msgs, "a [scope] readonly directory is declared, not stray")
+
     def test_the_ad_capabilitys_own_store_is_not_stray(self):
         """`holon/capabilities/ad.py` derives its index at `$HOLON_HOME/ad/index.db` (its own
         module docstring, law 3's one-writer rule) — so `ad/` is kernel-owned placement.

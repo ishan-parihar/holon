@@ -159,6 +159,22 @@ class AClassCheckBindingRuns(KernelCase):
         self.assertEqual(b.gate("schedule:sch_z", "execute")["state"], "gated")
         self.assertIsNone(b.gate("schedule:sch_z", "execute")["check_id"])
 
+    def test_two_classes_sharing_one_check_run_it_once(self):
+        """`class_checks` is class -> check NAME, and nothing stops two classes naming the same
+        repair: `permission` and `tools_refused` are the same boundary family, so an instance
+        binds both to `agent-reach`. Iterating the mapping naively runs that probe twice every
+        heartbeat -- once per class -- for a check whose answer cannot differ between them.
+        The trigger dedupes on the NAME: one run per bound check per sweep."""
+        marker = self.tmp / "class-check-ran"
+        script = self.tmp / "count.sh"
+        script.write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+        script.chmod(0o755)
+        self.configure('[breaker]\nclass_checks = { permission = "shared", tools_refused = "shared" }\n'
+                       f'[checks.class.shared]\ncommands = ["{script}"]\ntimeout = 30\n')
+        self.k._guard_triggers()
+        self.assertEqual(marker.read_text().splitlines(), ["ran"],
+                         "two classes bound to one check name must run that check ONCE per sweep")
+
     def test_a_named_guard_still_reopens_its_own_incident_when_it_fails(self):
         """The pre-existing contract, unchanged: a guards row is a named re-check of ONE incident.
 

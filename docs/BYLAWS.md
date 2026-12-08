@@ -237,6 +237,7 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[scope]` | `roots` | [] | paths every employee may work in beyond its work's workdir; `[scope.dept.<slug>]` adds a department's own (§8) |
 | `[scope]` | `commands` | [] | extra shell commands every stage may use (a sandboxing harness grants them) |
 | `[scope]` | `act_commands` | [] | extra commands for the execute stage only |
+| `[scope]` | `readonly` | [] | instance-owned directories declared for placement only — `doctor scope.stray` counts them as named, and NOTHING else reads the key: no agent reach is granted (that is what `roots`/`[isolation] reads` are for). For `archive/`, `state/`, `supervisor/` and kin that must exist at the instance root without becoming writable surface |
 | `[checks]` | `commands` | [] | commands the kernel runs in the workdir after every execute; `[checks.dept.<slug>]` and `[checks.class.<task_class>]` add their own (§9) |
 | `[checks]` | `timeout_s` | 600 | per check command |
 | `[checks]` | `cache_reusable` | false | warm-skip identical passing machine checks when git HEAD, scoped files, rules digest, and work instruction are unchanged |
