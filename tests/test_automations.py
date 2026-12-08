@@ -225,10 +225,8 @@ class TheDoctorsEstateChecks(Recurring):
     def test_work_parked_in_a_unit_file_is_reported_as_mis_tiered(self):
         """A systemd unit that calls the kernel is an operation wearing a unit file: no approval, no
         ledger, no isolation. It is work, and the registry says so instead of adopting it quietly."""
-        from pathlib import Path
-        d = Path.home() / ".config" / "systemd" / "user"
-        if not d.is_dir():
-            self.skipTest("no user unit directory in this environment")
+        d = self.systemd_user
+        d.mkdir(exist_ok=True)
         timer, service = d / "zz-doctest-holon.timer", d / "zz-doctest-holon.service"
         try:
             # THE COMMAND LIVES IN THE SERVICE. The first version wrote it into the TIMER, where
@@ -248,6 +246,22 @@ class TheDoctorsEstateChecks(Recurring):
             timer.unlink(missing_ok=True)
             service.unlink(missing_ok=True)
 
+    def test_a_permanent_disposition_is_the_answer_not_a_finding(self):
+        """The N-1 backstop runs `holon` on purpose — it MUST sit outside the plane it guards.
+        Once `classify` records `permanent-watchdog`, mis-tiered stops re-arguing the decided
+        question every doctor run; only an internalize-candidate is still asked it."""
+        d = self.systemd_user
+        timer = d / "zz-permanent.timer"
+        service = d / "zz-permanent.service"
+        timer.write_text("[Timer]\nOnUnitActiveSec=5min\n")
+        service.write_text("[Service]\nExecStart=/opt/holon/bin/holon watchdog\n")
+        automations.adopt(self.k, backend="systemd-user", unit=timer.name, purpose="the N-1")
+        automations.classify(self.k, "sys:zz-permanent.timer", "permanent-watchdog",
+                             reason="it must outlive the service it guards")
+        found = [f for f in doctor.run(self.k)
+                 if f["check"] == "automation.mis-tiered" and timer.name in f["message"]]
+        self.assertEqual(found, [], "a recorded permanent disposition is not re-litigated")
+
     def test_the_mis_tiered_message_names_the_command_that_fixes_it(self):
         """A finding that says "this work is in the wrong tier" must name the door to the right one.
 
@@ -263,10 +277,8 @@ class TheDoctorsEstateChecks(Recurring):
         future rename of the command fails here instead of leaving a message that sends the reader
         to a form the parser refuses.
         """
-        from pathlib import Path
-        d = Path.home() / ".config" / "systemd" / "user"
-        if not d.is_dir():
-            self.skipTest("no user unit directory in this environment")
+        d = self.systemd_user
+        d.mkdir(exist_ok=True)
         timer, service = d / "zz-doctest-tier.timer", d / "zz-doctest-tier.service"
         try:
             timer.write_text("[Timer]\nOnUnitActiveSec=10min\n")
@@ -354,6 +366,29 @@ class TheDualPairGuard(Recurring):
     """One job, two clocks: the enable/insert guard and doctor's pair finding are guarded by
     tests/test_trust_disposition.py. What remains here is the retirement half of the contract:
     once the adopted row is gone, nothing owns the job but the native schedule."""
+
+    def test_a_shared_interpreter_is_not_a_shared_job(self):
+        """MEASURED LIVE 2026-12-08: the day `automation.dual_pair` shipped it raised ten errors,
+        every one a native schedule and an adopted unit that merely shared
+        `mcp-venv/bin/python` — the interpreter was collected as a 'script path' and substring-
+        matched every Python command on the estate. The job's identity is the payload script,
+        never the runtime."""
+        (self.systemd_user / "interp-a.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        (self.systemd_user / "interp-a.service").write_text(
+            "[Service]\nExecStart=/opt/venv/bin/python /opt/jobs/job_a.py --go\n")
+        automations.adopt(self.k, backend="systemd-user", unit="interp-a.timer", purpose="job a")
+        self._recurring("Unrelated python job",
+                        command="/opt/venv/bin/python /opt/jobs/job_b.py --go")
+        self.assertEqual(automations.dual_pairs(self.k), [],
+                         "two Python jobs sharing an interpreter are not a dual pair")
+        conn = self.k.wconn
+        self.assertEqual(automations.adopted_owners_of_command(
+            conn, "/opt/venv/bin/python /opt/jobs/job_b.py --go"), [],
+            "the shadow guard must not refuse a schedule over a shared interpreter either")
+        owners = automations.adopted_owners_of_command(
+            conn, "/opt/venv/bin/python /opt/jobs/job_a.py --go")
+        self.assertEqual([o["ref"] for o in owners], ["sys:interp-a.timer"],
+                         "the real twin still owns its job")
 
     def test_retiring_the_adopted_row_frees_the_native_schedule(self):
         (self.systemd_user / "pair-job.timer").write_text("[Timer]\nOnCalendar=daily\n")

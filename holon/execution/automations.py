@@ -490,11 +490,41 @@ def classify(k, ref: str, disposition: str, *, reason: str | None = None) -> dic
 
 
 # ── the dual-pair and host-state probes ──────────────────────────────────────────────────
-def _unit_script_paths(backend: str, unit: str, unit_dir=None) -> list[str]:
-    """The executable/script paths an adopted systemd unit's ExecStart(+Pre) names.
+# The tokens a unit's ExecStart names that are NOT the job: interpreters and launchers (the
+# payload script is the identity, never the runtime — every script-lane op shares
+# `mcp-venv/bin/python`, and keying on it paired unrelated jobs), and non-executable files a
+# wrapper names (lock files, env files, sockets). A real script keeps its extension or none.
+_LAUNCHER_BASENAMES = {
+    "python", "python2", "python3", "pypy", "pypy3", "bash", "sh", "zsh", "fish", "env",
+    "flock", "systemctl", "nohup", "nice", "timeout", "stdbuf", "setsid", "runuser", "sudo",
+    "doas", "uv", "pipenv", "poetry", "perl", "ruby", "node", "deno", "php", "lua", "Rscript",
+    "julia", "tclsh", "expect", "screen", "tmux", "at", "batch", "crontab", "xargs", "tee",
+}
+_NON_SCRIPT_SUFFIXES = (
+    ".lock", ".pid", ".sock", ".socket", ".env", ".toml", ".json", ".txt", ".md", ".log",
+    ".db", ".sqlite", ".sqlite3", ".csv", ".yaml", ".yml", ".xml", ".html", ".css",
+)
 
-    Both the doctor's dual-pair check and `schedule enable`'s shadow guard key on these: a native
-    schedule whose command runs the same script IS the same job, whichever clock fires it."""
+
+def _is_script_token(tok: str) -> bool:
+    name = Path(tok).name
+    if name in _LAUNCHER_BASENAMES:
+        return False
+    # Versioned interpreter names (`python3.11`, `pypy3.9`) — only these get the dotted-prefix
+    # rule, so a real script named `env.sh` or `node-app.py` is not swallowed by its launcher.
+    if any(name.startswith(b + ".") for b in ("python", "python2", "python3", "pypy", "pypy3")):
+        return False
+    return not tok.endswith(_NON_SCRIPT_SUFFIXES)
+
+
+def _unit_invocations(backend: str, unit: str, unit_dir=None) -> list[dict]:
+    """The script invocations an adopted systemd unit's ExecStart(+Pre) names.
+
+    Each entry is `{"script": <path token>, "args": <the tokens after it, up to a shell
+    operator>}`. The args are part of the invocation's identity: `job.py --check` and `job.py`
+    are different jobs sharing a file (measured live 2026-12-08: a native preflight ran
+    `daily_apply_digest.py --check-forge-tag` beside the timer's bare `daily_apply_digest.py` —
+    script-identical, invocation-different, and NOT a double-fire)."""
     if backend == "systemd-user":
         udir = Path(unit_dir) if unit_dir else _systemd_user_dir()
     elif backend == "systemd-system":
@@ -507,21 +537,56 @@ def _unit_script_paths(backend: str, unit: str, unit_dir=None) -> list[str]:
         cmd = _clean_exec(raw)
         if not cmd:
             continue
-        for tok in cmd.split():
-            if tok.startswith(("/", "~", "%h")):
-                out.append(tok)
+        toks = cmd.split()
+        for i, tok in enumerate(toks):
+            if tok.startswith(("/", "~", "%h")) and _is_script_token(tok):
+                out.append({"script": tok, "args": _args_after(toks, i)})
     return out
 
 
-def _command_names_script(command: str, script: str) -> bool:
-    """Does a native schedule's command run this script? Full path or basename token — the
-    basename is the identity the job actually is (`feed_bridge.py` is one job wherever it sits)."""
-    if not command:
-        return False
-    if script in command:
+_SHELL_OPS = ("&&", "||", ";", "|")
+
+
+def _args_after(toks: list[str], i: int) -> str:
+    """The argument tail of the invocation whose script sits at `toks[i]`, stopping at the first
+    shell operator — `cmd1 && cmd2` is two invocations, and cmd2's tokens are not cmd1's args."""
+    out = []
+    for t in toks[i + 1:]:
+        if t in _SHELL_OPS or t.startswith(("&&", "||", ";", "|")):
+            break
+        out.append(t)
+    return " ".join(out)
+
+
+def _expand_unit_home(script: str) -> str:
+    """`%h`/`~` in a unit token mean the unit user's home; for the estate that is this user's."""
+    home = str(Path.home())
+    if script.startswith("%h/") or script == "%h":
+        return home + script[2:]
+    if script.startswith("~/"):
+        return home + script[1:]
+    return script
+
+
+def _token_names_script(tok: str, script: str) -> bool:
+    """Does this command token name the script — expanded path, raw unit token, or basename as a
+    whole token (never a substring: `/x/feed_bridge.py` must not match a mention of its dir)."""
+    if tok in (_expand_unit_home(script), script):
         return True
     name = Path(script).name
-    return any(t == name or t.endswith("/" + name) for t in command.split())
+    return tok == name or tok.endswith("/" + name)
+
+
+def _command_invocation_args(command: str, script: str) -> str | None:
+    """The args `command` passes THIS script, or None when the command does not name it at all.
+    The first naming token wins; its tail (to the next shell operator) is the invocation."""
+    if not command:
+        return None
+    toks = command.split()
+    for i, t in enumerate(toks):
+        if _token_names_script(t, script):
+            return _args_after(toks, i)
+    return None
 
 
 def dual_pairs(k, *, unit_dir=None) -> list[dict]:
@@ -530,7 +595,9 @@ def dual_pairs(k, *, unit_dir=None) -> list[dict]:
     One rule, two consumers: `doctor` reports the pair and `schedule enable` refuses to light the
     native half while the adopted half still owns the job. Keyed on the script the ExecStart
     names, not on titles or purposes — two rows can share a purpose legitimately; sharing the
-    script IS the same work."""
+    script IS the same work. `same_args` separates the certain double-fire (identical
+    invocation) from the review shape (same file, different flags — a `--check` preflight is a
+    different job, but only a human can be sure)."""
     pairs = []
     adopted = [r for r in _adopted(k.wconn)
                if r["backend"] in ("systemd-user", "systemd-system")]
@@ -550,22 +617,27 @@ def dual_pairs(k, *, unit_dir=None) -> list[dict]:
         return pairs
     for a in adopted:
         try:
-            scripts = _unit_script_paths(a["backend"], a["unit"], unit_dir)
+            invocations = _unit_invocations(a["backend"], a["unit"], unit_dir)
         except (OSError, ValueError):
             continue
-        for script in scripts:
+        for inv in invocations:
             for nref, cmd, nstate in native_cmds:
-                if _command_names_script(cmd, script):
+                cargs = _command_invocation_args(cmd, inv["script"])
+                if cargs is not None:
                     pairs.append({"native": nref, "adopted": a["ref"],
-                                  "script": script, "native_state": nstate,
+                                  "script": inv["script"], "native_state": nstate,
+                                  "same_args": cargs == inv["args"],
+                                  "unit_args": inv["args"], "native_args": cargs,
                                   "disposition": a.get("disposition")})
     return pairs
 
 
 def adopted_owners_of_command(conn, command: str, *, unit_dir=None) -> list[dict]:
     """The adopted rows whose unit ExecStart runs this command's script — the ownership answer
-    `schedule enable`/`insert` refuse on. Takes the bare connection (not the kernel) so
-    `Schedules`, which is not the kernel, can ask it."""
+    `schedule enable`/`insert` refuse on. Script-level, args-blind on purpose: enabling ANY
+    invocation of a script an active/permanent unit owns is how a second clock gets lit, and the
+    escape (`--force`, a recorded reason) exists for the rare different-mode job. Takes the bare
+    connection (not the kernel) so `Schedules`, which is not the kernel, can ask it."""
     if not command:
         return []
     out = []
@@ -573,10 +645,11 @@ def adopted_owners_of_command(conn, command: str, *, unit_dir=None) -> list[dict
         if a["backend"] not in ("systemd-user", "systemd-system"):
             continue
         try:
-            scripts = _unit_script_paths(a["backend"], a["unit"], unit_dir)
+            invocations = _unit_invocations(a["backend"], a["unit"], unit_dir)
         except (OSError, ValueError):
             continue
-        if any(_command_names_script(command, s) for s in scripts):
+        if any(_command_invocation_args(command, inv["script"]) is not None
+               for inv in invocations):
             out.append(a)
     return out
 
