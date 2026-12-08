@@ -401,6 +401,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         environ = {**self._check_env(), **(env or {})}
         iso = self.isolation
         if iso:
+            # The same door `_exec` opens: a `holon …` inside the command self-forwards through
+            # the broker instead of opening work.db directly — which the agent user's ACL denies,
+            # measured as `unable to open database file` on every daily capability-doctor firing.
+            environ.setdefault("HOLON_BROKER", iso["broker"])
             code, out, err = isolation.run(iso["runner"], argv, cwd, environ, timeout_s)
             return code, out + err
         try:
@@ -421,7 +425,16 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             # /usr/local/sbin:/usr/local/bin:/usr/bin, omitting ~/.local/bin where every granted
             # harness lives, so a bare `sourcehound` failed with 127 though the binary was
             # granted; the caller's env still overrides any name). The runner adds nothing.
-            code, out, err = isolation.run(iso["runner"], cmd, cwd, {**self._check_env(), **env}, timeout_s,
+            base = {**self._check_env(), **env}
+            # HOLON_BROKER is the one name the allowlist cannot know: it is the address of the
+            # door the command's own `holon …` calls need. Without it an agent-side `holon`
+            # opens work.db directly and dies on the ACL — measured 2026-12-08 as
+            # `unable to open database file` on EVERY firing of the daily capability-doctor
+            # gate (the command was right, the lane never told it where the organization was).
+            # The broker's actor gate decides what the forwarded command may do; the name
+            # itself grants nothing the agent user did not already reach.
+            base.setdefault("HOLON_BROKER", iso["broker"])
+            code, out, err = isolation.run(iso["runner"], cmd, cwd, base, timeout_s,
                                            alive=alive, **poll)
         else:
             code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s,
