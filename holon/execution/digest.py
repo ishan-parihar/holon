@@ -233,27 +233,33 @@ def _render_command(command: str, payloads: dict[str, tuple[str, str]],
 
 
 def notify(k, *, run_fn=subprocess.run) -> dict | None:
-    """Run `[notify]` command with `{message}` and `{digest_json}` once per heartbeat when items exist."""
+    """Run `[notify]` command with `{message}` and `{digest_json}` once per heartbeat when items exist.
+
+    Two-tier synthesized briefings (Pillar 3): Tier-1 critical interrupts send immediately;
+    everything else batches into ONE executive digest on `[notify] briefing_every_h`. The
+    `notify_seq` cursor advances only on a successful send, so a frozen pre-upgrade cursor
+    produces a single synthesized baseline briefing — never a replay of the backlog.
+    """
+    from holon.execution import briefing
     command = (k.config.get("notify") or {}).get("command")
     if not command:
         return None
     last = int(k._setting("notify_seq") or 0)
     top = k.wconn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
     lines = k.pending_for_chair(last)
+    p0 = briefing.tier1(k)
+    tier2_due = briefing.due(k)
     with write_txn(k.wconn):
-        if not lines:
-            k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
         k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_ts', ?)", (now(),))
-    if not lines:
+    if not lines and not p0:
+        with write_txn(k.wconn):
+            k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
         return None
-    owed = [line for line in lines if line.startswith(("approve?", "question"))]
-    rest = [line for line in lines if not line.startswith(("approve?", "question"))]
-    message = "Holon needs you:\n" + "\n".join(f"- {line}" for line in (owed or lines)[:20])
-    if owed and rest:
-        message += (
-            f"\n\nPlus {len(rest)} other item(s) that do not need you "
-            f"(incidents, failures) — /incidents has them."
-        )
+    if not p0 and not tier2_due:
+        # Nothing critical and the digest is not owed: hold the cursor. The items accumulate
+        # into the next synthesized briefing instead of paging the Chair per heartbeat.
+        return {"items": len(lines), "sent": False, "held": "briefing cadence"}
+    message = briefing.synthesize(k, lines, p0)
     dropped = (k.config.get("notify") or {}).get("dropped_marker")
     rows = k.digest_rows(last)
     cmd, stdin_text, tmpdir = _render_command(
@@ -278,6 +284,8 @@ def notify(k, *, run_fn=subprocess.run) -> dict | None:
     with write_txn(k.wconn):
         if ok:
             k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
+            if lines or tier2_due:
+                briefing.mark_sent(k)
             ack = [
                 m[0]
                 for m in k.wconn.execute(

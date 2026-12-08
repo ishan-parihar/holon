@@ -468,3 +468,99 @@ def graduate_sweep(k) -> dict:
     """The `[cadence] graduate_sweep_every_h` pass: scan + queue into merge-audit (never merge)."""
     from holon.execution import graduation
     return graduation.sweep(k)
+
+
+# ── Unreflective-loop / stagnation sensor (Pillar 4) ────────────────────────────
+# A department is STAGNANT when its recurring work keeps firing but produces zero
+# artifact-verified progress across consecutive scans — the loop is running, nothing is
+# compounding. "Verified progress" is deliberately artifact-level, never prose: a work
+# counts only when an execute-stage output carries `verified=1`. Telemetry the drivers
+# record (tokens, tool calls) is a secondary signal; the probe here needs none of it, so
+# the sensor works even where run telemetry is sparse.
+
+_STAGNATION_WINDOW_D = 7
+
+
+def _dept_progress(k, dept_id: str, since_iso: str) -> tuple[int, int]:
+    """(verified outputs, total execute outputs) for a department inside the window."""
+    row = k.wconn.execute(
+        "SELECT count(*), coalesce(sum(o.verified=1),0) FROM outputs o "
+        "JOIN tasks t ON t.id=o.task_id WHERE t.dept_id=? AND t.stage='execute' "
+        "AND o.created_at>=?", (dept_id, since_iso)).fetchone()
+    return (int(row[1] or 0), int(row[0] or 0))
+
+
+def _dept_firings(k, dept_id: str, since_iso: str) -> int:
+    """Recurring schedule firings inside the window — the 'still running' half of the signal."""
+    return int(k.wconn.execute(
+        "SELECT count(*) FROM tasks WHERE dept_id=? AND requested_by LIKE 'recurring:%' "
+        "AND created_at>=?", (dept_id, since_iso)).fetchone()[0])
+
+
+def _dept_declares_objectives(k, dept: dict) -> bool:
+    """Whether the department named objectives the kernel can check ([dept.<slug>] objectives)."""
+    slug = dept.get("slug") or ""
+    objs = ((k.config.get("dept") or {}).get(slug) or {}).get("objectives")
+    return bool(objs)
+
+
+def stagnation_scan(k, *, now: datetime | None = None) -> dict:
+    """One sensor pass over `[cadence] stagnation_every_h`.
+
+    Per department with declared objectives: recurring firings in the window with ZERO
+    verified outputs is an unreflective loop. Two consecutive stagnant scans escalate:
+    a cross-department synthesis work opens (the lesson-distillation task) and a Tier-1
+    briefing row queues — one interrupt, deduped by the briefing layer's cooldown.
+    Departments without declared objectives are skipped: the kernel does not know what a
+    department is FOR, and an unmeasured loop is not evidence of a stuck one.
+    """
+    from datetime import timedelta
+    from holon.execution import briefing
+    now = now or datetime.now(timezone.utc)
+    since = _iso(now - timedelta(days=_STAGNATION_WINDOW_D))
+    out = {"scanned": 0, "stagnant": [], "escalated": []}
+    for dept in k.org.depts():
+        if dept.get("status") not in (None, "active"):
+            continue
+        if not _dept_declares_objectives(k, dept):
+            continue
+        out["scanned"] += 1
+        slug = dept.get("slug") or dept["id"]
+        verified, total = _dept_progress(k, dept["id"], since)
+        firings = _dept_firings(k, dept["id"], since)
+        key = f"stagnation:{slug}"
+        state = _load_json(k, key, {})
+        if firings >= 3 and verified == 0:
+            streak = int(state.get("streak") or 0) + 1
+            _put_setting(k, key, {"streak": streak, "first_seen": state.get("first_seen") or _iso(now),
+                                  "firings": firings, "outputs": total, "verified": verified,
+                                  "last_scan": _iso(now)})
+            out["stagnant"].append({"dept": slug, "streak": streak, "firings": firings})
+            if streak >= 2 and not state.get("escalated"):
+                _put_setting(k, key, {**_load_json(k, key, {}), "escalated": True})
+                title = (f"{dept.get('name') or slug}: recurring work firing with zero "
+                         f"verified progress ({firings} runs, {total} outputs, 0 verified "
+                         f"in {_STAGNATION_WINDOW_D}d)")
+                try:
+                    k.work.add_work(
+                        f"Cross-department synthesis: {slug} stagnation",
+                        f"Department `{slug}` is in an unreflective loop: {firings} recurring "
+                        f"firings and {total} outputs in the last {_STAGNATION_WINDOW_D} days "
+                        "produced ZERO artifact-verified results. Distil what failed across "
+                        "departments, write the structured lesson into the org knowledge base, "
+                        "and recommend the exact strategic adjustment (retire the loop, change "
+                        "its lane, or re-scope the objective).",
+                        dept=dept["id"], source="kernel", task_class="improvement",
+                        requested_by="kernel:stagnation")
+                except Exception:
+                    pass
+                briefing.push_p0(k, key, title,
+                                 detail="Unreflective loop detected — synthesis task opened",
+                                 command=f"holon work list --dept {slug}")
+                out["escalated"].append(slug)
+        elif verified > 0 or firings < 3:
+            # progress observed (or the loop stopped firing): the streak resets
+            if state:
+                _put_setting(k, key, {"streak": 0, "verified": verified, "firings": firings,
+                                      "last_scan": _iso(now)})
+    return out
