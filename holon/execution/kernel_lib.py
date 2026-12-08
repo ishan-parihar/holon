@@ -603,7 +603,12 @@ DEFAULT_CONFIG = {
                 # `kind: graduation` reviews against the `[governance] graduate_*` bar —
                 # approve + promote verified cross-dept skills, reject noise, hold kernel-core.
                 # Critical (non-graduation) merges are never touched. 0 = off.
-                "merge_audit_every_h": 24},
+                "merge_audit_every_h": 24,
+                # The unreflective-loop sensor (daily): a department whose recurring work
+                # keeps firing with zero artifact-verified progress across consecutive scans
+                # is stagnant — the sensor opens a cross-department synthesis task and queues
+                # a Tier-1 briefing row. Hours; 0 = off.
+                "stagnation_every_h": 24},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
@@ -647,7 +652,18 @@ DEFAULT_CONFIG = {
                # tested must not start lifting ceilings on the next tick.
                "unlimited": False,
                "max_script_spawns_per_tick": 8},   # 8 by default; 0 = unbounded
-    "notify": {"command": "", "dropped_marker": ""},   # e.g. a chat CLI with {message}; empty = no
+    "notify": {"command": "", "dropped_marker": "",
+               # Two-tier synthesized briefings (holon.execution.briefing): Tier-1 critical
+               # interrupts (queued P0 rows, ready G4 approvals, stale open incidents) send
+               # immediately, deduped per key; everything else batches into ONE executive
+               # digest on this cadence. Hours; 0 = send whenever anything is pending.
+               "briefing_every_h": 12,
+               # Cooldown between repeats of the SAME Tier-1 key — a detector that keeps
+               # firing must not page the Chair every heartbeat. Hours; 0 = no cooldown.
+               "briefing_t1_cooldown_h": 6,
+               # An incident open longer than this is a Tier-1 interrupt: it is unrecoverable
+               # until someone treats it as one. Hours; 0 = incidents never escalate here.
+               "briefing_incident_h": 24},   # e.g. a chat CLI with {message}; empty = no
                                                         # notifications. dropped_marker: the text the
                                                         # command prints when it had nowhere to deliver,
                                                         # so an exit 0 that delivered nothing is not read

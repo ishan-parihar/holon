@@ -1723,6 +1723,20 @@ class HousekeepingMixin:
                     continue  # a row that cannot be decided stays for its approver
             if decided:
                 out.append({"internal_approve": decided, "scanned": len(rows)})
+        # The unreflective-loop sensor (`[cadence] stagnation_every_h`): departments with
+        # declared objectives whose recurring work keeps firing with zero verified progress
+        # escalate — a synthesis task opens and a Tier-1 briefing row queues.
+        s_every_h = float((self.config.get("cadence") or {}).get("stagnation_every_h", 24) or 0)
+        if s_every_h > 0:
+            last = self._setting("stagnation_ts")
+            if not last or last <= (now - timedelta(hours=s_every_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"):
+                rep = efficiency.stagnation_scan(self, now=now)
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('stagnation_ts', ?)",
+                                       (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+                if rep.get("stagnant") or rep.get("escalated"):
+                    out.append({"stagnation": rep})
         return out
 
     def _efficiency_quarantined(self, slug: str, name: str) -> bool:
