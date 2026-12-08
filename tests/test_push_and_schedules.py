@@ -1274,6 +1274,118 @@ class ACapIsAStepNotACliff(KernelCase):
         self.assertTrue(out.get("why"), "a refusal says why")
 
 
+class NotifyTransport(LaneCase):
+    """`[notify] command` used to be a shell string with the whole digest interpolated into
+    it. The live backlog — ~1,000 owed rows, >128 KiB of JSON — is bigger than the kernel's
+    per-argument exec budget, so every heartbeat died on `[Errno 7] E2BIG`, `notify_seq`
+    froze, and the Chair's inbox backed up further each tick.
+
+    Payloads now travel out-of-band: what fits the argument budget is inlined exactly as
+    before, anything larger is written to a temp file and the placeholder becomes an
+    `@/path` the receiver reads, and `{stdin}` pipes a JSON envelope. The cursor advances
+    only on a real delivery, so a failed send retries instead of corrupting the ledger.
+    """
+
+    def _owe_the_chair(self):
+        w = self.add(risk="low", task_class="c", lane="fast", dept="eng")
+        c = self.k.claim("execute", self.dev1, task_id=w["id"])
+        self.k.submit(c.run["id"],
+                      self.exec_env(writes=["/elsewhere/x.txt"], external_effects=["emailed a client"]))
+        return w
+
+    def _receiver(self):
+        """A stand-in for the chat adapter: resolves `@file` payloads and stdin, records
+        what actually arrived. `RECV_RC` makes it fail honestly."""
+        script = self.home.root / "recv.py"
+        out = self.home.root / "received.json"
+        script.write_text(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "def val(a):\n"
+            "    return Path(a[1:]).read_text() if a.startswith('@') else a\n"
+            "out = {'argv': sys.argv[1:]}\n"
+            "args = sys.argv[1:]\n"
+            "if '--stdin' in args:\n"
+            "    env = json.load(sys.stdin)\n"
+            "    out['message'] = env.get('message', '')\n"
+            "    out['digest'] = json.dumps(env.get('digest', []))\n"
+            "for i, a in enumerate(args):\n"
+            "    if a == '--message' and i + 1 < len(args): out['message'] = val(args[i + 1])\n"
+            "    if a == '--digest-json' and i + 1 < len(args): out['digest'] = val(args[i + 1])\n"
+            f"Path({str(out)!r}).write_text(json.dumps(out))\n"
+            "sys.exit(int(os.environ.get('RECV_RC', '0')))\n"
+        )
+        return script, out
+
+    def _notify_command(self, script):
+        return (f"python3 {script} --message {{message}} "
+                f"--digest-json {{digest_json}}")
+
+    def test_a_backlog_bigger_than_the_exec_budget_is_delivered_by_file(self):
+        """2,000 owed rows / >200 KB used to kill every tick on E2BIG. The digest now
+        reaches the receiver whole — through a file, not an argument — and the cursor
+        advances because the send was real."""
+        self._owe_the_chair()
+        lines = [f"incident: backlog row {i} — " + "x" * 90 for i in range(2000)]
+        self.k.pending_for_chair = lambda since: lines
+        script, out = self._receiver()
+        self.k.config["notify"] = {"command": self._notify_command(script)}
+        result = self.k.notify()
+        self.assertTrue(result["sent"], "a >200 KB digest must not die on E2BIG")
+        got = json.loads(out.read_text())
+        self.assertGreater(len(got["digest"]), 200_000,
+                           "the payload that arrived is the payload that was owed")
+        self.assertIn("backlog row", got["digest"])
+        self.assertTrue(any(a.startswith("@") for a in got["argv"]),
+                        "the oversized payload travelled as a file reference, not argv")
+        self.assertGreater(int(self.k._setting("notify_seq") or 0), 0,
+                           "a real delivery advances the cursor")
+
+    def test_a_failed_file_delivery_leaves_the_cursor_and_retries(self):
+        """Honest failure: a non-zero receiver must not advance `notify_seq`, or the
+        owed items would be marked delivered and lost — the exact defect `dropped_marker`
+        exists to catch."""
+        self._owe_the_chair()
+        lines = [f"incident: backlog row {i} — " + "x" * 90 for i in range(2000)]
+        self.k.pending_for_chair = lambda since: lines
+        script, out = self._receiver()
+        self.k.config["notify"] = {"command": self._notify_command(script)}
+        os.environ["RECV_RC"] = "3"
+        try:
+            result = self.k.notify()
+        finally:
+            del os.environ["RECV_RC"]
+        self.assertFalse(result["sent"])
+        self.assertTrue(self.k.pending_for_chair(int(self.k._setting("notify_seq") or 0)),
+                        "a failed send leaves every item owed")
+
+    def test_a_small_digest_still_travels_inline(self):
+        """Backward compatibility: a payload that fits the argument budget is inlined
+        exactly as before — no `@file`, no stdin — so existing commands keep working."""
+        self._owe_the_chair()
+        script, out = self._receiver()
+        self.k.config["notify"] = {"command": self._notify_command(script)}
+        result = self.k.notify()
+        self.assertTrue(result["sent"])
+        got = json.loads(out.read_text())
+        self.assertFalse(any(a.startswith("@") for a in got["argv"]),
+                         "a small digest is still an argument, not a file")
+        self.assertTrue(json.loads(got["digest"]), "the inline JSON parsed whole")
+
+    def test_stdin_carries_the_same_payloads(self):
+        """`{stdin}` pipes a JSON envelope — the second transport, for receivers that
+        would rather read a stream than resolve files."""
+        self._owe_the_chair()
+        lines = [f"incident: backlog row {i} — " + "x" * 90 for i in range(2000)]
+        self.k.pending_for_chair = lambda since: lines
+        script, out = self._receiver()
+        self.k.config["notify"] = {"command": f"python3 {script} --stdin {{stdin}}"}
+        result = self.k.notify()
+        self.assertTrue(result["sent"])
+        got = json.loads(out.read_text())
+        self.assertGreater(len(got["digest"]), 200_000)
+        self.assertIn("backlog row", got["digest"])
+
 
 if __name__ == "__main__":
     unittest.main()
