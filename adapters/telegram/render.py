@@ -530,7 +530,14 @@ def _entity_carry(text: str) -> tuple[str, str]:
     """
     if text.count("```") % 2:
         return "```", "```"
-    odd = [m for m in _ENTITY_MARKERS if m != "```" and text.count(m) % 2]
+    # COUNT ONLY LIVE MARKERS. An escaped `\_` still contains a `_` character, so a plain
+    # `count` reads every escaped marker as half an open entity: an ODD number of `\_`
+    # sequences produced a `__` closer the reader saw as garbage, and across a piece
+    # boundary it produced the "can't find end of Underline entity" 400 the live Chair
+    # digest hit on 2026-12-08. Strip `\X` pairs first -- the escaper only ever emits a
+    # backslash as an escape prefix, so what remains is the markup that is really live.
+    live = re.sub(r"\\.", "", text)
+    odd = [m for m in _ENTITY_MARKERS if m != "```" and live.count(m) % 2]
     joined = "".join(odd)
     return joined, joined
 
