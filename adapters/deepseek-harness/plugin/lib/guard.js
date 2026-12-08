@@ -19,6 +19,7 @@
 
 import { isAbsolute, relative, resolve } from 'node:path';
 import { writableRoots } from './context.js';
+import { noteToolCall } from './telemetry.js';
 
 const WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_BUILTINS = new Set(['cd', 'pwd', 'true', 'false', ':', 'test', 'export', 'set']);
@@ -153,5 +154,10 @@ export function registerGuard(ctx, run, config) {
       + "in-process — the kernel's working-directory guard remains the only check.");
     return;
   }
-  ctx.effect(() => ctx.tools.guard((exec) => evaluate(exec, run, config)));
+  ctx.effect(() => ctx.tools.guard((exec) => {
+    // Every tool execution passes here, subagents included: this is the run's
+    // tool_calls count, and the hook re-publishes usage.json as it goes.
+    noteToolCall(run);
+    return evaluate(exec, run, config);
+  }));
 }

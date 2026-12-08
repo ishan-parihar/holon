@@ -3415,9 +3415,15 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 continue
         reachable = list(dict.fromkeys(reachable))
         before, _ = _snapshot(reachable)
+        script_started = time.monotonic()
         code, output = self._exec(cmd, cwd, {"HOLON_WORK_ID": node["parent_id"]},
                                   int(self.config["lanes"]["script_timeout_s"]), alive=alive,
                                   alive_every_s=SCRIPT_ALIVE_EVERY_S)
+        # A script run consumes no model: its telemetry is the kernel's own clock plus
+        # explicit zeros, so the row reads "measured, and it was free" rather than
+        # "unmeasured" the way a body run with no usage report used to.
+        self.work.set_run_usage(run["id"], 0, 0, None, tool_calls=0,
+                                duration_s=round(time.monotonic() - script_started, 3))
         after, partial = _snapshot(reachable)
         measured = _writes_between(before, after, reachable)
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
@@ -3530,7 +3536,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 return False
         out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)
         if out.get("usage"):
-            self.work.set_run_usage(claimed.run["id"], **out["usage"])
+            u = out["usage"]
+            self.work.set_run_usage(claimed.run["id"], u.get("tokens_in"), u.get("tokens_out"),
+                                    u.get("cost"), tool_calls=u.get("tool_calls"),
+                                    duration_s=u.get("duration_s"))
         changed = staleness.changes(before, staleness.snapshot(Path(workdir), ignore)) if guard else []
         breach = (f"{claimed.run['kind']} run modified the working directory (must be read-only): "
                   + ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else ""))

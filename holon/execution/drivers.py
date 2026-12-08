@@ -309,6 +309,7 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     # A harness that buffers its stdout when the pipe is not a terminal loses everything it had
     # written when it is killed before a flush — which is exactly the output a stall must leave.
     # Set on both paths: the child sees it whether the kernel spawns it or the runner does.
+    started = time.monotonic()
     if isolation:
         from holon.execution import isolation as iso
         env = {**run_env(home, brief, token, isolation["broker"]), **driver_env(driver, brief),
@@ -375,6 +376,9 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
     usage, calls = usage_of(outer), usage_from_lines(driver.usage_line, stdout + "\n" + stderr)
     if calls:  # every call, counted the harness's way (some count cached input inside input, some apart)
         usage = {**calls, "cost": (usage or {}).get("cost")}
+    # The kernel's own wall clock is the one measurement EVERY driver produces: a harness
+    # that never reports usage still leaves a real duration on the run row.
+    usage = {**(usage or {}), "duration_s": round(time.monotonic() - started, 3)}
     return {"exit_code": exit_code, "envelope": envelope, "log_path": str(log_path), "stdout_tail": stdout[-4000:],
             "stderr_tail": stderr[-2000:], "usage": usage, "envelope_source": source or "none"}
 

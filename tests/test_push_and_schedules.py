@@ -1387,5 +1387,46 @@ class NotifyTransport(LaneCase):
         self.assertIn("backlog row", got["digest"])
 
 
+class DriverTelemetry(LaneCase):
+    """~99% of runs recorded NULL telemetry: drivers that never print a usage summary left
+    `tokens_*`, `tool_calls` and `duration_s` empty, so loop and token optimization had no
+    sample. `duration_s` is now measured by the kernel's own wall clock around the harness
+    — populated for EVERY driver, reported or not — and the script lane records its zeros
+    honestly instead of looking like an unmeasured body run."""
+
+    def test_a_driver_that_reports_no_usage_still_records_its_duration(self):
+        self.install_fake_driver("fake")          # mode "ok": no usage line, no summary
+        self.add(dept="eng")
+        self.k.dispatch(self.hod, "plan")
+        row = self.k.wconn.execute("SELECT duration_s, tokens_in FROM runs").fetchone()
+        self.assertIsNotNone(row["duration_s"], "wall-clock duration is always measured")
+        self.assertGreater(row["duration_s"], 0)
+
+    def test_a_driver_run_records_usage_and_duration_together(self):
+        self.install_fake_driver("fake", result="stdout-json", mode="wrapped")
+        self.add(dept="eng")
+        self.k.dispatch(self.hod, "plan")
+        row = self.k.wconn.execute(
+            "SELECT tokens_in, tokens_out, duration_s FROM runs").fetchone()
+        self.assertEqual((row["tokens_in"], row["tokens_out"]), (120, 7))
+        self.assertGreater(row["duration_s"], 0, "the harness's tokens AND the kernel's clock")
+
+    def test_the_script_lane_records_duration_and_explicit_zeros(self):
+        w = self.k.work.script_work(title="tick", intent="run date", command="true",
+                                    dept="eng", approver="chair", decided_by=None)
+        # approve the script work's plan through the ordinary approve stage
+        appr = [s for s in self.k.work.stages(w["id"]) if s["stage"] == "approve"]
+        self.assertTrue(appr, "a script work still earns a real approval")
+        self.k.approve(appr[0]["id"])
+        self.k.run_script()
+        row = self.k.wconn.execute(
+            "SELECT duration_s, tokens_in, tokens_out, tool_calls FROM runs "
+            "WHERE kind='execute'").fetchone()
+        self.assertIsNotNone(row, "the script stage ran")
+        self.assertGreater(row["duration_s"], 0)
+        self.assertEqual((row["tokens_in"], row["tokens_out"], row["tool_calls"]), (0, 0, 0),
+                         "a deterministic command consumed no tokens and called no tools")
+
+
 if __name__ == "__main__":
     unittest.main()
