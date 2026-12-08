@@ -478,6 +478,16 @@ DEFAULT_CONFIG = {
     # act (`holon approval expire-stale`) until an operator names a number. Chair-routed
     # approvals are never expired either way.
     "graph": {"approval_stale_ttl_h": 0},
+    # The breaker's unbound-gate recovery (2026-12-08). A gate whose failure class the Chair never
+    # bound (`class_checks` unset or silent for it) carries `check_id` NULL, and `enter_probing`
+    # refuses to open a gate that names no repair -- so without this every such gate waited on a
+    # per-subject `holon lifecycle release`, forever, for faults that were transient. The sweep
+    # below gives each unbound gate a BUDGET of automatic probes: the probe IS the test, and a
+    # subject that fails every probe stays gated for the Chair. `unbound_probe_max = 0` turns the
+    # sweep off (the pre-2026-12-08 behaviour: Chair release is the only exit).
+    "breaker": {"class_checks": {},
+                "unbound_probe_after_s": 900, "unbound_probe_max": 3,
+                "unbound_probe_batch": 10},
     # M-4: memory's own logs. 0 = keep, like every other window here; the Chair names one.
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,

@@ -1,0 +1,25 @@
+-- A gate with no bound check gets a BOUNDED number of automatic probes (2026-12-08).
+--
+-- WHY. `check_id` names the `[checks.class]` entry whose passing re-arms a gate, and
+-- `enter_probing` refuses a row whose `check_id` is blank -- correctly, because a gate that opens
+-- on nothing is the old clock-ladder's failure. But a gate opened by a failure whose class the
+-- Chair never bound (`[breaker] class_checks` unset or silent for that class) carries NULL
+-- forever: measured live 2026-12-08, 129 gated rows with `check_id IS NULL` holding claimable
+-- work, every one releasable only by `holon lifecycle release` -- one Chair decision per subject,
+-- forever, for faults that were transient.
+--
+-- THE FIX IS A BUDGET, NOT A CLOCK. `auto_probes` counts how many times the heartbeat's
+-- `auto_probe_unbound` sweep has released THIS gate to one probe with no bound check. The sweep
+-- releases at most `[breaker] unbound_probe_max` per gate, each after
+-- `[breaker] unbound_probe_after_s` of cooldown measured from `gated_at` (which
+-- `record_probe_failure` refreshes, so a failed probe restarts the wait rather than refunding
+-- it). A probe that succeeds clears the row; a probe that fails re-locks through the same
+-- `record_probe_failure` every probe uses; a probe that never runs reverts through
+-- `revert_stale_probes` and the cooldown starts again. When the budget is spent the gate stays
+-- `gated` -- a subject that failed every probe is genuinely broken, and `doctor
+-- breaker.unreleasable` keeps reporting it until a check is bound or the Chair releases it.
+--
+-- WHY A COLUMN AND NOT A NOTE PARSE. The count is read by the sweep's WHERE clause on every
+-- heartbeat; a number inside `note` is prose, and prose is not a budget.
+
+ALTER TABLE automation_gates ADD COLUMN auto_probes INTEGER NOT NULL DEFAULT 0;

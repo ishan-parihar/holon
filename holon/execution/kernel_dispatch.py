@@ -822,6 +822,16 @@ class DispatchMixin:
         # enough to notice.
         if self.work.breaker is not None:
             _housekeep("revert_stale_probes", self.work.breaker.revert_stale_probes)
+            # An UNBOUND gate (check_id NULL -- the class was never bound in `[breaker]
+            # class_checks`) can never re-arm on a check, so without this sweep it waited on a
+            # per-subject Chair release forever. The sweep grants each one a bounded budget of
+            # automatic probes; the probe is the test, and a subject that fails every probe stays
+            # gated. Config: `[breaker] unbound_probe_{after_s,max,batch}`.
+            _bcfg = self.config.get("breaker", {}) or {}
+            _housekeep("auto_probe_unbound", lambda: self.work.breaker.auto_probe_unbound(
+                after_s=int(_bcfg.get("unbound_probe_after_s", 900) or 0),
+                max_probes=int(_bcfg.get("unbound_probe_max", 3) or 0),
+                batch=int(_bcfg.get("unbound_probe_batch", 10) or 0)))
         # BEFORE anything claims: a stage whose work is already closed can never land, and a
         # board that offers it wastes a dispatch and a body's run. Measured live 2026-11-14:
         # 883 of 2,106 ready stages were orphaned this way.
