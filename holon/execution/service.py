@@ -611,7 +611,14 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         if not bound:
             return []
         out: list[dict] = []
+        # class_checks is class -> check NAME, and two classes may name the same repair
+        # (`permission` and `tools_refused` are one boundary family). The check's answer cannot
+        # differ between them, so it runs ONCE per sweep -- iterating the mapping naively ran a
+        # shared probe twice every heartbeat.
+        by_name: dict[str, str] = {}
         for failure_class, name in sorted(bound.items()):
+            by_name.setdefault(name, failure_class)
+        for name, failure_class in sorted(by_name.items()):
             spec = classes.get(name)
             if not spec:
                 # A name nothing runs. Reported once, as a doctor finding would be, rather than

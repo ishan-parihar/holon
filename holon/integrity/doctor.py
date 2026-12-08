@@ -3267,6 +3267,12 @@ def run(k) -> list[dict]:
     covered = [Path(x).expanduser().resolve() for group in (k.config.get("scope", {}).get("roots") or [],
                *(d.get("roots") or [] for d in (k.config.get("scope", {}).get("dept") or {}).values()))
                for x in group]
+    # `[scope] readonly` is the third declaration surface: directories the operator names as
+    # instance-owned but grants NO agent reach — archive/, state/, supervisor/ and their
+    # kin. Doctor counts them as declared (no `scope.stray`), and deliberately nothing else
+    # reads the key: it is a statement about placement, not a permission.
+    covered += [Path(x).expanduser().resolve()
+                for x in (k.config.get("scope", {}).get("readonly") or [])]
     # AND WHAT THE RUNNER WAS ACTUALLY GRANTED, WHICH IS A SECOND AND EQUAL DECLARATION. The read
     # above consults `[scope]` only, and on the live instance that table is EMPTY -- 0 roots -- while
     # the isolation plan grants 30+ instance subpaths, `venv/` and `scripts/` among them. So the
