@@ -712,10 +712,26 @@ class Work:
             cls, evidence = failure.classify_log(run.get("log_path"))
             if cls == "result_landed":
                 status = "succeeded"
+        ended = now()
+        # WALL-CLOCK DURATION ON EVERY TERMINAL CLOSE. `set_run_usage` only runs on the submit
+        # path, so a run closed by the lease sweep, an abandon or a crash recorded NULL
+        # `duration_s` -- measured live 2026-12-08, every recent `timeout` run was telemetry-blind.
+        # started_at -> ended_at is the kernel's own clock and needs no self-report; coalesce
+        # keeps a driver-measured value when one was written first.
+        dur = None
+        try:
+            from datetime import datetime, timezone
+            t0 = datetime.fromisoformat((run.get("started_at") or "").replace("Z", "+00:00"))
+            t1 = datetime.fromisoformat(ended.replace("Z", "+00:00"))
+            dur = max(0.0, (t1 - t0).total_seconds())
+        except (TypeError, ValueError):
+            dur = None
         self.conn.execute(
             "UPDATE runs SET status=?, ended_at=?, exit_code=?, tokens_in=coalesce(?, tokens_in),"
-            " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost) WHERE id=?",
-            (status, now(), exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"), metrics.get("cost"), run_id))
+            " tokens_out=coalesce(?, tokens_out), cost=coalesce(?, cost),"
+            " duration_s=coalesce(duration_s, ?) WHERE id=?",
+            (status, ended, exit_code, metrics.get("tokens_in"), metrics.get("tokens_out"),
+             metrics.get("cost"), dur, run_id))
         if cls is not None:
             # Why it failed, read from the harness's own log while the log is still the record of
             # the run. A run row that said only "failed" made every reader go to the log file
