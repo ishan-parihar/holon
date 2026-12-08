@@ -191,15 +191,25 @@ def _lineage(home: Home, project_ref: str | None, bundle: Bundle) -> None:
     bundle.add("Why this matters (goal lineage)", "\n".join(lines))
 
 
-def _kb(home: Home, dept: str | None, bundle: Bundle) -> None:
-    """The knowledge bases in reach, each as its `genome wake` cut to kb.WAKE_CAP (plan K4).
+def _kb(home: Home, dept: str | None, bundle: Bundle, query: str = "") -> None:
+    """The knowledge bases in reach: a routing map, each KB's `genome wake` cut to
+    kb.WAKE_CAP, and task-matched `ask --index` hits (plan K4, nested-genome upgrade).
 
-    Two families, in one section: the department's own KBs, and the organization's — whose `wake`
-    is the register's open items and the repo's health, computed for free by the tooling and
-    previously absent from every brief (F6, 2026-10-21 reachability audit). A body working in this
-    repository now sees what this repository knows about its own state beside its department's."""
+    The routing map is the anti-blind-search contract: every agent sees each KB's slug,
+    scope binding and the exact one-call hint (`holon kb run <slug> ask "<q>"`) instead of
+    guessing or burning tool calls. The hits section is the task-matched retrieval across
+    org + department scopes — entity/edge synthesis the wake garnish cannot carry. Both
+    degrade to silence on a broken registry, never to a dead brief."""
     parts = []
     try:
+        rows = kb.routing(home)
+        if rows:
+            lines = []
+            for r in rows[:10]:
+                idx = "" if r["indexed"] else " (unindexed — `ask` still answers)"
+                lines.append(f"- kb/{r['slug']} [{r['dept']}{idx}] — "
+                             f"`holon kb run {r['slug']} ask \"<question>\"`")
+            parts.append("Routing (one call per KB):\n" + "\n".join(lines))
         if dept:
             dept_text = kb.wake_for_dept(home, dept)
             if dept_text:
@@ -212,7 +222,15 @@ def _kb(home: Home, dept: str | None, bundle: Bundle) -> None:
     except (ValueError, OSError) as e:  # KbError and a malformed registry are both ValueErrors
         bundle.degraded.append(f"knowledge bases unavailable: {e}")
         return
-    bundle.add("Knowledge bases (your department, then the organization)", "\n\n".join(parts))
+    bundle.add("Knowledge bases (routing, your department, then the organization)", "\n\n".join(parts))
+    if query:
+        try:
+            hits = kb.search(home, query, dept=dept, k=4)
+        except Exception:
+            hits = []
+        if hits:
+            bundle.add("Knowledge hits (genome ask --index)", "\n".join(
+                f"- [{h['kb']}] {h['kind']} {h['where']}: {h['text']}" for h in hits))
 
 
 def _logbook(home: Home, text: str, bundle: Bundle, limit: int = 5) -> None:
@@ -667,7 +685,7 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     if eps:
         b.add("Related past work", "\n".join(f"- {e['ts'][:10]} {e['digest']}" for e in eps))
     _logbook(home, text, b)
-    _kb(home, task_dept, b)
+    _kb(home, task_dept, b, query=text)
 
     # 7. precedent: what the organization already learned about this work's mechanisms (the Chair's
     # 2026-10-25 red-team ruling: the ledger and design records are the organization's hard-won
