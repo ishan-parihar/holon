@@ -2132,7 +2132,8 @@ def run(k) -> list[dict]:
         # `holon lifecycle release` would clear them -- a command that answers "is not gated at
         # plan; nothing to release" for exactly those rows. MEASURED 2026-11-24: 64 rows reported,
         # 57 of them gates, and release refused the other 7 by design.
-        _rows = q("SELECT subject_key, stage, mode, check_id, state FROM automation_gates")
+        _rows = q("SELECT subject_key, stage, mode, check_id, state, auto_probes "
+                  "FROM automation_gates")
         _gated = [g for g in _rows if (g[4] or "") in ("gated", "probing")]
         _streaks = len(_rows) - len(_gated)
         _bound = int((k.config.get("breaker", {}) or {}).get("class_checks", {}) and
@@ -2142,16 +2143,31 @@ def run(k) -> list[dict]:
         if _nocheck:
             _keys = ", ".join(sorted({f"{g[0].split(':')[0]}:" for g in _nocheck}))
             _modes = ", ".join(sorted({str(g[2] or "?") for g in _nocheck}))
+            # A gate with no bound check is not fully unreleasable any more: since 2026-12-08 the
+            # heartbeat's `auto_probe_unbound` sweep grants each one a bounded budget of automatic
+            # probes (`[breaker] unbound_probe_{after_s,max,batch}`), because the probe IS the test
+            # for a transient fault. What remains true -- and what this check still names -- is that
+            # such a gate cannot re-arm on a VERIFIED repair: it has no check to pass. A subject
+            # that spends its whole auto-probe budget stays gated, and `holon lifecycle release` or
+            # a `class_checks` binding is still the way out. The count below is the UNBOUND
+            # population, auto-probe budget or not: it is the population with no repair statement.
+            _maxp = int((k.config.get("breaker") or {}).get("unbound_probe_max", 3) or 0)
+            _spent = sum(1 for g in _nocheck
+                         if _maxp <= 0 or int(g[5] or 0) >= _maxp) if len(_nocheck[0]) > 5 else 0
             add("error", "breaker.unreleasable",
                 f"{len(_nocheck)} automation gate(s) have no bound check, so none can re-arm "
-                f"automatically: `[breaker] class_checks` is {_bound and f'set for {_bound} class(es)' or 'UNSET'} "
-                f"and no gate carries a `check_id` (subjects {_keys}; modes {_modes}). The only exit "
-                f"is `holon lifecycle release`. A gate carries the check name only at the moment it "
+                f"on a verified repair: `[breaker] class_checks` is {_bound and f'set for {_bound} class(es)' or 'UNSET'} "
+                f"and no gate carries a `check_id` (subjects {_keys}; modes {_modes}). "
+                + (f"{_spent} of them have spent their auto-probe budget "
+                   f"(`[breaker] unbound_probe_max={_maxp}`); the rest are probing automatically. "
+                   if _maxp > 0 else "")
+                + f"The exits are `holon lifecycle release`, a `class_checks` binding, or the "
+                f"bounded auto-probe sweep. A gate carries the check name only at the moment it "
                 f"opens, so rows that PREDATE a binding keep a NULL `check_id` -- the binding fixes "
                 f"future gates, not the ones already open. Check first whether the class is bound "
                 f"({_bound and 'yes' or 'no'}); if it is, these {len(_nocheck)} predate it and need "
-                f"`holon lifecycle release`, not another binding. Otherwise bind the class (BYLAWS §6) "
-                f"and the next failure will carry it."
+                f"`holon lifecycle release` or the auto-probe budget, not another binding. "
+                f"Otherwise bind the class (BYLAWS §6) and the next failure will carry it."
                 + (f" ({_streaks} further row(s) are `retrying` streaks, not gates -- they hold "
                    f"nothing and release refuses them by design, so they are not counted here.)"
                    if _streaks else ""))

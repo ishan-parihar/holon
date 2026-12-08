@@ -588,6 +588,59 @@ class Breaker:
                 (now(), f"{by} bulk-released an orphan gate (no bound check)", subject))
         return [r[0] for r in rows]
 
+    # ── bounded auto-probing: the unbound gate's way back ────────────────────────
+    #
+    # A gate with `check_id IS NULL` cannot re-arm on a verified repair, because no check was ever
+    # bound to it -- and `enter_probing` refuses to open a gate that names no repair, which is
+    # correct. What was missing is the OTHER honest exit: the probe IS the test. A subject whose
+    # fault was transient (a route timeout, a crashed dispatch, a schedule that was paused) is
+    # healthy again without anyone having written a check for it, and the only way to learn that
+    # is to let one run through and watch. Measured live 2026-12-08: 129 gated rows with a NULL
+    # `check_id` holding claimable work, every one waiting on a per-subject Chair release.
+    #
+    # So an unbound gate gets a BUDGET of automatic probes, not a clock-ladder: at most
+    # `max_probes` releases, each only after `after_s` seconds in `gated` (measured from
+    # `gated_at`, which a failed probe refreshes -- the cooldown restarts rather than refunding).
+    # A successful probe clears the row through `record_success`; a failed one re-locks through
+    # `record_probe_failure`; a probe that never runs reverts through `revert_stale_probes`. When
+    # the budget is spent the gate stays gated and `doctor breaker.unreleasable` keeps naming it:
+    # a subject that failed every probe is broken, not unlucky, and that is a Chair decision.
+
+    def auto_probe_unbound(self, *, after_s: int = 900, max_probes: int = 3,
+                           batch: int = 10) -> list[str]:
+        """Release up to `batch` unbound gated rows to one probe each. Returns the subject keys.
+
+        "Unbound" is `check_id IS NULL OR ''` -- the rows `enter_probing` can never open, because
+        nothing was ever named as their repair. A bound gate is untouched: its check is the
+        statement of what must be repaired, and probing it without that check passing would be
+        the clock-ladder again.
+
+        `gated_at` is the cooldown's clock, and it is refreshed by `record_probe_failure` and by
+        `revert_stale_probes`, so a probe that failed or never ran waits the full `after_s` again
+        before the next automatic try. `auto_probes` is the budget: incremented here, at the
+        moment the probe is granted, so a probe that dies before it runs still spent one --
+        otherwise a wedged subject would re-arm every cooldown forever.
+        """
+        if max_probes <= 0 or batch <= 0:
+            return []
+        cutoff = db_ago(int(after_s))
+        rows = self.conn.execute(
+            "SELECT subject_key, stage, auto_probes FROM automation_gates "
+            "WHERE state='gated' AND (check_id IS NULL OR check_id='') "
+            "AND auto_probes < ? AND gated_at IS NOT NULL AND gated_at <= ? "
+            "ORDER BY gated_at LIMIT ?",
+            (int(max_probes), cutoff, int(batch))).fetchall()
+        out = []
+        for r in rows:
+            n = int(r["auto_probes"] or 0) + 1
+            self.conn.execute(
+                "UPDATE automation_gates SET state='probing', probe_at=?, auto_probes=?, "
+                "note=coalesce(note,'')||? WHERE subject_key=? AND stage=?",
+                (now(), n, f" | auto-probe {n} of {int(max_probes)} (no bound check)",
+                 r["subject_key"], r["stage"]))
+            out.append(r["subject_key"])
+        return out
+
 # ── the join from a run to its subject ────────────────────────────────────────
 #
 # The breaker is keyed on what keeps failing, and a run does not know what that is: it knows its
