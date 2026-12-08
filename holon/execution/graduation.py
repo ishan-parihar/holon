@@ -122,6 +122,14 @@ def scan(k) -> dict:
 
     # score by REAL execution telemetry: runs that exercised this capability's work
     tel = telemetry(k)
+    gov = (getattr(k, "config", None) or {}).get("governance") or {}
+    # The admission bar the auditor re-applies (`[governance] graduate_*`): a candidate queues
+    # only when it could survive the audit — enough runs, cross-department reuse OR proven
+    # recurring stability, and a clean scrub. Queueing noise the auditor must reject wastes the
+    # queue the Chair reads.
+    min_runs = int(gov.get("graduate_min_runs") or 3)
+    min_reuse = int(gov.get("graduate_min_reuse") or 2)
+    recurring = int(gov.get("graduate_recurring_runs") or 50)
     candidates, rejected = [], []
     for r in rows:
         runs = tel.get(r["name"], 0)
@@ -131,7 +139,8 @@ def scan(k) -> dict:
                       + (int(math.log2(runs + 1)) if runs else 0)
                       - (10 if r["blockers"] else 0))
         r.pop("_text", None)
-        if r["portable"] and r["score"] > 0 and runs > 0:
+        if (r["portable"] and r["score"] > 0 and runs >= min_runs
+                and (r["reuse"] >= min_reuse or runs >= recurring)):
             candidates.append(r)
         else:
             rejected.append(r)
@@ -191,3 +200,152 @@ def sweep(k) -> dict:
         queued.append(item["id"])
     return {"scanned": len(proposal["scanned_rows"]), "candidates": len(proposal["candidates"]),
             "queued": queued, "already_queued": len(proposal["candidates"]) - len(queued)}
+
+
+# ── The autonomous merge-audit auditor ────────────────────────────────────────
+# A graduation review has no branch to land (`workspace.decide_merge_audit` records the
+# verdict only), so the auditor's job is the verdict plus — for skills proven across
+# departments — the file-level promotion into the org-wide `skills/<name>/` layer, which
+# is instance-local, reversible, and the loader's own third tier.
+
+# Surfaces a graduation may never auto-approve: a proposal into the kernel's own
+# execution/security/integrity/vendor/cli trees is a Chair call even when the scrub is
+# clean. Capability surfaces (skills, unit manifests, department scripts) are not here.
+_KERNEL_CORE = ("holon/core/", "holon/execution/", "holon/integrity/", "holon/security/",
+                "holon/mcp", "holon/vendor/", "holon/cli/", "holon/capabilities/memory",
+                "holon/capabilities/security", "holon/capabilities/context")
+
+
+def _current_text(home: Path, cand: dict) -> str | None:
+    """The candidate's CURRENT bytes, re-read at audit time (it may have drifted since queueing)."""
+    kind, name = cand.get("kind"), str(cand.get("name") or "")
+    try:
+        if kind == "skill":
+            files = [p for p in (home / "skills").glob(f"@*/{name}/**/*") if p.is_file()]
+            return "\n".join(p.read_text(errors="replace") for p in files) if files else None
+        if kind == "unit":
+            p = home / "bylaws" / "units" / f"{name}.toml"
+            return p.read_text(errors="replace") if p.is_file() else None
+        if kind == "script":
+            dept, _, stem = name.partition("/")
+            p = home / "departments" / dept / "scripts" / f"{stem}.py"
+            return p.read_text(errors="replace") if p.is_file() else None
+        if kind == "automation":
+            return json.dumps(cand, default=str)
+    except OSError:
+        return None
+    return None
+
+
+def _source_alive(home: Path, cand: dict) -> bool:
+    return _current_text(home, cand) is not None
+
+
+def _promote_skill(home: Path, cand: dict) -> dict:
+    """Copy each `@dept/<name>` layer into the org-wide `skills/<name>/` layer.
+
+    The copy is a plain directory tree — rollback is removing it, and the department
+    layers it was merged from are never touched. A pre-existing org-wide layer is a
+    conflict the auditor holds rather than overwrites; post-promotion smoke is that a
+    `SKILL.md` resolves inside the new layer.
+    """
+    import shutil
+    name = str(cand.get("name") or "")
+    srcs = sorted((home / "skills").glob(f"@*/{name}"))
+    dest = home / "skills" / name
+    if not srcs:
+        return {"promoted": False, "reason": "no department layers found"}
+    if dest.exists():
+        return {"promoted": False, "reason": "org-wide layer already exists (conflict — held)"}
+    try:
+        for s in srcs:
+            for f in sorted(s.rglob("*")):
+                if f.is_file():
+                    rel = f.relative_to(s)
+                    (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (dest / rel).write_bytes(f.read_bytes())
+    except OSError as e:
+        shutil.rmtree(dest, ignore_errors=True)
+        return {"promoted": False, "reason": f"copy failed, rolled back: {e}"}
+    if not any(dest.rglob("SKILL.md")):
+        shutil.rmtree(dest, ignore_errors=True)
+        return {"promoted": False, "reason": "no SKILL.md after copy, rolled back"}
+    return {"promoted": True, "to": f"skills/{name}", "layers": len(srcs)}
+
+
+def _graduation_verdict(k, cand: dict, *, min_runs: int, min_score: float,
+                        recurring_runs: int, min_reuse: int) -> tuple[str, str]:
+    """approve / reject / hold for one pending graduation item, deterministically."""
+    kind, name = cand.get("kind"), str(cand.get("name") or "?")
+    proposed = str(cand.get("proposed") or "")
+    if any(proposed.startswith(p) for p in _KERNEL_CORE):
+        return "hold", f"kernel-core surface {proposed} — Chair call"
+    text = _current_text(k.home.root, cand)
+    if text is None:
+        return "reject", f"{kind}:{name} source artifact no longer exists"
+    blockers = _scrub_clean(text)
+    if blockers:
+        return "reject", f"{kind}:{name} scrub regression: {'; '.join(blockers)}"
+    if not cand.get("portable"):
+        return "reject", f"{kind}:{name} was not portable at queue time"
+    runs, score = int(cand.get("runs") or 0), float(cand.get("score") or 0)
+    reuse = int(cand.get("reuse") or 0)
+    if runs < min_runs:
+        return "reject", f"{kind}:{name} runs {runs} < {min_runs}"
+    if score < min_score:
+        return "reject", f"{kind}:{name} score {score:.0f} < {min_score}"
+    if reuse < min_reuse and runs < recurring_runs:
+        return "reject", (f"{kind}:{name} single-scope (reuse={reuse}) and runs {runs} "
+                          f"< recurring bar {recurring_runs}")
+    return "approve", (f"{kind}:{name} runs={runs} score={score:.0f} reuse={reuse} "
+                       f"— admission bar met")
+
+
+def audit(k) -> dict:
+    """Sweep pending `kind: graduation` merge-audits and decide them autonomously.
+
+    Deterministic conformance only — the source must still exist, still scrub clean,
+    and still clear the `[governance] graduate_*` bar. Verified cross-department skills
+    are promoted into the org-wide layer before the verdict lands; units and scripts get
+    the verdict only (their promotion is a distribution release, a separate act). Kernel-
+    core proposals and org-wide-layer conflicts stay pending for the Chair.
+    """
+    from holon.execution import workspace
+    gov = (getattr(k, "config", None) or {}).get("governance") or {}
+    min_runs = int(gov.get("graduate_min_runs") or 3)
+    min_score = float(gov.get("graduate_min_score") or 8)
+    recurring_runs = int(gov.get("graduate_recurring_runs") or 50)
+    min_reuse = int(gov.get("graduate_min_reuse") or 2)
+    out: dict = {"approved": [], "rejected": [], "held": [], "promoted": []}
+    home = k.home.root
+    for item in workspace.list_merge_audits(k.home.runtime_dir):
+        if item.get("status") != "pending" or item.get("kind") != "graduation":
+            continue
+        cand = item.get("candidate") or {}
+        verdict, why = _graduation_verdict(k, cand, min_runs=min_runs, min_score=min_score,
+                                           recurring_runs=recurring_runs, min_reuse=min_reuse)
+        label = f"{cand.get('kind')}:{cand.get('name')}"
+        if verdict == "hold":
+            out["held"].append({"id": item["id"], "candidate": label, "reason": why})
+            continue
+        if verdict == "reject":
+            workspace.decide_merge_audit(k.home.runtime_dir, item["id"], approve=False,
+                                         actor="auditor:graduation", note=why)
+            out["rejected"].append({"id": item["id"], "candidate": label, "reason": why})
+            continue
+        promo: dict = {}
+        if cand.get("kind") == "skill" and int(cand.get("reuse") or 0) >= min_reuse:
+            promo = _promote_skill(home, cand)
+            if not promo.get("promoted") and "conflict" in str(promo.get("reason")):
+                out["held"].append({"id": item["id"], "candidate": label,
+                                    "reason": promo["reason"]})
+                continue
+        workspace.decide_merge_audit(k.home.runtime_dir, item["id"], approve=True,
+                                     actor="auditor:graduation",
+                                     note=f"{why}; promotion={promo or 'verdict-only'}")
+        rec = {"id": item["id"], "candidate": label}
+        out["approved"].append(rec)
+        if promo.get("promoted"):
+            rec["promoted_to"] = promo["to"]
+            out["promoted"].append(rec)
+    return out

@@ -1663,6 +1663,66 @@ class HousekeepingMixin:
                                        (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
                 if rep.get("queued"):
                     out.append({"graduate": rep})
+        # The merge-audit auditor rides its own cadence (`[cadence] merge_audit_every_h`,
+        # daily by default): it decides pending `kind: graduation` reviews — approve with
+        # instance-local skill promotion, reject noise, hold kernel-core — so the queue the
+        # sweep feeds does not pile up ahead of a human. Critical merges (kind != graduation)
+        # are untouched: those stay the Chair's.
+        m_every_h = float((self.config.get("cadence") or {}).get(
+            "merge_audit_every_h", 24) or 0)
+        if m_every_h > 0:
+            last = self._setting("merge_audit_ts")
+            if not last or last <= (now - timedelta(hours=m_every_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"):
+                from holon.execution import graduation
+                rep = graduation.audit(self)
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('merge_audit_ts', ?)",
+                                       (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+                if any(rep.values()):
+                    out.append({"merge_audit": {k2: len(v) for k2, v in rep.items()}})
+        # Bounded earned demotions (`[governance] authority_demote_ttl_h`): an expired
+        # per-class `demoted:` row stops shadowing the approver's `*` ceiling, and the ready
+        # approvals it was holding re-derive to the authority that now applies.
+        ttl_h = float((self.config.get("governance") or {}).get("authority_demote_ttl_h", 0) or 0)
+        if ttl_h > 0:
+            expired = self.org.sweep_authority(ttl_h)
+            if expired:
+                moved = self.reroute_approvals(actor="kernel")
+                out.append({"authority_expired": expired, "rerouted": len(moved)})
+        # Policy-gated internal approvals (`[governance] internal_approve_*`): routine plans at
+        # or under the grade ceiling inside the named classes are decided by the policy, with
+        # `policy:internal_approve` as the recorded decider — the same escape
+        # `operation_auto_approve` uses. Anything that would arm an operation, split a
+        # decomposition, or carry an `apply` payload is held for a person: auto-approving those
+        # would bypass the gate the payload exists to pass through.
+        gov = self.config.get("governance") or {}
+        max_grade = int(gov.get("internal_approve_max_grade", 0) or 0)
+        classes = list(gov.get("internal_approve_classes") or [])
+        if max_grade > 0 and classes:
+            marks = ",".join("?" * len(classes))
+            rows = self.wconn.execute(
+                "SELECT id, grade, coalesce(task_class,'*') AS tc FROM tasks "
+                "WHERE stage='approve' AND status='ready' AND grade<=? "
+                f"AND coalesce(task_class,'*') IN ({marks}) ORDER BY grade, created_at",
+                [max_grade, *classes]).fetchall()
+            decided = 0
+            for r in rows[:25]:  # bounded per cycle: the sweep cannot spend the queue in one pass
+                try:
+                    plan = self.work.plan_for_approval(r["id"])
+                    body = (plan.get("output") or {}).get("body") or {}
+                    if body.get("apply") or body.get("command") or body.get("cron") \
+                            or body.get("kind") == "decompose":
+                        continue
+                    self.decide(r["id"], "approve",
+                                f"auto-approved by [governance] internal_approve: "
+                                f"G{r['grade']} {r['tc']} inside the pre-authorized classes",
+                                decider="policy:internal_approve")
+                    decided += 1
+                except Exception:
+                    continue  # a row that cannot be decided stays for its approver
+            if decided:
+                out.append({"internal_approve": decided, "scanned": len(rows)})
         return out
 
     def _efficiency_quarantined(self, slug: str, name: str) -> bool:

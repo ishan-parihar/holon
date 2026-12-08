@@ -483,7 +483,32 @@ DEFAULT_CONFIG = {
     # script lane AND a command the outside-reach witnesses cleared AND judged internal — the
     # class a delegated queue was measured to starve (2026-12-07). False = every operation waits
     # for its approver, which is every instance that never names the key.
-    "governance": {"operation_auto_approve": False},
+    "governance": {"operation_auto_approve": False,
+                   # The graduation auditor's admission bar (`graduation.audit`/`scan`):
+                   # minimum distinct runs, minimum score, and the reuse-or-recurring rule —
+                   # a candidate queues and auto-approves only with `graduate_min_reuse`
+                   # departments behind it OR `graduate_recurring_runs` proven runs.
+                   # `graduate_min_score` is the auditor's floor; `scan` keeps its own
+                   # score>0 shape and lets the auditor be the stricter gate.
+                   "graduate_min_runs": 3, "graduate_min_score": 8,
+                   "graduate_min_reuse": 2, "graduate_recurring_runs": 50,
+                   # Bounded earned demotions: a per-class `demoted:` authority row shadows the
+                   # approver's `*` ceiling (`authority_of` reads the class row first), so without
+                   # an expiry a demotion bounces every higher-grade plan in that class up to the
+                   # CEO/Chair forever. Past this TTL the row is deleted and the wildcard applies
+                   # again (`Org.sweep_authority`); the demotion still counts in the track record.
+                   # Hours; 0 = off. 168 = one week — long enough to matter, short enough that a
+                   # stale shadow cannot hold a department's approvals hostage.
+                   "authority_demote_ttl_h": 168,
+                   # Policy-gated internal approvals: a ready `approve` row at or under
+                   # `internal_approve_max_grade` in one of `internal_approve_classes` is
+                   # decided by the policy itself (`policy:internal_approve`), not queued for
+                   # a seat that may not exist. 0 = off — the file's convention. Plans that
+                   # would arm an operation or split a decomposition are never auto-decided:
+                   # the gate reads the plan body and holds anything carrying `apply`,
+                   # `command`, `cron`, or kind `decompose`.
+                   "internal_approve_max_grade": 0,
+                   "internal_approve_classes": ["improvement", "incident"]},
     # The breaker's unbound-gate recovery (2026-12-08). A gate whose failure class the Chair never
     # bound (`class_checks` unset or silent for it) carries `check_id` NULL, and `enter_probing`
     # refuses to open a gate that names no repair -- so without this every such gate waited on a
@@ -572,8 +597,13 @@ DEFAULT_CONFIG = {
                 # The graduation sweep's own cadence, weekly by default: `cap graduate` scans
                 # the filesystem AND the telemetry tables, which is cheap but pointless hourly —
                 # a capability earns its telemetry over days. Proposals land in `merge-audit
-                # list`; nothing merges without the auditor.
-                "graduate_sweep_every_h": 168},
+                # list`; the auditor below decides them.
+                "graduate_sweep_every_h": 168,
+                # The autonomous merge-audit auditor's cadence (daily): it decides pending
+                # `kind: graduation` reviews against the `[governance] graduate_*` bar —
+                # approve + promote verified cross-dept skills, reject noise, hold kernel-core.
+                # Critical (non-graduation) merges are never touched. 0 = off.
+                "merge_audit_every_h": 24},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,

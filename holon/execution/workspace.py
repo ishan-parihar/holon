@@ -453,6 +453,17 @@ def decide_merge_audit(runtime_dir: str | Path, audit_id: str, *, approve: bool,
     item = json.loads(path.read_text())
     if item.get("status") != "pending":
         raise WorkspaceError(f"merge audit {audit_id} is already {item.get('status')}")
+    if item.get("kind") == "graduation":
+        # A graduation review has no branch to land: `repo` is the PROPOSED destination path,
+        # `commit` is "", and `work_id` is None. Approving records the verdict; the file-level
+        # promotion (or the distribution release) is the caller's separate act — which is also
+        # why this path exists: running the git merge on a graduation item used to fail on a
+        # path that is not a repository, so the queue could never be drained through the CLI.
+        item.update(status="approved" if approve else "rejected", decided_by=actor,
+                    decided_at=time.time(), note=note,
+                    result={"promoted": False, "review": "approved" if approve else "rejected"})
+        path.write_text(json.dumps(item, indent=2))
+        return item
     result: dict = {"promoted": False, "reason": "rejected"}
     if approve:
         with repository_lock(repo_lock_path(runtime_dir, item["repo"])):
