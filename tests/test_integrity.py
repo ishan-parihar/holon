@@ -2823,6 +2823,20 @@ class Operations(KernelCase):
         self.assertEqual([t for t in backup.unnamed_trees(self.k) if t == "automation-state"], [],
                          "and carrying it is what clears the finding")
 
+    def test_the_automations_tree_is_carried_as_instance_state(self):
+        """`automations/internalized/` holds the declarative entrypoints `automation internalize`
+        writes — the durable record of what was internalized and why. An instance whose backup
+        dropped them would restore schedules pointing at TOML that no longer exists. The tree
+        rode the derivation already (any unheard-of top-level tree is carried); it is named in
+        TREES so the fixed set says so too, and this guard keeps it named."""
+        from holon.integrity import backup
+        auto = self.home.root / "automations" / "internalized"
+        auto.mkdir(parents=True)
+        (auto / "sys-job.toml").write_text("# entrypoint\n")
+        self.assertIn("automations", backup.TREES)
+        self.assertIn("automations", backup.instance_trees(self.k))
+        self.assertEqual([t for t in backup.unnamed_trees(self.k) if t == "automations"], [])
+
 
 
 class Retention(KernelCase):

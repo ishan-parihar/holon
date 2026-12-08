@@ -184,11 +184,14 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[supervisor]` | `drift_check_s` | 10 | how often the supervisor re-reads the code digest; a change on a CLEAN tree (`not code.dirty`) drains active work and reloads the children, permanently clearing `isolation.broker_stale` and stale adapter drift. 0 = never watch |
 | `[supervisor]` | `restart_backoff_s`, `restart_backoff_max_s` | 1, 60 | the base and ceiling of the exponential child-restart backoff (`base * 2**(n-1)`, capped); a crashed child is restarted after this delay |
 | `[supervisor]` | `restart_breaker` | 5 | how many consecutive young crashes trip a child's restart circuit breaker (the child is left stopped, `broken`, rather than crash-looping forever); a child that stayed up past 30 s resets the count |
+| `[supervisor]` | `shutdown_hard_s` | 75 | last-resort stop escape, armed when `SIGTERM`/`SIGINT` first arrives: if `run()` has not finished this many seconds later — e.g. a `tick_fn` sweep that cannot be interrupted mid-flight — the process exits rather than let systemd's `TimeoutStopSec` end the stop with `SIGKILL` (measured live 2026-12-07: a 90 s timeout kill). Keep it comfortably under the unit's `TimeoutStopSec`; `0` disables the escape |
 | `[supervisor]` | `watchdog_every_s` | 0 | how often the supervisor pings `WATCHDOG=1` to systemd; 0 = off — except under an armed systemd watchdog (`WATCHDOG_USEC` exported, as the shipped `holon.service`'s `WatchdogSec` does), where the daemon pings at a quarter of the armed window instead, because 0 there is a guaranteed kill every window; the out-of-tick `holon-watchdog.{service,timer}` is the N-1 liveness backstop either way |
 | `[graph]` | `approval_stale_ttl_h` | 0 (off) | hours a DELEGATED approval (`emp:` approver, still `ready` — never `claimed`, never the Chair) may wait before the heartbeat's expiry sweep retires the row: the approve stage is cancelled with a recorded reason and its work moves to `needs_input` for a fresh plan. 0 = off, the file's convention for an unnamed window — expiry is a Chair act (`holon approval expire-stale`) until an operator names a number. Chair-routed approvals are never eligible: `awaiting_chair` ageing is reported by `graph.approval_stale`, not cleared |
 | `[work]` | `approve_sla_hours` | 0 (off) | hours a plan may sit at `approve` before `holon doctor` warns (`approve.age`), naming the department and the oldest row's age. **Off by default**, for the same reason `[memory] review_days` is: the window is a judgment about how fast this organization's world moves, so the machinery ships and the Chair names the number. Measured 2026-11-26: 23 plans waiting in ONE department, oldest 2026-11-22, and nothing anywhere said so — the 2026-11-25 architecture round named approve-queue starvation the top bottleneck and listed its causes (no criticality key, no parent walk, no authority scope, no notification, no escalation SLA); this row is the last of the five. A check that fired on a window nobody set would fire on the backlog the day it landed, so the default is silence. 0 = off |
 | `[pilot]` | `depts` | [] | pilot departments: anything the grade floor puts at G3 (outside reach) floors at G4 instead — the Chair approves each job, one by one; imported outside-reach operations also start disabled (I1) |
 | `[secrets.dept.<slug>]` | `<ENV VAR>` = path | (none) | a department's secrets (G8): each key names an environment variable and points at a 0600 key file, resolved into the run's environment at claim — the value never lives in config; a key file that cannot be read refuses the run, never runs it with an empty string |
+| `[automations]` | `untracked_timer_prefixes` | `["holon-"]` | the systemd-user timer name prefixes `holon doctor` treats as this estate's business (`automation.untracked_timer`): a live timer matching a prefix that is neither adopted nor one of the kernel's own units is a blind spot the registry exists to name. Instance-specific prefixes — a department's own timer family — belong in the instance's `holon.toml`, never in the kernel's defaults |
+| `[governance]` | `operation_auto_approve` | `false` | pre-authorize ONE narrow class of operations: `risk=low` AND the `script` lane AND a command the outside-reach witnesses cleared AND judged internal AND floor ≤ G2 — the class a delegated approval queue was measured to starve. When on, `operation add` approves such a row itself, recorded `decider="policy:operation_auto_approve"` so the ledger says the POLICY signed, never a person who did not; everything costlier still waits for its approver. Off by default: an instance that never names the key changes nothing |
 | `[intake.dept.<slug>]` | `grade_floor`, `task_classes` | G1, any | G4, the Chair-key-free external intake: a department's intake key may file work into **that department only**, at or below `grade_floor` (G0–G4) and only in the named `task_classes`. The key is issued by `holon intake key <dept>` and lives with the scanner; only its hash is stored. It can file and nothing else: it never approves, never decides, and reaches no other command |
 | `[breaker]` | `class_checks.<failure_class>` | *(unset)* | the `[checks.class]` entry whose passing re-arms a gate for that failure class. `enter_probing` refuses a row with a blank `check_id`, and a gate a RUN failure creates has none, so without this every operational gate could only be cleared by `holon lifecycle release` — which makes R3's "a gate opens when a repair is verified, never because time passed" unreachable for the classes that actually gate (`permission`, `missing_dependency`, `invalid_configuration`, `tools_refused`, `command_error`). The name must resolve to a `[checks.class]` entry that EXISTS: the heartbeat runs it, and a name nothing runs would leave the gate un-re-armable again. An unset class binds nothing and keeps the Chair's release as the path |
 | `[breaker]` | `unbound_probe_after_s` | `900` | cooldown before an UNBOUND gate (no `check_id` — the failure class was never bound) is granted one automatic probe. The probe IS the test for a transient fault: measured live 2026-12-08, 129 such gates held claimable work waiting on per-subject `holon lifecycle release`. `0` probes on the next sweep with no wait |
@@ -707,6 +710,33 @@ and whether the broker answers. Each failure is an error, so the heartbeat opens
 Limits: agents share one Unix user, so one agent could read another's run directory (and its run
 token); per-department users would close that. The model key a harness needs is readable by the
 agent user by design.
+
+**The two planes, and the disposition that records which one owns a job.** §11 fences what the
+agent user may reach; this estate also runs automations on a SECOND clock — the operator's own
+systemd — and the two are not interchangeable. A native schedule fires as the agent user under
+`kernel_env` (PATH, HOME, HOLON_HOME, and whatever `[secrets.dept.<slug>]` binds); an adopted
+systemd unit fires as the operator, with the operator's keyring, channel credentials and git
+identity. Some jobs NEED the second plane — a credential only the operator's session can read, a
+channel ingress only the operator's bot token can open, the N-1 watchdog that must survive
+`holon.service` itself. For those, internalizing is not a migration, it is a boundary violation:
+the 2026-11-15 failure class was 157 native fires that all died `missing --account` because the
+env file the unit had was one the agent user could never read.
+
+So an adopted row carries a **disposition** (`holon automation classify <ref> --disposition …
+--reason …`), and the three values are the whole vocabulary:
+
+| disposition | meaning | what the kernel does with it |
+|---|---|---|
+| `internalize-candidate` | nothing classified it yet; presumed agent-safe | `internalize` still runs the credential preflight: the unit's `ExecStart`/`ExecStartPre`/`EnvironmentFile=` and the env-file literals its scripts declare are resolved against the agent user's actual read reach and the declared secrets — an input that exists but is unreadable, or that IS a declared kernel secret, refuses the plan with the remediation named |
+| `permanent-systemd` | deliberately on the operator plane: master credentials, channel ingress, or operator git/keyring access | `internalize` refuses by name, quoting the recorded reason; `schedule enable`/`insert` refuse to light a native twin of the same script; doctor reports any surviving dual pair |
+| `permanent-watchdog` | the N-1 survivor outside `holon.service` by design | same refusals as `permanent-systemd` — the watchdog that watches the kernel cannot live inside it |
+
+The preflight is deliberately conservative in one direction only: it blocks what it can PROVE is
+outside the agent's reach, and it never blocks on a file that is absent (that is the unit's own
+defect, reported by the unit's own health, not ours). The graduation path off `permanent-systemd`
+is an action-scoped broker capability — one capability, one narrow scope on `holon-broker` — never
+the raw `gog.env` or a global `~/.composio` tree injected into `uid 956`; until a capability
+exists for a job's need, the unit stays where the credential argument put it.
 
 ## 12. Playbooks, refinement and objectives: the department's learning loop
 

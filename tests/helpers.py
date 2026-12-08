@@ -21,7 +21,8 @@ os.environ["HOLON_CHAIR_KEY_FILE"] = str(TEST_KEY_FILE)
 # the minimal pipeline (plan -> approve -> execute -> verify) unless a test turns stages on; no doctor on
 # the heartbeat (test instances run in open mode, which doctor reports) unless a test turns it on
 MINIMAL = '[pipeline]\nresearch = "never"\nshape = "never"\nretro = "never"\n[healing]\ndoctor_every_min = 0\nbackup_every_h = 0\nlint_every_min = 0\nallow_unisolated_exec = true\n'
-ENV_KEYS = ("HOLON_CHAIR_KEY_FILE", "HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_TOKEN")
+ENV_KEYS = ("HOLON_CHAIR_KEY_FILE", "HOLON_CHAIR_KEY", "HOLON_KEY", "HOLON_RUN_TOKEN",
+            "HOLON_SYSTEMD_USER_DIR")
 
 
 class KernelCase(unittest.TestCase):
@@ -52,6 +53,12 @@ class KernelCase(unittest.TestCase):
         self.keydir = self.tmp / "keys"
         self.keydir.mkdir(mode=0o700)
         os.environ["HOLON_CHAIR_KEY_FILE"] = str(self.keydir / "chair.key")
+        # The adopted-registry's unit dir is the KERNEL user's, which on a dev host is the real
+        # ~/.config/systemd/user — a test that forgot this would scan the operator's live timers.
+        # Each case gets an empty one; a test that needs units writes them there.
+        self.systemd_user = self.tmp / "systemd-user"
+        self.systemd_user.mkdir()
+        os.environ["HOLON_SYSTEMD_USER_DIR"] = str(self.systemd_user)
         self.k = Kernel(self.home)
         self.install_fake_driver("fake")
         o = self.k.org

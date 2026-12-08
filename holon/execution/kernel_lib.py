@@ -518,6 +518,13 @@ DEFAULT_CONFIG = {
     # department secrets (G8, docs/BYLAWS.md §6): [secrets.dept.<slug>] VAR = path to a 0600 key file;
     # resolved into the run's environment at claim — the value never lives in config
     "secrets": {"dept": {}},
+    # The adopted-automation registry's estate boundary (two-plane law, docs/BYLAWS.md §11):
+    # `untracked_timer_prefixes` names the systemd-user timer name prefixes `holon doctor` treats
+    # as THIS estate's business. A live timer matching a prefix that is neither adopted nor one of
+    # the kernel's own units is `automation.untracked_timer` — the blind spot the registry exists
+    # to close. Instance-specific prefixes (a department's own timer family) belong in the
+    # instance's holon.toml, never in the kernel's defaults.
+    "automations": {"untracked_timer_prefixes": ["holon-"]},
     # `0` is OFF for a maximum only where the metric is not a rate and zero is not a meaningful
     # ceiling. The rate bounds keep their own convention: a rate's own maximum (1.0) is
     # unreachable and so is off by itself, and `rejection_rate_max = 0` is the real bound "no

@@ -310,11 +310,12 @@ class AnAdoptedAutomationSaysWhoAdoptedItAndWhen(unittest.TestCase):
         conn.execute("CREATE TABLE adopted_automations (id TEXT, backend TEXT, unit TEXT, "
                      "purpose TEXT, dept_id TEXT, owner TEXT, cadence TEXT, health TEXT, "
                      "adopted_at TEXT, adopted_by TEXT, last_seen TEXT, last_seen_at TEXT, "
-                     "notes TEXT)")
-        conn.execute("INSERT INTO adopted_automations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     "notes TEXT, disposition TEXT, disposition_reason TEXT, "
+                     "disposition_at TEXT, disposition_by TEXT)")
+        conn.execute("INSERT INTO adopted_automations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      ("auto1", "systemd-user", "u1", "the purpose", None, None, "* * * * *",
                       "healthy", "2026-11-19T00:00:00.000000Z", "emp:chair", "healthy",
-                      "2026-11-19T00:00:00.000000Z", ""))
+                      "2026-11-19T00:00:00.000000Z", "", "internalize-candidate", None, None, None))
         rows = automations._adopted(conn)
         self.assertTrue(rows, "the fixture must adopt something")
         return rows[0]
@@ -328,6 +329,93 @@ class AnAdoptedAutomationSaysWhoAdoptedItAndWhen(unittest.TestCase):
                       "the reader fetches `adopted_by` and drops it: which automation did the "
                       "Chair adopt is stored at adoption and unreadable ever since")
 
+
+class TheTwoPlaneDisposition(Recurring):
+    """The trust-plane law (BYLAWS §11): the disposition, the internalize refusal and the
+    credential preflight are guarded by tests/test_trust_disposition.py. What remains here is
+    the preflight's ONE conservative direction: a declared input that does not exist cannot be
+    proven unreachable — that is the unit's own defect, reported by its own health, not ours."""
+
+    def test_a_missing_env_file_is_the_units_own_defect_not_a_block(self):
+        secret_dir = self.tmp / "secrets"
+        secret_dir.mkdir()
+        script = self.tmp / "job3.py"
+        script.write_text(f'ENV = "{self.tmp}/does-not-exist.env"\n')
+        import sys as _sys
+        (self.systemd_user / "plane-missing.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        (self.systemd_user / "plane-missing.service").write_text(
+            f"[Service]\nExecStart={_sys.executable} {script}\n")
+        automations.adopt(self.k, backend="systemd-user", unit="plane-missing.timer", purpose="x")
+        plan = automations.internalize_plan(self.k, "sys:plane-missing.timer")
+        self.assertEqual(plan["preflight_blocks"], [])
+
+
+class TheDualPairGuard(Recurring):
+    """One job, two clocks: the enable/insert guard and doctor's pair finding are guarded by
+    tests/test_trust_disposition.py. What remains here is the retirement half of the contract:
+    once the adopted row is gone, nothing owns the job but the native schedule."""
+
+    def test_retiring_the_adopted_row_frees_the_native_schedule(self):
+        (self.systemd_user / "pair-job.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        (self.systemd_user / "pair-job.service").write_text(
+            "[Service]\nExecStart=/opt/jobs/pair_job.py --go\n")
+        automations.adopt(self.k, backend="systemd-user", unit="pair-job.timer", purpose="the pair")
+        row = self._recurring("Pair job", command="python3 /opt/jobs/pair_job.py --go")
+        sid = row["id"]
+        self.k.schedules.set_enabled(sid, False)
+        automations.classify(self.k, "sys:pair-job.timer", "permanent-systemd",
+                             reason="operator credentials")
+        with self.assertRaises(ValueError):
+            self.k.schedules.set_enabled(sid, True)
+        automations.retire(self.k, "sys:pair-job.timer")
+        self.k.schedules.set_enabled(sid, True)
+        self.assertTrue(self.k.schedules.get(sid)["enabled"],
+                        "with the adopted row gone nothing owns the job but the native schedule")
+
+
+class TheRegistrysHostBlindSpots(Recurring):
+    """doctor's two new probes: a live estate timer nobody adopted, and an adopted row whose
+    host unit is dead. Both are facts only the host can give; 'cannot ask' is never 'dead'."""
+
+    def test_an_untracked_estate_timer_is_reported(self):
+        (self.systemd_user / "holon-zz-stray.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        (self.systemd_user / "holon-tick.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.untracked_timer"]
+        self.assertEqual(len(found), 1)
+        self.assertIn("holon-zz-stray.timer", found[0]["message"])
+        self.assertNotIn("holon-tick.timer", found[0]["message"],
+                         "the kernel's own units are known, not untracked")
+
+    def test_an_adopted_row_names_itself_in_the_remediation(self):
+        (self.systemd_user / "holon-zz-stray.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        found = [f for f in doctor.run(self.k) if f["check"] == "automation.untracked_timer"]
+        self.assertIn("automation adopt", found[0]["message"])
+        self.assertIn("automation classify", found[0]["message"])
+
+    def test_an_adopted_unit_that_is_dead_on_the_host_is_drift(self):
+        automations.adopt(self.k, backend="systemd-user", unit="dead-job.timer", purpose="gone")
+        with mock.patch.object(automations, "host_state", return_value="inactive"):
+            found = [f for f in doctor.run(self.k)
+                     if f["check"] == "unit.adopted_inactive" and "dead-job.timer" in f["message"]]
+        self.assertEqual(len(found), 1, "a registry row for a unit that does not fire is drift")
+        self.assertIn("unadopt", found[0]["message"], "the finding names the fix")
+
+    def test_an_active_adopted_unit_is_silent(self):
+        (self.systemd_user / "live-job.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        automations.adopt(self.k, backend="systemd-user", unit="live-job.timer", purpose="runs")
+        with mock.patch.object(automations, "host_state", return_value="active"):
+            found = [f for f in doctor.run(self.k)
+                     if f["check"] == "unit.adopted_inactive" and "live-job.timer" in f["message"]]
+        self.assertEqual(found, [])
+
+    def test_unknown_host_state_is_never_reported_as_dead(self):
+        """systemctl declining to answer (no bus, a container) is 'unknown', not 'inactive': a
+        check that cannot ask must not manufacture drift."""
+        automations.adopt(self.k, backend="systemd-user", unit="maybe-job.timer", purpose="?")
+        with mock.patch.object(automations, "host_state", return_value="unknown"):
+            found = [f for f in doctor.run(self.k)
+                     if f["check"] == "unit.adopted_inactive" and "maybe-job.timer" in f["message"]]
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":
