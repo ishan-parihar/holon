@@ -2297,6 +2297,32 @@ class Doctor(KernelCase):
         self.assertIn("dead-subject", dead[0]["message"])
         self.assertIn("retired", dead[0]["message"], "the finding names the remedy")
 
+    def test_a_check_naming_its_subject_through_holon_home_is_not_a_moved_subject(self):
+        """Measured live 2026-12-08: `candidate-profile-parses` builds its path as
+        `os.environ['HOLON_HOME']+'/capabilities/...'` — a string CONCATENATION, not an absolute
+        path. The path regex saw the quoted suffix `/capabilities/...` as an absolute path whose
+        parent `/capabilities` does not exist, and reported the check's LIVE subject as moved.
+        The expansion has to understand the idiom the instance's own checks write."""
+        target = self.k.home.root / "capabilities" / "identity" / "data"
+        target.mkdir(parents=True)
+        (target / "candidate-profile.yaml").write_text("ok: true\n")
+        k = self.k
+        k.config["smoke"] = {"every_min": 5, "dept": {"eng": {"checks": [
+            {"name": "env-concat-live",
+             "cmd": "python3 -c \"import os,yaml;yaml.safe_load("
+                    "open(os.environ['HOLON_HOME']+'/capabilities/identity/data/candidate-profile.yaml'))\"",
+             "critical": True, "reason": "the canonical store must load"},
+            {"name": "env-concat-gone",
+             "cmd": "python3 -c \"import os;open(os.environ['HOLON_HOME']+'/gone-tree/x.py')\"",
+             "critical": True, "reason": "a subject that really moved still reports"},
+        ]}}}
+        findings = doctor.run(k)
+        dead = [f for f in findings if f["check"] == "smoke.dead_subject"]
+        self.assertEqual(len(dead), 1, f"only the truly-moved subject is named: {dead}")
+        self.assertIn("env-concat-gone", dead[0]["message"])
+        self.assertNotIn("env-concat-live", dead[0]["message"],
+                         "the env-concat path resolves under the instance home, not `/`")
+
     # ── the clock columns had no reader ──────────────────────────────────────────────────────
     # Measured 2026-11-15: `grep next_run_at|last_run_at integrity/doctor.py` returned nothing.
     # Every schedule check is about whether the work CAN be done; none is about whether the row

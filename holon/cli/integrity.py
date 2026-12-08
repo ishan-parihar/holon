@@ -333,7 +333,9 @@ def cmd_doctor(args, k):
     lines = []
     for check in order:
         rows = groups[check]
-        sev = "WARN" if all(r["severity"] == "warning" for r in rows) else "ERR "
+        sev = ("ERR " if any(r["severity"] == "error" for r in rows)
+               else "WARN" if any(r["severity"] == "warning" for r in rows)
+               else "INFO")
         head = f"{sev} {check}" + (f"  ×{len(rows)}" if len(rows) > 1 else "")
         rem = _DOCTOR_REMEDIATION.get(check)
         lines.append(f"{head:<26} {rows[0]['message']}" + (f"\n{'':<26} fix: {rem}" if rem else ""))
