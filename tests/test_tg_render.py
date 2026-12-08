@@ -1003,6 +1003,18 @@ class AnEntityNeverSpansTwoPieces(unittest.TestCase):
         stripped = joined.replace("`", "")
         self.assertEqual(text.replace("`", ""), stripped)
 
+    def test_escaped_markers_do_not_count_as_open_entities(self):
+        """An escaped `\\_` still contains a `_` character, and counting it as an open entity
+        appended a `__` closer the reader saw as garbage -- and, paired across a piece
+        boundary, as an entity Telegram refused (400 "can't find end of Underline entity",
+        measured live on the Chair digest 2026-12-08)."""
+        closers, openers = R._entity_carry(r"one \_escaped underscore and \(parens\)")
+        self.assertEqual(("", ""), (closers, openers))
+        # and through the fitter: no marker characters are added to plain escaped text
+        text = r"a subject with \_underscores\_ and \(parens\)" * 3
+        joined = "".join(p for p, _k in self._pieces(text))
+        self.assertNotIn("__", joined.replace(r"\_", ""))
+
     def test_plain_text_is_not_padded_with_markers(self):
         """A mode-less send has no entities to balance, so a carry would be visible rubbish."""
         text = "a" * 3498 + "`x`" + "b" * 200
