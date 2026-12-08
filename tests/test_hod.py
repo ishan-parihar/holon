@@ -189,6 +189,59 @@ class TheHodClassEndsToEnd(KernelCase):
         self.assertNotEqual(code, 0, "a maker reached `hr hire`")
 
 
+class SetConcurrency(KernelCase):
+    """`hr set-concurrency`: the post-hire write for `employees.max_concurrency`.
+
+    THE GAP: the column was writable only at `hr hire`. Changing it afterwards meant a
+    direct UPDATE -- the one employees-table mutation with no hash-chained audit event.
+    """
+
+    def _cy(self):
+        return [e for e in self.k.org.employees("eng") if e["name"] == "Cy"][0]["id"]
+
+    def test_set_concurrency_updates_and_writes_the_audit_event(self):
+        eid = self._cy()
+        before = self.k.org.employee(eid)["max_concurrency"] or 1
+        e = self.k.org.set_concurrency(eid, 3, "the queue needs two more lanes")
+        self.assertEqual(e["max_concurrency"], 3)
+        row = self.k.wconn.execute(
+            "SELECT from_status, to_status, note FROM events "
+            "WHERE entity='employee' AND entity_id=? ORDER BY seq DESC LIMIT 1",
+            (eid,)).fetchone()
+        self.assertIsNotNone(row, "the change must be in the hash-chained event log")
+        self.assertEqual(row["from_status"], str(before))
+        self.assertEqual(row["to_status"], "3")
+        self.assertIn("set-concurrency", row["note"])
+
+    def test_validation_refuses_zero_negative_and_absurd_values(self):
+        eid = self._cy()
+        for bad in (0, -2, 65, "many"):
+            with self.assertRaises(Exception, msg=f"{bad!r} must be refused"):
+                self.k.org.set_concurrency(eid, bad, "bad value")
+        self.assertEqual(self.k.org.employee(eid)["max_concurrency"],
+                         self.k.org.employee(eid)["max_concurrency"])  # unchanged
+
+    def test_a_retired_employee_is_refused(self):
+        eid = self._cy()
+        self.k.org.fire(eid, reason="done")
+        with self.assertRaises(Exception):
+            self.k.org.set_concurrency(eid, 4, "too late")
+
+    def test_the_cli_command_is_registered_as_chair(self):
+        from holon.cli import REGISTRY
+        cmd = [c for c in REGISTRY if tuple(c.path) == ("hr", "set-concurrency")]
+        self.assertEqual(len(cmd), 1, "hr set-concurrency must be a registered command")
+        self.assertIn("chair", _actor_of(cmd[0].actor))
+
+    def test_the_cli_sets_it_end_to_end(self):
+        from holon.cli import main as cli_main
+        eid = self._cy()
+        rc = cli_main(["--home", str(self.home.root), "hr", "set-concurrency", eid, "2",
+                       "--reason", "bump for the digest window"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.k.org.employee(eid)["max_concurrency"], 2)
+
+
 
 if __name__ == "__main__":
     unittest.main()

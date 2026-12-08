@@ -205,6 +205,33 @@ class GracefulShutdown(unittest.TestCase):
         self.assertFalse(t.is_alive(), "the supervisor must exit after SIGTERM")
         self.assertFalse(cm.children["svc"].alive, "the child must be stopped on shutdown")
 
+    def test_the_whole_shutdown_shares_one_drain_budget(self):
+        """pool drain + child SIGTERM grace + writer flush cannot sum past
+        `drain_timeout_s` -- before the shared deadline they were bounded
+        separately (30 + 30 + 120 = 180 s) and `holon.service` ate SIGKILL at the
+        unit's 90 s `TimeoutStopSec` (measured live 2026-12-07)."""
+        self.home = Path(tempfile.mkdtemp())
+        cm = S.ChildManager(self.home)
+        # a child that IGNORES SIGTERM: only the grace expiry + SIGKILL ends it,
+        # so the stop_all stage really does consume its share of the budget
+        cm.add(S.ChildSpec(name="stubborn", argv=_py(
+            "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)")))
+        sup = S.Supervisor(self.home, child_manager=cm, tick_every_s=999,
+                           drift_check_s=0.0, drain_timeout_s=1.5)
+        result = {}
+        t = threading.Thread(target=lambda: result.update(sup.run(max_seconds=30)))
+        t.start()
+        time.sleep(0.4)
+        t0 = time.time()
+        sup.request_stop()
+        t.join(timeout=8.0)
+        elapsed = time.time() - t0
+        self.assertFalse(t.is_alive(), "shutdown must finish inside the shared budget")
+        self.assertLess(elapsed, 4.0,
+                        f"drain+stop took {elapsed:.1f}s; the budget is 1.5s shared, not per-stage")
+        self.assertFalse(cm.children["stubborn"].alive, "SIGKILL must end the stubborn child")
+        self.assertLessEqual(sup.shutdown_remaining_s(), 1.5)
+
     def test_stopping_status_is_emitted(self):
         d = tempfile.mkdtemp()
         path = os.path.join(d, "n.sock")

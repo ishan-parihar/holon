@@ -158,15 +158,18 @@ def cmd_supervisor(args, k):
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
                      watchdog_every_s=float(cfg.get("watchdog_every_s", 0))
                      or _armed_watchdog_s())
-    install_signal_handlers(sup)
+    install_signal_handlers(sup, hard_stop_s=float(cfg.get("shutdown_hard_s", 75)))
     try:
         out = sup.run(max_seconds=args.max_seconds or None)
     finally:
         k._spawn_override = None
         k._broker_restarter = None
         # finishes already queued (the pool drained above) still get their checks
-        # and judge; the bound keeps a stuck judge from holding the unit open
-        writer.stop(timeout=120.0)
+        # and judge -- but only what is LEFT of the one shutdown budget: drain +
+        # children + this flush share `drain_timeout_s`, so the unit's
+        # `TimeoutStopSec` is never the thing that ends the stop (the 2026-12-07
+        # live SIGKILL: 30 + 30 + 120 = 180 s against 90 s).
+        writer.stop(timeout=max(1.0, sup.shutdown_remaining_s()))
     _out(args, out, f"supervisor stopped: {len(out['children'])} children, "
                     f"{out['reloads']} reload(s), {out.get('dispatched', 0)} pool run(s)"
                     + (f"; BROKEN: {', '.join(out['broken'])}" if out["broken"] else ""))

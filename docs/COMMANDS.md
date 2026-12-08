@@ -42,8 +42,8 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon hr reassign` `--slot` `--roles` `--reason` <employee> | hod | change an employee's roles: the slots it now fills, or explicit roles |
 | `holon hr reroute` | chair | re-derive the approver for every ready approval from the current authority table: after granting a grade, the plans already queued still name the old approver |
 | `holon hr review` <employee> | any | an employee's record, computed from evidence |
+| `holon hr set-concurrency` `--reason` <employee> <n> | chair | set how many runs an employee may hold at once (1-64; the claim path reads max_concurrency and treats 0/NULL as 1). Until now this existed only at hire time -- changing it meant a direct UPDATE on employees with no audit event |
 | `holon hr set-driver` `--driver` `--reason` <employee> | chair | rebind an employee to another harness driver: they keep their record, authority and memory (see `holon drivers`) |
-| `holon hr set-concurrency` `--reason` <employee> <n> | chair | set how many runs an employee may hold at once (1-64; the claim path reads `max_concurrency`, 0/NULL means 1). Writes the hash-chained audit event — before this, changing it meant a direct UPDATE on `employees` |
 | `holon emp card` <employee> | any | the identity card a harness injects into an employee's system prompt |
 | `holon emp list` `--dept` `--all` | any | employees |
 | `holon emp show` <employee> | any | one employee |

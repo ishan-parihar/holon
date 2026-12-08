@@ -1274,6 +1274,8 @@ def cmd_adapter_test(args, k):
          mutates=False)
 def cmd_broker(args, k):
     import pwd
+    import signal
+    import threading
     from holon.execution import isolation
     iso = k.isolation
     if not iso:
@@ -1282,7 +1284,17 @@ def cmd_broker(args, k):
     home = str(k.home.root)
     k.close()
     print(f"holon broker on {iso['broker']} for uids {sorted(allowed)}", flush=True)
-    isolation.serve_broker(home, iso["broker"], allowed)
+    # SIGTERM/SIGINT used to take the default disposition: the process died mid-`accept()`
+    # or mid-request with the listening socket still bound. The stop event lets the accept
+    # loop (0.5 s poll) close the socket and return cleanly -- under the supervisor the
+    # child's stop is part of the daemon's drain budget, not a signal-default accident.
+    stop = threading.Event()
+
+    def _term(signum, frame):
+        stop.set()
+    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _term)
+    isolation.serve_broker(home, iso["broker"], allowed, stop=stop)
 
 @command("isolation plan", "chair", "the one-time setup that runs agents as [isolation] agent_user: a script for "
          "root and the ACLs this user applies", arg("--write", metavar="FILE", path=True, help="write the root script here"),

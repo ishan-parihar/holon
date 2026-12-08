@@ -113,6 +113,25 @@ class TheBrokerRunsAsAProcess(KernelCase):
         self.assertNotEqual(second.returncode, 0,
                             "a second broker bound the same address instead of failing")
 
+    def test_sigterm_stops_the_broker_cleanly_and_promptly(self):
+        """`holon.service` stops the broker child inside the daemon's drain budget.
+
+        Before the handler, SIGTERM took the default disposition: the process died
+        mid-`accept()` with rc=-15 and no chance to close the listening socket. The
+        handler sets a stop event, the accept loop (0.5 s poll) returns, and the
+        process exits 0 -- well inside the <5 s a clean child stop must take.
+        """
+        import signal
+        proc = self._start()
+        t0 = time.time()
+        proc.send_signal(signal.SIGTERM)
+        try:
+            rc = proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            self.fail("the broker did not stop within 5s of SIGTERM")
+        self.assertLess(time.time() - t0, 5.0)
+        self.assertEqual(rc, 0, "a handled SIGTERM is a clean stop, not a signal death")
+
     def test_the_broker_closes_the_kernels_connections_before_it_serves(self):
         """The property a thread cannot show: `cmd_broker` calls `k.close()` before `serve_broker`.
         If that line goes, the broker holds a write connection for its whole life -- and law 3 says

@@ -496,6 +496,36 @@ class Org:
             self._event("employee", eid, e["status"], status, reason)
         return self.employee(eid)
 
+    # The claim path reads `max_concurrency` as "how many runs this employee may hold"
+    # (`running >= (emp["max_concurrency"] or 1)`), so the only honest values are positive
+    # integers; 0/NULL already mean 1 there. The ceiling is a sanity bound, not a policy:
+    # the pool itself caps real parallelism at `[supervisor] max_workers`.
+    MAX_CONCURRENCY_CEILING = 64
+
+    def set_concurrency(self, eid: str, n: int, reason: str) -> dict:
+        """Set how many runs an employee may hold at once, with the change in the audit log.
+
+        This existed only as `hr hire --max-concurrency`: changing it afterwards meant a
+        direct UPDATE on `employees`, which writes no hash-chained event -- the one table
+        whose every other mutation is audited got a silent one. `n` must be an int in
+        1..MAX_CONCURRENCY_CEILING; the claim path treats 0/NULL as 1, so there is no
+        "unlimited" and no "zero" to express here.
+        """
+        e = self.employee(eid)
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            raise OrgError(f"max_concurrency must be an integer, got {n!r}") from None
+        if not 1 <= n <= self.MAX_CONCURRENCY_CEILING:
+            raise OrgError(f"max_concurrency must be 1..{self.MAX_CONCURRENCY_CEILING}, got {n}")
+        if e["status"] == "retired":
+            raise OrgError(f"{eid} is retired; concurrency is moot")
+        old = e["max_concurrency"] or 1
+        with write_txn(self.conn):
+            self.conn.execute("UPDATE employees SET max_concurrency=? WHERE id=?", (n, eid))
+            self._event("employee", eid, str(old), str(n), f"set-concurrency: {reason}")
+        return self.employee(eid)
+
     def fire(self, eid: str, reason: str, successor: str | None = None, actor=None) -> dict:
         """Retire an employee. Their memory scope stays and passes to the successor."""
         e = self.employee(eid)

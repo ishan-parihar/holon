@@ -316,6 +316,12 @@ class ChildManager:
                     os.killpg(os.getpgid(child.proc.pid), signal.SIGKILL)
                 except (OSError, ProcessLookupError):
                     pass
+        # SIGKILL is prompt but not synchronous: reap the survivors so "stopped" means
+        # stopped, not "a kill was sent". Bounded -- a child in uninterruptible sleep
+        # must not hold the daemon's exit either.
+        reap_deadline = time.monotonic() + 2.0
+        while time.monotonic() < reap_deadline and any(c.alive for c in self.children.values()):
+            time.sleep(0.05)
 
 
 # ── worker pool ────────────────────────────────────────────────────────────────
@@ -646,6 +652,8 @@ class Supervisor:
         self._last_tick = 0.0
         self._last_drift = 0.0
         self.reloads = 0
+        self._shutdown_deadline: float | None = None
+        self._run_finished = False
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -659,10 +667,25 @@ class Supervisor:
         except OSError:
             pass
 
+    def _remaining_s(self) -> float:
+        """Seconds left in the shutdown budget. During normal operation (no deadline
+        armed, e.g. a drift reload's drain) this is the full `drain_timeout_s`."""
+        if self._shutdown_deadline is None:
+            return self.drain_timeout_s
+        return max(0.0, self._shutdown_deadline - time.monotonic())
+
+    def shutdown_remaining_s(self) -> float:
+        """What is left of the ONE shutdown budget after `run()`'s own drain — the
+        caller's `KernelWriter.stop` gets this and nothing more, so drain + children +
+        writer flush can never sum past `drain_timeout_s` and past the unit's
+        `TimeoutStopSec`. Measured live 2026-12-07: the three stages were each bounded
+        separately (30 + 30 + 120 = 180 s) and `holon.service` ate SIGKILL at 90 s."""
+        return self._remaining_s()
+
     def _drain_active(self) -> None:
-        """Stop accepting new runs and drain the pool within the bounded timeout."""
+        """Stop accepting new runs and drain the pool within the remaining budget."""
         notify_status("draining")
-        self.pool.drain(timeout=self.drain_timeout_s)
+        self.pool.drain(timeout=self._remaining_s())
 
     def _watchdog_loop(self) -> None:
         """Answer systemd's watchdog on its own thread.
@@ -681,6 +704,8 @@ class Supervisor:
         """The supervision loop. Runs until `request_stop()` (SIGTERM/SIGINT) or, when
         `max_seconds` is set, that long -- the bounded form the tests drive."""
         started = self.cm.start_all()
+        self._shutdown_deadline = None
+        self._run_finished = False
         self.events.append({"event": "started_children", "children": started})
         self._stamp_clock()
         self._last_tick = time.monotonic()
@@ -720,11 +745,18 @@ class Supervisor:
                 self._stop.wait(0.2)
         finally:
             self._stop.set()
+            # ONE budget for the whole shutdown: the pool drain and the children's
+            # SIGTERM grace share `drain_timeout_s`, and the caller's writer flush
+            # gets only what is left (`shutdown_remaining_s`). Before this the three
+            # stages were bounded separately and could sum to 180 s against a 90 s
+            # `TimeoutStopSec` -- the live SIGKILL of 2026-12-07.
+            self._shutdown_deadline = time.monotonic() + self.drain_timeout_s
             self._drain_active()
-            self.cm.stop_all(grace_s=self.drain_timeout_s)
+            self.cm.stop_all(grace_s=self._remaining_s())
             self.pool.shutdown(wait=False)
             self._checkpoint_wal()
             notify_stopping()
+            self._run_finished = True
         return {"children": list(self.cm.children), "events": self.events,
                 "reloads": self.reloads, "dispatched": len(self.dispatched),
                 "broken": [n for n, c in self.cm.children.items() if c.broken]}
@@ -775,9 +807,25 @@ class Supervisor:
             pass
 
 
-def install_signal_handlers(sup: Supervisor) -> None:
-    """Route `SIGTERM`/`SIGINT` to a clean `request_stop()` (the graceful drain)."""
+def install_signal_handlers(sup: Supervisor, hard_stop_s: float = 75.0) -> None:
+    """Route `SIGTERM`/`SIGINT` to a clean `request_stop()` (the graceful drain).
+
+    `hard_stop_s` arms a last-resort escape: the signal handler can only set the stop
+    event, and a `tick_fn` sweep already running cannot be interrupted -- so a stop
+    requested mid-tick used to wait out the whole sweep and then the whole drain,
+    blowing `TimeoutStopSec` into a SIGKILL (measured live 2026-12-07). The daemon
+    timer exits the process if `run()` has not finished `hard_stop_s` after the
+    signal; the WAL makes an abrupt exit durable, and `sup._run_finished` keeps a
+    stray timer in a test process from killing it after a clean stop.
+    """
     def _handler(signum, frame):
         sup.request_stop()
+        if hard_stop_s and hard_stop_s > 0:
+            def _hard():
+                if not sup._run_finished:
+                    os._exit(0)
+            t = threading.Timer(hard_stop_s, _hard)
+            t.daemon = True
+            t.start()
     signal.signal(signal.SIGTERM, _handler)
     signal.signal(signal.SIGINT, _handler)

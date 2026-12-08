@@ -52,7 +52,7 @@ class TrustDisposition(KernelCase):
         return self.k.schedules.add("recurring", "0 9 * * *", template_id=plan_id)
 
     # ── classify ────────────────────────────────────────────────────────────────
-    def test_classify_records_the_disposition_and_requires_its_reason(self):
+    def test_classify_records_the_decision_and_its_reason(self):
         row = self._unit()
         out = automations.classify(self.k, row["ref"], "permanent-systemd",
                                    reason="needs the operator's channel token")
