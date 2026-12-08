@@ -773,6 +773,46 @@ class Org:
                       "SELECT id FROM employees WHERE status IN ('active','probation')")]
         return max(grades) if grades else -1
 
+    def sweep_authority(self, ttl_h: float) -> list[dict]:
+        """Expire earned per-class demotions older than `ttl_h`, restoring the wildcard ceiling.
+
+        A per-class authority row SHADOWS the approver's `*` row — `authority_of` reads the
+        class row first — so a demotion earned on `improvement` silently capped every grade
+        above it in that class and routed the work up to the CEO/Chair. Nothing removed the
+        row, so the shadow was permanent: measured live, per-class G1 rows sat under `*` G3
+        wildcards for weeks while `authority.shadowed` warned and the approval queue grew.
+        The demotion is meant to be a bounded signal, not a life sentence: past the TTL the
+        row is deleted (the `*` ceiling applies again) and the expiry is written as an
+        authority event, so `approver_track_record`'s `since` boundary stays honest — the
+        demotion still counts against the approver until they re-earn.
+
+        `updated_at` is the storage ISO format (`%Y-%m-%dT%H:%M:%S.%fZ`), fixed-width, so the
+        cutoff compares as a string. `ttl_h <= 0` is off — the file's convention for an
+        unnamed window.
+        """
+        if ttl_h <= 0:
+            return []
+        from datetime import datetime, timedelta, timezone
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=ttl_h)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        expired = []
+        with write_txn(self.conn):
+            for r in self.conn.execute(
+                    "SELECT approver, task_class, max_grade, updated_at, reason FROM authority "
+                    "WHERE task_class != '*' AND updated_at < ?", (cutoff,)).fetchall():
+                # Only EARNED demotions expire: a row the Chair set by hand says so in its
+                # reason, and a hand-set ceiling is not the kernel's to lift.
+                if not str(r["reason"]).startswith("demoted:"):
+                    continue
+                self.conn.execute("DELETE FROM authority WHERE approver=? AND task_class=?",
+                                  (r["approver"], r["task_class"]))
+                self._event("authority", f"{r['approver']}/{r['task_class']}",
+                            f"G{r['max_grade']}", "expired",
+                            f"earned demotion older than {ttl_h}h — wildcard ceiling restored")
+                expired.append({"approver": r["approver"], "task_class": r["task_class"],
+                                "was": r["max_grade"]})
+        return expired
+
     def authority_table(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM authority ORDER BY approver, task_class")]
 

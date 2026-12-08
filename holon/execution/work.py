@@ -647,7 +647,15 @@ class Work:
                           " WHERE r.status='running' AND r.task_id IN (SELECT id FROM tasks"
                           " WHERE stage='repair')) < ?)")
                     args += [max_repair_in_flight]
-                row = self.conn.execute(q + " ORDER BY t.priority, t.created_at, t.rowid LIMIT 1", args).fetchone()
+                # An `approve` stage sorts one priority band ahead of everything else the same
+                # claimant could pick: approvals are the graph's only unblock, and measured live
+                # they starved behind routine work — an approver's wake found a repair or a
+                # refusal first every time. The boost is one band, not a jump to the front: a
+                # genuinely urgent (priority 0/1) item still claims first, and the boost binds
+                # only the approver's own queue because `approve` rows are claimed by name.
+                row = self.conn.execute(
+                    q + " ORDER BY max(0, t.priority - (t.stage='approve')), t.created_at,"
+                        " t.rowid LIMIT 1", args).fetchone()
                 if row is None:
                     return None
                 node = dict(row)
