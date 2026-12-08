@@ -29,6 +29,7 @@ running them. Three rules hold it together.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -115,7 +116,8 @@ def _native(k) -> list[dict]:
 
 def _adopted(conn) -> list[dict]:
     cols = ("id, backend, unit, purpose, dept_id, owner, cadence, health, adopted_at, adopted_by, "
-            "last_seen, last_seen_at, notes")
+            "last_seen, last_seen_at, notes, disposition, disposition_reason, disposition_at, "
+            "disposition_by")
     out = []
     for r in conn.execute(f"SELECT {cols} FROM adopted_automations ORDER BY backend, unit"):
         backend, unit = r[1], r[2]
@@ -132,6 +134,9 @@ def _adopted(conn) -> list[dict]:
             # adoption record exists to answer, and it was stored at adoption (`:280` writes both)
             # and unreadable from every reader. Two columns the query had already paid for.
             "adopted_at": r[8], "adopted_by": r[9],
+            "disposition": r[13] or "internalize-candidate",
+            "disposition_reason": r[14],
+            "disposition_at": r[15], "disposition_by": r[16],
             "lane": None, "command": None,
             # Named, not read: journald is outside the kernel's reach, and a registry that claimed
             # to have the contents would be inventing a fact.
@@ -453,6 +458,264 @@ def _parse_iso(s: str) -> datetime:
     return _p(s)
 
 
+# ── trust disposition (two-plane law) ─────────────────────────────────────────────────────
+# An adopted row records WHAT runs on a foreign clock; `disposition` records WHICH trust plane
+# owns it. The planes are not interchangeable: the native plane runs as the agent user under
+# `kernel_env`, the systemd plane runs as the operator with the operator's credentials. A unit
+# that needs the operator's keyring, channel ingress, or git write belongs on the systemd plane
+# BY DECISION, recorded here — so `internalize` refuses it by name instead of re-litigating the
+# credential argument every time someone asks "why isn't this native yet".
+DISPOSITIONS = ("internalize-candidate", "permanent-systemd", "permanent-watchdog")
+
+
+def classify(k, ref: str, disposition: str, *, reason: str | None = None) -> dict:
+    """Set an adopted row's trust-plane disposition. `internalize-candidate` is the default and
+    means 'nothing classified it yet' — the internalize preflight still guards the attempt.
+    `permanent-systemd`/`permanent-watchdog` are the recorded decisions that end the question."""
+    if disposition not in DISPOSITIONS:
+        raise ValueError(f"disposition must be one of {DISPOSITIONS}")
+    row = next((r for r in _adopted(k.wconn) if r["ref"] == ref), None)
+    if row is None:
+        raise ValueError(f"no adopted automation {ref!r}")
+    if not (reason or "").strip():
+        raise ValueError("a disposition needs --reason: the credential argument, recorded once, "
+                         "is what stops the next session re-deriving it")
+    with write_txn(k.wconn):
+        k.wconn.execute(
+            "UPDATE adopted_automations SET disposition=?, disposition_reason=?, "
+            "disposition_at=?, disposition_by=? WHERE id=?",
+            (disposition, reason.strip(), now(), k.actor, row["row_id"]))
+    _event(k, ref, f"classified {disposition}: {reason.strip()}")
+    return show(k, ref)
+
+
+# ── the dual-pair and host-state probes ──────────────────────────────────────────────────
+def _unit_script_paths(backend: str, unit: str, unit_dir=None) -> list[str]:
+    """The executable/script paths an adopted systemd unit's ExecStart(+Pre) names.
+
+    Both the doctor's dual-pair check and `schedule enable`'s shadow guard key on these: a native
+    schedule whose command runs the same script IS the same job, whichever clock fires it."""
+    if backend == "systemd-user":
+        udir = Path(unit_dir) if unit_dir else _systemd_user_dir()
+    elif backend == "systemd-system":
+        udir = Path(unit_dir) if unit_dir else Path("/etc/systemd/system")
+    else:
+        return []
+    spec = _systemd_timer_spec(udir, unit)
+    out = []
+    for raw in spec["exec_start"] + spec["exec_start_pre"]:
+        cmd = _clean_exec(raw)
+        if not cmd:
+            continue
+        for tok in cmd.split():
+            if tok.startswith(("/", "~", "%h")):
+                out.append(tok)
+    return out
+
+
+def _command_names_script(command: str, script: str) -> bool:
+    """Does a native schedule's command run this script? Full path or basename token — the
+    basename is the identity the job actually is (`feed_bridge.py` is one job wherever it sits)."""
+    if not command:
+        return False
+    if script in command:
+        return True
+    name = Path(script).name
+    return any(t == name or t.endswith("/" + name) for t in command.split())
+
+
+def dual_pairs(k, *, unit_dir=None) -> list[dict]:
+    """Native schedule <-> adopted unit pairs that run the SAME script: the double-fire shape.
+
+    One rule, two consumers: `doctor` reports the pair and `schedule enable` refuses to light the
+    native half while the adopted half still owns the job. Keyed on the script the ExecStart
+    names, not on titles or purposes — two rows can share a purpose legitimately; sharing the
+    script IS the same work."""
+    pairs = []
+    adopted = [r for r in _adopted(k.wconn)
+               if r["backend"] in ("systemd-user", "systemd-system")]
+    if not adopted:
+        return pairs
+    # A lifecycle-RETIRED schedule cannot fire: it is the resolved shape of this very finding
+    # (`lifecycle retire --why shadowed-by-systemd-permanent`), not a live hazard. The doctor's
+    # duplicate check already excludes retired refs for the same reason; this guard must agree.
+    _retired = ({r["ref"] for r in k.lifecycle.by_state("retired")}
+                if getattr(k, "lifecycle", None) is not None else set())
+    native_cmds = []
+    for r in _native(k):
+        if r.get("kind") == "wake" or not r.get("command") or r["ref"] in _retired:
+            continue
+        native_cmds.append((r["ref"], r.get("command") or "", r.get("state")))
+    if not native_cmds:
+        return pairs
+    for a in adopted:
+        try:
+            scripts = _unit_script_paths(a["backend"], a["unit"], unit_dir)
+        except (OSError, ValueError):
+            continue
+        for script in scripts:
+            for nref, cmd, nstate in native_cmds:
+                if _command_names_script(cmd, script):
+                    pairs.append({"native": nref, "adopted": a["ref"],
+                                  "script": script, "native_state": nstate,
+                                  "disposition": a.get("disposition")})
+    return pairs
+
+
+def adopted_owners_of_command(conn, command: str, *, unit_dir=None) -> list[dict]:
+    """The adopted rows whose unit ExecStart runs this command's script — the ownership answer
+    `schedule enable`/`insert` refuse on. Takes the bare connection (not the kernel) so
+    `Schedules`, which is not the kernel, can ask it."""
+    if not command:
+        return []
+    out = []
+    for a in _adopted(conn):
+        if a["backend"] not in ("systemd-user", "systemd-system"):
+            continue
+        try:
+            scripts = _unit_script_paths(a["backend"], a["unit"], unit_dir)
+        except (OSError, ValueError):
+            continue
+        if any(_command_names_script(command, s) for s in scripts):
+            out.append(a)
+    return out
+
+
+def host_state(backend: str, unit: str, *, runner=None) -> str:
+    """The host's own answer for a unit: 'active' | 'inactive' | 'failed' | 'missing' | 'unknown'.
+
+    `runner` is the subprocess seam: tests pass a stub, production passes nothing and gets
+    `systemctl is-active`. 'unknown' is the honest answer when systemctl cannot be asked — the
+    caller treats it as 'cannot prove it is dead', never as 'dead'."""
+    flag = "--user" if backend == "systemd-user" else "--system"
+    run = runner or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=10))
+    try:
+        p = run(["systemctl", flag, "is-active", unit])
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    out = (getattr(p, "stdout", "") or "").strip()
+    if getattr(p, "returncode", 1) == 0:
+        return "active"
+    if "not-found" in out or getattr(p, "returncode", 1) == 4:
+        return "missing"
+    # Empty stdout with a nonzero rc is systemctl declining to answer (no user bus, a failed
+    # --system probe) — 'unknown', never 'inactive': a check that cannot ask must not report dead.
+    return out or "unknown"
+
+
+# ── the internalize credential preflight ──────────────────────────────────────────────────
+_ENV_LITERAL_RE = re.compile(r"""["']([^"']*?\.env)["']|\.config/[\w./-]+""")
+
+
+def _candidate_secret_paths(spec: dict) -> list[str]:
+    """Paths a systemd unit's job cannot run without: its EnvironmentFile= entries plus env-file
+    literals inside the scripts ExecStart names. Best-effort by construction — it reads what the
+    unit files and script sources DECLARE, which is exactly the set that killed the 2026-11-15
+    native schedules (`missing --account` when the env file never reached the agent user)."""
+    cands: list[str] = []
+    home = str(Path.home())
+    for ef in spec.get("environment_files", []):
+        p = ef.strip().lstrip("-").strip()
+        p = p.replace("%h", home, 1) if p.startswith("%h") else p
+        if p.startswith("~"):
+            p = home + p[1:]
+        if p:
+            cands.append(p)
+    for raw in spec.get("exec_start", []) + spec.get("exec_start_pre", []):
+        cmd = _clean_exec(raw)
+        if not cmd:
+            continue
+        for tok in cmd.split():
+            script = Path(tok).expanduser() if tok.startswith(("/", "~")) else None
+            # Only script-shaped files are read: an ExecStart token is as often a binary
+            # (`/bin/sh -c …`, `/usr/bin/python3`) as a job script, and scanning an ELF for
+            # `.env` literals finds noise, not dependencies.
+            if (script is None or script.suffix not in (".py", ".sh", ".bash")
+                    or not script.is_file() or script.stat().st_size > (1 << 20)):
+                continue
+            try:
+                text = script.read_text(errors="replace")
+            except OSError:
+                continue
+            for m in _ENV_LITERAL_RE.finditer(text):
+                lit = m.group(0).strip("\"'")
+                if "/.config/" in lit or lit.startswith(".config/"):
+                    # `Path.home() / ".config" / ...` spells the root as a bare ".config" segment
+                    # in source; a literal carrying it is home-relative, never script-relative
+                    tail = (lit.split("/.config/", 1)[-1] if "/.config/" in lit
+                            else lit[len(".config/"):])
+                    cands.append(str(Path.home() / ".config" / tail))
+                elif "/" in lit or lit.startswith("."):
+                    cands.append(lit if lit.startswith(("/", "~")) else str(script.parent / lit))
+                else:
+                    # a bare `gog.env` literal: the loaders conventionally keep env files under
+                    # ~/.config/holon or ~/.config — resolve the first that exists
+                    for base in (Path.home() / ".config" / "holon", Path.home() / ".config",
+                                 Path(os.environ.get("HOLON_HOME", "")) if os.environ.get("HOLON_HOME") else None):
+                        if base and (base / lit).exists():
+                            cands.append(str(base / lit))
+                            break
+    return cands
+
+
+def _path_class(path_str: str, reads: list[Path], secrets: list[str]) -> str:
+    """'secret' | 'readable' | 'unreadable' | 'missing' for one candidate, judged against the
+    boundary's OWN model — `reach(k)['reads']` is what the agent user may read, `secrets(k)` is
+    what it must never read. Mode bits are not consulted: ACLs, not permissions, fence this host."""
+    p = Path(path_str).expanduser()
+    if not p.is_absolute():
+        return "unreadable"
+    try:
+        rp = p.resolve()
+    except OSError:
+        return "missing"
+    if not rp.exists():
+        return "missing"
+    for s in secrets:
+        try:
+            sp = Path(str(s)).expanduser().resolve()
+        except OSError:
+            continue
+        if rp == sp or sp in rp.parents:
+            return "secret"
+    for r in reads:
+        if rp == r or r in rp.parents:
+            return "readable"
+    return "unreadable"
+
+
+def _internalize_preflight(k, spec: dict) -> list[str]:
+    """Inputs the internalized schedule would need that the agent user cannot have. Each entry
+    names the path and the verdict; an empty list means the unit's declared inputs all resolve
+    inside the read reach (or are absent, which is the unit's own problem, not ours)."""
+    from holon.execution import isolation
+    try:
+        reads = [Path(p).resolve() for p in isolation.reach(k)["reads"]]
+    except Exception:
+        reads = []
+    try:
+        secrets = [str(s) for s in isolation.secrets(k)]
+    except Exception:
+        secrets = []
+    blocks = []
+    seen = set()
+    for cand in _candidate_secret_paths(spec):
+        if cand in seen:
+            continue
+        seen.add(cand)
+        verdict = _path_class(cand, reads, secrets)
+        if verdict == "secret":
+            blocks.append(f"{cand} is a declared kernel secret: the FILE is never agent-readable — "
+                          "route the value through [secrets.dept.<slug>] and have the job read the "
+                          "env var, or classify the unit permanent-systemd")
+        elif verdict == "unreadable":
+            blocks.append(f"{cand} exists but is outside the agent user's read reach: internalizing "
+                          "reproduces the missing-env failure class — classify the unit "
+                          "permanent-systemd, narrow [secrets.dept], or widen reads on purpose")
+        # 'readable' and 'missing' pass: readable is agent-safe, missing is the unit's own defect
+    return blocks
+
+
 def _event(k, ref: str, note: str) -> None:
     from holon.core.db import log_event
     log_event(k.wconn, "automation", ref, None, None, k.actor, note)
@@ -561,7 +824,10 @@ _NAMED_CALENDARS = {
 
 
 def _systemd_user_dir() -> Path:
-    return Path.home() / ".config" / "systemd" / "user"
+    # HOLON_SYSTEMD_USER_DIR is the test/ops override: the real dir is the kernel user's, which a
+    # test fixture cannot write, and a host with units elsewhere should not need a code edit.
+    return Path(os.environ.get("HOLON_SYSTEMD_USER_DIR") or
+                (Path.home() / ".config" / "systemd" / "user"))
 
 
 def _read_unit(path: Path) -> dict[str, list[str]]:
@@ -898,6 +1164,15 @@ def internalize_plan(k, ref: str, *, cron: str | None = None,
         raise ValueError(f"{ref} is a plugin-tier row: it has no host unit to internalize")
     if row["tier"] != "adopted":
         raise ValueError(f"{ref} is already native (tier={row['tier']}); nothing to internalize")
+    disposition = row.get("disposition") or "internalize-candidate"
+    if disposition in ("permanent-systemd", "permanent-watchdog"):
+        raise ValueError(
+            f"{ref} is classified {disposition}"
+            + (f" ({row.get('disposition_reason')})" if row.get("disposition_reason") else "")
+            + ": the two-plane law keeps it on the operator plane — internalizing it would move "
+              "operator-credential work into the agent user's reach. Revisit with `holon automation "
+              f"classify {ref} --disposition internalize-candidate --reason '<why>'` only if the "
+              "credential argument changed")
     backend = row["backend"]
     cadence = (row.get("cadence") or "").strip()
     warnings: list[str] = []
@@ -907,6 +1182,7 @@ def internalize_plan(k, ref: str, *, cron: str | None = None,
     raw_cadence = cadence
 
     if backend == "crontab":
+        preflight_blocks = []
         if _CRON5.match(cadence):
             cron_out = cadence
         elif cadence in _CRON_MACROS:
@@ -953,8 +1229,10 @@ def internalize_plan(k, ref: str, *, cron: str | None = None,
             warnings.append("the unit shells out to systemctl (a sibling-unit guard); internalizing "
                             "drops that check -- verify the dependency is handled another way")
         workdir = spec["working_directory"] or None
+        preflight_blocks = _internalize_preflight(k, spec)
     else:
         warnings.append(f"backend {backend!r} is not a timer/crontab source; review by hand")
+        preflight_blocks = []
 
     if cron:
         cron_out = _validate_cron(cron)
@@ -966,6 +1244,7 @@ def internalize_plan(k, ref: str, *, cron: str | None = None,
         "dept": row.get("dept") or None, "cadence": raw_cadence, "cron": cron_out,
         "command": command_out, "workdir": workdir, "warnings": warnings,
         "cron_needs_review": bool(cadence or backend.startswith("systemd")) and not cron_out,
+        "preflight_blocks": preflight_blocks,
         "entrypoint": str(_entrypoint_path(k.home.root, ref)),
         "proposed_operation": {"title": f"Internalized: {row.get('title') or ref}",
                                "lane": "script", "cron": cron_out or None,
@@ -985,6 +1264,15 @@ def internalize(k, ref: str, *, approve: bool = False, cron: str | None = None,
     is a silent dead job, so the plan refuses it and names --cron instead.
     """
     plan = internalize_plan(k, ref, cron=cron, command=command, unit_dir=unit_dir)
+    if plan["preflight_blocks"]:
+        raise ValueError(
+            f"{ref}: the credential preflight refuses this internalization — the job's declared "
+            "inputs are outside the agent user's reach, so the native schedule would die the "
+            "2026-11-15 way (missing env, exit before work):\n  - "
+            + "\n  - ".join(plan["preflight_blocks"])
+            + "\nRemediation: `holon automation classify " + ref + " --disposition permanent-systemd "
+              "--reason '<why>'`, bind a narrow [secrets.dept.<slug>] and rewrite the job to read "
+              "the env var, or widen [isolation] reads on purpose. --dry-run shows the same blocks.")
     if not plan["cron"]:
         raise ValueError(
             f"{ref}: no cron could be resolved from {plan['backend']} {plan['unit']!r} "
@@ -1009,11 +1297,13 @@ def internalize(k, ref: str, *, approve: bool = False, cron: str | None = None,
                          dept=plan.get("dept") or EXECUTIVE, cron=plan["cron"] or None, lane="script",
                          command=plan["proposed_operation"]["command"],
                          workdir=plan.get("workdir"), task_class="operation")
+    # the redundant host entry is disabled BEFORE the native schedule starts: the dual-pair guard
+    # on `schedule enable` reads the host's own state, so approving first would refuse the very
+    # schedule this call exists to create
+    disabled = _try_disable(plan["backend"], plan["unit"] or "")
     if approve and plan["cron"]:
         plan_row = k.work.plan_for_approval(op["id"])
         k.work.decide(plan_row["id"], "approve", note="internalized from a foreign unit", recurring=True)
-    # best-effort disable of the redundant host entry (reported, never faked)
-    disabled = _try_disable(plan["backend"], plan["unit"] or "")
     _event(k, ref, f"internalized -> operation {op['id']}")
     return {**plan, "operation": op["id"], "entrypoint_written": str(ep),
             "host_entry_disabled": disabled, "approved": approve}

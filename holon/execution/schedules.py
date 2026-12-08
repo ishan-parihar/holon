@@ -204,9 +204,10 @@ def _parse(s: str) -> datetime:
 
 
 class Schedules:
-    def __init__(self, conn: sqlite3.Connection, actor: str = "chair", home=None):
+    def __init__(self, conn: sqlite3.Connection, actor: str = "chair", home=None, kernel=None):
         self.conn = conn
         self.home = home
+        self.kernel = kernel
         self.work = Work(conn, actor)
 
     def add(self, kind: str, cron: str, *, employee_id: str | None = None, stage: str | None = None,
@@ -240,6 +241,8 @@ class Schedules:
             if stage and stage not in stages:
                 raise ValueError(f"employee {employee_id} has no role that performs the '{stage}' stage")
         sid = new_id("schedule")
+        if kind == "recurring":
+            self._refuse_shadowed(sid, self._command_of(template_id))
         self.conn.execute(
             "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -309,7 +312,8 @@ class Schedules:
         self.work._event("schedule", sid, s["cron"], cron, "clock moved", actor="kernel")
         return self.get(sid)
 
-    def set_enabled(self, sid: str, enabled: bool, *, force: bool = False) -> dict:
+    def set_enabled(self, sid: str, enabled: bool, *, force: bool = False,
+                    reason: str | None = None) -> dict:
         s = self.get(sid)
         # The enable gate (2026-10-25 red-team): a recurring schedule whose lane needs a body,
         # in a department where no active employee performs the stages it needs, does not light.
@@ -329,14 +333,56 @@ class Schedules:
                 raise ValueError(staffing_note(self.conn, work["dept_id"], body.get("lane") or "full",
                                             self.home,
                                             escape="or --force for the Chair's explicit word"))
+        if enabled and not force:
+            self._refuse_shadowed(sid, self._command_of(s["template_id"]))
         with write_txn(self.conn):
             nxt = (_iso(Cron(s["cron"]).next_after(datetime.now(timezone.utc)))
                    if enabled and s["cron"] else s["next_run_at"])
             self.conn.execute("UPDATE schedules SET enabled=?, next_run_at=? WHERE id=?", (1 if enabled else 0, nxt, sid))
-            self.work._event("schedule", sid, None, "enabled" if enabled else "disabled",
-                             "unstaffed lane enabled by the Chair's --force" if enabled and force and s["kind"] == "recurring"
-                             and unstaffed_stages(self.conn, self._plan_dept(s), self._plan_lane(s)) else None)
+            note = ("unstaffed lane enabled by the Chair's --force" if enabled and force and s["kind"] == "recurring"
+                    and unstaffed_stages(self.conn, self._plan_dept(s), self._plan_lane(s))
+                    else (reason if reason else None))
+            self.work._event("schedule", sid, None, "enabled" if enabled else "disabled", note)
         return self.get(sid)
+
+    def _command_of(self, template_id: str | None) -> str | None:
+        """The shell command a recurring schedule's plan body carries — the identity the dual-pair
+        guard matches against an adopted unit's ExecStart. None for wake schedules and plans whose
+        output is gone (a schedule with no command cannot shadow a unit)."""
+        if not template_id:
+            return None
+        try:
+            plan = self.work.get(template_id)
+            body = (self.work.output(plan["id"]) or {"body": {}})["body"]
+            return body.get("command")
+        except Exception:
+            return None
+
+    def _refuse_shadowed(self, sid: str, command: str | None) -> None:
+        """The dual-pair guard (two-plane law): a native schedule may not light while an adopted
+        automation still owns the same job — a `permanent-*` disposition owns it by DECISION, an
+        `internalize-candidate` owns it while its host unit is still active. `holon schedule
+        enable --force` is the Chair's escape; retiring the adopted row (`holon automation
+        retire`) is the clean one. Without the kernel backref (bare Schedules in tests) there is
+        no registry to consult and nothing to refuse."""
+        if self.kernel is None or not command:
+            return
+        from holon.execution import automations
+        blocking = []
+        for owner in automations.adopted_owners_of_command(self.conn, command):
+            disp = owner.get("disposition") or "internalize-candidate"
+            if disp in ("permanent-systemd", "permanent-watchdog"):
+                blocking.append(f"{owner['ref']} is classified {disp}"
+                                + (f" ({owner['disposition_reason']})" if owner.get("disposition_reason") else ""))
+            elif automations.host_state(owner["backend"], owner.get("unit") or "") == "active":
+                blocking.append(f"{owner['ref']} still has an ACTIVE host unit")
+        if blocking:
+            raise ValueError(
+                f"schedule {sid} would double-fire a job an adopted automation owns: "
+                + "; ".join(blocking)
+                + ". Retire the adopted row first (`holon automation retire <ref>`), reclassify it "
+                  "`internalize-candidate` and disable its host unit, or pass --force for the "
+                  "Chair's explicit word")
 
     def _plan_dept(self, s: dict) -> str | None:
         return self.work.get(self.work.get(s["template_id"])["parent_id"])["dept_id"]

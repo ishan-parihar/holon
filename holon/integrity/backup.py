@@ -34,7 +34,7 @@ from holon.core.db import now
 # kernel emits. They were found by the guard this rule now feeds: reported as carried by nothing,
 # then added -- which is the derivation working in the direction it should.
 TREES = ("config", "skills", "bylaws", "adapters", "kb", "departments", "capabilities",
-         "ad", "genome", "governance")
+         "ad", "genome", "governance", "automations")
 
 # Runtime, not state: the databases ride the backup on their own (a consistent copy), the runs are
 # the `--with-runs` switch, the isolation files are derived from the plan, and a backup inside the

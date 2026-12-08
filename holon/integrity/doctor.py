@@ -2891,6 +2891,92 @@ def run(k) -> list[dict]:
                 "'<its cadence>' --lane script --command '<its command>' --intent '<why>' --dept "
                 f"<its dept> '<{r['purpose']}>'`, then approve it and retire the unit")
 
+    # ── the two-plane registry's three blind spots (2026-12-08) ──────────────────────────────
+    # A dual pair is a native schedule and an adopted unit running the SAME script: whichever
+    # clock fires second does the work twice. The guard on `schedule enable`/`insert` refuses to
+    # LIGHT the native half; this check names the pairs that already exist — an `on` native row
+    # beside an active or `permanent-*` adopted row is an error (it can fire twice TODAY), an `off`
+    # one beside a permanent row is the latent shape the guard now refuses to create.
+    try:
+        _pairs = _auto.dual_pairs(k)
+    except (OSError, ValueError, sqlite3.OperationalError):
+        _pairs = []
+    _by_ref = {r["ref"]: r for r in _adopted}
+    for _p in _pairs:
+        _a = _by_ref.get(_p["adopted"]) or {}
+        _disp = _p.get("disposition") or "internalize-candidate"
+        _state = "unknown"
+        if _a.get("backend") in ("systemd-user", "systemd-system") and _a.get("unit"):
+            try:
+                _state = _auto.host_state(_a["backend"], _a["unit"])
+            except Exception:
+                _state = "unknown"
+        _owns = _disp in ("permanent-systemd", "permanent-watchdog") or _state == "active"
+        if not _owns:
+            continue
+        _msg = (f"{_p['native']} (native, {_p['native_state'] or 'unknown'}) and {_p['adopted']} "
+                f"(adopted {_a.get('backend') or '?'}, {_disp}, host {_state}) run the same script "
+                f"({_p['script']}): one of them is redundant — retire the adopted row "
+                "(`holon automation retire`) or the schedule (`holon schedule disable`), never both live")
+        add("error" if _p.get("native_state") == "on" and _state == "active" else "warning",
+            "automation.dual_pair", _msg)
+
+    # An estate timer nobody adopted is a blind spot by definition: the registry's whole claim is
+    # "one call sees every automation", and a live `holon-*` (or configured-prefix) timer outside
+    # `adopted_automations`, `LEGACY_UNITS` and the retired set is one it cannot see. The kernel's
+    # own units are named here because they are kernel facts, not host facts; everything else the
+    # prefixes match must be adopted or classified.
+    try:
+        _udir = _auto._systemd_user_dir()
+        _prefixes = [str(p) for p in
+                     ((k.config.get("automations") or {}).get("untracked_timer_prefixes") or ["holon-"])]
+        try:
+            from holon.cli.supervisor import LEGACY_UNITS, WATCHDOG_UNITS
+            _known = set(LEGACY_UNITS) | set(WATCHDOG_UNITS) | {"holon.service"}
+        except Exception:
+            _known = {"holon-tick.timer", "holon-tick.service", "holon-broker.service",
+                      "holon-runner.service", "holon-watchdog.service", "holon-watchdog.timer",
+                      "holon.service"}
+        _tracked = {(_a.get("unit") or "") for _a in _adopted}
+        _untracked = []
+        if _udir.is_dir():
+            for _t in sorted(_udir.glob("*.timer")):
+                if _t.name in _known or _t.name in _tracked:
+                    continue
+                if any(_t.name.startswith(p) for p in _prefixes):
+                    _untracked.append(_t.name)
+        if _untracked:
+            add("warning", "automation.untracked_timer",
+                f"{len(_untracked)} live systemd-user timer(s) match the estate prefixes but are in "
+                "no registry the kernel reads: " + ", ".join(_untracked[:8])
+                + ("; and more" if len(_untracked) > 8 else "")
+                + ". Adopt each (`holon automation adopt --backend systemd-user --unit <name>`) and "
+                  "classify it (`holon automation classify <ref> --disposition …`), or widen "
+                  "[automations] untracked_timer_prefixes if it is not this estate's")
+    except (OSError, sqlite3.OperationalError):
+        pass    # no unit dir / no config: nothing to scan, nothing invented
+
+    # An adopted row whose host unit is dead is drift the registry used to swallow: `last_seen`
+    # stops moving, `automation.unseen` eventually fires — but 'the timer was disabled' and 'the
+    # registry is stale' are different facts, and only the host can say which. `host_state`
+    # answers it; 'unknown' (systemctl unreachable) is never reported as dead.
+    _dead_rows = []
+    for _a in _adopted:
+        if _a.get("backend") not in ("systemd-user", "systemd-system") or not _a.get("unit"):
+            continue
+        try:
+            _hs = _auto.host_state(_a["backend"], _a["unit"])
+        except Exception:
+            continue
+        if _hs in ("inactive", "failed", "missing"):
+            _dead_rows.append(f"{_a['ref']} (host {_hs})")
+    if _dead_rows:
+        add("warning", "unit.adopted_inactive",
+            f"{len(_dead_rows)} adopted automation(s) name a host unit that is not running: "
+            + "; ".join(_dead_rows[:8]) + ("; and more" if len(_dead_rows) > 8 else "")
+            + ". If the unit is retired for good, `holon automation unadopt <ref>`; if it should "
+              "fire, fix the unit — the registry row alone fires nothing")
+
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
     # surface was invisible to it. Measured on the live instance: 7 active employees and 0 wake

@@ -432,6 +432,23 @@ def cmd_automation_unadopt(args, k):
         return
     _out(args, out, f"unadopted {args.ref} ({out['unit']}); the host unit is untouched")
 
+@command("automation classify", "chair", "set an adopted automation's TRUST-PLANE disposition — the two-plane "
+         "law's recorded decision about which side of the isolation boundary owns the job. "
+         "permanent-systemd: it needs the operator's credentials, channel ingress or git/keyring "
+         "access and must never be internalized; permanent-watchdog: the N-1 survivor outside "
+         "holon.service by design; internalize-candidate: agent-safe, the internalize preflight "
+         "still guards the attempt. --reason is required: the credential argument, recorded once, "
+         "is what stops the next session re-deriving it",
+         arg("ref", help="the adopted ref, e.g. sys:foo.timer"),
+         arg("--disposition", required=True,
+             choices=["internalize-candidate", "permanent-systemd", "permanent-watchdog"]),
+         arg("--reason", required=True, help="why this plane owns the job (the audit line)"))
+def cmd_automation_classify(args, k):
+    from holon.execution import automations
+    out = automations.classify(k, args.ref, args.disposition, reason=args.reason)
+    _out(args, out, f"{out['ref']} classified {args.disposition}: {args.reason}")
+
+
 @command("automation reconcile", "chair", "observe every adopted unit and write what was seen: the only "
          "writer of last_seen, because an agent cannot run systemctl and the registry must not claim "
          "what it has not looked at")
@@ -449,7 +466,9 @@ def cmd_automation_reconcile(args, k):
          "Plugin-tier rows are never touched. For systemd timers the OnCalendar=/OnUnitActiveSec= "
          "is translated to cron and ExecStart= becomes the command; --cron/--command override what "
          "cannot be translated, and ExecStartPre=/EnvironmentFile=/systemctl guards are named as "
-         "warnings. --dry-run prints the plan and changes nothing",
+         "warnings. Rows classified permanent-systemd/permanent-watchdog are refused by name, and "
+         "the credential preflight refuses a unit whose declared inputs sit outside the agent "
+         "user's reach. --dry-run prints the plan and changes nothing",
          arg("name", nargs="?", help="the adopted ref, e.g. sys:foo.timer (omit with --all)"),
          arg("--all", action="store_true", help="internalize every adopted row"),
          arg("--dry-run", action="store_true", help="print the plan; write nothing"),
@@ -472,23 +491,32 @@ def cmd_automation_internalize(args, k):
     plans = []
     for ref in refs:
         kw = {"cron": args.cron, "command": args.command, "unit_dir": udir}
-        if args.dry_run:
-            plans.append(automations.internalize_plan(k, ref, **kw))
-        else:
-            plans.append(automations.internalize(k, ref, approve=args.approve, **kw))
+        try:
+            if args.dry_run:
+                plans.append(automations.internalize_plan(k, ref, **kw))
+            else:
+                plans.append(automations.internalize(k, ref, approve=args.approve, **kw))
+        except ValueError as e:
+            if args.all:
+                # --all is a sweep: a row the law refuses (permanent-*, plugin-tier, unresolvable)
+                # is REPORTED and skipped, never allowed to abort the rows after it
+                plans.append({"ref": ref, "skipped": str(e)})
+            else:
+                raise
     verb = "planned" if args.dry_run else "internalized"
     _out(args, plans, "\n".join(
-        f"{verb} {p['ref']}  cron={p['cron'] or '(review)'}  -> {p['entrypoint']}"
-        + (f"  op={p['operation']}" if "operation" in p else "")
-        + (f"\n  disable: {p['disable_command']}" if p.get("disable_command") else "")
-        + "".join(f"\n  WARNING: {w}" for w in p.get("warnings") or [])
+        (f"SKIPPED {p['ref']}: {p['skipped']}" if "skipped" in p else
+         f"{verb} {p['ref']}  cron={p['cron'] or '(review)'}  -> {p['entrypoint']}"
+         + (f"  op={p['operation']}" if "operation" in p else "")
+         + (f"\n  disable: {p['disable_command']}" if p.get("disable_command") else "")
+         + "".join(f"\n  WARNING: {w}" for w in p.get("warnings") or []))
         for p in plans) or "no adopted automations")
 
 @command("run log", "any", "a run's own log, head and tail with the elision named: the read that "
          "answers 'what actually happened?' without leaving the kernel",
          arg("run_id"), arg("--tail", type=int, default=200, help="lines of tail (default 200)"),
          arg("--head", type=int, default=40, help="lines of head, for the command and cwd (default 40)"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_run_log(args, k):
     """There was no command that read a run's log.
 
@@ -1179,7 +1207,10 @@ def cmd_schedule_command(args, k):
          f"{args.schedule_id} now runs `{args.command}`" + (f" (was `{old}`)" if old else ""))
     return 0
 
-@command("schedule disable", "chair", "disable a schedule", arg("schedule_id"))
+@command("schedule disable", "chair", "disable a schedule", arg("schedule_id"),
+         arg("--reason", help="why it is being disabled; recorded in the audit trail "
+                              "(e.g. shadowed-by-systemd-permanent)"))
 def cmd_schedule_disable(args, k):
-    _out(args, k.schedules.set_enabled(args.schedule_id, False), f"{args.schedule_id} disabled")
+    _out(args, k.schedules.set_enabled(args.schedule_id, False, reason=args.reason),
+         f"{args.schedule_id} disabled")
 

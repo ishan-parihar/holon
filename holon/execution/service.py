@@ -209,7 +209,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         self._validation_cache = None
         self._command_ledger = None
         self.skills = Library(home)
-        self.schedules = Schedules(self.wconn, actor, self.home)
+        self.schedules = Schedules(self.wconn, actor, self.home, kernel=self)
         # The audit trail's two acts. `holon audit walk` reads through `db.walk_chain` and this
         # capability carries the two writes a break calls for (G2.2/G2.3). Registered even in
         # read-only mode, and the read-only refusal lives in the capability's writer: a probe
