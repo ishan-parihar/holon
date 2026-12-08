@@ -486,6 +486,15 @@ def cmd_hr_set_driver(args, k):
     e = k.org.set_driver(args.employee, args.driver, args.reason)
     _out(args, e, f"{e['id']}  {e['name']} now runs on {e['driver']}")
 
+@command("hr set-concurrency", "chair", "set how many runs an employee may hold at once "
+         "(1-64; the claim path reads max_concurrency and treats 0/NULL as 1). Until now this "
+         "existed only at hire time -- changing it meant a direct UPDATE on employees with no "
+         "audit event",
+         arg("employee"), arg("n", type=int), arg("--reason", required=True))
+def cmd_hr_set_concurrency(args, k):
+    e = k.org.set_concurrency(args.employee.removeprefix("emp:"), args.n, args.reason)
+    _out(args, e, f"{e['id']}  {e['name']} may hold {e['max_concurrency']} run(s) at once")
+
 @command("hr reroute", "chair",
          "re-derive the approver for every ready approval from the current authority table: after "
          "granting a grade, the plans already queued still name the old approver",

@@ -662,7 +662,8 @@ DEFAULT_CONFIG = {
     # is the N-1 backstop either way).
     "supervisor": {"max_workers": 24, "per_dept_fairness": 0, "tick_every_s": 120,
                    "drain_timeout_s": 30, "drift_check_s": 10, "restart_backoff_s": 1,
-                   "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0},
+                   "restart_backoff_max_s": 60, "restart_breaker": 5, "watchdog_every_s": 0,
+                   "shutdown_hard_s": 75},
 }
 OBJECTIVE_PLAN = (
     "This work is an objective: an outcome the organization pursues over time, judged by the key results in its "
