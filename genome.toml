@@ -80,6 +80,10 @@ max_lines = 600
 
 [ops]
 dir_globs = ["holon", "tests", "docs"]
+# This repo's CI gates every push by design (AGENTS.md "Verify a change" runs the same
+# two commands CI does), so the metered-minutes auto-fire is the intended behaviour —
+# the W018 exemption the rule itself provides for exactly this case.
+ci_trigger_exempt = [".github/workflows/ci.yml"]
 
 [card]
 privacy = "internal"

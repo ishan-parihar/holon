@@ -26,28 +26,13 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # The vendored CLI and the distribution's own scripts/genome are the SAME build: a KB's verbs and the
 # repo's own lint must agree, or a KB can pass `holon kb run ... lint` and fail `scripts/genome lint`.
 # The pin is the guard for that (a test asserts the two files are byte-identical).
-# genome 2026.11.05-15 (vendored in 6a24d1c, re-pinned after 51e38d1) + three local fixes:
-#   PROVENANCE, kept current because it was not. This line read "genome 2026.10.27-13 (the outline
-#   family, vendored in 6c3542c)" through FOUR re-vendors -- edb9018 (2026.11.02-74), ceed65f
-#   (-75), 6a24d1c (2026.11.05-15) and 51e38d1 -- so the one line naming which upstream build this
-#   tree came from named a build three versions stale. `VERSION` inside the vendored file is the
-#   live answer; this comment is the human one, and the two had silently disagreed. A reader
-#   deciding whether to re-vendor would have gone upstream from the wrong baseline.
-#   guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-#   1. W006 (restored): the 2026.10.27-13 build dropped the date-strip -- `2026` tokenized as a
-#      word again, so two plans about different subjects scored exactly 0.50 at the threshold.
-#      Dates are stripped before tokenizing. guard: `DuplicateQuestionRule` in tests/test_kb.py.
-#   2. F1 (new): a `pointer_ignore` suppression whose path NOW EXISTS is stale -- it suppresses
-#      nothing but still hides the check it once excused (W00A), and a suppression whose
-#      directory exists but file does not is W00B. Measured in the two-repo consolidation:
-#      stale suppressions hid archive files with no INDEX rows and an orphan STATUS page for
-#      two days. guard: `GenomePin.test_a_stale_pointer_ignore_is_finding_w00a` and
-#      `test_w00a_fires_and_w00b_fires_and_a_bare_name_does_not` in tests/test_kb.py.
-#   3. F1: re-applied after every re-vendor (scripts/genome_apply_f1.py), because a re-vendor
-#      wipes them. The pin below moves with the vendored CLI, so a checksum that was pinned
-#      before the apply was re-run is the pin's own defect: the whole knowledge layer refuses to
-#      run (`does not match its pinned checksum`) until it is corrected.
-GENOME_SHA256 = "c4770756ebdf28230fe9000b6f85c9edb0dcc7f56b06d2494565773fe5ef2c17"
+# genome 2026.12.06-2 (vendored in-tree): upstream absorbed the F1 rules — W00A/W00B
+# suppression audit, its helpers, and the W006 date strip now ship in the release itself
+# ("ported 2026-12-05 from holon's F1 patch"), so scripts/genome_apply_f1.py reports
+# nothing to do and this copy carries NO local patch. New in this build: derived graph
+# entities/edges in .genome/index.db, `ask --index` 1-hop neighbours, [federation] parent
+# scope, doctor index-freshness. guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
+GENOME_SHA256 = "3d96ecce0fe90811c2dfa470af7bd6762cfb81cfc0626647ea400ba361f9a504"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form
@@ -315,6 +300,63 @@ def promote(k, principal, name: str) -> dict:
 
 
 # ---------------------------------------------------------------- K4: context
+
+def routing(home: Home) -> list[dict]:
+    """One row per registered KB for the context bundle's routing map: slug, scope binding,
+    blueprint, and whether its `.genome/index.db` exists (an unindexed KB answers `ask`
+    but not `ask --index`, which is what `search` below calls)."""
+    rows = []
+    for slug, e in sorted(_registry(home).items()):
+        repo = _root(home) / slug
+        rows.append({"slug": slug, "dept": e.get("dept") or ORG_SCOPE,
+                     "blueprint": e.get("blueprint", ""),
+                     "indexed": (repo / ".genome" / "index.db").exists()})
+    return rows
+
+
+def _ask_index(repo: Path, query: str, timeout: int = 20) -> dict | None:
+    """`genome ask --index --json` in one KB, or None on any failure — a broken index is a
+    missing hit, never a dead brief."""
+    try:
+        r = subprocess.run([sys.executable, _genome(), "ask", "--index", "--json", query],
+                           cwd=repo, capture_output=True, text=True, timeout=timeout)
+        if r.returncode:
+            return None
+        return json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return None
+
+
+def search(home: Home, query: str, dept: str | None = None, k: int = 4,
+           per_kb: int = 2, timeout: int = 20) -> list[dict]:
+    """Task-matched `genome ask --index` hits across the organization KB and the task
+    department's KBs — the nested-scope retrieval the flat 1,500-char wake cannot give.
+    Read verbs only; each KB is fail-open so one corrupt index cannot starve the rest."""
+    hits: list[dict] = []
+    for slug, e in sorted(_registry(home).items()):
+        bound = e.get("dept")
+        if bound and bound != dept:
+            continue
+        repo = _root(home) / slug
+        if not (repo / "genome.toml").exists():
+            continue
+        doc = _ask_index(repo, query, timeout)
+        if not doc:
+            continue
+        scope = ORG_SCOPE if not bound else bound
+        for h in (doc.get("hits") or [])[:per_kb]:
+            hits.append({"kb": slug, "scope": scope, "kind": "section",
+                         "where": f"{h.get('path')}:{h.get('start')}-{h.get('end')}",
+                         "text": (h.get("heading") or "")[:120]})
+        for en in (doc.get("entities") or [])[:1]:
+            nbs = ", ".join(str(n.get("other")) for n in (en.get("neighbors") or [])[:3])
+            hits.append({"kb": slug, "scope": scope, "kind": "entity", "where": en["id"],
+                         "text": f"[{en.get('kind', '?')}] {en.get('title', '')[:100]}"
+                                 + (f" — linked: {nbs}" if nbs else "")})
+        if len(hits) >= k:
+            break
+    return hits[:k]
+
 
 def wake_for_dept(home: Home, dept: str, cap: int = WAKE_CAP) -> str:
     """`genome wake` of each KB bound to a department, each cut to `cap` chars."""

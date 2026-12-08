@@ -108,7 +108,7 @@ class KnowledgeBases(KernelCase):
         bundle = context.Bundle()
         context._kb(self.home, "eng", bundle)
         self.assertEqual([t for t, _ in bundle.sections],
-                         ["Knowledge bases (your department, then the organization)"])
+                         ["Knowledge bases (routing, your department, then the organization)"])
         broken = Path(self.home.root / "kb" / "registry.json")
         broken.write_text("{")
         bundle = context.Bundle()
@@ -116,12 +116,39 @@ class KnowledgeBases(KernelCase):
         self.assertEqual(bundle.sections, [])
         self.assertIn("knowledge bases unavailable", bundle.degraded[0])
 
+    def test_the_routing_map_names_every_kb_and_its_one_call_hint(self):
+        rows = kb.routing(self.home)
+        self.assertEqual([r["slug"] for r in rows], [self.slug])
+        self.assertEqual(rows[0]["dept"], "eng")
+        bundle = context.Bundle()
+        context._kb(self.home, "eng", bundle)
+        body = bundle.sections[0][1]
+        self.assertIn(f"kb/{self.slug} [eng", body)
+        self.assertIn(f"holon kb run {self.slug} ask", body)
+
+    def test_search_answers_from_the_department_and_org_scopes_only(self):
+        # seed writes an `application` entity; ask --index over the dept KB must surface it,
+        # and a department the task does not belong to must contribute nothing.
+        kb.run(self.k, self.cy, self.slug, "new", ["application", "--title", "Staff engineer",
+                                                 "--set", "employer=Acme"])
+        hits = kb.search(self.home, "staff engineer application", dept="eng")
+        self.assertTrue(any(h["kb"] == self.slug and h["kind"] == "entity" for h in hits),
+                        f"expected an entity hit from kb/{self.slug}: {hits}")
+        self.assertTrue(all(h["scope"] in ("eng", "org") for h in hits))
+        self.assertEqual(kb.search(self.home, "staff engineer application", dept="executive"), [])
+
+    def test_search_is_fail_open_on_a_kb_without_an_index_or_config(self):
+        repo = self.home.root / "kb" / self.slug
+        (repo / "genome.toml").unlink()
+        self.assertEqual(kb.search(self.home, "anything", dept="eng"), [])
+
     def test_a_stage_in_the_department_compiles_with_its_kb(self):
         t = self.add("Ship the pipeline", dept="eng")
         stage = self.k.work.stages(t["id"])[0]
         md, meta = context.compile_context(self.home, self.k.work, self.k.memory, stage["id"])
         self.assertIn(f"### kb/{self.slug}", md)
-        self.assertIn("Knowledge bases (your department, then the organization)", meta["sections"])
+        self.assertIn("Knowledge bases (routing, your department, then the organization)",
+                      meta["sections"])
 
     def test_the_instance_backup_carries_the_kbs(self):
         out = backup.backup(self.k, str(self.tmp / "backups"))["path"]
@@ -264,27 +291,25 @@ class GenomePin(unittest.TestCase):
         """
         import re
         src = kb.GENOME.read_text()
-        lo = src.index("A suppression with no expiry")
-        hi = src.index("# agent contract pointers", lo)
+        # Upstream 2026.12.06-2 ported the F1 rule as `lint_pointer_ignore(cfg)`, a named
+        # function lint_core calls — same coverage, different shape than the grafted block
+        # this test first read. The property under test is unchanged: the audit reads the
+        # config's RAW text (the parser strips inline comments, so parsed entries look
+        # unexplained and every live repo's reasoned suppression would fire), and it runs
+        # for every repo, not only ones with the ops module.
+        lo = src.index("def lint_pointer_ignore(")
+        hi = src.index("\ndef ", lo + 10)
         block = src[lo:hi]
-        # the rule exists in lint_core, where it runs for every repo regardless of modules
         self.assertIn("W00A", block)
         self.assertIn("W00B", block)
         # bare names and instance paths are exempt: nothing on disk can be checked against them
         self.assertIn('if "/" not in rel', block)
         self.assertIn('token.startswith(("$", "~"))', block)
-        # and an entry carrying an inline reason is exempt: the parser strips TOML comments, so
-        # the audit reads the raw file, and a reasoned suppression is a dated decision a reviewer
-        # can read. Measured 2026-10-28: without this arm the rule fired on all four live genome
-        # repos, every one of which carries reasons -- the fourth false-positive class in the ledger.
-        # the audit must read the config file from DISK, not through a parser that strips
-        # inline comments (which would make a reasoned suppression look unexplained). The
-        # accessor's NAME is not the property: this build's `Cfg` carries the root, not the
-        # config file, so an assertIn on the name the 2026-10-28 build used would have failed a
-        # correct rule and sent the next reader to restore a call that cannot resolve --
-        # measured 2026-11-03, re-grafting this rule into a rebuilt vendor whose Cfg had been
-        # rewritten. What the rule must not do is read the parsed value: assert the read.
-        self.assertIn("read_text(", block,
+        # and an entry carrying an inline reason is exempt: the audit reads the raw file,
+        # and a reasoned suppression is a dated decision a reviewer can read. Measured
+        # 2026-10-28: without this arm the rule fired on all four live genome repos,
+        # every one of which carries reasons -- the fourth false-positive class.
+        self.assertIn("read(", block,
                       "the audit must read the config's raw text from disk; the parser strips "
                       "inline comments, so parsed entries look unexplained and every live "
                       "repo's reasoned suppression would fire")
@@ -294,8 +319,9 @@ class GenomePin(unittest.TestCase):
         # consolidation's own repo runs [agents, core, records], so a rule living only in
         # lint_ops would never fire on it
         core_lo = src.index("def lint_core")
-        core_hi = src.index("def ", core_lo + 10)
-        self.assertLess(lo, core_hi, "the stale-suppression rule must live in lint_core, which "
+        core_hi = src.index("\ndef ", core_lo + 10)
+        self.assertIn("lint_pointer_ignore(cfg)", src[core_lo:core_hi],
+                      "the stale-suppression rule must be called from lint_core, which "
                                      "runs for every repo; a rule in lint_ops only runs for "
                                      "repos that carry the ops module")
 
@@ -424,7 +450,7 @@ class OrgScope(KernelCase):
         context._kb(self.home, "eng", bundle)
         titles = [t for t, _ in bundle.sections]
         self.assertTrue(any("the organization" in t for t in titles), titles)
-        body = dict(bundle.sections)["Knowledge bases (your department, then the organization)"]
+        body = dict(bundle.sections)["Knowledge bases (routing, your department, then the organization)"]
         self.assertIn(f"### kb/org", body)
 
     def test_recall_joins_the_law_the_distribution_states(self):
