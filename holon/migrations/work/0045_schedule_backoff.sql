@@ -1,0 +1,15 @@
+-- Adaptive cadence backoff on schedules (2026-12-08, proactive efficiency wave).
+--
+-- WHY. A healthy recurring schedule that keeps firing and producing zero state delta still pays
+-- a full wake/eval on every window: the tick spawns the body, the body reads its inputs, finds
+-- nothing, writes nothing, and reports success. The failure path already has breakers and
+-- cooldowns; the HEALTHY-idle path had nothing, so an automation polling an empty queue every
+-- five minutes burned the same tokens forever.
+--
+-- `backoff` is the count of ADDITIONAL windows `take_due` skips after each fire: 0 is the
+-- authored cadence, 1 fires every second window, and so on up to `[efficiency] backoff_max`.
+-- The efficiency audit raises it while a schedule's recent instances stay zero-delta and resets
+-- it the moment real work (a non-empty write set) arrives — cadence is earned back by evidence,
+-- not by a timer. Every change is written as a schedule event, so the audit trail shows both
+-- the backoff and the restore.
+ALTER TABLE schedules ADD COLUMN backoff INTEGER NOT NULL DEFAULT 0;

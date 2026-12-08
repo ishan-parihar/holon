@@ -201,6 +201,8 @@ class HousekeepingMixin:
             pb = playbooks.read(self.skills, slug, name) if slug else None
             if not pb:
                 continue
+            if self._efficiency_quarantined(slug, name):
+                continue  # the upgrade guard reverted this artifact; refinement waits out the cooldown
             title = f"Refine playbook: {name}"
             last = self.wconn.execute("SELECT max(created_at) FROM tasks WHERE stage IS NULL AND title=?",
                                       (title,)).fetchone()[0] or ""
@@ -289,6 +291,8 @@ class HousekeepingMixin:
         for name, dept in self.wconn.execute(
                 "SELECT DISTINCT skill, dept FROM run_skills").fetchall():
             slug = self._dept_slug(dept) if dept else None
+            if slug and self._efficiency_quarantined(slug, name):
+                continue  # the upgrade guard reverted this artifact; refinement waits out the cooldown
             title = f"Refine skill: {name}"
             if self._incident_open(title):
                 continue
@@ -1618,6 +1622,53 @@ class HousekeepingMixin:
             "stated": len(rows), "opened": [w["id"] for w in opened if w],
             "variations": [v["id"] for vs in adopted for v in vs],
             "assayed": [a["id"] for a in assayed], "unmeasured": got["unmeasured"]}}]
+
+    def _efficiency_audit(self) -> list[dict]:
+        """The proactive half of self-upgrade: healthy automations that waste tokens or over-poll.
+
+        The reactive loops (`_playbook_refinements`, `_skill_refinements`) only see FAILURE
+        evidence. This one reads the healthy side on `[cadence] efficiency_audit_every_h`:
+        token-cost outliers open bounded `efficiency-optimize` tasks, zero-delta recurring
+        schedules back their cadence off (and restore it when work arrives), and every verified
+        skill/playbook change is judged after `upgrade_measure_h` — a regression reverts the
+        files, re-bumps the version, and quarantines the artifact. The `cap graduate` intake
+        rides the same loop on its own `[cadence] graduate_sweep_every_h`, feeding
+        `merge-audit list` and never merging. Both stamps live in settings like every other
+        cadence here, and each part is capped per cycle so the audit cannot spend runaway tokens.
+        """
+        from holon.execution import efficiency
+
+        out: list[dict] = []
+        now = datetime.now(timezone.utc)
+        every_h = float((self.config.get("cadence") or {}).get("efficiency_audit_every_h", 6) or 0)
+        if every_h > 0:
+            last = self._setting("efficiency_ts")
+            if not last or last <= (now - timedelta(hours=every_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"):
+                rep = efficiency.audit(self, now=now)
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('efficiency_ts', ?)",
+                                       (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+                if any(rep.values()):
+                    out.append({"efficiency": rep})
+        g_every_h = float((self.config.get("cadence") or {}).get(
+            "graduate_sweep_every_h", 168) or 0)
+        if g_every_h > 0:
+            last = self._setting("graduate_ts")
+            if not last or last <= (now - timedelta(hours=g_every_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"):
+                rep = efficiency.graduate_sweep(self)
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('graduate_ts', ?)",
+                                       (now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),))
+                if rep.get("queued"):
+                    out.append({"graduate": rep})
+        return out
+
+    def _efficiency_quarantined(self, slug: str, name: str) -> bool:
+        """Whether the upgrade guard's cooldown still covers this artifact (refinement skips it)."""
+        from holon.execution import efficiency
+        return efficiency._quarantined(self, slug, name)
 
     def _repair_in_flight(self, row: dict) -> bool:
         """Whether this shortfall's department already has somebody remediating it.

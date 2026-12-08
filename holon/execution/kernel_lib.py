@@ -562,7 +562,18 @@ DEFAULT_CONFIG = {
                 # shortfall by default, because a retry opens a body and the operator has not said
                 # this shortfall is worth three. Setting it is what makes the promotion gate's N
                 # reachable at all -- until then it refuses, honestly, for want of successes.
-                "evolution_retry_days": 0},
+                "evolution_retry_days": 0,
+                # The proactive-efficiency sweep (`_efficiency_audit`): token outliers, idle
+                # cadence backoff, the upgrade regression guard, and the `cap graduate` intake.
+                # Hours; 0 = off. Six is the default because every part is a bounded SQL pass —
+                # the expensive outcomes (an optimization task, a backoff step, a revert) are
+                # each capped per cycle, so the audit itself cannot spend runaway tokens.
+                "efficiency_audit_every_h": 6,
+                # The graduation sweep's own cadence, weekly by default: `cap graduate` scans
+                # the filesystem AND the telemetry tables, which is cheap but pointless hourly —
+                # a capability earns its telemetry over days. Proposals land in `merge-audit
+                # list`; nothing merges without the auditor.
+                "graduate_sweep_every_h": 168},
     # a department rate past its bound (over min_samples) makes its retro due without proposals;
     # a _min of 0 or a _max of 1 turns that bound off
     "metrics": {"min_samples": 5, "verify_pass_rate_min": 0.5, "rework_rate_max": 0.5, "rejection_rate_max": 0.5,
@@ -650,6 +661,22 @@ DEFAULT_CONFIG = {
     # failure or judge/verifier disagreement, or when a criterion averages below the pass bar over
     # min_judged results; a task class gets its first playbook after class_after verified results
     "playbooks": {"refine_after": 5, "min_judged": 2, "class_after": 3},
+    # proactive efficiency (docs/BYLAWS.md §6): the healthy-side sensor. A recurring schedule
+    # whose recent done instances average `token_outlier_mult` x its own baseline opens at most
+    # `max_tasks_per_cycle` `efficiency-optimize` tasks per audit; `idle_runs` consecutive
+    # zero-delta firings raise `schedules.backoff` by `backoff_step` (cap `backoff_max` windows)
+    # and the first instance that writes anything restores it. Every verified skill/playbook
+    # change is judged `upgrade_measure_h` later against the `upgrade_window_h` before it: a
+    # failure/rework rise past `fail_rate_slack`, or tokens/run up `token_cost_mult` with no
+    # verification gain over `upgrade_min_runs` runs, reverts the files and quarantines the
+    # artifact for `quarantine_h`. `upgrade_content_max` bounds the revert payload stored in
+    # settings; a bigger change is judged but marked unrevertible.
+    "efficiency": {"token_recent_runs": 3, "token_baseline_runs": 12, "token_outlier_mult": 2.0,
+                   "idle_runs": 3, "backoff_step": 1, "backoff_max": 12,
+                   "max_tasks_per_cycle": 2,
+                   "upgrade_measure_h": 24, "upgrade_window_h": 72, "upgrade_min_runs": 6,
+                   "fail_rate_slack": 0.10, "token_cost_mult": 1.5,
+                   "quarantine_h": 72, "upgrade_content_max": 32768},
     # objectives: reviewed when their pool finishes a cycle, and at least every review_every_days
     "objectives": {"review_every_days": 7},
     # smoke checks (docs/BYLAWS.md §13): [[smoke.checks]] for everyone, [[smoke.dept.<slug>.checks]] or
