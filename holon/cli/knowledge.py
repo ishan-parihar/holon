@@ -583,6 +583,17 @@ def cmd_memory_revert(args, k):
     it = k.memory.revert(args.version_id)
     _out(args, it, f"{it['id']} reverted to its pre-{args.version_id} content")
 
+@command("memory reword", "chair", "rewrite an item's content: the clean path for a false-positive "
+         "or stale wording; goes through the same secret door as a write",
+         arg("item_id"), arg("--content", required=True), arg("--reason"))
+def cmd_memory_reword(args, k):
+    # Chair-actor like `retire`/`revert`: rewriting what the organization believes is a
+    # deliberate act. The version trail records the prior text, so the reword is itself
+    # undoable -- and it is the only verb that reaches the CONTENT of a live row.
+    it = k.memory.reword(args.item_id, args.content, actor=k.actor, rationale=args.reason)
+    _out(args, it, f"{it['id']} reworded"
+         + (f" ({args.reason})" if args.reason else ""))
+
 @command("memory show", "any", "an item: its content, weight, and its provenance graph", arg("item_id"),
          mutates=False)
 def cmd_memory_show(args, k):
