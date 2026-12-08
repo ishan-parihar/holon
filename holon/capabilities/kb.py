@@ -29,10 +29,13 @@ GENOME = Path(__file__).resolve().parent.parent / "vendor" / "genome.py"
 # genome 2026.12.06-2 (vendored in-tree): upstream absorbed the F1 rules — W00A/W00B
 # suppression audit, its helpers, and the W006 date strip now ship in the release itself
 # ("ported 2026-12-05 from holon's F1 patch"), so scripts/genome_apply_f1.py reports
-# nothing to do and this copy carries NO local patch. New in this build: derived graph
+# nothing to do. New in this build: derived graph
 # entities/edges in .genome/index.db, `ask --index` 1-hop neighbours, [federation] parent
-# scope, doctor index-freshness. guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
-GENOME_SHA256 = "3d96ecce0fe90811c2dfa470af7bd6762cfb81cfc0626647ea400ba361f9a504"
+# scope, doctor index-freshness. This copy carries ONE local patch the release does not:
+# E512, the cross-field stage-goal lint grafted by 51e38d1 (re-applied verbatim at
+# 8ea77bd — a plain re-vendor drops it, as F1's rules once were).
+# guard: `GenomePin.test_the_recorded_version_matches_the_vendored_cli`.
+GENOME_SHA256 = "c10c6dec55892de024feca01b7ef0895a8d40bb8d23b20f9afd7f9f1130c9385"
 READ_VERBS = ("find", "view", "ask", "wake", "show", "lint")
 WRITE_VERBS = ("new", "move", "set", "link")
 JSON_VERBS = ("find", "ask", "show", "new")  # the verbs with a --json form
