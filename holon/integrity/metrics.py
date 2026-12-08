@@ -75,9 +75,16 @@ def dream_precision(conn) -> dict:
 
 
 def plaintext_secrets(conn) -> list[dict]:
-    """Rows whose content still matches a credential shape after the write-side scrub."""
+    """Live rows whose content still matches a credential shape after the write-side scrub.
+
+    Superseded rows are history: the belief the organization holds is the successor's
+    text, and a pre-scrub wording buried in a replaced row must not hold the check red
+    forever -- there is no verb that reaches inside a superseded row's content, which is
+    exactly what `memory reword` exists to make unnecessary for the live ones.
+    """
     out = []
-    for r in conn.execute("SELECT id, scope, content FROM items WHERE content IS NOT NULL"):
+    for r in conn.execute("SELECT id, scope, content FROM items "
+                          "WHERE content IS NOT NULL AND superseded_by IS NULL"):
         shape = secret_violation(r["content"] or "")
         if shape:
             out.append({"item_id": r["id"], "scope": r["scope"], "shape": shape})

@@ -185,6 +185,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon memory retire` <item_id> | chair | retire an item |
 | `holon memory revert` `--reason` <version_id> | chair | undo one recorded change: restores the content that version replaced |
 | `holon memory review` `--limit` | chair | what memory is due for review: decaying items past their review date |
+| `holon memory reword` `--content` `--reason` <item_id> | chair | rewrite an item's content: the clean path for a false-positive or stale wording; goes through the same secret door as a write |
 | `holon memory rule` `--stage` `--path` `--playbook` `--priority` <item_id> | chair | scope an item to some briefs: --stage/--path/--playbook, repeatable |
 | `holon memory rules` | any | scoped rules: which briefs each one reaches |
 | `holon memory search` `--scope` `--limit` <query> | any | search institutional memory |

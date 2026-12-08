@@ -133,8 +133,14 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # A `[REDACTED:...]` placeholder is this module's own scrub output: without the exclusion a
     # scrubbed row re-violates forever (`token = [REDACTED:secret]` still matches), so the
     # write-side redaction would never satisfy the audit that shares this predicate.
+    # A value that ENDS in a short alphabetic extension is a filename or a path, not a
+    # credential: `secret: memory.db` is a sentence about a file. `name.ext` is also the
+    # one shape prose produces constantly ("the token: config/secrets.yaml"), and no real
+    # key looks like it. The lookahead anchors at the value's end so a JWT or a dotted
+    # token with a long base64 tail still violates.
     ("assigned_secret", re.compile(
-        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)(?!\$|//|\[REDACTED:)\S{6,}")),
+        r"(?i)\b(api[_-]?key|secret|token|password|passwd|pwd)\b(\s*[:=]\s*)"
+        r"(?!\$|//|\[REDACTED:|[\w./-]*\.[A-Za-z]{1,6}(?=[\s,)\].;\"']|$))\S{6,}")),
 )
 
 
@@ -503,6 +509,42 @@ class Memory:
             if row is not None and row["content"] is not None:
                 self.record_version(item_id, "retire", {"content": row["content"]},
                                     rationale="retired; revert restores the content")
+        return self.get_item(item_id)
+
+    def reword(self, item_id: str, content: str, *, actor: str | None = None,
+               rationale: str | None = None) -> dict:
+        """Rewrite an item's content in place, through the same door a write uses.
+
+        This is the clean path for the two cases the store could not otherwise reach: a
+        false-positive wording the audit flags forever, and a stale fact that needs new
+        text without a near-duplicate superseding it. The reject guard still refuses a
+        credential shape and the scrub still redacts one, so a reword can no more smuggle
+        a secret in than `add_item` can. The prior text is snapshotted into the version
+        trail, so `memory revert` undoes the reword exactly like any other change.
+        """
+        content = content.strip()
+        if self.secret_guard == "reject":
+            shape = secret_violation(content)
+            if shape:
+                raise ValueError(
+                    f"refusing to store a plaintext credential ({shape}): memory is readable "
+                    "by every brief in scope, so a secret written here is a secret published. "
+                    "Store an indirection instead — the environment variable's NAME (never its "
+                    "value), resolved by [secrets.dept.<slug>] or the run's environment. Set "
+                    "[memory] secret_guard = \"scrub\" to restore redaction-on-write.")
+        content = scrub_text(content)
+        if not content:
+            raise ValueError("content is empty")
+        with write_txn(self.conn):
+            prior = self.conn.execute(
+                "SELECT content FROM items WHERE id=?", (item_id,)).fetchone()
+            if prior is None:
+                raise KeyError(f"no memory item {item_id}")
+            self.conn.execute(
+                "UPDATE items SET content=?, content_sha256=?, fingerprint=? WHERE id=?",
+                (content, self._sha(content), fp(content), item_id))
+            self.record_version(item_id, "reword", {"content": prior["content"]},
+                                actor=actor, rationale=rationale or "content reworded")
         return self.get_item(item_id)
 
     def retire_artifacts(self, run_id: str) -> int:
