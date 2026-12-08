@@ -1858,3 +1858,76 @@ class AHandInIsReadSettledNotPartialCase(unittest.TestCase):
         sig = inspect.signature(read_agent_file)
         self.assertEqual(sig.parameters["settle_s"].default, 0.0,
                          "the settle must be opt-in; the JSONL readers share this function")
+
+
+class AScriptCommandReachesTheOrganizationThroughTheBroker(KernelCase):
+    """The script lane's `holon …` commands could not reach the organization at all.
+
+    MEASURED LIVE 2026-12-08 on the daily `capability doctor` gate: every firing under
+    isolation ran `python3 -m holon … capability doctor` as the AGENT user with the
+    `_check_env` allowlist — HOLON_HOME, PYTHONPATH, HOLON, PATH, HOME — and no
+    HOLON_BROKER. With no broker the CLI opens the Kernel directly, and work.db's ACL
+    names the agent `---`: `OperationalError: unable to open database file`, exit 1,
+    every day, while the schedule's own ledger called it a run failure. The door the
+    command needed was already built — `('capability','doctor')` is in
+    `agent_commands()` — the lane just never told the CLI where it was.
+
+    The fix is one env name: under isolation the kernel hands its own commands
+    `HOLON_BROKER`, so `holon …` self-forwards through the broker and the actor gate —
+    not the filesystem — decides what it may do. A caller that sets the name itself
+    keeps its own value.
+    """
+
+    def _isolated(self):
+        import getpass
+        from unittest import mock
+        self.k.config["isolation"]["agent_user"] = getpass.getuser()
+        iso = self.k.isolation
+        self.assertIsNotNone(iso, "the fixture user must resolve as the agent user")
+        return iso
+
+    def test_the_script_lane_hands_its_commands_the_broker_address(self):
+        from unittest import mock
+        from holon.execution import isolation as iso_mod
+        iso = self._isolated()
+        seen = {}
+
+        def fake_run(runner, cmd, cwd, env, timeout_s, **kw):
+            seen["env"] = env
+            return 0, "", ""
+
+        with mock.patch.object(iso_mod, "run", fake_run):
+            code, _ = self.k._exec("holon capability doctor", "/tmp", {}, 5)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["env"].get("HOLON_BROKER"), iso["broker"],
+                         "the command ran without the broker's address: `holon …` inside it "
+                         "opens work.db directly and dies on the ACL, which is the measured "
+                         "daily-gate failure")
+
+    def test_a_caller_supplied_broker_wins(self):
+        from unittest import mock
+        from holon.execution import isolation as iso_mod
+        self._isolated()
+        seen = {}
+
+        def fake_run(runner, cmd, cwd, env, timeout_s, **kw):
+            seen["env"] = env
+            return 0, "", ""
+
+        with mock.patch.object(iso_mod, "run", fake_run):
+            self.k._exec("true", "/tmp", {"HOLON_BROKER": "@elsewhere"}, 5)
+        self.assertEqual(seen["env"]["HOLON_BROKER"], "@elsewhere")
+
+    def test_no_isolation_means_no_broker_name(self):
+        # The non-isolated branch must stay exactly what it was: there is no broker to name,
+        # and inventing one would point `holon …` at a socket nobody serves.
+        seen = {}
+        real = __import__("holon.execution.drivers", fromlist=["x"]).execute
+        def fake_exec(cmd, cwd, env, timeout_s, **kw):
+            seen["env"] = env
+            return 0, "", ""
+        from unittest import mock
+        from holon.execution import drivers
+        with mock.patch.object(drivers, "execute", fake_exec):
+            self.k._exec("true", "/tmp", {}, 5)
+        self.assertNotIn("HOLON_BROKER", seen["env"])

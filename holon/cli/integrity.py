@@ -29,7 +29,7 @@ from holon.cli._core import (EXIT_CODES, FORBIDDEN, NOTHING, UsageError, _compac
 
 # ── integrity ─────────────────────────────────────────────────────────────
 @command("audit samples", "any", "employee approvals sampled for the Chair to re-judge",
-         arg("--all", action="store_true"), mutates=False)
+         arg("--all", action="store_true"), mutates=False, readonly=True)
 def cmd_audit_samples(args, k):
     rows = k.audit_samples(pending_only=not args.all)
     _out(args, rows, "\n".join(f"{r['task_id']}  G{r['grade']} approved by {r['approver']}: {r['title']}"
@@ -51,14 +51,14 @@ def cmd_audit_judge(args, k):
         + (f"; re-routed {len(moved)} approval(s): "
            + ", ".join(f"{m['approval']} → {m['to']}" for m in moved) if moved else ""))
 
-@command("events", "any", "the audit trail", arg("--id"), arg("--limit", type=int, default=30), mutates=False)
+@command("events", "any", "the audit trail", arg("--id"), arg("--limit", type=int, default=30), mutates=False, readonly=True)
 def cmd_events(args, k):
     ev = k.work.events(args.id, args.limit)
     _out(args, ev, "\n".join(f"{e['ts'][:19]} {e['entity']} {e['entity_id']} {e['from_status'] or '-'} -> "
                              f"{e['to_status'] or '-'} by {e['actor']}" + (f": {e['note']}" if e["note"] else "")
                              for e in ev))
 
-@command("drivers", "any", "available harness drivers", mutates=False)
+@command("drivers", "any", "available harness drivers", mutates=False, readonly=True)
 def cmd_drivers(args, k):
     from holon.execution import drivers
     ds = drivers.available(k.home)
@@ -66,7 +66,7 @@ def cmd_drivers(args, k):
          "\n".join(f"{n:<16} {d.source}" for n, d in ds.items()))
 
 @command("scope", "any", "what each department's employees may reach beyond their work's workdir ([scope])",
-         arg("--dept"), mutates=False)
+         arg("--dept"), mutates=False, readonly=True)
 def cmd_scope(args, k):
     out = [k.scope(args.dept)] if args.dept else k.scopes()
     lines = [f"{s['name']:<12} roots={s['roots'] or '-'} read_roots={s.get('read_roots') or '-'} "
@@ -76,7 +76,7 @@ def cmd_scope(args, k):
                             "re-run the adapter installer after changing [scope])")
 
 @command("route", "any", "which department's reach owns a path ([scope] roots; the deepest root wins)", arg("path"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_route(args, k):
     # the writable reach only: a pooled root is its unit owner's work (R-06), so no pooling
     # department "owns" it — writes there are a msg request, never a routed department's
@@ -92,7 +92,7 @@ def cmd_route(args, k):
     return 0 if best else NOTHING
 
 @command("metrics", "any", "the feedback loops' sensors, each with its counter-metric", arg("--dept"),
-         arg("--days", type=int, default=30), mutates=False)
+         arg("--days", type=int, default=30), mutates=False, readonly=True)
 def cmd_metrics(args, k):
     m = k.metrics(args.dept, args.days)
     lines = [f"{m['dept']} — last {m['days']} days"]
@@ -173,7 +173,7 @@ def cmd_lint(args, k):
 @command("queues", "any", "read-only depth at the five chokepoints, plus outcomes by department: the "
          "denominators every other ranking needs. It COUNTS and never writes -- an empty instance "
          "reads zero, not an error, because a chokepoint that cannot be measured is the finding",
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_queues(args, k):
     """R4: the instrumentation the audits kept finding [UNCONFIRMED].
 
@@ -343,7 +343,7 @@ def cmd_doctor(args, k):
 @command("merge-audit list", "chair", "critical diffs waiting for an independent merge auditor "
          "before they may advance the integration branch",
          arg("--status", default="pending", help="pending (default) | approved | rejected | any"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_merge_audit_list(args, k):
     from holon.execution import workspace
     status = None if args.status in ("any", "all") else args.status
@@ -430,7 +430,7 @@ def cmd_gc(args, k):
 @command("keys list", "chair", "the Chair key files in the default key dir, and which belong to this "
          "instance -- a scratch instance's key outlives it; deletion is yours, by hand",
          arg("--orphans", action="store_true", help="only the files this instance does not claim"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_keys_list(args, k):
     d = Path("~/.config/holon/keys").expanduser()
     mine = Path(k.auth.chair_key_path()).name
@@ -495,7 +495,7 @@ def cmd_incident_waive_legacy(args, k):
 
 
 @command("guards", "chair", "the registered incident guards (K-2): what re-checks a fixed defect on "
-         "every heartbeat, and the incident each came from", mutates=False)
+         "every heartbeat, and the incident each came from", mutates=False, readonly=True)
 def cmd_guards(args, k):
     # `check` is a reserved word in SQLite, so the column must be quoted: unquoted, the query
     # dies at parse time with `sqlite3.OperationalError: near "check"` and the command reports
@@ -509,7 +509,7 @@ def cmd_guards(args, k):
 
 @command("audit walk", "any", "walk the audit trail's hash chain and report EVERY break, not "
          "just the first: which event, why it fails, and whether the tail was rewritten (G2)",
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_audit_walk(args, k):
     from holon.core.db import walk_chain
     w = walk_chain(k.wconn, stop_at_first=False)
@@ -595,7 +595,7 @@ def cmd_audit_truncate(args, k):
          arg("--work-id", help="scope receipt events to a work id"),
          arg("--run-id", help="scope receipt events to a run id"),
          arg("--verify", path=True, help="verify an existing receipt JSON file against this trail"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_audit_receipt(args, k):
     from holon.integrity import receipts
     if args.verify:
@@ -634,163 +634,23 @@ def cmd_cap_graduate(args, k):
            if proposal["rejected"] else [])))
 
 
-# Host-path shapes a candidate must not carry into the universal kernel. The same two the
-# scrub lint pack reads: a home directory, and the `Home(root=...)` repr-as-path shape.
-_GRAD_HOME = re.compile(r"/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/|~/")
+# The graduation scan lives kernel-side now (`holon/execution/graduation.py`) so the
+# `[cadence] graduate_sweep_every_h` heartbeat sweep can run the same code the command does.
+# These aliases keep `cap graduate` and its tests on the names they have always used.
+from holon.execution import graduation as _graduation
 
+_GRAD_HOME = _graduation._GRAD_HOME
+_parametrize_paths = _graduation._parametrize_paths
+_scrub_clean = _graduation._scrub_clean
+_graduate_scan = _graduation.scan
+_graduate_telemetry = _graduation.telemetry
+queue_graduation = _graduation.queue
 
-def _parametrize_paths(text: str, home: Path) -> tuple[str, int]:
-    """Replace host-specific paths with `{workdir}` / `$HOLON_HOME`, returning (text, n).
-
-    A capability graduates by becoming host-independent; a literal `/home/<user>/...` or
-    the instance root baked into a script is the thing that stops it. Parametrizing before
-    scoring means the score reflects the portable form, not the operator's machine.
-    """
-    n = 0
-    text, k1 = _GRAD_HOME.subn("{workdir}/", text)
-    n += k1
-    text, k2 = re.subn(re.escape(str(home)), "$HOLON_HOME", text)
-    n += k2
-    return text, n
-
-
-def _scrub_clean(text: str) -> list[str]:
-    """Blockers a candidate still carries after parametrization (the pack_scrub shapes)."""
-    out = []
-    if _GRAD_HOME.search(text):
-        out.append("a host home path survives parametrization")
-    if "Home(root=" in text or "PosixPath(" in text:
-        out.append("a stringified Home/PosixPath repr survives (scrub.path shape)")
-    return out
-
-
-def _graduate_scan(k) -> dict:
-    """Scan every graduation source, score by runs telemetry, scrub, and stage candidates."""
-    from holon.execution import automations
-    home = k.home.root
-    rows: list[dict] = []
-    by_name: dict[str, list[str]] = {}
-
-    # source 1: department-tailored skills
-    skills_root = home / "skills"
-    if skills_root.is_dir():
-        for dept_dir in sorted(skills_root.glob("@*")):
-            if dept_dir.is_dir():
-                for skill in sorted(p for p in dept_dir.iterdir() if p.is_dir()):
-                    by_name.setdefault(skill.name, []).append(dept_dir.name.lstrip("@"))
-    for name, depts in sorted(by_name.items()):
-        files = [p for p in skills_root.glob(f"@*/{name}/**/*") if p.is_file()]
-        text, nparam = _parametrize_paths(
-            "\n".join(p.read_text(errors="replace") for p in files), home)
-        blockers = _scrub_clean(text)
-        rows.append({"kind": "skill", "name": name, "departments": sorted(depts),
-                     "reuse": len(depts), "files": len(files), "proposed": f"holon/skills/{name}",
-                     "portable": not blockers, "blockers": blockers, "parametrized": nparam,
-                     "_text": text})
-
-    # source 2: unit manifests
-    units_root = home / "bylaws" / "units"
-    if units_root.is_dir():
-        for unit in sorted(units_root.glob("*.toml")):
-            text, nparam = _parametrize_paths(unit.read_text(errors="replace"), home)
-            blockers = _scrub_clean(text)
-            rows.append({"kind": "unit", "name": unit.stem, "departments": [], "reuse": 1,
-                         "files": 1, "proposed": f"holon/bylaws/units/{unit.stem}.toml",
-                         "portable": not blockers, "blockers": blockers, "parametrized": nparam,
-                         "_text": text})
-
-    # source 3: department scripts ($HOLON_HOME/departments/*/scripts)
-    dept_root = home / "departments"
-    if dept_root.is_dir():
-        for dept_dir in sorted(p for p in dept_root.iterdir() if p.is_dir()):
-            scripts = dept_dir / "scripts"
-            if not scripts.is_dir():
-                continue
-            for sc in sorted(scripts.glob("*.py")):
-                if sc.name == "__init__.py":
-                    continue
-                text, nparam = _parametrize_paths(sc.read_text(errors="replace"), home)
-                blockers = _scrub_clean(text)
-                rows.append({"kind": "script", "name": f"{dept_dir.name}/{sc.stem}",
-                             "departments": [dept_dir.name], "reuse": 1, "files": 1,
-                             "proposed": f"holon/departments/{dept_dir.name}/scripts/{sc.name}",
-                             "portable": not blockers, "blockers": blockers, "parametrized": nparam,
-                             "_text": text})
-
-    # source 4: the automations registry (adopted + native rows). Always emits a summary
-    # row so the source is visibly consulted -- an empty registry is a fact, not an absence.
-    try:
-        reg = automations.list_all(k)
-        for a in reg:
-            rows.append({"kind": "automation", "name": a.get("title") or a.get("ref"),
-                         "departments": [a["dept"]] if a.get("dept") else [], "reuse": 1,
-                         "files": 1, "proposed": f"holon/automations/{a.get('ref')}",
-                         "portable": True, "blockers": [], "parametrized": 0,
-                         "_text": json.dumps(a, default=str)})
-        if not reg:
-            rows.append({"kind": "automation", "name": "(registry empty)", "departments": [],
-                         "reuse": 0, "files": 0, "proposed": "", "portable": True,
-                         "blockers": [], "parametrized": 0, "_text": ""})
-    except Exception as e:
-        rows.append({"kind": "automation", "name": "(registry unreadable)", "departments": [],
-                     "reuse": 0, "files": 0, "proposed": "", "portable": False,
-                     "blockers": [f"automations registry unreadable: {type(e).__name__}: {e}"],
-                     "parametrized": 0, "_text": ""})
-
-    # score by REAL execution telemetry: runs that exercised this capability's work
-    telemetry = _graduate_telemetry(k)
-    candidates, rejected = [], []
-    for r in rows:
-        runs = telemetry.get(r["name"], 0)
-        r["runs"] = runs
-        # reuse*2 + files + log(runs) - blockers; no telemetry -> not a candidate (OPEN-5)
-        import math
-        r["score"] = (r["reuse"] * 2 + (2 if r["files"] else 0)
-                      + (int(math.log2(runs + 1)) if runs else 0)
-                      - (10 if r["blockers"] else 0))
-        r.pop("_text", None)
-        if r["portable"] and r["score"] > 0 and runs > 0:
-            candidates.append(r)
-        else:
-            rejected.append(r)
-    candidates.sort(key=lambda r: (-r["score"], r["name"]))
-    return {"scanned_rows": rows, "candidates": candidates, "rejected": rejected,
-            "home": str(home)}
-
-
-def _graduate_telemetry(k) -> dict[str, int]:
-    """How many runs exercised each capability, from work.db `runs` (not fs mtimes).
-
-    A skill/script graduates on PROVEN use. The join is runs -> the work's task_class/skill
-    attribution recorded at compile (`run_skills`) plus the capability closure
-    (`run_capabilities`); a name's count is the number of runs that loaded or could use it.
-    """
-    counts: dict[str, int] = {}
-    try:
-        for name, n in k.wconn.execute(
-                "SELECT skill, count(DISTINCT run_id) FROM run_skills GROUP BY skill"):
-            counts[name] = n
-        for unit, n in k.wconn.execute(
-                "SELECT unit, count(DISTINCT run_id) FROM run_capabilities GROUP BY unit"):
-            counts[unit] = counts.get(unit, 0) + n
-    except Exception:
-        pass
-    return counts
-
-
-def queue_graduation(k, cand: dict) -> dict:
-    """Enqueue one clean graduation candidate into merge-audit list (the single intake owner)."""
-    from holon.execution import workspace
-    return workspace.queue_merge_audit(k.home.runtime_dir, {
-        "repo": cand["proposed"], "branch": f"graduate/{cand['kind']}/{cand['name']}",
-        "commit": "", "work_id": None, "kind": "graduation",
-        "candidate": {kk: vv for kk, vv in cand.items()},
-        "note": f"cap graduate: {cand['kind']} {cand['name']} score={cand['score']} runs={cand['runs']}"})
 
 @command("cap graph", "any", "the capability graph: every unit, its services, and its consumes/pool edges "
          "(the registry as a graph rather than a directory)",
          arg("--unit", metavar="SLUG", help="only this unit's edges, with its closure and impact"),
-         arg("--format", choices=("table", "mermaid", "json"), default="table"), mutates=False)
+         arg("--format", choices=("table", "mermaid", "json"), default="table"), mutates=False, readonly=True)
 def cmd_cap_graph(args, k):
     from holon.bylaws import units
     g = units.graph(k)
@@ -854,7 +714,7 @@ def _render_unit(args, out: dict) -> str:
 
 @command("cap audit", "any", "the daily infrastructure audit: which bricks were exercised, which look "
          "redundant, which are missing, and which nobody has used -- each with the decision it implies",
-         arg("--days", type=int, default=7, help="the window (default 7)"), mutates=False)
+         arg("--days", type=int, default=7, help="the window (default 7)"), mutates=False, readonly=True)
 def cmd_cap_audit(args, k):
     # `--json` is the global flag now (it is repeatable after the subcommand), so this command no
     # longer declares its own copy — a second one would shadow the global and mean something
@@ -888,7 +748,7 @@ def cmd_cap_audit(args, k):
 @command("cap store", "any", "where a capability's data lives (its `store` sibling, beside the brick the "
          "manifest names) -- the one rule that makes a brick relocatable: code in the distribution, "
          "data in the instance",
-         arg("unit", metavar="SLUG"), mutates=False)
+         arg("unit", metavar="SLUG"), mutates=False, readonly=True)
 def cmd_cap_store(args, k):
     from holon.bylaws import units
     p = units.store(k, args.unit)
@@ -898,7 +758,7 @@ def cmd_cap_store(args, k):
 
 @command("cap fetch", "any", "a capability and everything it depends on: the unit, its services, and its "
          "transitive closure, each with its version and whether it is pooled by a department",
-         arg("unit", metavar="SLUG"), mutates=False)
+         arg("unit", metavar="SLUG"), mutates=False, readonly=True)
 def cmd_cap_fetch(args, k):
     from holon.bylaws import units
     g = units.graph(k)
@@ -917,7 +777,7 @@ def cmd_cap_fetch(args, k):
                     for o in out))
 
 @command("cap impact", "any", "what a change to a capability touches: everything that transitively consumes it",
-         arg("unit", metavar="SLUG"), mutates=False)
+         arg("unit", metavar="SLUG"), mutates=False, readonly=True)
 def cmd_cap_impact(args, k):
     from holon.bylaws import units
     g = units.graph(k)
@@ -975,7 +835,7 @@ def cmd_bylaws_promote(args, k):
          "loop sorts on (holon capability list --function publish --utility core)",
          arg("--kind"), arg("--function"), arg("--utility"), arg("--unit"), arg("--owner"),
          arg("--effect"), arg("--dept"), arg("--text"), arg("--sort", default="function"),
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_capability_list(args, k):
     """The registry, queryable. Before this command the only ways to ask "what can I use to X?"
     were to read bylaws/registry.md as prose or to query the SQL views by hand — so an agent
@@ -1010,7 +870,7 @@ def cmd_capability_list(args, k):
               f"the sortable set is {total - unfilled}, not {total}.")
 
 @command("capability show", "any", "one capability in full: its route, its contract, its taxonomy, "
-         "and the note that says which to prefer", arg("id"), mutates=False)
+         "and the note that says which to prefer", arg("id"), mutates=False, readonly=True)
 def cmd_capability_show(args, k):
     from holon.bylaws import units
     r = units.one(k, args.id)
@@ -1032,7 +892,7 @@ def cmd_capability_show(args, k):
 @command("cap integrity", "any", "the AD/RG coupling: every decision and regression record resolved to the "
          "check that falsifies it. Reports HOLDS / VIOLATED / UNBOUND / DRIFTED / PROSE / UNDECLARED, "
          "and the one number that matters -- how many records the system actually enforces",
-         arg("--unit", help="scope to one capability's records"), mutates=False)
+         arg("--unit", help="scope to one capability's records"), mutates=False, readonly=True)
 def cmd_cap_integrity(args, k):
     from holon.integrity import integrity, rules
     results = integrity.run(k, unit=getattr(args, "unit", None))
@@ -1118,7 +978,7 @@ def cmd_cap_integrity(args, k):
 @command("capability doctor", "any", "the capability layer's integrity check: every declared route "
          "that resolves, every pooled unit with a closed fence, and every first-party capability "
          "that nothing declares (the same finding lint reports, as a command a fleet can run)",
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_capability_doctor(args, k):
     from holon.bylaws import units
     out = units.doctor(k)
@@ -1379,7 +1239,7 @@ def cmd_mcp(args, k):
 
 @command("help", "any", "this command registry: the default answer is the family index "
          "a caller composing one call reads (--full: every command's full schema and help)",
-         mutates=False)
+         mutates=False, readonly=True)
 def cmd_help(args, k):
     # `include_globals`: this is the one surface whose reader is composing a call rather than
     # choosing a command, so it is the one that needs the flags every call takes.
@@ -1439,7 +1299,7 @@ def _guide_payload() -> dict:
 
 @command("guide", "any", "a compact cold-start orientation: what Holon is, the task "
          "groups, and the common workflows -- the fewest tokens to become useful "
-         "(--json for the structured form)", mutates=False)
+         "(--json for the structured form)", mutates=False, readonly=True)
 def cmd_guide(args, k):
     payload = _guide_payload()
     lines = [
