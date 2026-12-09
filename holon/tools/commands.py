@@ -74,7 +74,10 @@ FAMILY_ORDER = [
     # what happened while nobody was watching. Same question, same reader.
     ("the Chair's surface", "digest", "chair-check", "window"),
     ("communication", "msg"),
-    ("intactness", "lint", "doctor", "watchdog", "supervisor", "gc", "backup", "restore", "keys", "guards", "incident"),
+    # `observe`/`trace` are the phase-2 debugging surface: the live dashboard and the causal
+    # debugger, reads over the same signals the checks above watch.
+    ("intactness", "lint", "doctor", "watchdog", "supervisor", "gc", "backup", "restore", "keys",
+     "guards", "incident", "observe", "trace"),
     ("isolation: the trust boundary", "isolation", "broker", "mcp", "adapter"),
     ("the harness contract", "contract", "classify", "route"),
     # `queues` sits with `status`/`metrics` because it is the same question at a different

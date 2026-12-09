@@ -111,9 +111,10 @@ def disposition_for(boundary: str, failure_class: str | None) -> tuple[str, int]
         # carry the class and are already closed. This arm is not closing a live danger; it makes
         # the table say what it means, so the coverage guard can tell a named arm from the default.
         return "efficacy", 0
-    if cls in ("route_timeout", "deadline", "no_output", "rate_limit"):
-        # A throttle is the provider's, not the work's: it gets the transient budget and a retry,
-        # exactly like a timeout. Before `rate_limit` existed these runs were classed
+    if cls in ("route_timeout", "deadline", "no_output", "rate_limit", "provider_error"):
+        # A throttle or a mid-stream provider error is the provider's, not the work's: it gets
+        # the transient budget and a retry, exactly like a timeout. Before `rate_limit` existed
+        # these runs were classed
         # `command_error` and gated at efficacy with zero retries -- two design-aesthetics gates
         # were held for a 429 that had already passed (2026-11-23).
         return "agent", max(0, vocab.BREAKER_THRESHOLDS["agent"] - 1)

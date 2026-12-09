@@ -68,7 +68,8 @@ def plan(k) -> dict:
         # retention window because `[retention] runs_days` was unset; the disagreement bites the
         # moment someone sets it, which is exactly when an operator is looking at the disk.
         for run in k.wconn.execute(
-                "SELECT r.id AS run_id, r.task_id, t.stage AS stage, w.id AS work_id, w.status AS work_status"
+                "SELECT r.id AS run_id, r.task_id, r.status AS run_status, r.failure_digest,"
+                " t.stage AS stage, w.id AS work_id, w.status AS work_status"
                 " FROM runs r JOIN tasks t ON t.id = r.task_id"
                 " JOIN tasks w ON w.id = t.parent_id"
                 " WHERE r.ended_at IS NOT NULL AND r.ended_at < ? AND w.status IN ('done','failed','cancelled')",
@@ -93,7 +94,15 @@ def plan(k) -> dict:
             if into:
                 keep = tuple(dict.fromkeys((*(keep or ()), "result.json", *into)))
             out["run_dirs"].append({"run": run["run_id"], "work": run["work_id"], "dir": str(d),
-                                    "keep": list(keep)})
+                                    "keep": list(keep),
+                                    "preserve_digest": run["run_status"] in
+                                    ("failed", "timeout", "crashed", "abandoned")
+                                    and not run["failure_digest"]})
+    # Dry-run counts for the two phase-2 archival behaviours, so `gc` (no --apply) reports what
+    # it would do before it does anything: digests that would be written before their run dirs
+    # go, and old closed runs whose heavy detail columns would move to the JSONL archive.
+    out["digests_preserved"] = sum(1 for item in out["run_dirs"] if item["preserve_digest"])
+    out["run_details"] = _run_detail_plan(k, now)
     if msgs_days > 0:
         out["messages"] = k.wconn.execute(
             "SELECT count(*) FROM messages WHERE ts < ?",
@@ -172,6 +181,75 @@ def _aos_apply(k, plan: dict) -> dict:
     return deleted
 
 
+def _run_detail_plan(k, now: datetime) -> dict:
+    """`[gc] archive_run_detail_after_d`: the runs whose heavy detail columns would be archived.
+
+    `events` is append-only forever (the hash chain is the audit trail — nothing here may touch
+    it). What grows without bound is the per-run JSON: `runs.telemetry` (context, KB, guard and
+    refusal detail) and `runs.failure_digest` (log tails). Past the window those move, whole,
+    into `$HOLON_HOME/execution/archive/runs-detail.jsonl` — one JSON object per run per archive —
+    and the columns are cleared. The thin summary (`status`, `exit_code`, `duration_s`,
+    `tokens_in/out`, `cost`, `failure_class`, `trace_id`) is columns, not JSON, and stays.
+    """
+    days = int(k.config.get("gc", {}).get("archive_run_detail_after_d", 0) or 0)
+    out = {"days": days, "rows": 0,
+           "path": str(k.home.root / "execution" / "archive" / "runs-detail.jsonl")}
+    if days <= 0:
+        return out
+    cutoff = _iso(now - timedelta(days=days))
+    out["rows"] = k.wconn.execute(
+        "SELECT count(*) FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?"
+        " AND (telemetry IS NOT NULL OR failure_digest IS NOT NULL)", (cutoff,)).fetchone()[0]
+    return out
+
+
+def _archive_run_details(k, detail: dict) -> int:
+    """Snapshot old runs' detail columns to JSONL, then clear them. Returns rows archived."""
+    days = int((detail or {}).get("days", 0) or 0)
+    if days <= 0 or not (detail or {}).get("rows"):
+        return 0
+    path = Path(detail["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    rows = k.wconn.execute(
+        "SELECT id, task_id, kind, driver, attempt, status, started_at, ended_at, exit_code,"
+        " duration_s, tokens_in, tokens_out, cost, tool_calls, failure_class, failure_evidence,"
+        " trace_id, telemetry, failure_digest FROM runs"
+        " WHERE ended_at IS NOT NULL AND ended_at < ?"
+        " AND (telemetry IS NOT NULL OR failure_digest IS NOT NULL)", (cutoff,)).fetchall()
+    archived_at = _iso(datetime.now(timezone.utc))
+    archived = 0
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rows:
+            snap = {"archived_at": archived_at, "run_id": r["id"], "task_id": r["task_id"],
+                    "kind": r["kind"], "driver": r["driver"], "attempt": r["attempt"],
+                    "status": r["status"], "started_at": r["started_at"],
+                    "ended_at": r["ended_at"], "exit_code": r["exit_code"],
+                    "duration_s": r["duration_s"], "tokens_in": r["tokens_in"],
+                    "tokens_out": r["tokens_out"], "cost": r["cost"],
+                    "tool_calls": r["tool_calls"], "failure_class": r["failure_class"],
+                    "failure_evidence": r["failure_evidence"], "trace_id": r["trace_id"],
+                    "telemetry": _loads(r["telemetry"]), "failure_digest": _loads(r["failure_digest"])}
+            fh.write(json.dumps(snap, ensure_ascii=False) + "\n")
+            archived += 1
+    if archived:
+        with db.write_txn(k.wconn):
+            k.wconn.execute(
+                "UPDATE runs SET telemetry=NULL, failure_digest=NULL"
+                " WHERE ended_at IS NOT NULL AND ended_at < ?"
+                " AND (telemetry IS NOT NULL OR failure_digest IS NOT NULL)", (cutoff,))
+    return archived
+
+
+def _loads(v):
+    if v is None:
+        return None
+    try:
+        return json.loads(v)
+    except (TypeError, ValueError):
+        return v
+
+
 def _memory_log_plan(k, r: dict, now: datetime) -> dict:
     """What `[retention] *_days` would collect from memory.db, read-only (M-4).
 
@@ -243,7 +321,7 @@ def apply(k, p: dict, force: bool = False) -> dict:
             f"--force to collect anyway — with no recent backup the only copy of what this deletes is "
             f"the disk it lives on, which doctor's `backup.same_device` already warns about")
     removed, kept = 0, 0
-    _preserve_failure_digests(k, [item["run"] for item in p["run_dirs"]])
+    digests = _preserve_failure_digests(k, [item["run"] for item in p["run_dirs"]])
     for item in p["run_dirs"]:
         d = Path(item["dir"])
         if item["keep"]:
@@ -276,11 +354,14 @@ def apply(k, p: dict, force: bool = False) -> dict:
     retention = k.config.get("retention", {})
     if any(int(retention.get(key, 0) or 0) > 0 for _t, _c, key in MEMORY_LOG_WINDOWS):
         logs = k.memory.prune_logs(retention)
+    archived = _archive_run_details(k, p.get("run_details") or {})
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
                               int(k.config.get("retention", {}).get("backup_keep", 3)))
     return {"run_dirs_removed": removed, "run_dirs_trimmed_to_kept_files": kept,
+            "digests_preserved": digests, "details_archived": archived,
+            "archive_path": (p.get("run_details") or {}).get("path"),
             "messages_deleted": msgs, "dispatches_deleted": disp, "memory_logs": logs,
             "aos_stores": _aos_apply(k, p.get("aos_stores") or {}),
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

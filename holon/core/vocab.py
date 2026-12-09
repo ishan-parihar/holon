@@ -177,6 +177,12 @@ FAILURE_CLASSES = (
     # at all. The work was then gated at efficacy with ZERO retries for a condition that had already
     # passed. A throttle is the provider's; it belongs with the transients.
     "rate_limit",
+    # The PROVIDER errored mid-stream — the request failed after the response had started, so
+    # nothing the body did was wrong and nothing is permanently broken: a transient, like a
+    # throttle. Measured live 2026-12-09: 16 failed runs whose entire log tail was the driver's
+    # `PI_AI_ERROR: the request failed after the response had started`, all classed `unknown`
+    # because no pattern named the signature. Transient => the agent budget, same as rate_limit.
+    "provider_error",
 )
 # HOW A FAILURE IS DISPOSED OF, which is a different question from what broke.
 #

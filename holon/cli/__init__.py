@@ -349,6 +349,16 @@ from .supervisor import (
     cmd_supervisor_status,
 )
 
+from .observe import (
+    cmd_observe,
+    cmd_observe_evolution,
+    cmd_observe_notify,
+    cmd_observe_pool,
+    cmd_observe_runs,
+    cmd_observe_tick,
+    cmd_trace,
+)
+
 from ._dispatch import (
     HELP_GROUPS,
     _DefaultsFormatter,
@@ -400,5 +410,6 @@ _MODULES = (
     "holon.cli.ad",
     "holon.cli.kb",
     "holon.cli.plugins",
+    "holon.cli.observe",
     "holon.cli._dispatch",
 )
