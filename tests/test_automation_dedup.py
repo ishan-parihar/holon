@@ -224,6 +224,27 @@ class DuplicateAutomationsAreProposedNotAssumed(KernelCase):
         self.assertFalse([p for p in k.dedup_plan()["proposals"] if p["kind"] == "same_purpose"],
                          "the same-purpose case yields no proposals at all")
 
+    def test_a_disabled_schedule_cannot_fire_so_it_is_not_a_duplicate(self):
+        # measured live 2026-12-09: a disabled legacy twin (enabled=0) still grouped with the
+        # enabled canonical job as a same_purpose duplicate. A row that cannot fire is not a
+        # live duplicate — the same false-positive family the wake-keying fix removed.
+        k = self.k
+        made = []
+        for cron, enabled in (("17 5 * * *", 1), ("23 6 * * *", 0)):
+            w = self.add("Operation: job-lead scan", dept="eng", task_class="digest")
+            approval = KernelCase.plan(self, w, writes=[], assignee=self.dev1, lane="script",
+                                       command="python3 /opt/jobs/scan.py")
+            plan_id = k.work.needs(approval["id"])[0]
+            k.approve(approval["id"], note="ok", recurring=True)
+            s = k.schedules.add("recurring", cron, template_id=plan_id)
+            if not enabled:
+                k.schedules.set_enabled(s["id"], False)
+            made.append(s["id"])
+        groups = [g for g in k.duplicate_automations()
+                  if g["kind"] == "same_purpose" and made[0] in g["refs"]]
+        self.assertEqual(groups, [],
+                         "an off row cannot fire, so it cannot be a live duplicate")
+
     def test_an_apply_requires_the_chair_actor(self):
         # retiring an automation is a lifecycle transition; the kernel may propose, only the Chair
         # may apply (the same rule `lifecycle retire` follows).
