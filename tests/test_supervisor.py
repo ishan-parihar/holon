@@ -504,6 +504,27 @@ class PoolDispatchLedger(KernelCase):
         self.assertEqual(self._streak(sid), 0)
         self.assertEqual(errors, [])
 
+    def test_a_refused_wake_backs_off_and_a_dispatched_one_restores(self):
+        # The pool override is the production dispatch path: `holon tick` under the
+        # supervisor never reaches `cmd_dispatch`, so the cadence lever has to live here
+        # or every refused wake keeps polling at its authored cron forever. Measured live
+        # 2026-12-09: 87 wakes, ~2.7k refused dispatches/day, backoff column untouched.
+        sid = self.k.schedules.add("wake", "*/15 * * * *",
+                                   employee_id=self.dev1, stage="execute")["id"]
+        did, _ = self._fire(self.dev1, "execute", sid, self._pool())
+        self.assertEqual(self._row(did)["outcome"], "refused")
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 1)
+        did2, _ = self._fire(self.dev1, "execute", sid, self._pool())
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 2)
+        # a wake that claims work earns its authored cron back
+        self.add(dept="eng")
+        sid2 = self.k.schedules.add("wake", "*/15 * * * *",
+                                    employee_id=self.hod, stage="plan")["id"]
+        self.k.schedules.set_backoff(sid2, 3)
+        did3, _ = self._fire(self.hod, "plan", sid2, self._pool(result=self.plan_env()))
+        self.assertEqual(self._row(did3)["outcome"], "dispatched")
+        self.assertEqual(self.k.schedules.get(sid2)["backoff"], 0)
+
     def test_a_pool_fault_crashes_the_dispatch_and_the_schedule(self):
         self.add(dept="eng")
         sid = self.k.schedules.add("wake", "*/15 * * * *",

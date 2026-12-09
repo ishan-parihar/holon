@@ -89,11 +89,18 @@ def _make_spawn_override(k, pool, writer):
                 k.work._event("schedule", schedule_id, None, None,
                               f"skipped: {why or 'the dispatch was refused'}", actor="kernel")
                 k.schedules.record_outcome(schedule_id, True)
+                # THE POOL PATH IS THE ONE THAT RUNS IN PRODUCTION: `holon tick` under the
+                # supervisor never reaches `cmd_dispatch`, so without this the wake's refusal
+                # answer never moved its cadence and `take_due` kept serving every window.
+                k.wake_cadence(schedule_id, False)
             return
         run_id = prepared["run"]
         # Recorded BEFORE the body runs, exactly as `_dispatch` does: a dispatch
         # that dies inside the harness still has a row saying it claimed work.
         k.record_dispatch(did, "dispatched", None, run_id)
+        if schedule_id:
+            # A wake that claimed work earns its authored cron back.
+            k.wake_cadence(schedule_id, True)
 
         def _beat():
             writer.heartbeat(run_id)
