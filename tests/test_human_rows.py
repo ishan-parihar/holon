@@ -359,7 +359,8 @@ GOLDEN_TASK_SHOW_JSON = """{
       "actor": "chair",
       "note": "work from kernel",
       "prev_hash": "<hash>",
-      "hash": "<hash>"
+      "hash": "<hash>",
+      "trace_id": "tsk_<ulid>"
     }
   ]
 }
