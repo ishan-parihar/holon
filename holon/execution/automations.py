@@ -223,9 +223,7 @@ def duplicate_groups(k) -> list[dict]:
     carries its plan id, so two schedules off one plan at one clock are one job firing twice.
     """
     rows = list_all(k)
-    # (a) the same job twice at the same clock time — a literal repeat
     same_firing: dict[tuple, list[str]] = {}
-    # (b) the same purpose on two different jobs — one job done twice
     by_purpose: dict[str, dict] = {}
     job_of: dict[str, str] = {}          # ref -> the job it fires, for every row
     for r in rows:
@@ -241,22 +239,31 @@ def duplicate_groups(k) -> list[dict]:
             job_of[r["ref"]] = job
         clock = (r.get("cadence") or "").strip()
         if job:
+            # EVERY row competes for (a): an `off` twin at the same clock is still the same job
+            # twice, and the deduplicator's keep/retire ranking exists precisely to retire the
+            # dead half of that pair.
             same_firing.setdefault((job, clock), []).append(r["ref"])
         elif r["tier"] == "adopted":
             # A foreign unit IS its job; it has no plan to collapse behind, so it can only repeat
             # itself at the same clock.
             same_firing.setdefault((r["ref"], clock), []).append(r["ref"])
+        # (b) runs on LIVE rows only: an `off` row cannot fire, so it cannot be a live duplicate —
+        # measured 2026-12-09, a disabled legacy twin still grouped with its enabled canonical job
+        # as a same_purpose candidate (the same false-positive family the wake-keying fix removed).
+        # The row still exists for every other reader (`list`, `show`, lifecycle); it just does
+        # not compete here.
+        if r.get("state") == "off" or r.get("kind") == "wake":
+            continue
+        # A WAKE ROW HAS NO PURPOSE TO DECLARE — its title is the synthesized `wake <name>` of a
+        # job whose identity IS (employee, stage), already grouped by `same_firing` above. Letting
+        # it in here keyed on the name, so one employee's six stage-wakes read as "4 different
+        # jobs declare the same purpose 'wake tess'" — the SAME false-positive family the
+        # `same_firing` fix above removed, one rule over. A wake contributes no purpose.
         key = (r["purpose"] or r["title"] or "").strip().lower()[:60]
-        if key and r.get("kind") != "wake":
-            # A WAKE ROW HAS NO PURPOSE TO DECLARE — its title is the synthesized `wake <name>` of a
-            # job whose identity IS (employee, stage), already grouped by `same_firing` above. Letting
-            # it in here keyed on the name, so one employee's six stage-wakes read as "4 different
-            # jobs declare the same purpose 'wake tess'" — the SAME false-positive family the
-            # `same_firing` fix above removed, one rule over. A wake contributes no purpose.
+        if key and job:
             entry = by_purpose.setdefault(key, {"jobs": set(), "refs": []})
             entry["refs"].append(r["ref"])
-            if job:
-                entry["jobs"].add(job)
+            entry["jobs"].add(job)
     # REF -> JOB, carried in every group: a retired or proposed row cannot fire, and a consumer
     # that asks "is this still a duplicate?" has to be able to drop just those rows and keep the
     # group's own job identities. Without the map the consumer could only drop whole groups, which
