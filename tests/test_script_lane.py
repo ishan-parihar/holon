@@ -54,8 +54,10 @@ class OneOffScriptWork(ScriptWorkCase):
         result = self.k.work.output(node["id"])
         self.assertEqual(result["body"]["outcome"], "success", result.get("documentation", "")[-300:])
         self.assertIn("3", result.get("documentation", ""), "the command's real output is the result")
+        # A body is an employee's run; the kernel's script execute carries employee_id NULL and
+        # records explicit zero telemetry, so "nothing was spent" is "no employee ran".
         spent = self.k.wconn.execute(
-            "SELECT count(*) FROM runs WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL").fetchone()[0]
+            "SELECT count(*) FROM runs WHERE employee_id IS NOT NULL").fetchone()[0]
         self.assertEqual(spent, 0, "no body ran, so nothing was spent")
 
     def test_the_command_needs_an_approval_before_it_runs(self):
@@ -1036,8 +1038,10 @@ class AScriptNeverWakesAVerifier(ScriptWorkCase):
         self.assertIsNone(c, "an unsure judge woke a verifier body for a script work: the lane "
                              "promises no body, and the price of that promise must not depend on "
                              "whether a decision model is configured")
+        # A body is an employee's run; the kernel's script execute carries employee_id NULL and
+        # records explicit zero telemetry, so "a body ran" is "an employee ran".
         spent = self.k.wconn.execute(
-            "SELECT count(*) FROM runs WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL").fetchone()[0]
+            "SELECT count(*) FROM runs WHERE employee_id IS NOT NULL").fetchone()[0]
         self.assertEqual(spent, 0, "a body ran for a script work")
 
 
