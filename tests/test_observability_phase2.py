@@ -227,6 +227,33 @@ class ObserveViews(KernelCase):
         self.assertIn("lag", data)
         self.assertIn("events_top", data)
 
+    def test_summary_text_renders_the_pool_block_it_is_given(self):
+        """The renderer reads `data["pool"]` — the key observe_summary emits — not a
+        `planes.pool` that never exists. Live 2026-12-09: every saturation field
+        printed `?`/`None` because the text arm looked under the wrong parent."""
+        from holon.execution import diagnostics
+        data = {
+            "planes": {"daemon": {"alive": True, "state_age_s": 3.0, "units": {}},
+                       "tick": {"completed_ok_at": 1796832614.0,
+                                "completed_age_s": 12.0, "error": None}},
+            "pool": {"pool": {"active": 0, "max_workers": 24, "queued": 0,
+                              "timed_out": 0},
+                     "writer": {"queue_depth": 0, "flush_p95_ms": 76.9},
+                     "db_bytes": {"work.db": 234774528, "work.db-wal": 4264232},
+                     "db_contention": {"busy_events": 0},
+                     "state_age_s": 3.0},
+            "notify": {"notify_seq": 5, "events_top": 9, "lag": 4,
+                       "last_sent_at": None, "failing_streak": 0},
+            "refusals_24h": {},
+            "evolution_7d": {},
+        }
+        text = diagnostics.observe_summary_text(data)
+        self.assertIn("0/24 active", text)
+        self.assertIn("223.9MiB", text)
+        self.assertIn("p95=76.9ms", text)
+        self.assertNotIn("NoneB", text)
+        self.assertNotIn("state None", text)
+
 
 class TerminatedRunKeepsItsUsage(KernelCase):
     """A run that dies before `submit` still lands `usage.json`'s tokens on its row.
