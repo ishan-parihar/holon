@@ -627,6 +627,13 @@ def cmd_dispatch(args, k):
     if args.schedule and isinstance(out, dict) and out.get("dispatched") is False:
         k.work._event("schedule", args.schedule, None, None,
                       f"skipped: {out.get('why') or 'the dispatch was refused'}", actor="kernel")
+    # THE WAKE'S OWN ANSWER MOVES ITS CADENCE, on the path that actually runs in production:
+    # this child is where a spawned wake learns it was refused, so the schedule's `backoff`
+    # climbs here (bounded by `[efficiency] wake_backoff_max`) and a dispatch that claims work
+    # restores the authored cron. `out is None` is a wake that did nothing, so it backs off too.
+    if args.schedule:
+        refused = isinstance(out, dict) and out.get("dispatched") is False
+        k.wake_cadence(args.schedule, bool(out) and not refused)
     if out is None:
         _out(args, {"dispatched": None}, f"nothing to do for {args.as_}")
         return NOTHING

@@ -673,6 +673,16 @@ class HousekeepingMixin:
                     # NOT hold (an ambiguous relocate, a dirty tree), and the act then falls through
                     # to the cordon + body path below, so an unprovable repair still reaches a body.
                     if autoheal and act.get("auto_capable"):
+                        # THE SAME GUARD THE `auto` BRANCH CARRIES. An auto-capable act that keeps
+                        # firing without clearing its finding is an oscillation, not a repair --
+                        # measured live 2026-12-09: `telegram.serve` "healed" 62 times in 7 days
+                        # restarting a unit name that does not exist, and `isolation.reach`
+                        # re-ran `isolation apply` every sweep while apply kept reporting failures.
+                        # Without this check the deterministic attempt bypassed the guard entirely.
+                        osc = self._osc_verdict(act)
+                        if osc:
+                            out.append(osc)
+                            continue
                         got = self._heal_auto(act, roots=roots)
                         if got:
                             self._osc_note(act)
@@ -896,8 +906,26 @@ class HousekeepingMixin:
         except (OSError, subprocess.SubprocessError) as e:
             return {"unit": unit, "error": f"{type(e).__name__}: {e}"}
 
-    _RESTART_UNITS = {"isolation.broker_stale": "holon-broker.service",
-                      "telegram.serve": "holon-telegram.service"}
+    _RESTART_UNITS = {"isolation.broker_stale": "holon-broker.service"}
+
+    def _restart_units(self, check: str) -> list[str]:
+        """The live units a stale-daemon finding maps to — the doctor's own surface list.
+
+        `telegram.serve` is ONE check over EVERY configured surface (doctor.py `_telegram_surface`),
+        and the finding does not carry which surface went stale — so the heal restarts the same
+        set the doctor probes: the dashboard always, the conversational unit only when
+        `[conversational] enabled`, exactly the condition the check itself uses. Measured live
+        2026-12-09: the old mapping named `holon-telegram.service`, a unit that does not exist —
+        `systemctl restart` failed, `is-active` read `inactive`, the heal reported `healed` anyway,
+        and the stale serve kept serving old code while the sweep "repaired" it 62 times in 7 days.
+        """
+        if check == "telegram.serve":
+            units = ["holon-telegram-dashboard.service"]
+            if (self.config.get("conversational") or {}).get("enabled"):
+                units.append("holon-telegram-conversational.service")
+            return units
+        unit = self._RESTART_UNITS.get(check)
+        return [unit] if unit else []
 
     def _heal_restart(self, act: dict, *, apply: bool) -> dict | None:
         """Rate-limited, cooldown-guarded daemon restart, gated on a clean tree, then probed."""
@@ -909,8 +937,8 @@ class HousekeepingMixin:
         # the unit mapping.
         restarter = getattr(self, "_broker_restarter", None) \
             if check == "isolation.broker_stale" else None
-        unit = "supervisor:broker" if restarter else self._RESTART_UNITS.get(check)
-        if not unit:
+        units = ["supervisor:broker"] if restarter else self._restart_units(check)
+        if not units:
             return None
         if self._code_is_dirty():
             return None                       # an untested edit must not go live: a body decides
@@ -924,24 +952,36 @@ class HousekeepingMixin:
             except ValueError:
                 elapsed = None
             if elapsed is not None and elapsed < timedelta(seconds=cooldown):
-                return {"heal": check, "cooldown": True, "unit": unit,
+                return {"heal": check, "cooldown": True, "units": units,
                         "retry_in_s": cooldown - int(elapsed.total_seconds())}
         if not apply:
-            return {"heal": check, "would_heal": True, "unit": unit}
-        got = restarter() if restarter else self._restart_daemon(unit)
+            return {"heal": check, "would_heal": True, "units": units}
+        gots = [restarter()] if restarter else [self._restart_daemon(u) for u in units]
         with write_txn(self.wconn):
             self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
                                (stamp_key, now()))
         # AUDIT: a daemon restart is a real act on the estate, recorded on the hash-chained trail.
+        names = ", ".join(str(g.get("unit") or "?") for g in gots)
         try:
             self.work._event("heal", act.get("key") or check, None, None,
-                             f"auto-restarted {unit} ({got})", actor="kernel")
+                             f"auto-restarted {names} ({gots})", actor="kernel")
         except Exception:
             pass
-        return {"heal": check, "healed": True, **got}
+        # The probe IS the verdict: a restart whose `is-active` read failed (or whose
+        # restarter reported inactive) did not heal anything. Measured live 2026-12-09:
+        # the old mapping restarted a unit name that does not exist, `is-active` read
+        # `inactive`, and the heal still claimed `healed` — 62 "repairs" in 7 days.
+        healed = bool(gots) and all(bool(g.get("active")) for g in gots)
+        return {"heal": check, "healed": healed, "units": gots}
 
     def _heal_isolation(self, act: dict, *, apply: bool) -> dict | None:
-        """Re-assert the isolation boundary with `isolation apply`, bounded and audited."""
+        """Re-assert the isolation boundary with `isolation apply`, verified by the same probe
+        the finding came from — `apply`'s failed list counts commands that could not run
+        (owner-mismatch is expected: the agent's own pass covers those files), so it is a
+        report, not the verdict. The boundary is healed only when the agent's reach reads
+        clean afterwards. Measured live 2026-12-09: the heal claimed `healed` on every sweep
+        while apply kept reporting failures and the drift kept returning — 23 heals in 7 days
+        for a repair that never verified."""
         if not self.isolation:
             return None                       # no boundary to repair: a body decides
         if not apply:
@@ -953,12 +993,21 @@ class HousekeepingMixin:
         except Exception as e:
             return {"heal": act.get("check"), "error": f"{type(e).__name__}: {e}"}
         try:
+            p = iso.probe(self)
+            remaining = list(p.get("unwritable") or []) + list(p.get("unreadable") or [])
+        except Exception:
+            remaining = None                  # unverifiable: report, do not claim
+        healed = remaining == []
+        try:
             self.work._event("heal", act.get("key") or "isolation.reach", None, None,
                              f"isolation apply re-asserted the boundary "
-                             f"({len(failed)} command(s) reported)", actor="kernel")
+                             f"({len(failed)} command(s) reported"
+                             + (", reach still drifted" if remaining else "") + ")",
+                             actor="kernel")
         except Exception:
             pass
-        return {"heal": act.get("check"), "healed": True, "reported": len(failed)}
+        return {"heal": act.get("check"), "healed": healed, "reported": len(failed),
+                "remaining": len(remaining) if remaining is not None else None}
 
     def _heal_agent(self, act: dict) -> dict | None:
         """Open the repair work a body can do, once per cause, in a department that can do it."""

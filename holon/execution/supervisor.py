@@ -334,21 +334,78 @@ class RunOutcome:
     pid: int
     started_at: float
     finished_at: float
+    output: dict | None = None      # drivers.collect_output's record: envelope, usage, tails
+
+
+def _spawn_body(prepared: dict) -> tuple[int, str, str, bool, int]:
+    """Run the prepared body to completion and return (exit_code, stdout, stderr,
+    timed_out, pid).
+
+    THE ISOLATION HALF IS THE WHOLE POINT. `prepared["isolation"]` names the runner the
+    detached `holon dispatch` path would have used; a pool that spawned `command` directly
+    ran every body as the SUPERVISOR's user — the operator — measured live 2026-12-09: agent
+    work held the kernel's whole filesystem reach (the Chair key included), and session
+    directories it created were operator-owned 0700, which the agent user then could not
+    even list (`EACCES mkdir sessions/…` on every later run). With a runner configured the
+    body goes through `isolation.run` exactly as `drivers.run` sends it: agent user, run
+    env only, runner-side timeout. Without one, the pool's own process group + killpg is
+    the boundary, same as before.
+    """
+    iso = prepared.get("isolation") or {}
+    runner = iso.get("runner")
+    command = prepared["command"]
+    cwd = prepared.get("cwd")
+    env = prepared.get("env", {})
+    timeout_s = float(prepared.get("timeout_s") or 0) or None
+    if runner:
+        from holon.execution import isolation as iso_mod
+        try:
+            code, out, err = iso_mod.run(runner, command, cwd, env,
+                                         timeout_s or 3600.0)
+        except (iso_mod.IsolationError, OSError) as e:
+            # A runner that does not answer is a failed body, not a crashed pool thread:
+            # the run still finishes and the ledger says why.
+            code, out, err = 127, "", f"runner unreachable: {type(e).__name__}: {e}"
+        return code, out, err, code == 124, 0
+    shell = isinstance(command, str)
+    try:
+        proc = subprocess.Popen(
+            command, cwd=cwd, env=env, shell=shell,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return 127, "", f"{type(e).__name__}: {e}", False, 0
+    pid = proc.pid
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+        out, err = proc.communicate()
+        code = 124
+        err = (err or "") + f"\ndriver timed out after {timeout_s}s"
+    return code, out, err, timed_out, pid
 
 
 def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
                  heartbeat_s: float = 5.0) -> RunOutcome:
-    """Run one prepared dispatch body in its own process group, isolated cwd + env,
-    with a wall-clock timeout that `killpg`s a hung body. Renews the lease via
-    `heartbeat` on a thread while the body runs (CONTRACT §12 lease clause).
+    """Run one prepared dispatch body to completion, renewing the lease via `heartbeat`
+    on a thread while it runs (CONTRACT §12 lease clause).
 
     `prepared` is the dict `Kernel.prepare_dispatch` returns: `command`, `cwd`,
-    `env`, `timeout_s`, `run`. The body's stdout/stderr go to the run directory's
-    `driver.log`; nothing of the supervisor's own environment reaches it beyond what
-    `prepared["env"]` already carries.
+    `env`, `timeout_s`, `run`. The body's stdout/stderr are captured and handed to
+    `drivers.collect_output` — the same post-body record `drivers.run` produces — so a
+    pool run leaves driver.log, the resolved envelope and the measured usage exactly as
+    the detached path does.
     """
     run = prepared["run"]
-    started = time.time()
+    started_wall = time.time()
+    started_mono = time.monotonic()
     # One structured line per body, start and finish: the runtime log's run-level view
     # joins on trace_id/run without parsing driver.log (observability phase 1).
     from holon.execution import runtime_log
@@ -356,27 +413,6 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
     if _home:
         runtime_log.emit(_home, "run_started", run=run, trace_id=prepared.get("trace_id"),
                          dept=prepared.get("dept"))
-    log_dir = Path(prepared.get("result_path", "")).parent if prepared.get("result_path") else None
-    log = (log_dir / "driver.log") if log_dir else None
-    if log is not None:
-        log.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(log, "ab") if log else None
-    # a prepared command from `Kernel.prepare_dispatch` is a shell string (the driver's
-    # rendered command); a synthetic argv list is run directly. Both get their own
-    # session so `killpg` reaches the whole tree.
-    command = prepared["command"]
-    shell = isinstance(command, str)
-    try:
-        proc = subprocess.Popen(
-            command, cwd=prepared.get("cwd"), env=prepared.get("env", {}), shell=shell,
-            stdout=fh if fh is not None else subprocess.DEVNULL,
-            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True)
-    finally:
-        if fh is not None:
-            fh.close()
-    pid = proc.pid
-    timed_out = False
     stop = threading.Event()
 
     def _beat():
@@ -389,24 +425,44 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
 
     ticker = threading.Thread(target=_beat, daemon=True)
     ticker.start()
-    timeout_s = float(prepared.get("timeout_s") or 0) or None
     try:
-        exit_code = proc.wait(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (OSError, ProcessLookupError):
-            pass
-        exit_code = proc.wait()
+        exit_code, stdout, stderr, timed_out, pid = _spawn_body(prepared)
     finally:
         stop.set()
+    output = None
+    if _home:
+        try:
+            from holon.core.paths import Home
+            from holon.execution import drivers
+            # `prepared["home"]` is the root as a STRING (prepare_dispatch's contract);
+            # `Home(...)` stores its argument verbatim, so a bare str root breaks every
+            # path property — resolve it the way every other caller does.
+            drv = drivers.get(Home.resolve(_home), prepared["driver"])
+            result_path = prepared.get("result_path") or ""
+            log_path = (Path(result_path).parent / "driver.log") if result_path else None
+            if log_path is not None:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+            output = drivers.collect_output(
+                drv, result_path=result_path, log_path=log_path, cmd=prepared["command"],
+                cwd=prepared.get("cwd") or "", exit_code=exit_code, stdout=stdout,
+                stderr=stderr, started=started_mono)
+        except Exception as e:
+            # The body's own record must never take the pool down with it; the run still
+            # finishes and `finish_run` reports the exit code it actually had. A prepared
+            # dict with no `home` cannot resolve its driver at all — the run finishes
+            # without an output record rather than printing into the process's cwd.
+            try:
+                runtime_log.emit(_home, "run_output_error",
+                                 run=run, trace_id=prepared.get("trace_id"),
+                                 error=f"{type(e).__name__}: {e}")
+            except Exception:
+                pass
     if _home:
         runtime_log.emit(_home, "run_finished", run=run, trace_id=prepared.get("trace_id"),
                          dept=prepared.get("dept"), exit_code=exit_code, timed_out=timed_out,
-                         duration_s=round(time.time() - started, 3), pid=pid)
+                         duration_s=round(time.time() - started_wall, 3), pid=pid)
     return RunOutcome(run=run, exit_code=exit_code, timed_out=timed_out, pid=pid,
-                      started_at=started, finished_at=time.time())
+                      started_at=started_wall, finished_at=time.time(), output=output)
 
 
 class WorkerPool:
@@ -551,11 +607,14 @@ class KernelWriter:
         self._q.put(("heartbeat", run_id))
 
     def finish(self, run_id: str, exit_code: int, *,
-               dispatch_id: str | None = None, schedule_id: str | None = None) -> None:
+               dispatch_id: str | None = None, schedule_id: str | None = None,
+               output: dict | None = None) -> None:
         """Queue `finish_run` for a body whose process has exited, with the ledger
         writes the detached `holon dispatch` child made itself: the schedule's
-        outcome, and a `crashed` override if the finish itself raises."""
-        self._q.put(("finish", run_id, exit_code, dispatch_id, schedule_id))
+        outcome, and a `crashed` override if the finish itself raises. `output` is
+        `drivers.collect_output`'s record — measured usage and the resolved envelope —
+        so a pool finish records what the detached `run_driver` path would have."""
+        self._q.put(("finish", run_id, exit_code, dispatch_id, schedule_id, output))
 
     def call(self, fn: Callable) -> None:
         """Queue one kernel call for the writer thread — the ledger writes a pool
@@ -623,7 +682,7 @@ class KernelWriter:
                 if kind == "heartbeat":
                     k.work.heartbeat(item[1])
                 elif kind == "finish":
-                    self._finish(k, item[1], item[2], item[3], item[4])
+                    self._finish(k, item[1], item[2], item[3], item[4], item[5])
                 elif kind == "call":
                     item[1](k)
                 else:
@@ -640,7 +699,8 @@ class KernelWriter:
 
     @staticmethod
     def _finish(k, run_id: str, exit_code: int,
-                dispatch_id: str | None, schedule_id: str | None) -> None:
+                dispatch_id: str | None, schedule_id: str | None,
+                output: dict | None = None) -> None:
         """Close a finished body and write the ledger rows the detached dispatch
         child wrote: the schedule's outcome, and `crashed` if the finish raises.
 
@@ -651,7 +711,7 @@ class KernelWriter:
         from holon.execution.work import TransitionError
         try:
             if k.work.get_run(run_id)["status"] == "running":
-                k.finish_run(run_id, exit_code)
+                k.finish_run(run_id, exit_code, driver_output=output)
         except TransitionError as e:
             if "nothing to finish" in str(e):
                 pass

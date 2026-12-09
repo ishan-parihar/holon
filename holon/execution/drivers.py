@@ -325,6 +325,20 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
         env = {**clean, **run_env(home, brief, token), **driver_env(driver, brief), "PYTHONUNBUFFERED": "1"}
         exit_code, stdout, stderr = execute(cmd, cwd, env,
                                             deadline_for(driver, brief["stage"]), alive, alive_every_s)
+    return collect_output(driver, result_path=brief["result_path"], log_path=log_path,
+                          cmd=cmd, cwd=cwd, exit_code=exit_code, stdout=stdout, stderr=stderr,
+                          started=started)
+
+
+def collect_output(driver: Driver, *, result_path: str, log_path: Path, cmd: str, cwd: str,
+                   exit_code: int, stdout: str, stderr: str, started: float) -> dict:
+    """Everything `run` does AFTER the body exits: the driver.log record, the envelope
+    resolution (result.json first, then the harness's own stdout fallbacks) and the usage
+    extraction. Shared with the supervisor's pool path (`run_prepared`), which spawns the
+    same prepared command but through the isolation runner — without this the pool's runs
+    left `runs.tokens_*` NULL forever (measured live 2026-12-09: every post-cutover pool run,
+    including ones whose `--trace` stderr held 23 `token_usage` lines) and a body that
+    answered only on stdout was a contract breach the detached path would have recovered."""
     log_path.write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {exit_code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n")
     envelope = None
     outer = extract_last_json(stdout) if driver.result == "stdout-json" else None
@@ -341,7 +355,7 @@ def run(home: Home, driver: Driver, brief: dict, token: str | None = None, alive
         # settle_s: the agent may still be writing. Measured live 2026-11-23, a result.json
         # written at 03:03:20 was read at 03:03:21, parsed as invalid JSON, and the run was
         # recorded failed for a submission the agent had made correctly.
-        text = read_agent_file(brief["result_path"], settle_s=2.0)
+        text = read_agent_file(result_path, settle_s=2.0)
         envelope = json.loads(text) if text is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         # Name the cause in the log: a permission refusal and an absent file are different repairs.

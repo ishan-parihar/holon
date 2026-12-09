@@ -288,6 +288,8 @@ change this policy. `holon charter autonomy` shows the effective policy per depa
 | `[efficiency]` | `idle_runs` | 3 | consecutive zero-delta firings before a schedule's cadence backs off |
 | `[efficiency]` | `backoff_step` | 1 | extra cron windows added to `schedules.backoff` per idle audit (0 freezes backoff) |
 | `[efficiency]` | `backoff_max` | 12 | ceiling on `schedules.backoff`: a daily job can reach weekly, never slower |
+| `[efficiency]` | `wake_backoff_step` | 1 | extra cron windows a `wake` schedule's `backoff` climbs per refused dispatch (0 freezes the wake lever) |
+| `[efficiency]` | `wake_backoff_max` | 12 | ceiling on a wake's refusal backoff; the first dispatch that claims work restores the authored cron |
 | `[efficiency]` | `max_tasks_per_cycle` | 2 | the optimizer's own bound: at most this many `efficiency-optimize` tasks per audit |
 | `[efficiency]` | `upgrade_measure_h` | 24 | hours after a verified skill/playbook change before its before/after judge runs |
 | `[efficiency]` | `upgrade_window_h` | 72 | the lookback each side of an upgrade is measured over |

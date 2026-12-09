@@ -156,10 +156,71 @@ class RestartAuto(KernelCase):
         self.assertIn("supervisor:broker", row[0])
 
 
-class IsolationAuto(KernelCase):
-    """A reach drift re-asserts the boundary with `isolation apply`, audited."""
+class TelegramServeUnits(KernelCase):
+    """`telegram.serve` restarts the units the doctor actually probes — never a retired name.
 
-    def test_reach_drift_runs_isolation_apply_and_is_audited(self):
+    Measured live 2026-12-09: the mapping named `holon-telegram.service`, which does not exist;
+    `systemctl restart` failed, `is-active` read `inactive`, the heal reported `healed` anyway,
+    and the sweep re-"repaired" the same stale serve 62 times in 7 days.
+    """
+
+    FINDING = {"severity": "error", "check": "telegram.serve",
+               "subject": "dashboard", "message": "serve runs stale code"}
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.k._restart_daemon = lambda unit: (self.calls.append(unit),
+                                               {"unit": unit, "active": True})[1]
+        self.k._code_is_dirty = lambda: False
+        self.k.config["healing"]["restart_cooldown_s"] = 0
+        self.k.org.hire(name="Stu", title="Steward", dept="eng", job_description=JD,
+                        driver="fake", reason="heal routing", roles=["steward"], status="active")
+
+    def test_the_dashboard_unit_is_restarted_not_a_retired_name(self):
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertTrue(got[0].get("healed"), got)
+        self.assertEqual(self.calls, ["holon-telegram-dashboard.service"])
+        self.assertNotIn("holon-telegram.service", self.calls)
+
+    def test_an_enabled_conversational_surface_adds_its_unit(self):
+        self.k.config.setdefault("conversational", {})["enabled"] = True
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertTrue(got[0].get("healed"), got)
+        self.assertEqual(self.calls, ["holon-telegram-dashboard.service",
+                                      "holon-telegram-conversational.service"])
+
+    def test_a_restart_whose_probe_reads_inactive_is_not_healed(self):
+        # `is-active` is the verdict, not the restart call: the old code claimed `healed`
+        # even when every unit came back inactive — the shape of the 62x telegram churn.
+        self.k._restart_daemon = lambda unit: {"unit": unit, "active": False}
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertFalse(got[0].get("healed"), got)
+        self.assertEqual(got[0]["units"][0]["active"], False)
+
+    def test_auto_capable_acts_are_capped_by_the_oscillation_guard(self):
+        # The deterministic auto attempt used to bypass `_osc_verdict` entirely: an act whose
+        # "repair" never clears its finding fired every sweep forever. Now it escalates to the
+        # Chair after `oscillation_fires` real fires inside the window.
+        self.k.config["healing"]["oscillation_fires"] = 2
+        self.k.config["healing"]["oscillation_window_h"] = 24
+        for _ in range(2):
+            got = self.k._heal([dict(self.FINDING)])
+            self.assertTrue(got[0].get("healed"), got)
+        self.assertEqual(len(self.calls), 2)
+        got = self.k._heal([dict(self.FINDING)])
+        self.assertEqual(len(self.calls), 2, "the third fire must escalate, not restart again")
+        self.assertEqual(got[0].get("escalated"), "chair")
+        self.assertIn("oscillation", got[0].get("why", ""))
+
+
+class IsolationAuto(KernelCase):
+    """A reach drift re-asserts the boundary with `isolation apply`, audited AND verified."""
+
+    FINDING = {"severity": "error", "check": "isolation.reach",
+               "subject": "reach", "message": "drift"}
+
+    def _heal_with(self, probe_result):
         from unittest import mock
         from holon.execution import isolation as iso
         applied = {"n": 0}
@@ -168,29 +229,52 @@ class IsolationAuto(KernelCase):
             applied["n"] += 1
             return []
 
-        orig_setup, orig_apply = iso.setup_plan, iso.apply
+        orig_setup, orig_apply, orig_probe = iso.setup_plan, iso.apply, iso.probe
         iso.setup_plan = lambda k: {"acl": []}
         iso.apply = fake_apply
+        if isinstance(probe_result, Exception):
+            def boom(k):
+                raise probe_result
+            iso.probe = boom
+        else:
+            iso.probe = lambda k: probe_result
         try:
             with mock.patch.object(type(self.k), "isolation",
                                    new_callable=mock.PropertyMock,
                                    return_value={"agent_user": "agent"}):
-                got = self.k._heal([{"severity": "error", "check": "isolation.reach",
-                                     "subject": "reach", "message": "drift"}])
+                got = self.k._heal([dict(self.FINDING)])
         finally:
-            iso.setup_plan, iso.apply = orig_setup, orig_apply
+            iso.setup_plan, iso.apply, iso.probe = orig_setup, orig_apply, orig_probe
+        return got, applied
+
+    def test_reach_drift_runs_isolation_apply_and_is_audited(self):
+        got, applied = self._heal_with({"unwritable": [], "unreadable": []})
         self.assertEqual(applied["n"], 1, "isolation apply must run once")
         self.assertTrue(got[0].get("healed"), got)
         row = self.k.wconn.execute(
             "SELECT 1 FROM events WHERE entity='heal' AND note LIKE 'isolation apply%'").fetchone()
         self.assertIsNotNone(row)
 
+    def test_a_probe_that_still_reads_drift_is_not_healed(self):
+        # apply's failed-command list is a report, not the verdict: the heal claims `healed`
+        # only when the same probe the finding came from reads the reach clean afterwards.
+        # Measured live 2026-12-09: 23 heals in 7 days each reporting healed while apply kept
+        # failing commands and the drift kept returning.
+        got, applied = self._heal_with({"unwritable": ["/x"], "unreadable": []})
+        self.assertEqual(applied["n"], 1)
+        self.assertFalse(got[0].get("healed"), got)
+        self.assertEqual(got[0].get("remaining"), 1)
+
+    def test_an_unanswerable_probe_reports_but_does_not_claim(self):
+        got, _ = self._heal_with(OSError("runner gone"))
+        self.assertFalse(got[0].get("healed"), got)
+        self.assertIsNone(got[0].get("remaining"))
+
     def test_no_boundary_falls_back_to_a_body(self):
         # the fixture has no isolation: there is nothing to re-assert, so a body decides
         self.k.org.hire(name="Stu", title="Steward", dept="eng", job_description=JD,
                         driver="fake", reason="heal routing", roles=["steward"], status="active")
-        got = self.k._heal([{"severity": "error", "check": "isolation.reach",
-                             "subject": "reach", "message": "drift"}])
+        got = self.k._heal([dict(self.FINDING)])
         self.assertEqual(got[0].get("dept"), "eng")
 
 

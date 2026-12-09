@@ -47,8 +47,16 @@ class DispatchMixin:
         drv = drivers.get(self.home, emp["driver"])
         brief = briefs.load(self.home, claimed.run["id"])
         cmd, cwd = drivers.render(drv, brief)
+        # The pool path must hand the body the SAME environment `drivers.run` would have:
+        # `driver_env` (the {run_memory}-style placeholders formatted per run — KB-8) plus
+        # PYTHONUNBUFFERED, and the per-run directories that env names must exist BEFORE the
+        # harness looks for them. Measured live 2026-12-09: the raw `drv.env` table reached the
+        # body unformatted, so every pool run shared one memory bank — the exact fallback
+        # `prepare_run_dir` exists to prevent.
+        drivers.prepare_run_dir(Path(brief["brief_md"]).parent, drv)
         env = {**drivers.run_env(self.home, brief, claimed.token,
-                                 self.isolation.get("broker") if self.isolation else None), **drv.env}
+                                 self.isolation.get("broker") if self.isolation else None),
+               **drivers.driver_env(drv, brief), "PYTHONUNBUFFERED": "1"}
         return {"run": claimed.run["id"], "stage": brief["stage"], "task": brief["task_id"],
                 "employee": employee_id, "driver": drv.name, "command": cmd, "cwd": cwd,
                 "env": env, "timeout_s": drv.timeout_s, "brief_md": brief["brief_md"],
@@ -59,14 +67,30 @@ class DispatchMixin:
                 **({"isolation": {"agent_user": self.isolation["agent_user"],
                                    "runner": self.isolation.get("runner")}} if self.isolation else {})}
 
-    def finish_run(self, run_id: str, exit_code: int = 0) -> dict:
+    def finish_run(self, run_id: str, exit_code: int = 0,
+                   driver_output: dict | None = None) -> dict:
         """H6: a supervisor hands a finished body in. This process is the kernel's short Python
         process: it salvages result.json (a missing or invalid result is a contract breach, exactly
-        as in push mode), submits it, and runs what follows — machine checks, then the judge."""
+        as in push mode), submits it, and runs what follows — machine checks, then the judge.
+
+        `driver_output` is `drivers.collect_output`'s record from the pool path: its measured
+        `usage` lands on the run row first (the detached `run_driver` does the same before
+        submit), and a resolved `envelope` — including the stdout fallbacks — is handed to
+        `submit` instead of being lost when the body never wrote result.json."""
         run = self.work.get_run(run_id)
         if run["status"] != "running":
             raise TransitionError(f"run {run_id} is '{run['status']}' (nothing to finish)")
-        return self.submit(run_id, None, exit_code)
+        out = driver_output or {}
+        usage = out.get("usage") or {}
+        if usage:
+            self.work.set_run_usage(run_id, usage.get("tokens_in"), usage.get("tokens_out"),
+                                    usage.get("cost"), tool_calls=usage.get("tool_calls"),
+                                    duration_s=usage.get("duration_s"))
+        return self.submit(run_id, out.get("envelope") if out else None, exit_code,
+                           driver_output={"stdout_tail": out.get("stdout_tail", ""),
+                                          "stderr_tail": out.get("stderr_tail", ""),
+                                          "envelope_source": out.get("envelope_source")}
+                           if out else None)
 
     def dispatches(self, limit: int = 20, dept: str | None = None) -> list[dict]:
         """The dispatch ledger, read: what every dispatch did, and why it refused.
@@ -640,6 +664,39 @@ class DispatchMixin:
             self.record_dispatch(dispatch_id, "crashed", f"{type(e).__name__}: {e}")
             raise
 
+    def wake_cadence(self, schedule_id: str | None, dispatched: bool) -> None:
+        """A wake that found nothing polls less often; one that claimed work earns its cadence back.
+
+        `schedules.backoff` (migration 0045) already makes `take_due` skip windows, and the
+        efficiency audit earns it for recurring zero-delta firings. A refused WAKE earns it the
+        same way: measured live, 84 `*/15`-cron wakes produced ~8k refused dispatch rows a day
+        polling seats that were empty, busy or breaker-held — every one a `skipped:` event and
+        a ledger row for an answer that was already known. A refusal is not a failure (the wake
+        ran and answered), so `failure_streak` is untouched; only the cadence relaxes, by
+        `[efficiency] wake_backoff_step` windows per refusal up to `wake_backoff_max`, and the
+        first dispatch that claims work restores the authored cron. `wake_backoff_step: 0`
+        freezes the lever, the same contract `backoff_step` carries for the audit.
+        """
+        if not schedule_id:
+            return
+        try:
+            cur = int(self.schedules.get(schedule_id).get("backoff") or 0)
+        except Exception:
+            return                      # a schedule row that vanished mid-tick is not this arm's problem
+        if dispatched:
+            new = 0
+        else:
+            cfg = self.config.get("efficiency") or {}
+            step = max(0, int(cfg.get("wake_backoff_step", 1) or 0))
+            cap = max(0, int(cfg.get("wake_backoff_max", 12) or 0))
+            new = min(cap, cur + step) if step else cur
+        if new == cur:
+            return                      # at the cap (or already restored): set_backoff would write nothing
+        self.schedules.set_backoff(
+            schedule_id, new,
+            reason=("a wake claimed work; cadence restored" if dispatched else
+                    f"wake refused; cadence backed off to every {new + 1} window(s)"))
+
     def _dispatch(self, emp: dict, employee_id: str, stage: str | None, task_id: str | None,
                   dispatch_id: str) -> dict | None:
         # A WAKE honours the BACKOFF. Measured 2026-11-12: the backoff gated the script lane
@@ -1054,6 +1111,7 @@ class DispatchMixin:
                                      f"refused ({_cannot})",
                                      actor="kernel")
                     self.schedules.record_outcome(s["id"], True)
+                    self.wake_cadence(s["id"], False)
                     fired.append({"schedule": s["id"], "skipped": _cannot})
                     continue
                 try:
@@ -1088,6 +1146,11 @@ class DispatchMixin:
                         self.work._event("schedule", s["id"], None, None,
                                          f"skipped: {(res or {}).get('why') or 'the dispatch was refused'}",
                                          actor="kernel")
+                    # THE WAKE'S OWN ANSWER MOVES ITS CADENCE. A refusal means this seat was empty,
+                    # busy or held -- polling it every window buys the same answer again -- so the
+                    # schedule's `backoff` climbs (bounded by `[efficiency] wake_backoff_max`) and
+                    # `take_due` skips windows until a dispatch claims work and restores it.
+                    self.wake_cadence(s["id"], out["dispatched"])
                     fired.append(out)
                 except Exception as e:  # one failing employee must not stop the organization's heartbeat
                     self.schedules.record_outcome(s["id"], False)
