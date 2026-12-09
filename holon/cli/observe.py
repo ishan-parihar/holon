@@ -38,8 +38,9 @@ def cmd_trace(args, k):
         data = diagnostics.trace(k, args.id, since=args.since, until=args.until,
                                  include_db=args.db, event_limit=args.limit)
     except diagnostics.TraceNotFound as e:
-        # LookupError -> exit 1 with the message; the JSON envelope names the kind.
-        raise LookupError(str(e)) from e
+        # NotFound (a LookupError) -> exit 1 with the message; the JSON envelope names the kind.
+        from holon.execution.work import NotFound
+        raise NotFound(str(e)) from e
     _out(args, data, diagnostics.trace_text(data))
 
 
