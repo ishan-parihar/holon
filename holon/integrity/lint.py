@@ -734,7 +734,10 @@ def _commands(k) -> list[tuple[str, str]]:
     for kind in ("dept", "class"):
         for name, sub in ((c.get("checks") or {}).get(kind) or {}).items():
             out += [(f"[checks.{kind}.{name}]", x) for x in sub.get("commands", [])]
-    out += [(f"smoke {s['dept'] or 'org'}: {s['name']}", s["cmd"]) for s in k.smoke_checks()]
+    # A retired check reports rather than executes, so its command can never fail a run:
+    # scanning it would warn forever about a path dead by declaration (measured 2026-12-09).
+    out += [(f"smoke {s['dept'] or 'org'}: {s['name']}", s["cmd"])
+            for s in k.smoke_checks() if not s.get("retired")]
     for r in k.operations():
         if r["command"]:
             out.append((f"operation {r['title']}", r["command"]))
