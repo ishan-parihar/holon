@@ -111,6 +111,12 @@ class Bundle:
     sections: list[tuple[str, str]] = field(default_factory=list)
     degraded: list[str] = field(default_factory=list)
     used_items: list[str] = field(default_factory=list)
+    # KB telemetry (observability phase 1): what the routing map offered and what the one
+    # task-matched `ask --index` search returned. Counts, not content — the run's telemetry
+    # row records them so a zero-hit estate is visible without reading every bundle.
+    kb_routed: int = 0
+    kb_searches: int = 0
+    kb_hits: int = 0
 
     def add(self, title: str, body: str | None) -> None:
         if body and body.strip():
@@ -203,6 +209,7 @@ def _kb(home: Home, dept: str | None, bundle: Bundle, query: str = "") -> None:
     parts = []
     try:
         rows = kb.routing(home)
+        bundle.kb_routed = len(rows)
         if rows:
             lines = []
             for r in rows[:10]:
@@ -225,7 +232,9 @@ def _kb(home: Home, dept: str | None, bundle: Bundle, query: str = "") -> None:
     bundle.add("Knowledge bases (routing, your department, then the organization)", "\n\n".join(parts))
     if query:
         try:
+            bundle.kb_searches += 1
             hits = kb.search(home, query, dept=dept, k=4)
+            bundle.kb_hits += len(hits)
         except Exception:
             hits = []
         if hits:
@@ -797,4 +806,9 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         b.degraded.extend(late)
         md = _assemble()
     return md, {"chars": len(md), "budget": budget, "sections": kept, "degraded": b.degraded,
-                "items": b.used_items}
+                "items": b.used_items,
+                # Recall counts the bundle already computed for `log_recall` — surfaced in the
+                # meta so the run's telemetry row can record what the context actually pulled,
+                # not a second query that could disagree with the log.
+                "recall_items": len(b.used_items), "recall_episodes": len(eps),
+                "kb_routed": b.kb_routed, "kb_searches": b.kb_searches, "kb_hits": b.kb_hits}

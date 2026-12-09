@@ -99,7 +99,7 @@ class LifecycleStateIsReadableCase(unittest.TestCase):
             # shape (prev_hash/hash) or every transition raises "no such table: events".
             "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,"
             " entity TEXT NOT NULL, entity_id TEXT NOT NULL, from_status TEXT, to_status TEXT,"
-            " actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT);")
+            " actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT, trace_id TEXT);")
         for f in _lifecycle_migrations(mig):
             self.conn.executescript((mig / f).read_text())
 

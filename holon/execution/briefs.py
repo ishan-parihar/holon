@@ -135,7 +135,7 @@ def kernel_env(home: Home) -> dict[str, str]:
 def build(home: Home, run: dict, node: dict, context_md: str, library: Library | None = None,
           dept: str | None = None, employee: dict | None = None, identity_md: str | None = None,
           token: str | None = None, scope: dict | None = None, policy: dict | None = None,
-          secrets: dict[str, str] | None = None) -> Path:
+          secrets: dict[str, str] | None = None, telemetry: dict | None = None) -> Path:
     stage = run["kind"]
     d = home.run_dir(run["id"])
     d.mkdir(parents=True, exist_ok=True)
@@ -237,6 +237,12 @@ def build(home: Home, run: dict, node: dict, context_md: str, library: Library |
     bj = d / "brief.json"
     bj.write_text(json.dumps({
         "run_id": run["id"], "task_id": node["id"], "work_id": node["parent_id"], "stage": stage,
+        # The causal id the whole run carries: the work's root task id, propagated to the
+        # worker's environment as HOLON_TRACE_ID and onto runs/dispatches/events rows (0046).
+        "trace_id": node.get("root_id") or node["id"],
+        # What the context bundle cost and cut, measured at compile — the run's telemetry row
+        # reads it back so `runs.telemetry` records the prompt side, not just the token side.
+        "context": telemetry,
         "role": vocab.STAGE_ROLE[stage], "posture": vocab.POSTURE[stage],
         "employee_id": employee["id"] if employee else None, "employee_name": employee["name"] if employee else None,
         "employee_slug": slug(employee["name"]) if employee else None,

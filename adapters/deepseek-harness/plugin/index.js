@@ -18,7 +18,7 @@ import { registerGuard } from './lib/guard.js';
 import { registerPrompt } from './lib/prompt.js';
 import { registerRunSkills } from './lib/skills.js';
 import { registerTools } from './lib/tools.js';
-import { writeUsage } from './lib/telemetry.js';
+import { flushOnExit, writeUsage } from './lib/telemetry.js';
 
 export const name = 'holon-native';
 export const inject = ['tools', 'systemPrompt'];
@@ -60,7 +60,9 @@ export function apply(ctx, config) {
   const skills = registerRunSkills(ctx, run);
   // Telemetry exists from the first moment: a run killed before its first tool call
   // still leaves whatever the projection already measured on `<run>/usage.json`.
+  // The exit flush covers the other end: tokens measured after the last tool call.
   writeUsage(run);
+  flushOnExit(run);
 
   const where = cli.home || '(unconfigured)';
   if (run) {

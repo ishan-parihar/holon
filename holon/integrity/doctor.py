@@ -35,20 +35,43 @@ EXTERNAL_STORE_VERSIONS = ("1",)
 HEARTBEAT_STALE_MIN = 6
 
 
+def _tick_completed_epoch(k) -> float | None:
+    """`.clock/tick_state.json`'s `completed_ok_at`, or None when absent/unreadable.
+
+    The truthful half of the heartbeat (observability phase 1): `last_tick` records when a tick
+    STARTED looking alive; this records when one last COMPLETED its sweep. A tick that raises
+    after stamping `started` leaves this frozen — the half-dead shape the single stamp hid.
+    """
+    try:
+        st = json.loads((k.home.root / ".clock" / "tick_state.json").read_text())
+        v = st.get("completed_ok_at")
+        return float(v) if v else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def heartbeat_age_minutes(k) -> tuple[str, float | None]:
-    """The age of `.clock/last_tick` in minutes, and its state: 'fresh' | 'stale' | 'absent' | 'unreadable'.
+    """The age of the last COMPLETED-OK tick in minutes: 'fresh' | 'stale' | 'absent' | 'unreadable'.
 
     An ABSENT stamp is NOT a dead clock (a young instance has not ticked yet); an UNREADABLE one is
     the same exposure as a stale one (the heartbeat cannot prove it is alive). Only a stamp that
     exists, reads, and is older than `HEARTBEAT_STALE_MIN` is 'stale'. Returns `(state, age_min)`.
+
+    The stamp is `.clock/tick_state.json:completed_ok_at` when the kernel writes it (every tick
+    since observability phase 1), falling back to `.clock/last_tick` for a home whose ticks
+    predate it — both mean "a tick finished", never "a tick began".
     """
-    stamp = k.home.root / ".clock" / "last_tick"
-    if not stamp.exists():
-        return ("absent", None)
-    try:
-        at = int(stamp.read_text().strip())
-    except (ValueError, OSError):
-        return ("unreadable", None)
+    completed = _tick_completed_epoch(k)
+    if completed is not None:
+        at = completed
+    else:
+        stamp = k.home.root / ".clock" / "last_tick"
+        if not stamp.exists():
+            return ("absent", None)
+        try:
+            at = float(stamp.read_text().strip())
+        except (ValueError, OSError):
+            return ("unreadable", None)
     # A STAMP THAT CANNOT BE A TIME IS NOT A FRESH ONE. Measured live 2026-12-01: `.clock/last_tick`
     # held TWENTY digits -- two epoch seconds concatenated, 35 s apart -- and `int()` read it as an
     # instant ~170 years away. `age` was hugely negative, so this check, `_aos_up` and `holon
@@ -3415,14 +3438,90 @@ def run(k) -> list[dict]:
         # `holon watchdog` now opens that incident even when the clock is what stopped.
         if hb_state == "unreadable":
             add("error", "heartbeat.stale",
-                "the heartbeat's tick stamp (.clock/last_tick) is unreadable: it should hold one integer, "
-                "the unix seconds of the last successful tick")
+                "the heartbeat's completed-tick stamp (.clock/tick_state.json) is unreadable: it should "
+                "hold the unix seconds of the last tick that finished its sweep")
         else:
             add("error", "heartbeat.stale",
-                f"the heartbeat's last tick stamp (.clock/last_tick) is {int(hb_age)} minutes old: the "
-                "clock (`holon tick` every 2 minutes — the systemd timer or the gateway's clock organ) has "
-                "stopped, so due operations never fire and expired leases never renew (restart it, and see the "
-                "tick's errors in the journal / the gateway's log)")
+                f"the heartbeat's last COMPLETED tick is {int(hb_age)} minutes old (.clock/tick_state.json "
+                "completed_ok_at): the clock (`holon tick` every 2 minutes — the systemd timer or the "
+                "gateway's clock organ) has stopped or every tick is dying mid-sweep, so due operations "
+                "never fire and expired leases never renew (restart it, and see the tick's errors in the "
+                "journal / the gateway's log; `heartbeat.tick` names a tick that fails every pass)")
+
+    # THE TICK THAT STARTS BUT NEVER COMPLETES (observability phase 1). `heartbeat.stale` reads the
+    # completion stamp; this reads the whole record: a `started` that keeps advancing while
+    # `completed_ok` freezes is a tick dying mid-sweep every pass — the `9cf1682` half-dead shape —
+    # and a persisted `error` names what killed it. A tick legitimately in flight is silent unless
+    # it has been running past the stale window itself.
+    try:
+        from holon.execution import tick_state as _tick_state
+        _ts = _tick_state.read(k.home)
+        _started, _completed = _ts.get("started_at"), _ts.get("completed_ok_at")
+        _err = _ts.get("error")
+        if _err and _started and (_completed is None or _started > _completed):
+            add("error", "heartbeat.tick",
+                f"the last tick failed before completing: {_err} — `started` keeps advancing while "
+                "`completed_ok` stays frozen, so schedules, leases and dispatches are not running "
+                "even though the daemon looks alive")
+        elif (_started and _completed is not None and _started > _completed
+              and (time.time() - float(_started)) > HEARTBEAT_STALE_MIN * 60):
+            add("warning", "heartbeat.tick",
+                f"a tick has been running for {int(time.time() - float(_started))}s without "
+                "completing: either a very long sweep or a wedge the lock TTL has not reached yet")
+    except Exception:
+        pass   # the tick record is telemetry; it must never silence the rest of doctor
+
+    # THE NOTIFICATION BLACKOUT SENSORS (observability phase 1). `notify_seq` advancing only on a
+    # successful send is correct — but nothing watched it, so a command that fails every send (or
+    # items that pile up while the cadence holds) went weeks unnoticed. Two readings, both off
+    # `[notify]` config: `notify.lag` fires when pending items have waited past `max_silence_h`
+    # or the seq cursor trails `max(events.seq)` by `seq_lag_events`; `notify.failing` fires on
+    # `failing_streak` consecutive failed sends. An instance with no `[notify] command` is silent
+    # by contract — there is no channel to black out.
+    if (k.config.get("notify") or {}).get("command"):
+        ncfg = k.config.get("notify") or {}
+        try:
+            nseq = int(k._setting("notify_seq") or 0)
+            ntop = w.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
+            last_sent = w.execute(
+                "SELECT max(ts) FROM events WHERE entity='notify' AND to_status='sent'").fetchone()[0]
+            pending = k.pending_for_chair(nseq)
+            max_silence_h = float(ncfg.get("max_silence_h", 26) or 0)
+            silence_h = None
+            if last_sent:
+                try:
+                    silence_h = (datetime.now(timezone.utc)
+                                 - datetime.fromisoformat(str(last_sent).replace("Z", "+00:00"))
+                                 ).total_seconds() / 3600
+                except ValueError:
+                    silence_h = None
+            lag = int(ntop) - nseq
+            max_lag = int(ncfg.get("seq_lag_events", 20000) or 0)
+            if pending and max_silence_h and (silence_h is None or silence_h > max_silence_h):
+                add("warning", "notify.lag",
+                    f"{len(pending)} item(s) wait for the Chair and the last successful notify was "
+                    f"{('never' if silence_h is None else f'{silence_h:.1f}h ago')} (threshold "
+                    f"{max_silence_h}h): the notification channel may be blacked out "
+                    f"(notify_seq {nseq} of events.seq {ntop}, lag {lag})")
+            elif max_lag and lag > max_lag:
+                add("warning", "notify.lag",
+                    f"notify_seq {nseq} trails events.seq {ntop} by {lag} events (threshold "
+                    f"{max_lag}): sends are being held or failing — see notify.failing")
+            streak = int(ncfg.get("failing_streak", 3) or 0)
+            if streak:
+                rows = w.execute(
+                    "SELECT to_status FROM events WHERE entity='notify' ORDER BY seq DESC LIMIT ?",
+                    (streak,)).fetchall()
+                if len(rows) == streak and all(r["to_status"] == "failed" for r in rows):
+                    last = w.execute(
+                        "SELECT note FROM events WHERE entity='notify' AND to_status='failed'"
+                        " ORDER BY seq DESC LIMIT 1").fetchone()
+                    add("error", "notify.failing",
+                        f"the last {streak} notify sends all failed"
+                        + (f" — last error: {(last['note'] or '')[:200]}" if last else "")
+                        + ": the Chair is not being reached; fix `[notify] command` or the channel")
+        except Exception as e:
+            add("warning", "notify.unreadable", f"the notification cursor could not be checked: {e}")
 
     # the audit trail (G2, 2026-10-30: the shared walker, not a second copy of its loop)
     from holon.core.db import walk_chain

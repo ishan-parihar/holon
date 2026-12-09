@@ -224,6 +224,10 @@ def run_env(home: Home, brief: dict, token: str | None, broker: str | None = Non
            "HOLON_BRIEF_DIR": str(Path(brief["brief_md"]).parent),
            "HOLON_RESULT_PATH": brief["result_path"],
            "HOLON_WORKER": "1"}
+    # The causal id, end to end: work -> task -> run -> this process's environment. A body, its
+    # broker calls and the runtime log lines it causes all name the same trace (0046).
+    if brief.get("trace_id"):
+        env["HOLON_TRACE_ID"] = brief["trace_id"]
     if token:
         env["HOLON_RUN_TOKEN"] = token
     if broker:  # isolation: the agent's `holon` talks to the broker, not to the databases

@@ -52,8 +52,8 @@ CREATE TABLE schedules (id TEXT PRIMARY KEY, kind TEXT, cron TEXT, enabled INTEG
 CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose TEXT,
                                   last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);
 -- The lifecycle writes a hash-chained event for every transition, so the fixture needs the real
--- events table (schema from migrations/work/0001_init.sql) or the writer raises "no such table"
--- and the audit-chain guards pass for the wrong reason.
+-- events table (schema from migrations/work/0001_init.sql plus 0046's trace_id) or the writer
+-- raises "no such table"/"no such column" and the audit-chain guards pass for the wrong reason.
 CREATE TABLE events (
   seq         INTEGER PRIMARY KEY AUTOINCREMENT,
   ts          TEXT NOT NULL,
@@ -64,7 +64,8 @@ CREATE TABLE events (
   actor       TEXT NOT NULL,
   note        TEXT,
   prev_hash   TEXT,
-  hash        TEXT
+  hash        TEXT,
+  trace_id    TEXT
 );
 CREATE INDEX idx_events_entity ON events(entity, entity_id);
 """
@@ -484,7 +485,7 @@ class ABlankDossierDoesNotEraseCase(unittest.TestCase):
             # table" and the FAILURE is a fixture gap rather than a defect.
             "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, "
             "entity TEXT NOT NULL, entity_id TEXT NOT NULL, from_status TEXT, to_status TEXT, "
-            "actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT);"
+            "actor TEXT NOT NULL, note TEXT, prev_hash TEXT, hash TEXT, trace_id TEXT);"
             "CREATE TABLE adopted_automations (id TEXT PRIMARY KEY, backend TEXT, unit TEXT, purpose"
             " TEXT, last_seen TEXT, last_seen_at TEXT, adopted_by TEXT, adopted_at TEXT);")
         # APPLY EVERY MIGRATION THAT TOUCHES THIS TABLE, not a hand-kept list. A list is a place

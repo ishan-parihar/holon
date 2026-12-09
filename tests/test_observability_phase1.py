@@ -1,0 +1,384 @@
+"""Observability Phase 1: truthful heartbeat, notify blackout sensors, pre-GC failure
+digests, per-run telemetry, trace_id, and the runtime saturation snapshot.
+
+Each class pins one blind spot the phase closed:
+
+- a tick that stamps `started` then dies must NOT read as alive — `completed_ok_at`
+  is the liveness truth and `heartbeat.tick` names the half-dead shape;
+- `notify.lag` / `notify.failing` must fire when the Chair's channel goes quiet;
+- `gc` must preserve a bounded failure digest before it deletes the run directory;
+- `runs.telemetry` + `trace_id` carry the prompt/struggle/causal record end to end;
+- `runtime/state.json` + `logs/runtime.jsonl` carry the pool/writer/DB saturation
+  picture `supervisor status` reports.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from tests.helpers import KernelCase
+
+
+def _tick(k):
+    from holon.execution import tick_state
+    return tick_state
+
+
+class TickTruthIsSplit(KernelCase):
+    """`started` advances, `completed_ok` does not — the `9cf1682` half-dead shape."""
+
+    def test_a_failed_tick_leaves_completed_ok_frozen(self):
+        ts = _tick(self.k)
+        ts.mark_started(self.k.home)
+        ts.mark_failed(self.k.home, RuntimeError("sweep died"))
+        st = ts.read(self.k.home)
+        self.assertIsNone(st.get("completed_ok_at"))
+        self.assertIn("sweep died", st["error"])
+        state, _age = __import__("holon.integrity.doctor", fromlist=["x"]).heartbeat_age_minutes(self.k)
+        # no completed stamp anywhere -> the same reading an instance that never ticked gives
+        self.assertEqual(state, "absent")
+
+    def test_a_completed_tick_is_the_liveness_stamp(self):
+        from holon.integrity import doctor
+        ts = _tick(self.k)
+        ts.mark_completed(self.k.home, {"salvage_ms": 1.0}, 12.5)
+        state, age = doctor.heartbeat_age_minutes(self.k)
+        self.assertEqual(state, "fresh")
+        self.assertIsNotNone(age)
+        self.assertLess(age, 1.0)
+
+    def test_doctor_names_a_tick_that_starts_but_never_completes(self):
+        from holon.integrity import doctor
+        ts = _tick(self.k)
+        ts.mark_started(self.k.home)
+        ts.mark_failed(self.k.home, "dispatch loop exploded")
+        found = [f for f in doctor.run(self.k) if f["check"] == "heartbeat.tick"]
+        self.assertTrue(found, "a persisted tick error must surface as heartbeat.tick")
+        self.assertEqual(found[0]["severity"], "error")
+        self.assertIn("dispatch loop exploded", found[0]["message"])
+
+    def test_doctor_is_silent_after_a_clean_tick(self):
+        from holon.integrity import doctor
+        ts = _tick(self.k)
+        ts.mark_completed(self.k.home, {}, 5.0)
+        found = [f for f in doctor.run(self.k) if f["check"] == "heartbeat.tick"]
+        self.assertEqual(found, [])
+
+    def test_a_stale_completed_stamp_still_trips_heartbeat_stale(self):
+        """Backdate completed_ok past the stale window: the completed stamp — not `started` —
+        is what heartbeat.stale reads, so an old completion is stale even with a fresh start."""
+        from holon.integrity import doctor
+        clock = self.k.home.root / ".clock"
+        clock.mkdir(parents=True, exist_ok=True)
+        old = time.time() - (doctor.HEARTBEAT_STALE_MIN + 2) * 60
+        (clock / "tick_state.json").write_text(json.dumps(
+            {"started_at": time.time(), "completed_ok_at": old, "duration_ms": 10.0}))
+        state, _age = doctor.heartbeat_age_minutes(self.k)
+        self.assertEqual(state, "stale")
+
+
+class NotifyBlackoutSensors(KernelCase):
+    """`notify.lag` / `notify.failing`: the silent-notification blackout alarms."""
+
+    def _notify_on(self):
+        self.k.config["notify"] = {"command": "true", "seq_lag_events": 3,
+                                   "failing_streak": 3, "max_silence_h": 0}
+
+    def _events(self, n, entity="task", to="ready"):
+        for i in range(n):
+            self.k.work._event(entity, f"e{i}", None, to, "x")
+
+    def test_seq_lag_warns_when_the_cursor_trails_events(self):
+        from holon.integrity import doctor
+        self._notify_on()
+        self.k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq','0')")
+        self._events(6)
+        found = [f for f in doctor.run(self.k) if f["check"] == "notify.lag"]
+        self.assertTrue(found, "a cursor 6 events behind with threshold 3 must warn")
+        self.assertEqual(found[0]["severity"], "warning")
+
+    def test_no_lag_no_finding(self):
+        from holon.integrity import doctor
+        self._notify_on()
+        self.k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq','999999')")
+        found = [f for f in doctor.run(self.k) if f["check"].startswith("notify.")]
+        self.assertEqual(found, [])
+
+    def test_a_failing_streak_errors(self):
+        from holon.integrity import doctor
+        self._notify_on()
+        self._events(3, entity="notify", to="failed")
+        found = [f for f in doctor.run(self.k) if f["check"] == "notify.failing"]
+        self.assertTrue(found, "three consecutive failed sends must error")
+        self.assertEqual(found[0]["severity"], "error")
+
+    def test_no_notify_command_means_no_blackout_to_detect(self):
+        from holon.integrity import doctor
+        # MINIMAL config has no [notify] command: silence is the contract, not a blackout.
+        self._events(3, entity="notify", to="failed")
+        found = [f for f in doctor.run(self.k) if f["check"].startswith("notify.")]
+        self.assertEqual(found, [])
+
+
+class FailureDigestSurvivesGC(KernelCase):
+    """A failed run's structured digest outlives its directory."""
+
+    def _failed_run(self):
+        from holon.execution.work import Claimant
+        log = self.workdir / "run.log"
+        log.write_text("step 1 ok\nFATAL: permission denied writing /etc/holon\n[exit] 1\n")
+        w = self.k.add_script_work("w", "do it", "exit 1", dept="eng",
+                                   workdir=str(self.workdir), author="emp:" + self.hod)
+        self.k.work.decide(w["approval"]["id"], "approve", "fine")
+        node = self.k.work.latest(w["work"]["id"], "execute")
+        got = self.k.work.claim(Claimant(), ["execute"], "script", node["id"], "tok", kernel=True)
+        rid = got[1]["id"]
+        self.k.wconn.execute("UPDATE runs SET log_path=? WHERE id=?", (str(log), rid))
+        self.k.work._close_run(rid, "failed", 1)
+        return rid, w["work"]["id"]
+
+    def test_close_run_writes_the_digest_while_the_log_exists(self):
+        rid, _wid = self._failed_run()
+        row = self.k.work.get_run(rid)
+        self.assertTrue(row["failure_digest"], "a failed close must persist failure_digest")
+        d = json.loads(row["failure_digest"])
+        self.assertEqual(d["exit_code"], 1)
+        self.assertIn("permission denied", d["log_tail"])
+        self.assertTrue(d["log_present"])
+        self.assertEqual(d["lane"], "script")
+
+    def test_gc_backfills_the_digest_before_deleting_the_directory(self):
+        from holon.integrity import gc
+        rid, wid = self._failed_run()
+        # Simulate a run closed before 0046: the column is NULL and the evidence is only
+        # on disk. Backdate everything gc's window reads.
+        self.k.wconn.execute("UPDATE runs SET failure_digest=NULL, ended_at=? WHERE id=?",
+                             ("2020-01-01T00:00:00.000000Z", rid))
+        self.k.wconn.execute("UPDATE tasks SET status='failed' WHERE id=?", (wid,))
+        rdir = self.k.home.run_dir(rid)
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "driver.log").write_text("crash tail: segfault at 0x0\n")
+        # the digest reads `runs.log_path`: point it at the run dir's own log, the way a
+        # real close leaves it, so the backfill reads the evidence gc is about to delete
+        self.k.wconn.execute("UPDATE runs SET log_path=? WHERE id=?",
+                             (str(rdir / "driver.log"), rid))
+        self.k.config["retention"] = {"runs_days": 1}
+        p = gc.plan(self.k)
+        self.assertTrue(any(i["run"] == rid for i in p["run_dirs"]),
+                        "the closed failed work's run dir must be in the plan")
+        gc.apply(self.k, p, force=True)
+        row = self.k.work.get_run(rid)
+        self.assertTrue(row["failure_digest"],
+                        "gc must write the digest before the directory is gone")
+        d = json.loads(row["failure_digest"])
+        self.assertIn("segfault", d["log_tail"])
+        self.assertFalse(rdir.exists(), "and the directory is collected")
+
+
+class TraceAndRunTelemetry(KernelCase):
+    """trace_id end to end, and the bounded per-run telemetry row."""
+
+    def _claimed(self):
+        from holon.execution.work import Claimant
+        w = self.k.add_script_work("w", "do it", "exit 0", dept="eng",
+                                   workdir=str(self.workdir), author="emp:" + self.hod)
+        self.k.work.decide(w["approval"]["id"], "approve", "fine")
+        node = self.k.work.latest(w["work"]["id"], "execute")
+        return self.k.work.claim(Claimant(), ["execute"], "script", node["id"], "tok", kernel=True)
+
+    def test_the_run_and_its_events_carry_the_work_trace_id(self):
+        _c, run = self._claimed()
+        work = self.k.work.get(run["task_id"])
+        trace = work["root_id"]
+        self.assertEqual(run["trace_id"], trace,
+                         "runs.trace_id is the work's root_id (0046)")
+        rows = self.k.wconn.execute(
+            "SELECT trace_id FROM events WHERE entity='run' AND entity_id=?", (run["id"],)).fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(r["trace_id"] == trace for r in rows),
+                        "every audit event the run emits names the same trace")
+
+    def test_dispatch_rows_pick_up_the_run_trace(self):
+        _c, run = self._claimed()
+        did = self.k.begin_dispatch(None, self.dev1, "execute")
+        self.k.record_dispatch(did, "dispatched", None, run["id"])
+        row = self.k.wconn.execute("SELECT trace_id FROM dispatches WHERE id=?", (did,)).fetchone()
+        self.assertEqual(row["trace_id"], run["trace_id"])
+
+    def test_holon_trace_id_reaches_the_worker_environment(self):
+        from holon.execution import drivers
+        brief = {"run_id": "r1", "task_id": "t1", "stage": "execute", "employee_id": "e1",
+                 "brief_md": "/tmp/x/BRIEF.md", "result_path": "/tmp/x/result.json",
+                 "trace_id": "trace-abc"}
+        env = drivers.run_env(self.k.home, brief, "tok")
+        self.assertEqual(env["HOLON_TRACE_ID"], "trace-abc")
+
+    def test_run_telemetry_merges_and_persists(self):
+        _c, run = self._claimed()
+        self.k.work.set_run_telemetry(run["id"], {"context_chars": 100, "kb_search_hits": 2})
+        self.k.work.set_run_telemetry(run["id"], {"guard_blocks": 1})
+        row = self.k.work.get_run(run["id"])
+        t = json.loads(row["telemetry"])
+        self.assertEqual(t["context_chars"], 100)
+        self.assertEqual(t["kb_search_hits"], 2)
+        self.assertEqual(t["guard_blocks"], 1, "a second write merges, never erases")
+
+    def test_collect_run_telemetry_reads_the_run_directory(self):
+        _c, run = self._claimed()
+        rdir = self.k.home.run_dir(run["id"])
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "brief.json").write_text(json.dumps(
+            {"context": {"context_chars": 5000, "context_budget": 8000,
+                         "truncated_sections": ["memory"], "kb_search_hits": 3}}))
+        (rdir / "usage.json").write_text(json.dumps(
+            {"tool_calls": 4, "guard_blocks": 2,
+             "guard_block_top": [{"reason": "observe posture", "count": 2}]}))
+        (rdir / "refusals.jsonl").write_text(
+            '{"reason": "scope"}\n{"reason": "scope"}\n{"reason": "policy"}\n')
+        data = self.k._collect_run_telemetry(run["id"])
+        self.assertEqual(data["context_chars"], 5000)
+        self.assertEqual(data["kb_search_hits"], 3)
+        self.assertEqual(data["guard_blocks"], 2)
+        self.assertEqual(data["policy_refusals"], 3)
+        self.assertEqual(list(data["refusal_top"][0]), ["scope", 2])
+        self.k._persist_run_telemetry(run["id"])
+        row = self.k.work.get_run(run["id"])
+        self.assertEqual(json.loads(row["telemetry"])["policy_refusals"], 3)
+
+    def test_context_telemetry_parses_the_degraded_list(self):
+        meta = {"chars": 9000, "budget": 8000, "sections": ["a", "b"],
+                "degraded": ["truncated 'memory recall'", "budget exhausted before 'kb'"],
+                "recall_items": 3, "recall_episodes": 1,
+                "kb_routed": 5, "kb_searches": 1, "kb_hits": 4}
+        t = self.k._context_telemetry(meta)
+        self.assertEqual(t["context_chars"], 9000)
+        self.assertEqual(t["truncated_sections"], ["memory recall", "kb"])
+        self.assertEqual(t["memory_recall_hits"], 4)
+        self.assertEqual(t["kb_search_hits"], 4)
+        self.assertIsNone(self.k._context_telemetry(None))
+
+    def test_refusal_summary_aggregates_top_reasons(self):
+        _c, run = self._claimed()
+        for why in ("scope denied", "scope denied", "rate limited"):
+            did = self.k.begin_dispatch(None, self.dev1, "execute")
+            self.k.record_dispatch(did, "refused", why)
+        s = self.k.refusal_summary(window_hours=24)
+        self.assertEqual(s["total_refusals"], 3)
+        self.assertEqual(s["top_reasons"][0]["reason"], "scope denied")
+        self.assertEqual(s["top_reasons"][0]["count"], 2)
+        self.assertIn("eng", s["by_dept"])
+
+
+class RuntimeLogAndSaturation(KernelCase):
+    """`runtime/state.json` + `logs/runtime.jsonl`: the live saturation picture."""
+
+    def test_emit_and_state_roundtrip(self):
+        from holon.execution import runtime_log
+        runtime_log.emit(self.k.home, "tick", ok=True, duration_ms=12.5)
+        runtime_log.write_state(self.k.home, {"pool": {"active": 2}})
+        log = runtime_log.log_dir(self.k.home) / "runtime.jsonl"
+        self.assertTrue(log.exists())
+        rec = json.loads(log.read_text().strip().splitlines()[-1])
+        self.assertEqual(rec["kind"], "tick")
+        self.assertTrue(rec["ts"].endswith("Z"))
+        st = runtime_log.read_state(self.k.home)
+        self.assertEqual(st["pool"]["active"], 2)
+        self.assertIn("ts", st)
+
+    def test_saturation_merges_stored_state_with_live_measurements(self):
+        from holon.execution import runtime_log
+        runtime_log.write_state(self.k.home, {"pool": {"active": 7, "max_workers": 24},
+                                             "writer": {"queue_depth": 3}})
+        snap = runtime_log.saturation(self.k.home)
+        self.assertEqual(snap["pool"]["active"], 7,
+                         "the daemon's in-memory counters survive via state.json")
+        self.assertIn("work.db", snap["db_bytes"])
+        self.assertIn("tick", snap)
+
+    def test_pool_stats_count_lifecycle(self):
+        from holon.execution.supervisor import WorkerPool
+        pool = WorkerPool(max_workers=2)
+        tmp = Path(tempfile.mkdtemp())
+        prepared = {"command": [sys.executable, "-c", "pass"], "cwd": str(tmp),
+                    "env": {}, "run": "r1", "result_path": str(tmp / "r1" / "result.json")}
+        fut = pool.submit(prepared)
+        fut.result(timeout=30)
+        pool.shutdown(wait=True)
+        s = pool.stats()
+        self.assertEqual(s["submitted"], 1)
+        self.assertEqual(s["completed"], 1)
+        self.assertEqual(s["active"], 0)
+
+    def test_kernel_writer_stats_track_flush_latency(self):
+        from holon.execution.supervisor import KernelWriter
+        w = KernelWriter(self.k.home, kernel_factory=lambda: object())
+        seen = []
+        w.call(lambda k: seen.append(k))
+        w.start()
+        w.stop(timeout=10)
+        s = w.stats()
+        self.assertEqual(s["processed"], 1)
+        self.assertEqual(s["errors"], 0)
+        self.assertIsNotNone(s["flush_p50_ms"])
+        self.assertEqual(len(seen), 1)
+
+    def test_supervisor_status_reports_the_runtime_snapshot(self):
+        from holon.execution import runtime_log
+        runtime_log.write_state(self.k.home, {"pool": {"active": 1, "max_workers": 4}})
+        from holon.cli.supervisor import cmd_supervisor_status
+        import io
+        from contextlib import redirect_stdout
+        args = type("A", (), {"json": True, "compact": False})()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cmd_supervisor_status(args, self.k)
+        out = json.loads(buf.getvalue())
+        self.assertIn("runtime", out)
+        self.assertEqual(out["runtime"]["pool"]["active"], 1)
+
+
+class EventChainUnderConcurrency(unittest.TestCase):
+    """`events` is hash-chained; concurrent writers must never break it (Task 3 guard)."""
+
+    def test_parallel_writers_keep_one_unbroken_chain(self):
+        from holon.core import db as dbmod
+        tmp = Path(tempfile.mkdtemp())
+        path = tmp / "work.db"
+        conn = dbmod.connect(path)
+        dbmod.migrate(conn, "work")
+        conn.close()
+        conns = [dbmod.connect(path) for _ in range(4)]
+        try:
+            def write(tag):
+                # a connection is bound to the thread that opened it — each writer
+                # opens its own, exactly as the daemon's per-thread kernels do
+                c = dbmod.connect(path)
+                try:
+                    for i in range(25):
+                        with dbmod.write_txn(c):
+                            dbmod.log_event(c, "task", f"{tag}-{i}", None, "ready", "test")
+                finally:
+                    c.close()
+            threads = [threading.Thread(target=write, args=(f"t{n}",)) for n in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+            chain = dbmod.walk_chain(conns[0])
+            self.assertEqual(chain["breaks"], [],
+                             f"the hash chain broke under concurrent writers: {chain['breaks'][:3]}")
+            n = conns[0].execute("SELECT count(*) FROM events").fetchone()[0]
+            self.assertEqual(n, 100)
+        finally:
+            for c in conns:
+                c.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

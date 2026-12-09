@@ -19,7 +19,7 @@
 
 import { isAbsolute, relative, resolve } from 'node:path';
 import { writableRoots } from './context.js';
-import { noteToolCall } from './telemetry.js';
+import { noteGuardBlock, noteToolCall } from './telemetry.js';
 
 const WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_BUILTINS = new Set(['cd', 'pwd', 'true', 'false', ':', 'test', 'export', 'set']);
@@ -156,8 +156,11 @@ export function registerGuard(ctx, run, config) {
   }
   ctx.effect(() => ctx.tools.guard((exec) => {
     // Every tool execution passes here, subagents included: this is the run's
-    // tool_calls count, and the hook re-publishes usage.json as it goes.
+    // tool_calls count, the hook re-publishes usage.json as it goes, and a denial
+    // is counted as a guard block — the run's struggle telemetry.
     noteToolCall(run);
-    return evaluate(exec, run, config);
+    const denial = evaluate(exec, run, config);
+    if (denial) noteGuardBlock(run, denial);
+    return denial;
   }));
 }

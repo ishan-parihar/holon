@@ -1001,7 +1001,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         if node["stage"] == "plan":
             dept_sections.append(("Grade floor (computed by the kernel)",
                                   self._grade_floor_section(self.work.work_of(node), slug, employee_id)))
-        md, _ = compile_context(self.home, self.work, self.memory, node["id"],
+        md, ctx_meta = compile_context(self.home, self.work, self.memory, node["id"],
                                 budget=int(self.config["context"]["budget_chars"]), run_id=run["id"],
                                 recall_floor=int(self.config["context"]["recall_floor_chars"]),
                                 unread_cap=int(self.config["context"].get("unread_cap") or 0),
@@ -1065,7 +1065,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             run_policy.per_run_budget(self.config, slug, emp["id"] if emp else None))
         bdir = briefs.build(self.home, run, brief_node, md, self.skills, slug, emp,
                             self.identity(emp["id"]) if emp else None, token, scope=scope,
-                            policy=policy_doc, secrets=secrets_env)
+                            policy=policy_doc, secrets=secrets_env,
+                            telemetry=self._context_telemetry(ctx_meta))
         # **WHAT THIS RUN HAD IN SCOPE, AS ROWS.** The auditor's first question is "which bricks
         # were exercised today", and nothing could answer it: the ledger records that a stage ran,
         # not which capabilities were on offer. The brief lists them, and reconstructing the answer
@@ -1261,6 +1262,97 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 u["build"] = build
         return u or None
 
+    @staticmethod
+    def _context_telemetry(meta: dict | None) -> dict | None:
+        """The prompt-side half of a run's telemetry, from `compile_context`'s meta.
+
+        Only what was measured: chars against the budget, the sections the budget cut (parsed
+        out of `degraded`, which is where the bundle already records them), recall and KB
+        counts. A field the bundle did not measure is absent, never a zero that reads as a
+        measurement — the same rule `usage.json` follows.
+        """
+        if not meta:
+            return None
+        truncated: list[str] = []
+        for d in meta.get("degraded") or []:
+            for marker in ("truncated '", "budget exhausted before '", "reserved for recall before '"):
+                if marker in d:
+                    title = d.split(marker, 1)[1].split("'", 1)[0]
+                    if title and title not in truncated:
+                        truncated.append(title)
+                    break
+        return {
+            "context_chars": meta.get("chars"),
+            "context_budget": meta.get("budget"),
+            "sections_kept": len(meta.get("sections") or []),
+            "truncated_sections": truncated,
+            "memory_recall_hits": (meta.get("recall_items") or 0) + (meta.get("recall_episodes") or 0),
+            "kb_routing_count": meta.get("kb_routed"),
+            "kb_search_calls": meta.get("kb_searches"),
+            "kb_search_hits": meta.get("kb_hits"),
+        }
+
+    def _collect_run_telemetry(self, run_id: str) -> dict:
+        """Everything the run directory itself can still say, for `runs.telemetry` (0046).
+
+        Three bounded sources, each read defensively — telemetry must never be the reason a
+        submit fails:
+
+        - `brief.json.context`: the prompt side, written at claim by `_context_telemetry`;
+        - `usage.json`: harness-measured extras beyond tokens (guard blocks, tool errors);
+        - `refusals.jsonl`: the policy denials the harness recorded, counted here because the
+          envelope's own `refusals` list is the body's claim and this file is the harness's.
+        """
+        out: dict = {}
+        rdir = self.home.run_dir(run_id)
+        try:
+            brief = json.loads(isolation.read_agent_file(rdir / "brief.json") or "{}")
+            ctx = brief.get("context") if isinstance(brief, dict) else None
+            if isinstance(ctx, dict):
+                out.update({k: v for k, v in ctx.items() if v is not None})
+        except Exception:
+            pass
+        try:
+            text = isolation.read_agent_file(rdir / "usage.json")
+            if text:
+                u = json.loads(text)
+                if isinstance(u, dict):
+                    for key in ("guard_blocks", "guard_block_top", "tool_error_count"):
+                        if u.get(key) is not None:
+                            out[key] = u[key]
+        except Exception:
+            pass
+        try:
+            text = isolation.read_agent_file(rdir / "refusals.jsonl")
+            if text:
+                reasons: dict[str, int] = {}
+                n = 0
+                for line in text.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    n += 1
+                    try:
+                        r = json.loads(line)
+                        why = str(r.get("reason") or r.get("rule") or "?")[:120]
+                    except ValueError:
+                        why = line[:120]
+                    reasons[why] = reasons.get(why, 0) + 1
+                if n:
+                    out["policy_refusals"] = n
+                    out["refusal_top"] = sorted(reasons.items(), key=lambda kv: -kv[1])[:3]
+        except Exception:
+            pass
+        return out
+
+    def _persist_run_telemetry(self, run_id: str) -> None:
+        try:
+            data = self._collect_run_telemetry(run_id)
+            if data:
+                self.work.set_run_telemetry(run_id, data)
+        except Exception:
+            pass   # telemetry must never be the reason a submit or a sweep fails
+
     def _driver_build(self, driver_name: str) -> str | None:
         """The harness build that ran (H10): the driver's build_cmd, run once per driver per
         process and cached. A cheap version-reporting command; a driver without one, or a
@@ -1445,6 +1537,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
                                          u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+            self._persist_run_telemetry(run_id)
             if not self.readonly:
                 if u:
                     self.budget_ledger.reconcile(
@@ -1552,6 +1645,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             if u:
                 self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"), cost,
                                         u.get("tool_calls"), u.get("duration_s"), u.get("build"))
+            self._persist_run_telemetry(run_id)
             if not self.readonly:
                 if u:
                     self.budget_ledger.reconcile(
@@ -3441,6 +3535,16 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # (measured 2026-12-09). The command did not write the ledger; the kernel did.
         db = str(self.home.work_db)
         measured = [p for p in measured if p != db and not p.startswith(db + "-")]
+        # Same rule for the observability bookkeeping (phase 1): `.clock/tick_state.json`
+        # and `execution/runtime/{state.json,logs/}` are written by the kernel and the
+        # daemon around the run, never by the command — a scanned root that happens to
+        # cover them must not read kernel telemetry as the body's footprint.
+        rtlogs = str(self.home.runtime_dir / "logs")
+        rtstate = str(self.home.runtime_dir / "state.json")
+        tickstate = str(self.home.root / ".clock" / "tick_state.json")
+        measured = [p for p in measured
+                    if p not in (rtstate, tickstate)
+                    and not p.startswith(rtlogs + "/")]
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
         # The result a person reads later is the command's OWN output, and it used to be the last
@@ -3696,8 +3800,12 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         """
         out: list[dict] = []
         failed: list[str] = []
+        # Per-loop wall time, for the tick's phase telemetry (`tick_state.phases.doctor_ms`).
+        # Measured always — one monotonic pair per loop is not worth gating.
+        self._trigger_ms: dict[str, float] = {}
 
         def run(name: str, fn) -> None:
+            _t = time.monotonic()
             try:
                 got = fn()
                 if got:
@@ -3713,6 +3821,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                    f"heartbeat unit.")
                 except Exception as e2:                 # an incident path that fails is not worth dying for
                     out.append({"trigger": f"{name} (incident)", "error": f"{type(e2).__name__}: {e2}"})
+            finally:
+                self._trigger_ms[name] = (time.monotonic() - _t) * 1000.0
 
         for name, fn in (("incidents", lambda: self._incidents(swept or [])),
                          ("failure incidents", self._resolve_failure_incidents),
