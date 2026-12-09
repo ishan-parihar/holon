@@ -450,6 +450,21 @@ class Smoke(LaneCase):
         self.assertEqual(exes, ["/venv/bin/python", "grep"])
         self.assertEqual(paths, ["/dept/tool.py"])
 
+    def test_a_retired_smoke_check_is_not_scanned_for_live_paths(self):
+        """A retired check reports rather than executes, so a path it names can never fail a
+        run: scanning it made `ref.path` warn forever about a command that is dead by
+        declaration (measured 2026-12-09 on the live instance's platform-ops suite)."""
+        self.configure('[[smoke.dept.eng.checks]]\nname = "gone"\n'
+                       'cmd = "python3 /no/such/tool.py"\ncritical = false\nreason = "r"\n'
+                       'retired = true\n\n'
+                       '[[smoke.dept.eng.checks]]\nname = "live-dead"\n'
+                       'cmd = "python3 /no/such/other.py"\ncritical = false\nreason = "r"\n')
+        found = {(f["rule"], f["where"]) for f in lint.run(self.k, ["ref"])}
+        self.assertNotIn(("ref.path", "smoke eng: gone"), found)
+        self.assertNotIn(("ref.command", "smoke eng: gone"), found)
+        self.assertIn(("ref.path", "smoke eng: live-dead"), found,
+                      "a check that can still fire keeps the warning")
+
 
 class Fallback(LaneCase):
     def test_a_slow_second_endpoint_answers_only_decisions_that_can_wait(self):
