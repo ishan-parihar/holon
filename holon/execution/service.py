@@ -2285,6 +2285,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         """An employee that did not honor the result contract. Observe-stage runs fail and the stage returns
         to ready; execution output is wrapped as 'partial' for an independent verifier to judge."""
         note = "result contract breach: " + "; ".join(problems)
+        # Telemetry is the run's own record, not the envelope's: a body that died before it
+        # could hand a result still has a brief, a usage file and a refusals log — and this
+        # path returns before every stage branch that would have persisted them (0046).
+        self._persist_run_telemetry(run["id"])
         # A body that passes a large envelope as a TOOL ARGUMENT gets it truncated by the harness's
         # output cap, and the kernel reads the cut as missing fields: measured on a real research run
         # (2026-11-14) whose log shows the agent resubmitting after "missing 'summary', 'terrain'".
