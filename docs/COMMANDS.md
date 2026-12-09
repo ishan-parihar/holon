@@ -323,6 +323,13 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon guards` | chair | the registered incident guards (K-2): what re-checks a fixed defect on every heartbeat, and the incident each came from |
 | `holon incident waive` `--note` <work_id> | chair | record why a closed incident's fix carries no guard (a deliberate decision, not an omission; `holon doctor` checks for it) |
 | `holon incident waive-legacy` | chair | record a waiver for every closed incident that has neither a guard nor a waiver (the legacy backlog; `holon doctor` checks for it) |
+| `holon observe evolution` `--days` | any | self-healing & self-evolution ROI: auto-heals, breaker probe recoveries, efficiency backoffs + optimize tasks, skill/playbook upgrades (measured/reverted/quarantined), merge-audit graduations and stagnation findings |
+| `holon observe notify` | any | notification health: notify_seq vs max(events.seq), lag, last-send age, consecutive-failure streak, pending-for-Chair count and briefing timestamps |
+| `holon observe pool` | any | runtime saturation: WorkerPool occupancy, KernelWriter queue + flush latency, SQLITE_BUSY contention, work.db/WAL sizes, and runtime.jsonl event counts |
+| `holon observe runs` `--dept` `--driver` `--failed-only` `--hours` `--limit` | any | recent runs joined with runs.telemetry (context budget/truncation, KB + memory hits, guard blocks, policy refusals) and runs.failure_digest |
+| `holon observe summary` `--days` | any | live observability dashboard: two-plane health, tick liveness, pool/DB saturation, notify health, top refusal causes and the evolution ROI summary — one call, every dimension |
+| `holon observe tick` | any | tick liveness in detail: tick_state.json (started vs completed_ok, per-phase ms, last error), the .clock stamp, and recent runtime.jsonl tick records |
+| `holon trace` `--since` `--until` `--db` `--limit` <id> | any | the causal story of one unit of work, resolved from any id: a work/task (tsk_…), run (run_…), dispatch (dsp_…), schedule (sch_…) or event seq — stages, runs with telemetry + failure digests, dispatches, audit events with hash-chain verification, and matching runtime.jsonl records |
 
 ## isolation: the trust boundary
 

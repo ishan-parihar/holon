@@ -67,7 +67,17 @@ _PATTERNS = (
     # writes prose and prose quotes. A body that merely mentions a 429 it worked around is not a run
     # that died of one; `dsh: RATE_LIMIT` is the driver speaking about the run's fate.
     ("rate_limit", re.compile(
-        r"dsh:\s*RATE_LIMIT|rate_limit_error|chain_throttled", re.I)),
+        r"dsh:\s*RATE_LIMIT|rate_limit_error|chain_throttled"
+        r"|rate_limit_exceeded|too many requests|HTTP\s*429|status[_ ]?code[\"':= ]+429", re.I)),
+    # THE PROVIDER ERRORED MID-STREAM. Measured live 2026-12-09: 16 runs ended with the driver's
+    # own terminal line `dsh: PI_AI_ERROR: the request failed after the response had started` and
+    # ALL classified `unknown` — a transient provider fault sitting in the unexplained bucket,
+    # indistinguishable from a harness that said nothing. Anchored on the error token itself
+    # (the mechanism's name, not the product's): `PI_AI_ERROR` is the signature the route emits
+    # when the stream dies after headers, and "after the response had started" is the part that
+    # makes it transient rather than a config fault.
+    ("provider_error", re.compile(
+        r"PI_AI_ERROR|after the response had started", re.I)),
     # The route answered late or not at all. Measured: 35 runs carrying the gateway's own
     # "HTTP 504 ... upstream_timeout" and 5 carrying the harness's loop ceiling ("request timed out
     # after Ns (loop request_timeout ceiling)"). The gateway's deadline is the gateway's.

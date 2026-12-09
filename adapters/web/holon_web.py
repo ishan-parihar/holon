@@ -116,13 +116,19 @@ def _action_label(argv: list[str]) -> str:
     head = " ".join(argv[:2])
     return head if not argv[2:] else f"{head} …"
 
-def _needs(argv) -> list[str]:
-    """The command that backs a pane, or [] when it has none."""
-    fn = READS.get(argv)
+def _needs(argv) -> list:
+    """The command that backs a pane, or [] when it has none.
+
+    A pane name may carry a query string (`/api/trace?id=run_…`): the part before `?` selects
+    the pane and the query goes to the pane's function, which is the only way a read-only GET
+    can take an argument without becoming a POST.
+    """
+    name, _, qs = str(argv).partition("?")
+    fn = READS.get(name)
     if fn is None:
         return []
-    out = fn() if callable(fn) else []
-    return out if isinstance(out, list) else []
+    out = fn(qs) if qs else (fn() if callable(fn) else [])
+    return out
 
 
 def _run(argv, mode_ro: bool = True) -> tuple[int, str]:
@@ -185,7 +191,25 @@ main{padding:18px;max-width:1100px;margin:0 auto}
 <script>
 const $=(s)=>document.querySelector(s);
 let TOKEN=null, TAB='approvals', OPEN=null;
-const PANES=[['approvals','Approvals'],['needs','Needs you'],['health','Health']];
+const PANES=[['approvals','Approvals'],['needs','Needs you'],['health','Health'],
+  ['runtime','Runtime'],['tick','Tick'],['pool','Pool'],['notify','Notify'],
+  ['runs','Runs'],['evolution','Evolution'],['trace','Trace']];
+/* THE PHASE-2 PANES ARE JSON, NOT ROWS. `observe`/`supervisor status`/`trace` answer structured
+   documents, so they get a generic recursive view instead of the approvals row shape: a dict
+   becomes labelled cards, a list becomes cards, scalars become text. One renderer for every
+   observability pane, because six panes each inventing a table is six places to drift. */
+function jview(x){
+  if(x==null)return '';
+  if(typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===0)return '';
+  if(Array.isArray(x))return x.map(i=>`<div class="f"><p>${jview(i)}</p></div>`).join('');
+  if(typeof x==='object')return Object.keys(x).map(k=>{
+    const v=x[k];
+    if(v&&typeof v==='object')return `<div class="f"><span>${esc(k)}</span><div style="margin-left:10px">${jview(v)}</div></div>`;
+    return `<div class="f"><span>${esc(k)}</span><p>${esc(v)}</p></div>`;}).join('');
+  return `<p style="margin:0">${esc(x)}</p>`;}
+function obsPane(j){
+  if(j&&j.error)return `<div class="empty">${esc(j.error)}${j.body?' — '+esc(j.body):''}</div>`;
+  return `<div class="detail">${jview(j)}</div>`;}
 function tabs(){const t=$('#tabs');t.innerHTML='';for(const[k,label]of PANES){const b=document.createElement('button');
   b.textContent=label;b.setAttribute('aria-selected',String(k===TAB));b.onclick=()=>{TAB=k;OPEN=null;render();};t.append(b);}}
 function toast(m){const e=$('#toast');e.textContent=m;e.style.opacity=1;setTimeout(()=>e.style.opacity=0,2200);}
@@ -255,6 +279,19 @@ async function render(){
       ? j.map(g=>`<div class="grp"><h3>${esc(g.text)} &middot; ${g.count}</h3>`+
           (g.items||[]).map(row).join('')+'</div>').join('')
       : '<div class="empty">Nothing needs you.</div>';
+  } else if(TAB==='trace'){
+    /* TRACE TAKES AN ID, SO IT DOES NOT AUTO-FETCH: the pane renders an input and the button
+       asks `/api/trace?id=…`. The id rides the query string — the same charset check the pane
+       applies server-side keeps it from becoming an option. */
+    main.innerHTML=`<div class="detail"><h2>Trace</h2>
+      <input id="tid" placeholder="run_… · tsk_… · dsp_… · sch_… · event seq" style="width:100%;padding:8px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:7px;font:inherit">
+      <div class="act big"><button id="go">Trace</button></div><div id="tout"></div></div>`;
+    $('#go').onclick=async()=>{const id=$('#tid').value.trim();if(!id)return;
+      const r=await fetch('/api/trace?id='+encodeURIComponent(id),{headers:{'X-Holon-Session':TOKEN}});
+      $('#tout').innerHTML=obsPane(await r.json());};
+    return;
+  } else if(['runtime','tick','pool','notify','runs','evolution'].includes(TAB)){
+    main.innerHTML=obsPane(j);
   } else if(!j.length){
     main.innerHTML='<div class="empty">Nothing needs you.</div>';
   } else {
@@ -327,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
             pane = self.path[len("/api/"):]
             if not srv.proof.holds(self.headers):
                 return self._json(403, {"error": "no session proof"})
-            if pane not in READS:
+            if pane.split("?", 1)[0] not in READS:
                 return self._json(404, {"error": f"no such pane: {pane}"})
             rows = _needs(pane)
             return self._json(200, rows)
@@ -502,7 +539,56 @@ def _default_reads() -> dict:
                 r["actions"] = [{"label": label, "cls": cls, "argv": argv}]
         return out_rows
 
-    return {"approvals": approvals, "needs": needs, "health": health}
+    # THE PHASE-2 OBSERVABILITY PANES. Every one is a read of a signal Phase 1 already records —
+    # `observe`/`supervisor status`/`trace` over `--mode ro`, the same transport as the three
+    # panes above, so a card can never be staler or falser than the command it mirrors.
+    def _observe_json(*argv):
+        code, out = _run(list(argv))
+        try:
+            return json.loads(out) if out.strip() else {"error": "empty answer", "exit": code}
+        except ValueError:
+            return {"error": "unreadable answer", "exit": code, "body": out.strip()[:300]}
+
+    def runtime():
+        """The Runtime Health card: supervisor status's own `runtime` block (tick phases,
+        pool/writer saturation, db_bytes, contention) — the Phase-1 telemetry verbatim."""
+        payload = _observe_json("supervisor", "status")
+        if isinstance(payload, dict):
+            return {"runtime": payload.get("runtime"), "pool": payload.get("pool"),
+                    "writer": payload.get("writer"), "tick": payload.get("tick"),
+                    "db_bytes": payload.get("db_bytes")}
+        return payload
+
+    def tick():
+        return _observe_json("observe", "tick")
+
+    def notify():
+        return _observe_json("observe", "notify")
+
+    def pool():
+        return _observe_json("observe", "pool")
+
+    def evolution():
+        return _observe_json("observe", "evolution")
+
+    def runs():
+        """Recent runs with telemetry + failure digests — the Failure Digest Viewer and the
+        Context panel's data in one read."""
+        return _observe_json("observe", "runs", "--limit", "30")
+
+    def trace(qs: str = ""):
+        """`/api/trace?id=<any holon id or event seq>` → the `holon trace` causal story. The id
+        is charset-checked before it becomes argv: the pane must not become an option-injection
+        door the way a path argument would."""
+        from urllib.parse import parse_qs
+        tid = (parse_qs(qs).get("id") or [""])[0].strip()
+        if not tid or not all(c.isalnum() or c in "_-" for c in tid):
+            return {"error": "trace needs ?id=<work|run|task|dispatch id or event seq>"}
+        return _observe_json("trace", tid)
+
+    return {"approvals": approvals, "needs": needs, "health": health,
+            "runtime": runtime, "tick": tick, "notify": notify, "pool": pool,
+            "evolution": evolution, "runs": runs, "trace": trace}
 
 
 # A FINDING→REMEDY MAP, keyed by the check name the doctor already emits. Prefixes are NOT used:

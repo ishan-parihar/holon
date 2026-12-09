@@ -121,7 +121,8 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "watchdog")),
     ("Integrity, Doctor & Merge Audit", (
         "doctor", "lint", "audit", "merge-audit", "queues", "events",
-        "metrics", "incident", "guards", "scope", "route", "drivers")),
+        "metrics", "incident", "guards", "scope", "route", "drivers",
+        "trace", "observe")),
     ("Setup & Reference", (
         "init", "config", "contract", "migrate", "mcp", "ad", "kb", "help",
         "guide", "backup", "restore", "gc", "keys")),
@@ -313,11 +314,42 @@ def _parse(argv: list[str]):
             sys.stderr.write(text)
         raise
 
+_OBSERVE_VALUE_FLAGS = {"--home", "--token", "--mode", "--command-id", "--supersedes"}
+
+
+def _observe_summary_default(argv: list[str]) -> list[str]:
+    """`holon observe` with no sub-view IS the summary view.
+
+    argparse cannot hold a leaf parser and a subparser group under one name, so the registry
+    declares `observe summary` and this rewrite supplies the default: a bare `observe` (or one
+    followed only by flags) becomes `observe summary`. The scan skips the global flags — and the
+    values of the ones that take one — so `observe` is matched only in COMMAND position: a title
+    or intent that happens to read "observe" is somebody's argument, not the dashboard.
+    """
+    i = 0
+    while i < len(argv):
+        w = argv[i]
+        if w in _OBSERVE_VALUE_FLAGS:
+            i += 2
+            continue
+        if w.startswith("-"):
+            i += 1
+            continue
+        break
+    if i >= len(argv) or argv[i] != "observe":
+        return argv
+    nxt = argv[i + 1] if i + 1 < len(argv) else None
+    if nxt is None or nxt.startswith("-"):
+        return argv[: i + 1] + ["summary"] + argv[i + 1:]
+    return argv
+
+
 def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
     """`broker`: set by the broker (isolation.py) for an agent's request: who it is comes only from its
     token or key, only agent commands run, and file arguments come from the request."""
     from holon.execution.security import AuthError
     argv = _positional_flags(list(argv) if argv is not None else list(sys.argv[1:]))
+    argv = _observe_summary_default(argv)
     args = _parse(argv)
     # The globals are repeatable after the subcommand (`_global_parent`), and they carry
     # `SUPPRESS` so a subparser never resets a flag given before it. The root parser still owns

@@ -3166,6 +3166,10 @@ _SURFACE_COLLIDES = frozenset({
     # interpreter names -- and they stay reported, because there the pack is right and an adapter is
     # wrong. Exempting a whole prefix would have hidden those sixteen with these six.
     "verify", "apply", "agent", "sleep", "role", "schedule",
+    # `evolution` is the phase-2 observability pane and the `observe evolution` subcommand —
+    # a surface's own word that coincides with a BALANCE_DRIVES member, the same class as
+    # `skill`/`check` above. The pane names the CLI verb, not the drive.
+    "evolution",
 })
 
 

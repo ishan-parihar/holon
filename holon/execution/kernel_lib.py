@@ -523,6 +523,12 @@ DEFAULT_CONFIG = {
     "retention": {"runs_days": 0, "messages_days": 0, "episodes_days": 0, "recall_log_days": 0,
                   "context_log_days": 0, "usage_log_days": 0,
                   "backup_max_age_days": 7, "backup_keep": 3},
+    # Observability phase 2: `work.db` run-detail archival. `archive_run_detail_after_d` is the
+    # age (days, closed runs only) past which `runs.telemetry` and `runs.failure_digest` are
+    # snapshotted to `$HOLON_HOME/execution/archive/runs-detail.jsonl` and the columns cleared —
+    # the thin numeric summary fields stay on the row. 0 = keep everything, the same convention
+    # every window in this table follows; 14 is the value the phase-2 audit recommends.
+    "gc": {"archive_run_detail_after_d": 0},
     # Wave 1: database maintenance + contention. `wal_checkpoint_every_min` keeps the -wal file
     # bounded (0 = never). `lock_contention_ms` / `lock_contention_busy` are the doctor thresholds
     # for the `db.lock_contention` check: a single write that waited longer than the former, or more
