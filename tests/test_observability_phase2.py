@@ -228,6 +228,38 @@ class ObserveViews(KernelCase):
         self.assertIn("events_top", data)
 
 
+class TerminatedRunKeepsItsUsage(KernelCase):
+    """A run that dies before `submit` still lands `usage.json`'s tokens on its row.
+
+    Measured live 2026-12-09: `run_01M9DP53…` closed `failed` with
+    `usage.json = {"tool_calls":1,"tokens_in":33329,"tokens_out":433}` on disk and
+    NULL `runs.tokens_in/out` — only the lease sweep recovered the file, so every
+    crash/timeout/abandon close lost the measurement.
+    """
+
+    def test_an_abnormally_closed_run_records_usage_json(self):
+        _w, _t, rid = _claimed_run(self.k, self.workdir, self.hod)
+        rdir = self.k.home.run_dir(rid)
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "usage.json").write_text(
+            json.dumps({"tool_calls": 1, "tokens_in": 33329, "tokens_out": 433}))
+        # re-close path: the run is already failed; simulate the terminate hook the
+        # way _close_run fires it for a run whose directory still holds usage.json
+        self.k._run_terminated(rid)
+        row = self.k.work.get_run(rid)
+        self.assertEqual(row["tokens_in"], 33329)
+        self.assertEqual(row["tokens_out"], 433)
+        self.assertEqual(row["tool_calls"], 1)
+
+    def test_a_run_with_no_usage_file_keeps_its_row(self):
+        _w, _t, rid = _claimed_run(self.k, self.workdir, self.hod)
+        self.k.work.set_run_usage(rid, 7, 8, None)
+        self.k._run_terminated(rid)
+        row = self.k.work.get_run(rid)
+        self.assertEqual(row["tokens_in"], 7)
+        self.assertEqual(row["tokens_out"], 8)
+
+
 class FailureClassifierPhase2(KernelCase):
     """`PI_AI_ERROR` and 429 land on named transient classes, not `unknown`."""
 

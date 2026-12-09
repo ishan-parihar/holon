@@ -295,8 +295,30 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         `brief.json`/`usage.json` sat on disk). The directory still exists at close
         time — `_close_run` writes `failure_digest` from it in the same breath.
         """
+        self._recover_run_usage(run_id)
         self._persist_run_telemetry(run_id)
         self._release_run_budget(run_id)
+
+    def _recover_run_usage(self, run_id: str) -> None:
+        """`usage.json` survives a dead run; `runs.tokens_*` should too.
+
+        Measured live 2026-12-09: a failed dsh run's `usage.json` held
+        `{"tool_calls":1,"tokens_in":33329,"tokens_out":433}` while its row kept
+        NULL tokens — `_close_run` never reaches `submit`, and only the lease
+        sweep's `_record_swept_usage` recovered the file, so every crash/timeout/
+        abandon close lost the measurement. Same rule the sweep follows: a
+        `usage.json` that exists is the harness's own last word and lands through
+        `set_run_usage`; no file means the row keeps what it had.
+        """
+        try:
+            run = self.work.get_run(run_id)
+            u = self._run_usage(run, {})
+            if u:
+                self.work.set_run_usage(run_id, u.get("tokens_in"), u.get("tokens_out"),
+                                        u.get("cost"), tool_calls=u.get("tool_calls"),
+                                        duration_s=u.get("duration_s"), build=u.get("build"))
+        except Exception:
+            pass
 
     def _reconcile_budget_orphans(self) -> list[str]:
         """Release reservations whose run is already terminal.
