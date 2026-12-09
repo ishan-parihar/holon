@@ -251,6 +251,25 @@ class TraceAndRunTelemetry(KernelCase):
         row = self.k.work.get_run(run["id"])
         self.assertEqual(json.loads(row["telemetry"])["policy_refusals"], 3)
 
+    def test_a_contract_breach_still_persists_the_runs_telemetry(self):
+        """A body that dies before result.json never reaches the stage branches — the breach
+        path must still record what the run directory says (measured live 2026-12-09: every
+        fast-failing dsh run closed with telemetry NULL)."""
+        w = self.add("Build the thing", dept="eng")
+        self.plan_and_approve(w, planner=self.hod, assignee=self.dev1,
+                              writes=[str(self.workdir / "out.md")])
+        c = self.k.claim("execute", self.dev1,
+                         task_id=self.k.work.latest(w["id"], "execute")["id"])
+        rdir = self.k.home.run_dir(c.run["id"])
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "brief.json").write_text(json.dumps({"context": {"context_chars": 7000}}))
+        out = self.k.submit(c.run["id"], None, exit_code=1)
+        self.assertIn("breach", out)
+        row = self.k.work.get_run(c.run["id"])
+        t = json.loads(row["telemetry"] or "{}")
+        self.assertEqual(t.get("context_chars"), 7000,
+                         "a breached run keeps the context telemetry its brief recorded")
+
     def test_context_telemetry_parses_the_degraded_list(self):
         meta = {"chars": 9000, "budget": 8000, "sections": ["a", "b"],
                 "degraded": ["truncated 'memory recall'", "budget exhausted before 'kb'"],
