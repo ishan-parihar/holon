@@ -114,7 +114,8 @@ def _make_spawn_override(k, pool, writer):
                         wk.schedules.record_outcome(schedule_id, False)
                 writer.call(_crashed)
                 return
-            writer.finish(run_id, outcome.exit_code, dispatch_id=did, schedule_id=schedule_id)
+            writer.finish(run_id, outcome.exit_code, dispatch_id=did,
+                          schedule_id=schedule_id, output=outcome.output)
 
         fut.add_done_callback(_finish)
     return override

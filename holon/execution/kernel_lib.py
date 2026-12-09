@@ -725,6 +725,12 @@ DEFAULT_CONFIG = {
     # settings; a bigger change is judged but marked unrevertible.
     "efficiency": {"token_recent_runs": 3, "token_baseline_runs": 12, "token_outlier_mult": 2.0,
                    "idle_runs": 3, "backoff_step": 1, "backoff_max": 12,
+                   # The wake half of the same lever: a `wake` schedule whose dispatch is refused
+                   # (empty queue, seat busy, breaker-held, unclaimable employee) climbs
+                   # `schedules.backoff` by `wake_backoff_step` windows per refusal up to
+                   # `wake_backoff_max`, and the first dispatch that claims work restores the
+                   # authored cron. 0 step freezes it, the `backoff_step` contract.
+                   "wake_backoff_step": 1, "wake_backoff_max": 12,
                    "max_tasks_per_cycle": 2,
                    "upgrade_measure_h": 24, "upgrade_window_h": 72, "upgrade_min_runs": 6,
                    "fail_rate_slack": 0.10, "token_cost_mult": 1.5,

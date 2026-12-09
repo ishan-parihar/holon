@@ -996,7 +996,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             others = [d for d in self.org.depts() if d["id"] != work.get("dept_id")]
             if others:
                 extra.append(("Other departments (what each is for)", "\n".join(
-                    f"- `{d['slug']}`: {d.get('mission') or d['name']}" for d in others)
+                    f"- `{d['slug']}`: {str(d.get('mission') or d['name'])[:200]}" for d in others)
                     + "\n\nWork another department should do is a child with its `dept` (in a decomposition) or "
                       "`$holon msg request <dept> …`; its head shapes it."))
         if node["stage"] in ("retro", "repair") and work.get("dept_id"):

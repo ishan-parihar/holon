@@ -187,12 +187,197 @@ class RealPreparedDispatch(unittest.TestCase):
             pool.shutdown()
             self.assertEqual(outcome.exit_code, 0, outcome)
             self.assertFalse(outcome.timed_out)
-            k.finish_run(prepared["run"], outcome.exit_code)
+            # the pool's collect_output record goes with the finish: measured usage
+            # lands on the run row and the resolved envelope reaches submit — the
+            # same ledger writes the detached `run_driver` path makes.
+            self.assertIsNotNone(outcome.output)
+            self.assertIn("duration_s", outcome.output["usage"])
+            k.finish_run(prepared["run"], outcome.exit_code, driver_output=outcome.output)
             run = k.work.get_run(prepared["run"])
             self.assertEqual(run["status"], "succeeded", run)
+            self.assertIsNotNone(run["duration_s"], "the pool finish must record usage")
             self.assertTrue((work / "fx-ok").exists(), "the body never ran in its workdir")
         finally:
             k.close()
+
+
+class PoolOutputCapture(unittest.TestCase):
+    """`run_prepared` hands the body's stdout/stderr to `drivers.collect_output` — the
+    same post-body record `drivers.run` produces — so a pool run leaves driver.log, a
+    resolved envelope (stdout fallbacks included) and measured usage. Measured live
+    2026-12-09: every post-cutover pool run left `runs.tokens_*` NULL even when the
+    harness's own stderr held two dozen usage lines, and a body that answered only on
+    stdout was a contract breach the detached path would have recovered."""
+
+    def _scratch_home(self, scratch: Path):
+        from holon.core.paths import Home
+        home = Home(scratch / "home")
+        home.root.mkdir(parents=True)
+        home.drivers_dir.mkdir(parents=True)
+        return home
+
+    def test_stdout_envelope_and_usage_reach_the_run_record(self):
+        scratch = Path(tempfile.mkdtemp())
+        home = self._scratch_home(scratch)
+        fixture = scratch / "fx.py"
+        fixture.write_text(
+            "import json,sys\n"
+            "print(json.dumps({'outcome':'success','summary':'stdout ok',"
+            "'documentation':'stdout ok'}))\n"
+            "print('in=11 out=7', file=sys.stderr)\n")
+        (home.drivers_dir / "pool-out.toml").write_text(
+            f'name = "pool-out"\ncommand = "{sys.executable} {fixture}"\n'
+            f'timeout_s = 8\nresult = "stdout-json"\n'
+            f"usage_line = 'in=(?P<tokens_in>[0-9]+) out=(?P<tokens_out>[0-9]+)'\n")
+        prepared = {"run": "r-out", "command": f"{sys.executable} {fixture}",
+                    "cwd": str(scratch), "env": {"PATH": os.environ.get("PATH", ""),
+                                                 "HOME": os.environ.get("HOME", "/tmp"),
+                                                 "PYTHONUNBUFFERED": "1"},
+                    "timeout_s": 10, "result_path": str(scratch / "run" / "result.json"),
+                    "driver": "pool-out", "home": str(home.root)}
+        outcome = S.run_prepared(prepared)
+        self.assertEqual(outcome.exit_code, 0, outcome)
+        out = outcome.output
+        self.assertIsNotNone(out, "collect_output must run for every pool body")
+        self.assertEqual(out["envelope_source"], "stdout-json")
+        self.assertEqual(out["envelope"]["outcome"], "success")
+        self.assertEqual(out["usage"]["tokens_in"], 11)
+        self.assertEqual(out["usage"]["tokens_out"], 7)
+        self.assertIn("duration_s", out["usage"])
+        self.assertTrue(Path(out["log_path"]).exists(), "driver.log must exist")
+        self.assertIn("stdout-json", Path(out["log_path"]).read_text())
+
+    def test_partial_usage_survives_a_429_abort(self):
+        """jcode's `--trace` emits `token_usage` per COMPLETED model call; a mid-run 429
+        kills the harness after those lines are already on stderr. Measured live
+        2026-12-09: a `chain_throttled` 429 on the FIRST call leaves zero lines (honest
+        NULL), but a throttle after N calls must still land N calls' tokens on the run —
+        `usage_from_lines` sums every match regardless of exit code, and `collect_output`
+        runs it even when the envelope is absent."""
+        scratch = Path(tempfile.mkdtemp())
+        home = self._scratch_home(scratch)
+        fixture = scratch / "fx.py"
+        fixture.write_text(
+            "import sys\n"
+            "print('[trace] token_usage input=12000 output=300', file=sys.stderr)\n"
+            "print('[trace] token_usage input=13500 output=180 cache_read=11000', file=sys.stderr)\n"
+            "print('status: 429 Too Many Requests', file=sys.stderr)\n"
+            "print('reason: chain_throttled', file=sys.stderr)\n"
+            "sys.exit(1)\n")
+        (home.drivers_dir / "pool-429.toml").write_text(
+            f'name = "pool-429"\ncommand = "{sys.executable} {fixture}"\n'
+            f'timeout_s = 8\nresult = "stdout-json"\n'
+            f"usage_line = 'token_usage input=(?P<tokens_in>[0-9]+) output=(?P<tokens_out>[0-9]+)'\n")
+        prepared = {"run": "r-429", "command": f"{sys.executable} {fixture}",
+                    "cwd": str(scratch), "env": {"PATH": os.environ.get("PATH", ""),
+                                                 "HOME": os.environ.get("HOME", "/tmp"),
+                                                 "PYTHONUNBUFFERED": "1"},
+                    "timeout_s": 10, "result_path": str(scratch / "run" / "result.json"),
+                    "driver": "pool-429", "home": str(home.root)}
+        outcome = S.run_prepared(prepared)
+        self.assertEqual(outcome.exit_code, 1, outcome)
+        out = outcome.output
+        self.assertIsNotNone(out)
+        self.assertIsNone(out["envelope"], "a throttled run produced no result")
+        self.assertEqual(out["usage"]["tokens_in"], 25500,
+                         "the completed calls' tokens must survive the abort")
+        self.assertEqual(out["usage"]["tokens_out"], 480)
+
+    def test_a_result_json_still_wins_over_stdout(self):
+        scratch = Path(tempfile.mkdtemp())
+        home = self._scratch_home(scratch)
+        run_dir = scratch / "run"
+        run_dir.mkdir()
+        fixture = scratch / "fx.py"
+        fixture.write_text(
+            "import json\n"
+            f"open({str(run_dir / 'result.json')!r},'w').write("
+            "json.dumps({'outcome':'success','summary':'file ok','documentation':'file ok'}))\n"
+            "print('noise that is not json')\n")
+        (home.drivers_dir / "pool-file.toml").write_text(
+            f'name = "pool-file"\ncommand = "{sys.executable} {fixture}"\n'
+            f'timeout_s = 8\nresult = "file"\n')
+        prepared = {"run": "r-file", "command": f"{sys.executable} {fixture}",
+                    "cwd": str(scratch), "env": {"PATH": os.environ.get("PATH", ""),
+                                                 "HOME": os.environ.get("HOME", "/tmp"),
+                                                 "PYTHONUNBUFFERED": "1"},
+                    "timeout_s": 10, "result_path": str(run_dir / "result.json"),
+                    "driver": "pool-file", "home": str(home.root)}
+        outcome = S.run_prepared(prepared)
+        self.assertEqual(outcome.exit_code, 0, outcome)
+        self.assertEqual(outcome.output["envelope_source"], "result.json")
+        self.assertEqual(outcome.output["envelope"]["summary"], "file ok")
+
+
+class PoolIsolation(unittest.TestCase):
+    """THE ISOLATION HALF: a prepared dispatch that names a runner must run through it.
+
+    Measured live 2026-12-09: the pool spawned `prepared["command"]` directly, so every
+    body ran as the SUPERVISOR's user — the operator — while `drivers.run` sent the same
+    work through `isolation.run` as the agent user. The operator-owned session dirs it
+    created were then unreadable to the agent (`EACCES mkdir sessions/…` on every later
+    run), and agent work held the kernel's whole filesystem reach."""
+
+    def _prepared(self, scratch: Path, home, *, command: str, run_dir: Path,
+                  runner: str | None):
+        return {"run": "r-iso", "command": command, "cwd": str(scratch),
+                "env": {"PATH": os.environ.get("PATH", ""),
+                        "HOME": os.environ.get("HOME", "/tmp"),
+                        "PYTHONUNBUFFERED": "1"},
+                "timeout_s": 15, "result_path": str(run_dir / "result.json"),
+                "driver": "pool-iso", "home": str(home.root),
+                "isolation": ({"agent_user": "agent", "runner": runner}
+                              if runner is not None else {})}
+
+    def _home_and_driver(self, scratch: Path):
+        from holon.core.paths import Home
+        home = Home(scratch / "home")
+        home.root.mkdir(parents=True)
+        home.drivers_dir.mkdir(parents=True)
+        (home.drivers_dir / "pool-iso.toml").write_text(
+            f'name = "pool-iso"\ncommand = "true"\ntimeout_s = 15\nresult = "file"\n')
+        return home
+
+    def test_a_prepared_body_runs_through_the_runner_when_one_is_named(self):
+        import secrets
+        import threading
+        from holon.execution import isolation
+        scratch = Path(tempfile.mkdtemp())
+        home = self._home_and_driver(scratch)
+        run_dir = scratch / "run"
+        run_dir.mkdir()
+        marker = scratch / "ran-through-runner"
+        fixture = scratch / "fx.py"
+        fixture.write_text(
+            "import json\n"
+            f"open({str(marker)!r},'w').write('x')\n"
+            f"open({str(run_dir / 'result.json')!r},'w').write("
+            "json.dumps({'outcome':'success','summary':'iso ok','documentation':'iso ok'}))\n")
+        addr = f"@holon-test-runner-{secrets.token_hex(4)}"
+        stop = threading.Event()
+        sock = isolation.listen(addr)
+        threading.Thread(target=isolation.serve_runner,
+                         args=(addr, {os.getuid()}, stop, sock), daemon=True).start()
+        self.addCleanup(stop.set)
+        prepared = self._prepared(scratch, home,
+                                  command=f"{sys.executable} {fixture}",
+                                  run_dir=run_dir, runner=addr)
+        outcome = S.run_prepared(prepared)
+        self.assertEqual(outcome.exit_code, 0, outcome)
+        self.assertTrue(marker.exists(), "the body must have run — through the runner")
+        self.assertEqual(outcome.output["envelope"]["summary"], "iso ok")
+
+    def test_an_unreachable_runner_fails_the_run_not_the_pool(self):
+        scratch = Path(tempfile.mkdtemp())
+        home = self._home_and_driver(scratch)
+        run_dir = scratch / "run"
+        run_dir.mkdir()
+        prepared = self._prepared(
+            scratch, home, command=f"{sys.executable} -c 'pass'",
+            run_dir=run_dir, runner="@holon-definitely-no-such-runner")
+        outcome = S.run_prepared(prepared)
+        self.assertEqual(outcome.exit_code, 127)
+        self.assertIn("runner unreachable", outcome.output["stderr_tail"])
 
 
 class SupervisorPoolIntegration(unittest.TestCase):

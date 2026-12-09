@@ -349,6 +349,50 @@ class Schedules(KernelCase):
         self.assertGreater(after["next_run_at"], after["last_run_at"])
         self.assertEqual(self.k.tick(foreground=True)["fired"], [])
 
+    def test_a_refused_wake_backs_off_and_a_claimed_one_restores(self):
+        """A wake that finds nothing polls less often; the first claim earns the cron back.
+
+        Measured live 2026-12-09: 84 `*/15` wakes produced ~8k refused dispatch rows a day
+        polling seats that were empty, busy or breaker-held. `schedules.backoff` (migration
+        0045) already makes `take_due` skip windows; the wake's own answer now moves it.
+        """
+        s = self.k.schedules.add("wake", "*/5 * * * *", employee_id=self.hod, stage="plan")
+        sid = s["id"]
+        # an empty queue: every wake refuses, and each refusal climbs the backoff
+        self.k.wconn.execute("UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        out = self.k.tick(foreground=True)
+        self.assertFalse(out["fired"][0]["dispatched"], out["fired"])
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 1)
+        # and `take_due` honours it: the next advance skips a window, so the fire lands
+        # one cron step LATER than the unbacked-off (0,300]s gap — strictly past 300s
+        self.k.wconn.execute("UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        self.k.tick(foreground=True)
+        after = self.k.schedules.get(sid)
+        from datetime import datetime
+        gap = (datetime.fromisoformat(after["next_run_at"].replace("Z", "+00:00"))
+               - datetime.fromisoformat(after["last_run_at"].replace("Z", "+00:00"))).total_seconds()
+        self.assertGreater(gap, 300, f"backoff=1 must skip a */5 window, got {gap}s")
+        self.assertEqual(after["backoff"], 2, "a second refusal climbs again")
+        # work arrives: the wake claims it and the authored cadence is restored
+        self.add(dept="eng")
+        self.k.wconn.execute("UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        out = self.k.tick(foreground=True)
+        self.assertTrue(out["fired"][0]["dispatched"], out["fired"])
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 0)
+
+    def test_wake_cadence_is_bounded_and_the_step_can_be_frozen(self):
+        s = self.k.schedules.add("wake", "*/5 * * * *", employee_id=self.hod, stage="plan")
+        sid = s["id"]
+        for _ in range(30):
+            self.k.wake_cadence(sid, False)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"],
+                         int(self.k.config["efficiency"]["wake_backoff_max"]))
+        self.k.wake_cadence(sid, True)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 0)
+        self.k.config["efficiency"]["wake_backoff_step"] = 0
+        self.k.wake_cadence(sid, False)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 0, "step 0 freezes the lever")
+
     def test_a_second_tick_is_refused_while_one_runs(self):
         """CONTRACT.md §5 names two invokers (the systemd timer and the gateway's clock organ);
         the stamp is best-effort. Two overlapping ticks could both sweep leases and fire

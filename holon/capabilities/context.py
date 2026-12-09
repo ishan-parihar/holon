@@ -28,6 +28,9 @@ DEFAULT_BUDGET_CHARS = 24_000  # ~6k tokens
 # crowded out by large stage material on exactly the tasks that need it most (KB-1)
 RECALL_TITLES = ("Relevant memory", "Possibly relevant", "Related past work", "Related logbook entries",
                 "Precedent: what the organization already learned")
+# the knowledge bases are retrieval like the recall family but reference, not memory: they get
+# their own bounded share so stage material cannot crowd out the routing map every stage needs
+KB_TITLES = ("Knowledge bases", "Knowledge hits")
 # authoritative and small: the floor never sacrifices these, only large stage material does
 PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state")
 # M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
@@ -260,7 +263,8 @@ def _logbook(home: Home, text: str, bundle: Bundle, limit: int = 5) -> None:
         return
     if rows:
         bundle.add("Related logbook entries (human evidence)",
-                   "\n".join(f"- {r['date']} [{r['channel']}] {r['title']}: {(r['body'] or '').strip()}" for r in rows))
+                   "\n".join(f"- {r['date']} [{r['channel']}] {r['title']}: "
+                             f"{(r['body'] or '').strip()[:240]}" for r in rows))
 
 
 def _render_output(node: dict, out: dict) -> str:
@@ -366,6 +370,12 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     stage = node["stage"] or "work"
     gold = None          # bound for every stage: the tail's recall log counts what rendered (R3)
     task = work.work_of(node)
+    # The assembled document is `head + gaps + blocks`: the head line and the Context-gaps
+    # list are written after the sections render, so the SECTION budget reserves their worst
+    # case up front — sizing sections to the full `budget` still landed the file over budget
+    # once the gaps block listed every refused section (measured live 2026-12-09). The gaps
+    # list is itself capped at render (see `_assemble`), so 2000 chars is a true bound.
+    section_budget = max(budget - 2000, budget // 2)
     task_id = task["id"]
     task_dept = _dept_slug(work, task.get("dept_id"))
     dept_scope = f"dept:{task_dept}" if task_dept else None
@@ -681,18 +691,23 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     # content stays with the department that owns it.
     wider = [i for i in memory.search(text, kinds=TRANSFERABLE_KINDS, limit=6)
              if i["id"] not in seen and i["scope"] not in scopes]
-    allowance = _recall_allowance(budget, recall_floor)
+    allowance = _recall_allowance(section_budget, recall_floor)
     if recall:
+        # The family cap is SHARED at render: `Relevant memory` is its first and strongest
+        # member, not its whole budget. Trimmed to half the allowance so the episodic,
+        # logbook and precedent sections behind it still fit inside the same cap — live
+        # 2026-12-09, letting this section take all of it dropped every sibling.
         b.add("Relevant memory", _fmt_items(
-            trim_to_budget(recall, allowance, measure=_item_cost)))
+            trim_to_budget(recall, max(allowance // 2, 200), measure=_item_cost)))
         b.used_items += [i["id"] for i in recall]
     if wider:
         b.add("Possibly relevant (other projects)", "\n".join(
-            f"- [{i['scope']}/{i['kind']}] {i['content']} (mem:{i['id']})" for i in wider))
+            f"- [{i['scope']}/{i['kind']}] {str(i['content'])[:200]} (mem:{i['id']})" for i in wider))
     eps = memory.search_episodes(text, scopes=scopes, limit=5)
     eps = [e for e in eps if e["task_id"] != task_id]
     if eps:
-        b.add("Related past work", "\n".join(f"- {e['ts'][:10]} {e['digest']}" for e in eps))
+        b.add("Related past work", "\n".join(
+            f"- {e['ts'][:10]} {str(e['digest'])[:200]}" for e in eps))
     _logbook(home, text, b)
     _kb(home, task_dept, b, query=text)
 
@@ -707,59 +722,92 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
         from holon.capabilities import ad
         hits = ad.precedents(home, f"{task['title']} {task['intent']}", limit=4)
         if hits:
-            lines = [f"- {h['text']}" for h in hits]
+            lines = [f"- {str(h['text'])[:300]}" for h in hits]
             b.add("Precedent: what the organization already learned", "\n".join(lines))
     except Exception:
         pass   # fail-open: no index, no tests, no section — the bundle's own discipline
 
     # render within budget, in priority order (two passes so the gap block can lead).
     #
-    # The recall family is not merely *skipped* last, it is *cut* last. A shared floor that only
-    # stops non-recall sections from being added still lets `truncated 'Relevant memory'` happen,
-    # and measured live on 2026-11-16 that was the single most common degradation — 134 of 618
-    # bundles reached the agent with memory cut mid-content, and 176 exhausted the budget before
-    # `Precedent` rendered at all. Half a constraint reads as a whole one, which is worse than a
-    # shorter complete one. So the family's actual size is reserved up front (M-8) and everything
-    # else is capped to what is left: stage material is what yields, and it yields to the memory
-    # it should have displaced. `recall_floor` stays the *minimum* reservation, so a bundle whose
-    # memory is small does not reserve more than it needs.
-    floor = min(recall_floor, budget // 3)
-    def _is_keep(title: str) -> bool:
-        return title.startswith(RECALL_TITLES + PROTECTED_TITLES)
-    keep_total = sum(len(f"\n## {t}\n\n{body}\n") for t, body in b.sections if _is_keep(t))
-    other_allowance = max(budget - max(keep_total, floor), 0)
-    blocks, used, other_used, kept = [], 0, 0, []
-    for title, body in b.sections:
+    # The recall family is not merely *skipped* last, it is *cut* last — and CUT TO A SHARE.
+    # A shared floor that only stops non-recall sections from being added still lets
+    # `truncated 'Relevant memory'` happen, and measured live on 2026-11-16 that was the single
+    # most common degradation — 134 of 618 bundles reached the agent with memory cut mid-content,
+    # and 176 exhausted the budget before `Precedent` rendered at all. Half a constraint reads as
+    # a whole one, which is worse than a shorter complete one.
+    #
+    # The 2026-12-09 live measurement found the second half of the same defect: the family was
+    # reserved by its ACTUAL size (`keep_total`), and on a memory-rich instance that size was
+    # ~16.4k of a 24k budget — every non-recall section (stage material, messages, departments,
+    # capabilities) was refused as "reserved for recall" (cut=10), and the keep-side clip then
+    # sliced `block[:remaining-40]` with a NEGATIVE index, which keeps almost the whole block:
+    # the bundle landed at 25,195/24,000, over budget. So the bundle now has four budgets:
+    # PROTECTED headings render to the global remainder (they ARE the work), the recall family
+    # shares ONE allowance (`_recall_allowance`, the same floor `Relevant memory` is trimmed to),
+    # the knowledge bases get their own bounded share (the routing map is reference every stage
+    # needs, not stage material that can be crowded out), and everything else splits what is
+    # left. No slice index can go negative: a section that cannot fit a useful block is skipped
+    # with a named gap, never partially rendered.
+    recall_cap = _recall_allowance(section_budget, recall_floor)
+
+    def _cls(title: str) -> str:
+        if title.startswith(PROTECTED_TITLES):
+            return "protected"
+        if title.startswith(RECALL_TITLES):
+            return "recall"
+        if title.startswith(KB_TITLES):
+            return "kb"
+        return "other"
+
+    cls_of = [_cls(t) for t, _ in b.sections]
+    prot_total = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "protected")
+    recall_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "recall")
+    kb_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "kb")
+    # Slack returns: a bundle whose recall is small does not reserve more than it needs, so
+    # stage material gets the difference back (the floor is a CAP for the family, not a quota).
+    recall_alloc = min(recall_want, recall_cap)
+    # The KB share is a fifth of the section budget, capped: routing + two wake cuts + hits
+    # measure ~4.5k live, and a bigger ask means the registry grew — clip, never starve.
+    kb_alloc = min(kb_want, min(section_budget // 5, 6000))
+    other_allowance = max(section_budget - prot_total - recall_alloc - kb_alloc, 0)
+    blocks, used, other_used, recall_used, kb_used, kept = [], 0, 0, 0, 0, []
+    for (title, body), cls in zip(b.sections, cls_of):
         block = f"\n## {title}\n\n{body}\n"
-        remaining = budget - used
-        is_keep = _is_keep(title)
-        # A keep section (the recall family + the protected headings) is what the reservation
-        # above carved room for, so the global `remaining` guard must not drop it: `used` already
-        # counts the stage material, which was capped to `other_allowance` precisely so the keep
-        # sections fit. Dropping a recall block here on `remaining <= 200` is the M-8 defect in its
-        # second form -- the reservation exists and then the render loop ignores it. Only a
-        # non-keep (stage material) section is turned away when the budget is gone.
-        if not is_keep and remaining <= 200:
+        remaining = section_budget - used
+        if remaining <= 200:
             b.degraded.append(f"budget exhausted before '{title}'")
             continue
-        if not is_keep:
-            room = other_allowance - other_used
+        if cls == "protected":
+            room = remaining
+        elif cls == "recall":
+            room = min(recall_alloc - recall_used, remaining)
+            if room <= 200:
+                b.degraded.append(f"recall budget spent before '{title}'")
+                continue
+        elif cls == "kb":
+            room = min(kb_alloc - kb_used, remaining)
+            if room <= 200:
+                b.degraded.append(f"knowledge budget spent before '{title}'")
+                continue
+        else:
+            room = min(other_allowance - other_used, remaining)
             if room <= 200:
                 b.degraded.append(f"reserved for recall before '{title}'")
                 continue
-            if len(block) > room:
-                block = block[: room - 40] + "\n…[truncated to fit budget]\n"
-                b.degraded.append(f"truncated '{title}'")
-            blocks.append(block)
-            used += len(block)
-            other_used += len(block)
-            kept.append(title)
-            continue
-        if len(block) > remaining:
-            block = block[: remaining - 40] + "\n…[truncated to fit budget]\n"
+        # `room` is always > 200 here, so `room - 40` is a positive index: a block that does
+        # not fit is clipped to a real prefix plus the marker, never kept whole by a negative
+        # slice (the 25,195/24,000 overflow this loop produced live on 2026-12-09).
+        if len(block) > room:
+            block = block[: room - 40] + "\n…[truncated to fit budget]\n"
             b.degraded.append(f"truncated '{title}'")
         blocks.append(block)
         used += len(block)
+        if cls == "other":
+            other_used += len(block)
+        elif cls == "recall":
+            recall_used += len(block)
+        elif cls == "kb":
+            kb_used += len(block)
         kept.append(title)
     # M-1/R4: a memory write is never allowed to fail a dispatch, and every failure is collected
     # BEFORE the gap block is rendered so the agent is told. The bundle is the stage's whole input;
@@ -768,8 +816,22 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     def _assemble() -> str:
         head = [f"# Context for the {stage} stage of {task_id}\n"]
         if b.degraded:
-            # gaps lead: an agent must see what it never got before it reads what it did (KB-1)
-            head.append("\n## Context gaps\n\n" + "\n".join(f"- {d}" for d in b.degraded) + "\n")
+            # gaps lead: an agent must see what it never got before it reads what it did (KB-1).
+            # The list is capped because it is paid for out of `section_budget`'s 2000-char
+            # reserve: an unbounded gap list on a pathological bundle would itself overflow
+            # the budget it is reporting (the same class of defect as the negative slice).
+            # The cap is measured, not counted — a sqlite error string can be 200+ chars.
+            lines, acc = [], 0
+            for d in b.degraded:
+                line = f"- {d}"
+                if acc + len(line) > 1800:
+                    break
+                lines.append(line)
+                acc += len(line) + 1
+            rest = len(b.degraded) - len(lines)
+            if rest > 0:
+                lines.append(f"- …and {rest} more")
+            head.append("\n## Context gaps\n\n" + "\n".join(lines) + "\n")
         return "".join(head + blocks)
 
     # A preview is not a read. `holon memory context` compiles a bundle to show a human what a
