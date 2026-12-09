@@ -394,7 +394,10 @@ UNMIRRORED = {
         "duration_s": "usage detail; metrics shows cycle time by stage",
         "harness_build": "kernel regression analysis groups judgments by it (H10)",
         "failure_class": "why the run failed, read from its own log (holon run show)",
-        "failure_evidence": "the line the class was read from; it rides with failure_class"},
+        "failure_evidence": "the line the class was read from; it rides with failure_class",
+        "failure_digest": "the bounded failure digest kept after the run dir is gc'd (holon run show)",
+        "trace_id": "the causal correlation id across work→run→events (holon trace, Phase 2)",
+        "telemetry": "per-run context/struggle metrics; holon metrics reads it"},
 }
 TABLES = {"departments": "departments", "employees": "employees", "work": "tasks", "runs": "runs"}
 

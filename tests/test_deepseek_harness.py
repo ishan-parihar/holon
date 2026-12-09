@@ -322,6 +322,58 @@ console.log(JSON.stringify({ tools: [...reg.keys()], skills, cases }));
             self.assertFalse(out["cases"].get("fd"), "an fd redirect is not a write")
 
 
+@unittest.skipUnless(NODE, "node is not installed")
+class TelemetryRetry(unittest.TestCase):
+    """The session-projection scan must RETRY, not latch.
+
+    MEASURED LIVE: `findSessionFile` set `sessionSearched = true` on its first call — which
+    `apply()` makes before the harness has written the session projection — so `sessionFile`
+    stayed NULL for the whole run and every `deepseek-harness` run recorded tool_calls with
+    `tokens_in`/`tokens_out` absent. The scan now retries (throttled) until a projection
+    exists; this test writes the projection AFTER the first lookup and requires the second
+    to see it.
+    """
+
+    def test_tokens_arrive_once_the_projection_appears_and_blocks_are_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            sessions = Path(tmp) / "dsh" / "storages" / "session_projcache" / "sessions"
+            sessions.mkdir(parents=True)
+            proj_path = sessions / "s1.json"
+            proj = {"record": {"rows": {
+                "workingDirectory": {"val": str(run_dir)},
+                "tokenUsage": {"val": {"totals": {
+                    "uncachedInputTokens": 10, "cacheReadTokens": 5,
+                    "cacheWriteTokens": 2, "outputTokens": 7}}}}}}
+            script = r'''
+import { usage, tokenUsage, noteGuardBlock, writeUsage } from %s;
+import { writeFileSync, readFileSync } from "node:fs";
+const run = { runId: "run_test", dir: process.env.RUN_DIR, inRun: true };
+const before = tokenUsage(run);
+writeFileSync(process.env.PROJ, JSON.stringify(%s));
+await new Promise((r) => setTimeout(r, 1700));   // past the rescan throttle
+const after = tokenUsage(run);
+noteGuardBlock(run, "observe posture refused `rm -rf /`");
+const u = usage(run);
+writeUsage(run);
+const file = JSON.parse(readFileSync(process.env.RUN_DIR + "/usage.json", "utf8"));
+console.log(JSON.stringify({ before, after, u, file }));
+''' % (json.dumps((PLUGIN / "lib" / "telemetry.js").as_uri()), json.dumps(proj))
+            env = {**os.environ, "RUN_DIR": str(run_dir), "PROJ": str(proj_path),
+                   "DSH_HOME": str(Path(tmp) / "dsh")}
+            out = node_run(script, env)
+            self.assertIsNone(out["before"]["tokens_in"],
+                              "before the projection exists the honest answer is null")
+            self.assertEqual(out["after"]["tokens_in"], 17,
+                             "input = uncached + both cache legs, the kernel's own convention")
+            self.assertEqual(out["after"]["tokens_out"], 7)
+            self.assertEqual(out["u"]["guard_blocks"], 1)
+            self.assertEqual(out["u"]["guard_block_top"][0]["count"], 1)
+            self.assertEqual(out["file"]["tokens_in"], 17,
+                             "usage.json on disk carries what the kernel reads")
+
+
 @unittest.skipUnless(DSH, "dsh is not installed")
 class Installed(KernelCase):
     @unittest.skipUnless(DSH_RUNS, "dsh is on PATH but cannot start (a broken shim is the host's, "

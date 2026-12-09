@@ -191,20 +191,31 @@ class StrayRootDirectories(KernelCase):
                          "the heartbeat's liveness directory is not a stray")
 
     def test_doctor_warns_when_the_heartbeat_stamp_goes_stale(self):
-        """.clock/last_tick is the heartbeat's live word: a stamp older than three cadences
-        (6+ minutes) says the heartbeat stopped — the organization's schedules do not fire,
-        leases do not renew, held results are never handed in. Doctor reads the stamp (a live
-        one silences it) instead of asking the Chair to notice missing ticks."""
+        """The completed-tick stamp is the heartbeat's live word: a `completed_ok_at` older than
+        three cadences (6+ minutes) says the heartbeat stopped — the organization's schedules do
+        not fire, leases do not renew, held results are never handed in. Doctor reads the stamp
+        (a live one silences it) instead of asking the Chair to notice missing ticks. A home
+        whose ticks predate `.clock/tick_state.json` still reads `.clock/last_tick`."""
         clock = self.home.root / ".clock"
         clock.mkdir()
         stale = time.time() - 60 * 60  # one hour old: well past three cadences
+        state_file = clock / "tick_state.json"
+        state_file.write_text(json.dumps({"started_at": stale, "completed_ok_at": stale}))
+        findings = [f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"]
+        self.assertTrue(findings, "a stale completed-tick stamp was not reported")
+        self.assertIn("completed_ok_at", findings[0]["message"])
+        state_file.write_text(json.dumps({"started_at": time.time(),
+                                          "completed_ok_at": time.time()}))
+        self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"], [],
+                         "a fresh completed stamp silences the warning")
+        # the pre-upgrade home: no tick_state.json, only the old last_tick stamp
+        state_file.unlink()
         (clock / "last_tick").write_text(str(int(stale)))
         findings = [f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"]
-        self.assertTrue(findings, "a stale liveness stamp was not reported")
-        self.assertIn("last_tick", findings[0]["message"])
+        self.assertTrue(findings, "a stale last_tick fallback stamp was not reported")
         (clock / "last_tick").write_text(str(int(time.time())))
         self.assertEqual([f for f in doctor.run(self.k) if f["check"] == "heartbeat.stale"], [],
-                        "a fresh stamp silences the warning")
+                         "a fresh last_tick silences the warning")
 
     def test_tick_stamps_the_heartbeat_liveness(self):
         """`holon tick` writes the stamp the doctor reads: one line, the unix seconds of the
