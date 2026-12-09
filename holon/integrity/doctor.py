@@ -1127,6 +1127,8 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
     if probe is not None:
         who = (probe.get("bot") or {}).get("username") or ""
         source = probe.get("token_source") or "—"
+        beat = probe.get("heartbeat") or {}
+        age = beat.get("age_s")
         if not probe.get("token"):
             add("error", "telegram.token",
                 f"the {surface} surface has no bot token — the adapter resolved none, so every "
@@ -1149,8 +1151,15 @@ def _telegram_one_surface(k, add, surface: str, unit: str, adapter, subprocess) 
                         + (f" (this surface's own pid is {beat.get('pid') or 'unknown'}, so "
                            f"another process holds the token's one allowed long-poll)"
                            if "Conflict" in str(line) or "409" in str(line) else ""))
-        beat = probe.get("heartbeat") or {}
-        age = beat.get("age_s")
+                elif str(line).startswith("getWebhookInfo"):
+                    add("warning", "telegram.unreachable",
+                        f"the {surface} surface's webhook state could not be read: "
+                        f"{str(line).split(':', 1)[-1].strip()[:160]}")
+                elif str(line).startswith("webhook"):
+                    add("warning", "telegram.poller",
+                        f"the {surface} surface's token has a webhook URL set "
+                        f"({str(line).split(':', 1)[-1].strip()[:160]}): updates go to the "
+                        "webhook, not the long-poll serve")
         if probe.get("token") and age is not None and age > 180:
             # THE PROBE'S OWN PULSE, AND THE CHECK THAT WOULD HAVE CAUGHT THE 43-HOUR OUTAGE.
             # The serve writes a heartbeat every poll, including a failed one, so a pulse older

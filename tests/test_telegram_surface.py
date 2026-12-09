@@ -480,25 +480,46 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertLess(_adapter.PROBE_SOCKET_S, _adapter.LONGPOLL_TIMEOUT_S,
                         "the probe must not wait as long as a long-poll")
 
-    def test_a_token_nobody_polls_is_reported_as_free(self):
+    def test_an_unreadable_pulse_is_unknown_not_free(self):
+        """With no fresh heartbeat and no webhook, free-vs-held is unprovable.
+
+        The old `offset=-1` getUpdates peek answered it directly -- and 409'd the live
+        long-poll doing so. The probe now asks getWebhookInfo (read-only metadata) and
+        reports `unknown` rather than disturb the consumer it is measuring.
+        """
         api = mock.Mock()
         api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot",
                                                        "first_name": "Holon"}},
-                               {"ok": True, "result": []}]
+                               {"ok": True, "result": {"url": "", "has_custom_certificate": False}}]
         rc, out = self._probe(api)
         self.assertEqual(rc, 0, "a probe that produced a report did its job")
-        self.assertEqual(out["poller"], "free")
+        self.assertEqual(out["poller"], "unknown")
         self.assertEqual(out["bot"]["username"], "holon_bot")
         self.assertTrue(out["token"])
 
-    def test_a_conflict_is_the_healthy_answer_and_not_an_error(self):
-        """409 means a serve holds the token's one long-poll. That is the good case."""
+    def test_a_set_webhook_is_named_as_the_update_owner(self):
         api = mock.Mock()
         api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
-                               {"ok": False, "error_code": 409, "description": "Conflict"}]
+                               {"ok": True, "result": {"url": "https://example.invalid/hook"}}]
         _rc, out = self._probe(api)
-        self.assertEqual(out["poller"], "held")
-        self.assertEqual(out["errors"], [])
+        self.assertEqual(out["poller"], "webhook")
+        self.assertTrue(any(str(e).startswith("webhook:") for e in out["errors"]))
+
+    def test_the_probe_never_calls_getupdates(self):
+        """getUpdates is the one call that kills the live long-poll with a 409.
+
+        A health check must not produce the symptom it reports: the probe asks getMe and
+        getWebhookInfo -- both read-only metadata -- and NEVER getUpdates, fresh pulse or
+        not.
+        """
+        api = mock.Mock()
+        api.get.side_effect = [{"ok": True, "result": {"username": "x"}},
+                               {"ok": True, "result": {"url": ""}}]
+        self._probe(api)
+        methods = [c[0][0] for c in api.get.call_args_list]
+        self.assertNotIn("getUpdates", methods,
+                         "the probe must never call getUpdates: it is what 409s the serve")
+        self.assertEqual(methods[-1], "getWebhookInfo")
 
     def test_the_token_value_is_never_in_the_report(self):
         """The report names the SOURCE of the token, never the token. It is printed and pasted."""
@@ -516,22 +537,18 @@ class TheAdapterAnswersForItself(unittest.TestCase):
         self.assertEqual(out["poller"], "unknown")
         self.assertTrue(out["errors"], "the report must say why it could not resolve one")
 
-    def test_the_updates_probe_peeks_and_does_not_consume(self):
-        """`offset=-1` reads the last update without confirming it.
+    def test_the_probe_asks_read_only_metadata_only(self):
+        """`getWebhookInfo` cannot conflict with a long-poll consumer.
 
-        A probe that confirmed updates would eat the tap the serve was about to read -- the
-        check would cause the failure it exists to detect.
+        The retired `offset=-1` getUpdates peek could land mid-cycle and kill the serve's
+        in-flight poll; webhook info is metadata Telegram answers without touching updates.
         """
         api = mock.Mock()
         api.get.side_effect = [{"ok": True, "result": {"username": "x"}},
-                               {"ok": False, "error_code": 409}]
+                               {"ok": True, "result": {"url": ""}}]
         self._probe(api)
-        method, params = api.get.call_args_list[-1][0]
-        self.assertEqual(method, "getUpdates")
-        self.assertEqual(params["offset"], -1)
-        self.assertLessEqual(params["limit"], 1,
-                             "the probe asks for one update, not the whole inbox")
-        self.assertEqual(params["timeout"], 0, "the probe never waits: it is a tick")
+        method = api.get.call_args_list[-1][0][0]
+        self.assertEqual(method, "getWebhookInfo")
 
 
 class TheNeedsPaneReadsTheDigestNotTheWorkRow(unittest.TestCase):
@@ -2205,13 +2222,17 @@ class AThreadKeepsItsReplies(unittest.TestCase):
 
 
 class TheProbeDoesNotDisturbTheServe(unittest.TestCase):
-    """D-15. The probe's peek terminated the serve's long-poll, and the serve said so.
+    """D-15. The probe must never call getUpdates: that call IS the 409.
 
     Telegram permits one `getUpdates` consumer per token, and a second call does not just fail:
     it terminates the first. MEASURED 2026-11-25 -- the doctor's probe left the live dashboard
     poller with `errors: 1, last_error: HTTP Error 409: Conflict`, and the doctor then reported
-    "the dashboard poller is running but failing". A health check that causes the symptom it
-    reports is worse than no check: it trains the reader to ignore the warning.
+    "the dashboard poller is running but failing". The first fix (a fresh-pulse shortcut) still
+    peeked whenever the pulse was stale -- and a stale pulse is exactly when the poller is
+    mid-cycle and most likely to be holding the wire. A health check that causes the symptom it
+    reports is worse than no check: it trains the reader to ignore the warning. The probe now
+    asks getWebhookInfo -- read-only metadata that cannot conflict -- and reports `unknown`
+    when the pulse is not fresh, leaving liveness to the heartbeat checks that own it.
     """
 
     def _cfg(self, token="123:abc"):
@@ -2244,29 +2265,35 @@ class TheProbeDoesNotDisturbTheServe(unittest.TestCase):
         self.assertEqual("held", out["poller"],
                          "a pulse 10 s old proves a consumer; asking again can only disturb it")
         self.assertEqual(1, api.get.call_count,
-                         "the probe called getUpdates and terminated the serve's long-poll")
+                         "the probe made a second wire call and could disturb the serve's long-poll")
 
-    def test_a_stale_pulse_still_gets_the_direct_answer(self):
-        """The peek is kept for the case that needs it: nothing has beaten for 20 minutes."""
+    def test_a_stale_pulse_is_unknown_and_the_wire_is_asked_metadata_only(self):
+        """Nothing has beaten for 20 minutes: the probe asks getWebhookInfo, not getUpdates.
+
+        `free` vs `held` is unprovable without a getUpdates peek, and the peek is the call
+        that 409s the live poller -- so the honest answer is `unknown` plus a webhook check.
+        """
         home = tempfile.mkdtemp(prefix="holon-probe-")
         self._beat(home, 1200)
         api = mock.Mock()
         api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
-                               {"ok": True, "result": []}]
+                               {"ok": True, "result": {"url": ""}}]
         _rc, out = self._probe(api, home=home)
-        self.assertEqual("free", out["poller"])
+        self.assertEqual("unknown", out["poller"])
         self.assertEqual(2, api.get.call_count)
+        self.assertEqual("getWebhookInfo", api.get.call_args_list[-1][0][0],
+                         "the second wire call must be read-only metadata, never getUpdates")
 
     def test_a_pulse_carrying_errors_is_not_treated_as_alive(self):
         home = tempfile.mkdtemp(prefix="holon-probe-")
         self._beat(home, 10, errors=3)
         api = mock.Mock()
         api.get.side_effect = [{"ok": True, "result": {"username": "holon_bot"}},
-                               {"ok": False, "error_code": 409}]
+                               {"ok": True, "result": {"url": ""}}]
         _rc, out = self._probe(api, home=home)
-        self.assertEqual("held", out["poller"])
-        self.assertEqual(2, api.get.call_count,
+        self.assertEqual("unknown", out["poller"],
                          "a failing pulse is not proof that the loop is turning")
+        self.assertEqual(2, api.get.call_count)
 
 
 class TestTheKeyboardIsAnArrayOfRows(unittest.TestCase):

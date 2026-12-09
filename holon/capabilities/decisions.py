@@ -31,7 +31,7 @@ from holon.core.circuit import (
     ProviderCircuit, RateLimitTracker, circuit_key, is_retryable_http_status,
 )
 
-DEFAULTS = {"url": "", "key_file": "", "model": "", "noul_model": "", "timeout_s": 15,
+DEFAULTS = {"url": "", "key_file": "", "key_var": "", "model": "", "noul_model": "", "timeout_s": 15,
             "min_confidence": 0.8, "pass_p": 0.85, "fallback_url": "", "fallback_model": "",
             "fallback_key_file": "",
             # The bar for THIS lane's model. Two models' probabilities are not on one scale --

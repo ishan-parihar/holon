@@ -816,7 +816,7 @@ CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.clas
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 # [dept.<slug>] -- one level of nesting per department, not the [x.dept.<slug>] shape
 # the four sections above use: the section IS the department, so its keys are a flat set.
-CONFIG_KEYS["dept"] |= {"entrypoints", "undeclared"}
+CONFIG_KEYS["dept"] |= {"entrypoints", "undeclared", "objectives"}
 CONFIG_KEYS["checks"] |= {"dept", "class"}  # [checks.dept.<slug>], [checks.class.<task_class>]
 CONFIG_KEYS["smoke"].add("dept")  # [smoke.dept.<slug>]
 CONFIG_KEYS["classes"] = set()   # [classes] org = [...], <dept slug> = [...]: checked by lint against departments
