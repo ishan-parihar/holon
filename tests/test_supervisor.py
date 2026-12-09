@@ -319,7 +319,7 @@ class KernelWriterRouting(unittest.TestCase):
         class _K:
             work = _W()
 
-            def finish_run(self, rid, code):
+            def finish_run(self, rid, code, driver_output=None):
                 calls.append(("finish", rid, code, threading.get_ident()))
 
             def close(self):

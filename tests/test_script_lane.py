@@ -1526,7 +1526,10 @@ class AResultTheKernelCanReadCase(unittest.TestCase):
         is what made 97% of submissions invisible for days."""
         import inspect
         from holon.execution import drivers
-        src = inspect.getsource(drivers.run)
+        # The envelope read lives in `collect_output` — shared by `run` and the supervisor's
+        # pool path since the pool started recording usage/envelopes — so the marker is
+        # asserted on the module, not on one entry point that no longer owns the read.
+        src = inspect.getsource(drivers)
         self.assertIn("[result unreadable]", src,
                       "the driver must record the cause when the agent's result cannot be read")
         self.assertNotIn("except (ValueError, OSError, RuntimeError):\n        envelope = None", src,
