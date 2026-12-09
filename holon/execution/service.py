@@ -210,7 +210,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         self.decider = Decider(self.config["classifier"],
                                circuit=ProviderCircuit(path=self.home.runtime_dir / "circuit.sqlite3"),
                                rate_limits=RateLimitTracker(path=self.home.runtime_dir / "rate_limits.sqlite3"))
-        self.work.run_terminated = self._release_run_budget
+        self.work.run_terminated = self._run_terminated
         self._build_cache: dict[str, str | None] = {}   # driver → harness build (H10), one probe per process
         self._budget_ledger = None
         self._validation_cache = None
@@ -285,6 +285,18 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         if not self.readonly:
             self.budget_ledger.release(run_id)
         self._release_path_claims(run_id)
+
+    def _run_terminated(self, run_id: str) -> None:
+        """Every abnormal end passes through here — crash, timeout, abandon, breach-close.
+
+        Such a run never reaches `submit`, so without this the context/usage/refusal
+        telemetry its run directory still holds would die with `gc` (measured live
+        2026-12-09: every fast-failing run closed with `telemetry` NULL while
+        `brief.json`/`usage.json` sat on disk). The directory still exists at close
+        time — `_close_run` writes `failure_digest` from it in the same breath.
+        """
+        self._persist_run_telemetry(run_id)
+        self._release_run_budget(run_id)
 
     def _reconcile_budget_orphans(self) -> list[str]:
         """Release reservations whose run is already terminal.

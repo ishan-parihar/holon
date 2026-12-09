@@ -153,6 +153,28 @@ class FailureDigestSurvivesGC(KernelCase):
         self.assertTrue(d["log_present"])
         self.assertEqual(d["lane"], "script")
 
+    def test_a_run_closed_without_submit_keeps_its_telemetry(self):
+        """The live gap measured 2026-12-09: crash/timeout/abandon closes never reach
+        `submit`, so `runs.telemetry` stayed NULL while `brief.json`/`usage.json` sat
+        in the run directory. `_close_run` fires `run_terminated`, which now persists
+        the telemetry before the budget release."""
+        from holon.execution.work import Claimant
+        w = self.k.add_script_work("w", "do it", "exit 1", dept="eng",
+                                   workdir=str(self.workdir), author="emp:" + self.hod)
+        self.k.work.decide(w["approval"]["id"], "approve", "fine")
+        node = self.k.work.latest(w["work"]["id"], "execute")
+        got = self.k.work.claim(Claimant(), ["execute"], "script", node["id"], "tok", kernel=True)
+        rid = got[1]["id"]
+        rdir = self.k.home.run_dir(rid)
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "brief.json").write_text(json.dumps({"context": {"context_chars": 4321}}))
+        (rdir / "usage.json").write_text(json.dumps({"guard_blocks": 2}))
+        self.k.work._close_run(rid, "failed", 1)
+        row = self.k.work.get_run(rid)
+        t = json.loads(row["telemetry"] or "{}")
+        self.assertEqual(t.get("context_chars"), 4321)
+        self.assertEqual(t.get("guard_blocks"), 2)
+
     def test_gc_backfills_the_digest_before_deleting_the_directory(self):
         from holon.integrity import gc
         rid, wid = self._failed_run()
