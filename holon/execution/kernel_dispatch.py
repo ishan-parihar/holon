@@ -13,13 +13,14 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from holon.core import vocab
 from holon.core.db import now, write_txn
 from holon.core.ids import new_id
-from holon.execution import breaker, briefs, drivers, isolation, lifecycle
+from holon.execution import breaker, briefs, drivers, isolation, lifecycle, tick_state
 from holon.execution.briefs import kernel_env
 from holon.execution.kernel_lib import (_GATE_STAGES, command_resolves,
                                         operation_commands)
@@ -53,6 +54,8 @@ class DispatchMixin:
                 "env": env, "timeout_s": drv.timeout_s, "brief_md": brief["brief_md"],
                 "result_path": brief["result_path"], "policy_json": str(claimed.brief_dir / "policy.json"),
                 "lease_until": claimed.run["lease_until"],
+                "trace_id": claimed.run.get("trace_id"), "dept": (emp or {}).get("dept_slug"),
+                "home": str(self.home.root),
                 **({"isolation": {"agent_user": self.isolation["agent_user"],
                                    "runner": self.isolation.get("runner")}} if self.isolation else {})}
 
@@ -105,6 +108,41 @@ class DispatchMixin:
                 f"LEFT JOIN departments p ON p.id = e.dept_id "
                 f"ORDER BY d.spawned_at DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
+
+    def refusal_summary(self, window_hours: float = 24.0) -> dict:
+        """Why dispatches are being refused, aggregated — the answer to a refusal storm.
+
+        A `26,290`-refusal day is only explainable if the reasons are counted, not read one row
+        at a time: this groups `dispatches.why` over a rolling window, overall and per
+        department, so `notify.failing`-class silence and breaker storms name their cause.
+        Reasons are normalized (whitespace collapsed, truncated) so one cause does not split
+        into twenty spellings.
+        """
+        since = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        rows = self.wconn.execute(
+            "SELECT d.why, e.dept_id, p.slug AS dept, count(*) AS n FROM dispatches d "
+            "LEFT JOIN employees e ON e.id = d.employee_id "
+            "LEFT JOIN departments p ON p.id = e.dept_id "
+            "WHERE d.outcome='refused' AND d.spawned_at >= ? GROUP BY d.why, p.slug",
+            (since,)).fetchall()
+        def _norm(why):
+            w = " ".join(str(why or "(no reason recorded)").split())
+            return w[:160]
+        total: dict[str, int] = {}
+        per_dept: dict[str, dict[str, int]] = {}
+        for r in rows:
+            reason = _norm(r["why"])
+            n = int(r["n"])
+            total[reason] = total.get(reason, 0) + n
+            dept = r["dept"] or "(none)"
+            bucket = per_dept.setdefault(dept, {})
+            bucket[reason] = bucket.get(reason, 0) + n
+        top = lambda d: sorted(d.items(), key=lambda kv: -kv[1])[:10]   # noqa: E731
+        return {"window_hours": window_hours, "total_refusals": sum(total.values()),
+                "top_reasons": [{"reason": r, "count": n} for r, n in top(total)],
+                "by_dept": {d: [{"reason": r, "count": n} for r, n in top(rs)]
+                            for d, rs in sorted(per_dept.items())}}
 
     def breaker_check_for(self, failure_class: str) -> str | None:
         """The `[checks.class]` entry whose passing re-arms a gate for this failure class.
@@ -317,6 +355,7 @@ class DispatchMixin:
                     self.work.set_run_usage(rid, u.get("tokens_in"), u.get("tokens_out"),
                                             u.get("cost"), tool_calls=u.get("tool_calls"),
                                             duration_s=u.get("duration_s"), build=u.get("build"))
+                self._persist_run_telemetry(rid)
             except Exception:
                 continue
 
@@ -683,7 +722,20 @@ class DispatchMixin:
             except OSError:
                 pass
         try:
-            return self._tick_locked(foreground)
+            # TRUTHFUL HEARTBEAT (observability phase 1): `started` is recorded before the sweep
+            # and `completed_ok` only after it returns — a tick that raises leaves the completion
+            # stamp frozen, which is exactly the half-dead shape `.clock/last_tick` alone could
+            # not express (the supervisor used to stamp it BEFORE the sweep ran).
+            tick_state.mark_started(self.home)
+            _t0 = time.monotonic()
+            try:
+                out = self._tick_locked(foreground)
+            except Exception as e:
+                tick_state.mark_failed(self.home, e)
+                raise
+            tick_state.mark_completed(self.home, getattr(self, "_tick_phases", None),
+                                      (time.monotonic() - _t0) * 1000.0)
+            return out
         finally:
             if lock_fd is not None:
                 try:
@@ -730,6 +782,20 @@ class DispatchMixin:
     def _tick_locked(self, foreground: bool = False) -> dict:
         # The body, under the lock. `_tick_locked` exists so `tick` reads as one policy (lock,
         # run, release) and the heartbeat's work stays a plain method the tests call directly.
+        # Per-phase milliseconds accumulate into `self._tick_phases` for `tick_state` (a fresh
+        # dict per call, so a direct `_tick_locked` caller still gets honest numbers). `_mark`
+        # closes the segment that just ran under its name — the phases are measured boundaries,
+        # not nested scopes, so a fault-isolated block cannot silently borrow the next phase's
+        # clock.
+        phases: dict[str, float] = {}
+        self._tick_phases = phases
+        _seg = [time.monotonic()]
+
+        def _mark(name: str) -> None:
+            t = time.monotonic()
+            phases[name] = phases.get(name, 0.0) + (t - _seg[0]) * 1000.0
+            _seg[0] = t
+
         salvaged = self._salvage()
         # The adopted estate, observed on the same heartbeat that observes everything else. It had no
         # automatic caller at all — `reconcile` was a manual command — so every adopted row went stale
@@ -816,6 +882,7 @@ class DispatchMixin:
         # gets the chain's own boundary: contained, recorded in `degraded` (never a silent `pass`,
         # which is the dead-letter self-heal Hydrogen's audit named), and opened as an incident --
         # but the tick still sweeps, dispatches, fires schedules, and stamps liveness.
+        _mark("salvage_ms")
         degraded: list[dict] = []
 
         def _housekeep(name: str, fn):
@@ -875,15 +942,23 @@ class DispatchMixin:
         # `[db] wal_checkpoint_every_min`, checkpoint the WAL back into the main database so the
         # `-wal` file stays bounded. Fault-isolated like every housekeeping step.
         _housekeep("db_maintenance", self._db_maintenance)
+        _mark("housekeep_ms")
         triggered = self.triggers(swept)
         notified = self.notify()
         delivered = self._deliver()
+        _mark("loops_ms")
+        # The doctor loop's own slice of `loops_ms`, when `triggers()` measured it — the phase
+        # split a `doctor_ms` reader wants without a second timing pass.
+        _doc_ms = (getattr(self, "_trigger_ms", None) or {}).get("doctor")
+        if _doc_ms is not None:
+            phases["doctor_ms"] = phases.get("doctor_ms", 0.0) + _doc_ms
         fired = []
         # Read ONCE, here, so both the schedule loop and the script sweep below honour the same
         # number. Recomputing it per loop is how a bound came to apply to one lane and not the
         # other -- and a bound that binds one lane is a bound an operator cannot reason about.
         spawn_cap = self.script_spawn_cap()
         spawned = 0
+        _mark("dispatch_ms")
         for s in self.schedules.take_due():
             # THE SPAWN CEILING IS READ ONCE, FROM THE SHARED READER. A bound the tick recomputes
             # is a bound that can disagree with what the reader reports -- and the first version of
@@ -1057,7 +1132,10 @@ class DispatchMixin:
         # The heartbeat's liveness stamp: the last successful tick's unix seconds, at
         # .clock/last_tick — the file the gateway's clock organ and the kernel's own
         # timer both write, and the doctor's heartbeat.stale check reads. Best-effort by
-        # contract (organs.rs): a tick that cannot write it still did its work.
+        # contract (organs.rs): a tick that cannot write it still did its work. Reached
+        # ONLY on the success path: a raise above skips it, which is what makes the stamp
+        # mean "completed ok" rather than "started".
+        _mark("dispatch_ms")
         try:
             clock_dir = self.home.root / ".clock"
             clock_dir.mkdir(exist_ok=True)
@@ -1320,9 +1398,11 @@ class DispatchMixin:
                 # is the race this guard exists for.
                 cur = self.wconn.execute(
                     "UPDATE dispatches SET finished_at=?, outcome=?, why=?, "
-                    "run_id=COALESCE(?, run_id) WHERE id=? "
+                    "run_id=COALESCE(?, run_id), "
+                    "trace_id=COALESCE(trace_id, (SELECT trace_id FROM runs WHERE id=?)) "
+                    "WHERE id=? "
                     "AND (finished_at IS NULL OR outcome = 'dispatched')",
-                    (now(), outcome, (why or None) and why[:500], run_id, dispatch_id))
+                    (now(), outcome, (why or None) and why[:500], run_id, run_id, dispatch_id))
                 if not cur.rowcount:
                     # SOMEBODY ELSE ALREADY CLOSED THIS ROW. The reaper selects
                     # `finished_at IS NULL` and then calls this on each, and a child that reports

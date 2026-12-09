@@ -261,3 +261,47 @@ def classify_log(log_path: str | Path | None) -> tuple[str, str]:
 def _known(cls: str) -> str:
     """A class outside the vocabulary is not a class: the kernel writes what `vocab` carries."""
     return cls if cls in vocab.FAILURE_CLASSES else "unknown"
+
+
+# ── the pre-GC failure digest ────────────────────────────────────────────────
+# `gc` collects the run directory of closed work, and with it the only copy of WHY the run
+# failed: the class survives on the row, the log does not. `run_digest` is the bounded record
+# written while the log still exists — at `_close_run`, and again by `gc.apply` as a backstop
+# for runs closed before the column existed. It is a POINTER plus a tail, never a transcript:
+# the class and evidence columns already carry the verdict, this carries enough of the log's
+# own words for a reader to check it after the directory is gone.
+_DIGEST_TAIL = 1500
+_DIGEST_MAX = 6000
+
+
+def run_digest(log_path: str | Path | None, *, exit_code: int | None = None,
+               stage: str | None = None, driver: str | None = None,
+               lane: str | None = None, ended_at: str | None = None,
+               failure_class: str | None = None, failure_evidence: str | None = None) -> dict:
+    """The structured failure record persisted on `runs.failure_digest` before GC.
+
+    Reads the log tail once (bounded), keeps the LAST `_DIGEST_TAIL` chars of it verbatim, and
+    derives the signal from the exit code the way a shell does: 128+n is signal n. A missing or
+    unreadable log still yields a digest — the absence is itself the finding (`log_tail` empty,
+    `log_present` false) rather than a reason to write nothing.
+    """
+    import json as _json
+    out: dict = {"exit_code": exit_code, "signal": None, "stage": stage, "driver": driver,
+                 "lane": lane, "ended_at": ended_at, "failure_class": failure_class,
+                 "failure_evidence": (failure_evidence or "")[:500] or None,
+                 "log_present": False, "log_tail": ""}
+    if isinstance(exit_code, int) and exit_code >= 128:
+        out["signal"] = exit_code - 128
+    if log_path:
+        try:
+            text = _read_tail(Path(log_path))
+            out["log_present"] = True
+            out["log_tail"] = text[-_DIGEST_TAIL:]
+        except OSError:
+            pass
+    # The whole document is capped: a digest that approaches a transcript stops being one, and
+    # the column is read on every `run show`.
+    blob = _json.dumps(out, ensure_ascii=False)
+    if len(blob) > _DIGEST_MAX:
+        out["log_tail"] = out["log_tail"][: max(0, _DIGEST_TAIL - (len(blob) - _DIGEST_MAX))]
+    return out

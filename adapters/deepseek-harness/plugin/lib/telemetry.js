@@ -18,8 +18,16 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { join } from 'node:path';
 
 let toolCalls = 0;
+let guardBlocks = 0;
+const guardReasons = new Map();
 let sessionFile = null;
-let sessionSearched = false;
+let lastScanAt = 0;
+// The projection does not exist at plugin apply() time — the harness writes it once the
+// session actually starts — so a one-shot "searched" latch here latched NULL forever and
+// every run recorded tool_calls with tokens_in/tokens_out absent. The scan now retries
+// until a file is found, throttled so a tool-call storm cannot readdir the sessions dir
+// on every call.
+const RESCAN_MS = 1500;
 
 function readJson(path) {
   try {
@@ -29,13 +37,15 @@ function readJson(path) {
   }
 }
 
-/** This run's session projection file, found once. One `dsh` process is one run, and the
+/** This run's session projection file, found once it exists (the scan retries — see above). One `dsh` process is one run, and the
  * projection records the process's working directory — the run dir when the stage has no
  * workdir of its own, the task's workdir when it does — so the match is on `process.cwd()`,
  * with the run dir as the fallback spelling of the same fact. */
 function findSessionFile(run) {
-  if (sessionSearched) return sessionFile;
-  sessionSearched = true;
+  if (sessionFile) return sessionFile;
+  const now = Date.now();
+  if (now - lastScanAt < RESCAN_MS) return null;
+  lastScanAt = now;
   const home = process.env.DSH_HOME;
   const dir = home ? join(home, 'storages', 'session_projcache', 'sessions') : '';
   if (!dir || !existsSync(dir)) return null;
@@ -99,8 +109,24 @@ export function tokenUsage(run) {
 export function usage(run) {
   if (!run || !run.inRun || !run.dir) return null;
   const out = { tool_calls: toolCalls, ...tokenUsage(run) };
+  if (guardBlocks > 0) {
+    out.guard_blocks = guardBlocks;
+    out.guard_block_top = [...guardReasons.entries()]
+      .sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([reason, count]) => ({ reason, count }));
+  }
   for (const k of Object.keys(out)) if (out[k] === null) delete out[k];
   return out;
+}
+
+/** One policy denial, seen by the posture guard. Counted and re-published like a tool
+ * call — the run's struggle telemetry is the denials it kept hitting, not just the
+ * calls it made. */
+export function noteGuardBlock(run, reason) {
+  guardBlocks += 1;
+  const key = String(reason ?? '?').slice(0, 120);
+  guardReasons.set(key, (guardReasons.get(key) ?? 0) + 1);
+  writeUsage(run);
 }
 
 /** Persist the current measurement where the kernel looks for it. Best-effort: telemetry
@@ -119,4 +145,12 @@ export function writeUsage(run) {
 export function noteToolCall(run) {
   toolCalls += 1;
   writeUsage(run);
+}
+
+/** Last-chance flush: a body that made no tool call after its session projection appeared
+ * would otherwise leave usage.json at its apply()-time (tokenless) state. `exit` is the
+ * last synchronous moment; the write is the same best-effort path as always. */
+export function flushOnExit(run) {
+  if (!run) return;
+  process.on('exit', () => writeUsage(run));
 }

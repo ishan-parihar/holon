@@ -157,7 +157,8 @@ def cmd_supervisor(args, k):
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
                      watchdog_every_s=float(cfg.get("watchdog_every_s", 0))
-                     or _armed_watchdog_s())
+                     or _armed_watchdog_s(),
+                     state_fn=lambda: {"writer": writer.stats()})
     install_signal_handlers(sup, hard_stop_s=float(cfg.get("shutdown_hard_s", 75)))
     try:
         out = sup.run(max_seconds=args.max_seconds or None)
@@ -297,10 +298,36 @@ def cmd_supervisor_status(args, k):
             "watchdog_ok": len(watchdog_present) == len(WATCHDOG_UNITS),
             "supervised_children": children,
             "legacy_units_present": legacy_present}
+    # The live saturation snapshot (observability phase 1): pool occupancy, KernelWriter
+    # queue/flush latency, tick phases, DB/WAL sizes and write-lock contention — the
+    # daemon's own `state.json` when it is running, the on-disk half regardless. A
+    # status read must never fail on it, so every source degrades to absent, not error.
+    try:
+        from holon.execution import runtime_log
+        rows["runtime"] = runtime_log.saturation(k.home)
+    except Exception as e:
+        rows["runtime"] = {"error": f"{type(e).__name__}: {e}"}
+    rt = rows["runtime"]
+    pool = rt.get("pool") or {}
+    writer = rt.get("writer") or {}
+    tick = rt.get("tick") or {}
+    dbb = rt.get("db_bytes") or {}
     _out(args, rows, "\n".join(
         [f"holon.service installed: {installed}  ({dest / 'holon.service'})",
          f"holon-watchdog N-1 survivor: {'present' if rows['watchdog_ok'] else 'ABSENT'}"
          f"  ({', '.join(watchdog_present) or 'none'})",
          f"supervised child subsystems: {', '.join(children) or 'none'}",
          f"legacy units still present: {', '.join(legacy_present) or 'none'}",
+         (f"pool: {pool.get('active', '?')}/{pool.get('max_workers', '?')} active, "
+          f"{pool.get('queued', '?')} queued, {pool.get('timed_out', 0)} timeouts"
+          if pool else "pool: no live snapshot (daemon not running or state not yet written)"),
+         (f"writer: {writer.get('queue_depth', '?')} queued, "
+          f"flush p95 {writer.get('flush_p95_ms', '?')}ms"
+          if writer else "writer: no live snapshot"),
+         (f"tick: last ok {tick.get('completed_ok_at')}, "
+          f"duration {tick.get('duration_ms', '?')}ms"
+          + (f", error: {str(tick.get('error'))[:80]}" if tick.get("error") else "")
+          if tick.get("completed_ok_at") or tick.get("error") else "tick: none recorded"),
+         (f"db: work.db {dbb.get('work.db')}B, wal {dbb.get('work.db-wal')}B"
+          if dbb.get("work.db") is not None else "db: sizes unavailable"),
          "systemctl not on PATH: file state only" if not have else "systemctl available"]))

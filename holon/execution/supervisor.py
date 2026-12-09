@@ -32,6 +32,7 @@ Nothing here is a daemon package: the whole thing is `subprocess`, `socket`,
 
 from __future__ import annotations
 
+import collections
 import concurrent.futures as _futures
 import os
 import queue
@@ -348,6 +349,13 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
     """
     run = prepared["run"]
     started = time.time()
+    # One structured line per body, start and finish: the runtime log's run-level view
+    # joins on trace_id/run without parsing driver.log (observability phase 1).
+    from holon.execution import runtime_log
+    _home = prepared.get("home")
+    if _home:
+        runtime_log.emit(_home, "run_started", run=run, trace_id=prepared.get("trace_id"),
+                         dept=prepared.get("dept"))
     log_dir = Path(prepared.get("result_path", "")).parent if prepared.get("result_path") else None
     log = (log_dir / "driver.log") if log_dir else None
     if log is not None:
@@ -393,6 +401,10 @@ def run_prepared(prepared: dict, *, heartbeat: Callable[[], None] | None = None,
         exit_code = proc.wait()
     finally:
         stop.set()
+    if _home:
+        runtime_log.emit(_home, "run_finished", run=run, trace_id=prepared.get("trace_id"),
+                         dept=prepared.get("dept"), exit_code=exit_code, timed_out=timed_out,
+                         duration_s=round(time.time() - started, 3), pid=pid)
     return RunOutcome(run=run, exit_code=exit_code, timed_out=timed_out, pid=pid,
                       started_at=started, finished_at=time.time())
 
@@ -416,6 +428,14 @@ class WorkerPool:
         self._sem_lock = threading.Lock()
         self._inflight: set[_futures.Future] = set()
         self._inflight_lock = threading.Lock()
+        # Saturation counters (observability phase 1): submitted/completed/failed/
+        # timed_out are cumulative for the daemon's life; `active`/`max_active` are the
+        # pool's real occupancy. `queued` is derived — submitted minus everything the
+        # pool has already resolved or is running.
+        self._stats_lock = threading.Lock()
+        self._active = 0
+        self._stats = {"submitted": 0, "completed": 0, "failed": 0, "timed_out": 0,
+                       "max_active": 0}
 
     def _dept_sem(self, dept: str) -> threading.Semaphore | None:
         if not self.per_dept_fairness:
@@ -423,16 +443,44 @@ class WorkerPool:
         with self._sem_lock:
             return self._dept_sems.setdefault(dept, threading.Semaphore(self.per_dept_fairness))
 
+    def stats(self) -> dict:
+        """The pool's live counters for `runtime/state.json` and `supervisor status`."""
+        with self._stats_lock:
+            s = dict(self._stats)
+            active = self._active
+        resolved = s["completed"] + s["failed"]
+        s.update({"active": active, "queued": max(0, s["submitted"] - resolved - active),
+                  "max_workers": self.max_workers})
+        return s
+
     def submit(self, prepared: dict, *, dept: str | None = None,
                heartbeat: Callable[[], None] | None = None) -> "_futures.Future":
         sem = self._dept_sem(dept) if dept else None
 
         def _run():
-            if sem is not None:
-                with sem:
-                    return run_prepared(prepared, heartbeat=heartbeat)
-            return run_prepared(prepared, heartbeat=heartbeat)
+            with self._stats_lock:
+                self._active += 1
+                self._stats["max_active"] = max(self._stats["max_active"], self._active)
+            try:
+                if sem is not None:
+                    with sem:
+                        outcome = run_prepared(prepared, heartbeat=heartbeat)
+                else:
+                    outcome = run_prepared(prepared, heartbeat=heartbeat)
+                with self._stats_lock:
+                    self._stats["completed"] += 1
+                    self._stats["timed_out"] += 1 if outcome.timed_out else 0
+                return outcome
+            except Exception:
+                with self._stats_lock:
+                    self._stats["failed"] += 1
+                raise
+            finally:
+                with self._stats_lock:
+                    self._active -= 1
 
+        with self._stats_lock:
+            self._stats["submitted"] += 1
         fut = self._ex.submit(_run)
         with self._inflight_lock:
             self._inflight.add(fut)
@@ -490,6 +538,12 @@ class KernelWriter:
         self._thread: threading.Thread | None = None
         self.processed = 0
         self.errors = 0
+        # Flush telemetry (observability phase 1): per-item wall time on the consumer
+        # thread, kept as a bounded reservoir so p50/p95 are honest without storing
+        # every sample forever.
+        self._latencies: "collections.deque[float]" = collections.deque(maxlen=512)
+        self._lat_max_ms = 0.0
+        self._stats_lock = threading.Lock()
 
     # producers — any thread
     def heartbeat(self, run_id: str) -> None:
@@ -544,12 +598,26 @@ class KernelWriter:
                 self._kernel = Kernel(self._home(), actor=self.actor or "kernel", readonly=False)
         return self._kernel
 
+    def stats(self) -> dict:
+        """Queue depth and flush latency for `runtime/state.json` / `supervisor status`."""
+        lat = sorted(self._latencies)
+
+        def _pct(p: float) -> float | None:
+            if not lat:
+                return None
+            return round(lat[min(len(lat) - 1, int(len(lat) * p))], 1)
+
+        return {"queue_depth": self._q.qsize(), "processed": self.processed,
+                "errors": self.errors, "flush_p50_ms": _pct(0.50),
+                "flush_p95_ms": _pct(0.95), "flush_max_ms": round(self._lat_max_ms, 1) or None}
+
     def _loop(self) -> None:
         while True:
             item = self._q.get()
             if item is self._STOP:
                 return
             kind = item[0]
+            _t0 = time.monotonic()
             try:
                 k = self._ensure_kernel()
                 if kind == "heartbeat":
@@ -564,6 +632,11 @@ class KernelWriter:
             except Exception as e:
                 self.errors += 1
                 self._log(f"kernel writer {kind} {item[1:]} failed: {e}")
+            finally:
+                ms = (time.monotonic() - _t0) * 1000.0
+                with self._stats_lock:
+                    self._latencies.append(ms)
+                    self._lat_max_ms = max(self._lat_max_ms, ms)
 
     @staticmethod
     def _finish(k, run_id: str, exit_code: int,
@@ -634,7 +707,7 @@ class Supervisor:
                  dispatch_fn: Callable[[], list] | None = None,
                  code_root: str | Path | None = None, tick_every_s: float = 120.0,
                  drain_timeout_s: float = 30.0, drift_check_s: float = 10.0,
-                 watchdog_every_s: float = 0.0):
+                 watchdog_every_s: float = 0.0, state_fn: Callable[[], dict] | None = None):
         self.home = Path(home)
         self.cm = child_manager
         self.pool = pool or WorkerPool()
@@ -654,6 +727,11 @@ class Supervisor:
         self.reloads = 0
         self._shutdown_deadline: float | None = None
         self._run_finished = False
+        # `state_fn` contributes daemon-local counters the snapshot cannot see from a
+        # second process (the KernelWriter's queue/flush latency) — `supervisor status`
+        # merges it with the on-disk half in `runtime_log.saturation`.
+        self.state_fn = state_fn
+        self._last_state = 0.0
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -707,7 +785,8 @@ class Supervisor:
         self._shutdown_deadline = None
         self._run_finished = False
         self.events.append({"event": "started_children", "children": started})
-        self._stamp_clock()
+        # No liveness stamp here: `.clock/last_tick` means "a tick COMPLETED", and none has —
+        # stamping at boot is the same lie the pre-sweep stamp told (observability phase 1).
         self._last_tick = time.monotonic()
         notify_ready()
         notify_status(f"supervising {len(self.cm.children)} children")
@@ -722,10 +801,27 @@ class Supervisor:
                     self.events.append(ev)
                 if self.tick_fn is not None and now - self._last_tick >= self.tick_every_s:
                     self._last_tick = now
-                    self._stamp_clock()
+                    # TRUTHFUL HEARTBEAT: the liveness stamp moves only after `tick_fn`
+                    # returns — stamping BEFORE it is what let a tick that died mid-sweep
+                    # read as alive (`.clock/tick_state.json` records the same split inside
+                    # the kernel; this covers a `tick_fn` that is not `Kernel.tick`).
                     try:
+                        _t0 = time.monotonic()
                         self.tick_fn()
+                        self._stamp_clock()
+                        try:
+                            from holon.execution import runtime_log
+                            runtime_log.emit(self.home, "tick", ok=True,
+                                             duration_ms=round((time.monotonic() - _t0) * 1000, 1))
+                        except Exception:
+                            pass
                     except Exception as e:  # a tick fault must not kill the daemon
+                        try:
+                            from holon.execution import tick_state, runtime_log
+                            tick_state.mark_failed(self.home, e)
+                            runtime_log.emit(self.home, "tick", ok=False, error=str(e)[:300])
+                        except Exception:
+                            pass
                         self.events.append({"event": "tick_fault", "error": str(e)})
                     # claim + prepare ready dispatches and run them through the pool
                     if self.dispatch_fn is not None:
@@ -740,6 +836,9 @@ class Supervisor:
                 if self.drift_check_s and now - self._last_drift >= self.drift_check_s:
                     self._last_drift = now
                     self._maybe_reload()
+                if now - self._last_state >= 5.0:
+                    self._last_state = now
+                    self._write_state()
                 if deadline is not None and now >= deadline:
                     break
                 self._stop.wait(0.2)
@@ -760,6 +859,23 @@ class Supervisor:
         return {"children": list(self.cm.children), "events": self.events,
                 "reloads": self.reloads, "dispatched": len(self.dispatched),
                 "broken": [n for n, c in self.cm.children.items() if c.broken]}
+
+    def _write_state(self) -> None:
+        """Refresh `execution/runtime/state.json`: pool + writer counters (daemon-local)
+        merged with the on-disk half (DB/WAL sizes, contention, tick phases) that a second
+        process can also read. Best-effort — a snapshot must never fault the loop."""
+        try:
+            from holon.execution import runtime_log
+            extra: dict = {"pool": self.pool.stats()}
+            if self.state_fn is not None:
+                try:
+                    got = self.state_fn() or {}
+                    extra.update(got)
+                except Exception:
+                    pass
+            runtime_log.write_state(self.home, runtime_log.saturation(self.home, extra=extra))
+        except Exception:
+            pass
 
     def _record_dispatch(self, fut: "_futures.Future") -> None:
         """A pool worker finished: capture its outcome (the run's exit is recorded)."""
@@ -792,7 +908,7 @@ class Supervisor:
                     pass
             child.proc = None
         self.cm.start_all()
-        self._stamp_clock()
+        # No stamp on reload either: children restarting is not a completed tick.
 
     def _checkpoint_wal(self) -> None:
         """Checkpoint the work.db WAL back into the main file on shutdown."""

@@ -155,8 +155,9 @@ class Work:
 
     # ── primitives ────────────────────────────────────────────────────────
     def _event(self, entity: str, entity_id: str, frm: str | None, to: str | None, note: str | None = None,
-               actor: str | None = None) -> None:
-        log_event(self.conn, entity, entity_id, frm, to, actor or self.actor or "kernel", note)
+               actor: str | None = None, trace_id: str | None = None) -> None:
+        log_event(self.conn, entity, entity_id, frm, to, actor or self.actor or "kernel", note,
+                  trace_id=trace_id)
 
     def _set(self, node_id: str, to: str, note: str | None = None, actor: str | None = None, **cols: Any) -> dict:
         node = self.get(node_id)
@@ -168,7 +169,8 @@ class Work:
         sets = "".join(f", {k}=?" for k in cols)
         self.conn.execute(f"UPDATE tasks SET status=?, updated_at=?{sets} WHERE id=?",
                           (to, now(), *cols.values(), node_id))
-        self._event("task", node_id, node["status"], to, note, actor)
+        self._event("task", node_id, node["status"], to, note, actor,
+                    trace_id=node.get("root_id") or node_id)
         node.update(status=to, **cols)
         return node
 
@@ -418,7 +420,8 @@ class Work:
             # Why this node is blocked: a stale plan, a sub-task that failed, or -- for a
             # materialized operation step -- the conditional edge it waits behind.
             self.conn.execute("UPDATE tasks SET blocked_reason=? WHERE id=?", (blocked_reason, tid))
-        self._event("task", tid, None, status, f"work from {source}" + (f", blocked on {len(pending)}" if pending else ""))
+        self._event("task", tid, None, status, f"work from {source}" + (f", blocked on {len(pending)}" if pending else ""),
+                    trace_id=tid)
         work = self.get(tid)
         if status == "open" and expand:
             self._expand(work)
@@ -510,7 +513,8 @@ class Work:
             self.conn.execute("INSERT INTO task_needs VALUES (?,?)", (sid, x))
         if cols:
             self.conn.execute(f"UPDATE tasks SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?", (*cols.values(), sid))
-        self._event("task", sid, None, "ready", f"{stage} stage of {work['id']}")
+        self._event("task", sid, None, "ready", f"{stage} stage of {work['id']}",
+                    trace_id=work.get("root_id") or work["id"])
         return self.get(sid)
 
     def _performs(self, employee_id: str, stage: str) -> bool:
@@ -692,10 +696,11 @@ class Work:
         rid, ts = new_id("run"), now()
         self.conn.execute(
             "INSERT INTO runs (id, task_id, kind, employee_id, driver, attempt, lease_until, heartbeat_at, started_at,"
-            " token_hash) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " token_hash, trace_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (rid, node["id"], node["stage"], who.id, driver, node["attempt"], _lease(vocab.LEASE_S[node["stage"]]),
-             ts, ts, token_hash))
-        self._event("run", rid, None, "running", f"{node['stage']} {node['id']}", actor=who.ref or self.actor)
+             ts, ts, token_hash, node.get("root_id") or node["id"]))
+        self._event("run", rid, None, "running", f"{node['stage']} {node['id']}",
+                    actor=who.ref or self.actor, trace_id=node.get("root_id") or node["id"])
         return self.get_run(rid)
 
     def _close_run(self, run_id: str, status: str, exit_code: int | None = None, **metrics: Any) -> dict:
@@ -761,7 +766,24 @@ class Work:
                 cls = "command_error"
             self.conn.execute("UPDATE runs SET failure_class=?, failure_evidence=? WHERE id=?",
                               (cls, (evidence or "")[:2000] or None, run_id))
-        self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None)
+        # THE FAILURE DIGEST, WRITTEN WHILE THE LOG IS STILL THERE. `gc` collects the run
+        # directory of closed work; without this row the class outlives the log it was read
+        # from and `failure.evidence_lost` is the only answer left. Written for every terminal
+        # failure status — `crashed`/`abandoned` included, which never reach the classifier —
+        # and coalesced so a digest already recorded (a backfill, a re-close) is never rewritten.
+        if status in ("failed", "timeout", "crashed", "abandoned"):
+            try:
+                node = self.get(run["task_id"])
+                digest = failure.run_digest(
+                    run.get("log_path"), exit_code=exit_code, stage=run.get("kind"),
+                    driver=run.get("driver"), lane=node.get("lane"), ended_at=ended,
+                    failure_class=cls, failure_evidence=evidence)
+                self.conn.execute("UPDATE runs SET failure_digest=coalesce(failure_digest, ?)"
+                                  " WHERE id=?", (_dumps(digest), run_id))
+            except Exception:
+                pass   # telemetry must never be the reason a close fails
+        self._event("run", run_id, "running", status, actor=f"emp:{run['employee_id']}" if run["employee_id"] else None,
+                    trace_id=run.get("trace_id"))
         # AFTER the class is written: `_record_automation_outcome` reads `runs.failure_class`, so
         # it has to run second.
         self._record_automation_outcome(run, status)
@@ -774,7 +796,8 @@ class Work:
                 self.run_terminated(run_id)
             except Exception as e:      # the run still ended; the leak is reported, not hidden
                 self._event("run", run_id, None, None,
-                            f"budget release failed: {type(e).__name__}: {e}")
+                            f"budget release failed: {type(e).__name__}: {e}",
+                            trace_id=run.get("trace_id"))
         return run
 
     def _record_automation_outcome(self, run: dict, status: str) -> None:
@@ -914,6 +937,30 @@ class Work:
     def set_run_paths(self, run_id: str, brief_path: str, log_path: str) -> None:
         with write_txn(self.conn):
             self.conn.execute("UPDATE runs SET brief_path=?, log_path=? WHERE id=?", (brief_path, log_path, run_id))
+
+    def set_run_telemetry(self, run_id: str, data: dict) -> None:
+        """Merge per-run observability fields into `runs.telemetry` (0046).
+
+        One JSON column, one writer: producers (`Kernel._collect_run_telemetry`, the swept-usage
+        recovery) pass the fields they measured; a later call with the same keys overwrites them,
+        and keys it does not name are kept — so the submit path and the sweep can each contribute
+        without either erasing the other's reading.
+        """
+        if not data:
+            return
+        with write_txn(self.conn):
+            row = self.conn.execute("SELECT telemetry FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None:
+                return
+            try:
+                old = json.loads(row["telemetry"]) if row["telemetry"] else {}
+            except ValueError:
+                old = {}
+            if not isinstance(old, dict):
+                old = {}
+            old.update({k: v for k, v in data.items() if v is not None})
+            self.conn.execute("UPDATE runs SET telemetry=? WHERE id=?",
+                              (_dumps(old), run_id))
 
     def set_run_usage(self, run_id: str, tokens_in: int | None, tokens_out: int | None, cost: float | None,
                       tool_calls: int | None = None, duration_s: float | None = None,

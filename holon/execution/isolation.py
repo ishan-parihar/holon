@@ -116,6 +116,18 @@ def handle_broker(conn: socket.socket, home: str, allowed_uids: set[int]) -> Non
             return
         if req is None:
             return
+        # ONE STRUCTURED LINE PER BROKER CALL (observability phase 1): the worker's
+        # HOLON_TRACE_ID is the causal join from the run to every organization call it
+        # makes — without it a broker request is an untraceable mutation. Best-effort:
+        # telemetry must never be the reason a request fails.
+        try:
+            from holon.execution import runtime_log
+            _env = req.get("env") or {}
+            runtime_log.emit(home, "broker_call",
+                             trace_id=_env.get("HOLON_TRACE_ID"),
+                             argv=" ".join(str(a) for a in list(req.get("argv") or [])[:8])[:200])
+        except Exception:
+            pass
         # A BROKER THAT HAS BEEN RUNNING SINCE BEFORE A CODE CHANGE ANSWERS WITH THE OLD CODE,
         # AND NOTHING SAID SO. Measured live 2026-11-23: the broker had been up since 11-17, and
         # `repair` entered `contract.SPECS` on 11-18 -- so for 5.6 days every repair submission
@@ -302,7 +314,10 @@ def forward(argv: list[str], address: str) -> int:
             token = a[len("--token="):]
     token = env_run_token(token)
     req = {"argv": argv, "token": token, "key": env_employee_key(), "files": _client_files(argv),
-           "stdin": sys.stdin.read() if "-" in argv else ""}
+           "stdin": sys.stdin.read() if "-" in argv else "",
+           # The causal id only — never the environment: the broker logs it against the
+           # call so a run's organization mutations join back to `runs.trace_id` (0046).
+           "env": {"HOLON_TRACE_ID": os.environ.get("HOLON_TRACE_ID") or ""}}
     try:
         with connect(address, timeout=300) as s, s.makefile("rb") as f:
             _send(s, req)

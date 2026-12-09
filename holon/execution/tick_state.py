@@ -1,0 +1,93 @@
+"""The tick's truthful liveness record: `.clock/tick_state.json`.
+
+`.clock/last_tick` says when the last tick STARTED looking alive — the supervisor stamped it
+before `tick_fn` ran, so a tick that died mid-sweep still left a fresh stamp and the half-dead
+outage (`9cf1682`) read as healthy for as long as the ticks kept failing. This module records
+the split the stamp could not: when the last tick STARTED, when one last COMPLETED OK, how long
+it took, what it died on, and where the time went.
+
+Three writers, all best-effort (telemetry must never be the reason a tick fails):
+
+- `mark_started` — top of `Kernel.tick`, under the tick lock;
+- `mark_completed` — the tick returned;
+- `mark_failed` — the tick raised (the daemon's `tick_fault` path calls it for a non-kernel
+  `tick_fn` too).
+
+Readers: `doctor.heartbeat_age_minutes` (the completed stamp is the liveness truth) and doctor's
+`heartbeat.tick` check (a `started` that keeps advancing while `completed_ok` freezes, or an
+error that persists, is the outage shape the single stamp could not see).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+_STATE = "tick_state.json"
+
+
+def _path(home) -> Path:
+    root = home.root if hasattr(home, "root") else Path(home)
+    return root / ".clock" / _STATE
+
+
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path: Path, state: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, separators=(",", ":")))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def read(home) -> dict[str, Any]:
+    """The last recorded tick state, or {} when none exists / it is unreadable."""
+    return _read(_path(home))
+
+
+def mark_started(home, *, monotonic: float | None = None) -> None:
+    """A tick is beginning. Keeps the previous completion record — the whole point is that
+    `completed_ok_at` does NOT move here."""
+    path = _path(home)
+    state = _read(path)
+    state["started_at"] = time.time()
+    state["started_mono"] = monotonic if monotonic is not None else time.monotonic()
+    _write(path, state)
+
+
+def mark_completed(home, phases: dict[str, float] | None = None,
+                   duration_ms: float | None = None) -> None:
+    """A tick finished its sweep. `phases` maps phase name -> milliseconds."""
+    path = _path(home)
+    state = _read(path)
+    now = time.time()
+    state["completed_ok_at"] = now
+    state["completed_mono"] = time.monotonic()
+    if duration_ms is not None:
+        state["duration_ms"] = round(duration_ms, 1)
+    state["error"] = None
+    if phases:
+        state["phases"] = {k: round(float(v), 1) for k, v in phases.items()}
+    _write(path, state)
+
+
+def mark_failed(home, error: BaseException | str) -> None:
+    """A tick raised. `completed_ok_at` stays where it was — that is the signal."""
+    path = _path(home)
+    state = _read(path)
+    state["started_at"] = state.get("started_at") or time.time()
+    state["error"] = f"{type(error).__name__}: {error}" if not isinstance(error, str) else error[:500]
+    state["failed_at"] = time.time()
+    _write(path, state)

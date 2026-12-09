@@ -191,6 +191,45 @@ def _memory_log_plan(k, r: dict, now: datetime) -> dict:
     return out
 
 
+def _preserve_failure_digests(k, run_ids: list[str]) -> int:
+    """Write `runs.failure_digest` for every failed run about to lose its directory.
+
+    `_close_run` writes the digest when a run ends, but runs closed before 0046 — and any close
+    path that could not read the log — arrive here with the column still NULL and the evidence
+    inside the directory this function is about to delete. This is the backstop: one bounded
+    digest per run, coalesced (an existing digest is never rewritten), and best-effort per run
+    so one unreadable log cannot stop the collection it was meant to survive.
+    """
+    from holon.execution import failure as _failure
+    from holon.core.db import write_txn
+    done = 0
+    for rid in run_ids:
+        try:
+            row = k.wconn.execute(
+                "SELECT r.status, r.exit_code, r.kind, r.driver, r.ended_at, r.log_path,"
+                " r.failure_class, r.failure_evidence, r.failure_digest, t.lane"
+                " FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id=?", (rid,)).fetchone()
+            if row is None or row["failure_digest"] or row["status"] not in (
+                    "failed", "timeout", "crashed", "abandoned"):
+                continue
+            digest = _failure.run_digest(
+                row["log_path"], exit_code=row["exit_code"], stage=row["kind"],
+                driver=row["driver"], lane=row["lane"], ended_at=row["ended_at"],
+                failure_class=row["failure_class"], failure_evidence=row["failure_evidence"])
+            with write_txn(k.wconn):
+                k.wconn.execute("UPDATE runs SET failure_digest=? WHERE id=? AND failure_digest IS NULL",
+                                (db_dumps(digest), rid))
+            done += 1
+        except Exception:
+            continue
+    return done
+
+
+def db_dumps(v) -> str | None:
+    import json as _json
+    return _json.dumps(v, ensure_ascii=False) if v is not None else None
+
+
 def apply(k, p: dict, force: bool = False) -> dict:
     """Delete what `plan` said. Refuses without a recent backup — old data is the only copy
     of what the organization learned; `--force` is the Chair's call to make anyway."""
@@ -204,6 +243,7 @@ def apply(k, p: dict, force: bool = False) -> dict:
             f"--force to collect anyway — with no recent backup the only copy of what this deletes is "
             f"the disk it lives on, which doctor's `backup.same_device` already warns about")
     removed, kept = 0, 0
+    _preserve_failure_digests(k, [item["run"] for item in p["run_dirs"]])
     for item in p["run_dirs"]:
         d = Path(item["dir"])
         if item["keep"]:
