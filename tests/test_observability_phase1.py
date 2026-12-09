@@ -328,6 +328,21 @@ class RuntimeLogAndSaturation(KernelCase):
         self.assertIsNotNone(s["flush_p50_ms"])
         self.assertEqual(len(seen), 1)
 
+    def test_runtime_artifacts_accept_a_bare_path_home(self):
+        """The supervisor holds `k.home.root` — a Path whose `.root` attribute is the
+        FILESYSTEM root. runtime_log/tick_state must not read that as the instance:
+        measured live 2026-12-09, `state.json`/`runtime.jsonl` never appeared because
+        every write was silently swallowed resolving `/execution/runtime`."""
+        from holon.execution import runtime_log, tick_state
+        bare = Path(self.k.home.root)          # exactly what Supervisor stores
+        tick_state.mark_completed(bare, {"salvage_ms": 1.0}, 3.0)
+        self.assertTrue((bare / ".clock" / "tick_state.json").exists())
+        runtime_log.emit(bare, "probe", ok=True)
+        runtime_log.write_state(bare, {"pool": {"active": 0}})
+        self.assertTrue((bare / "execution" / "runtime" / "state.json").exists())
+        self.assertTrue((bare / "execution" / "runtime" / "logs" / "runtime.jsonl").exists())
+        self.assertEqual(runtime_log.read_state(bare)["pool"]["active"], 0)
+
     def test_supervisor_status_reports_the_runtime_snapshot(self):
         from holon.execution import runtime_log
         runtime_log.write_state(self.k.home, {"pool": {"active": 1, "max_workers": 4}})
