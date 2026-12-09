@@ -30,7 +30,12 @@ _STATE = "tick_state.json"
 
 
 def _path(home) -> Path:
-    root = home.root if hasattr(home, "root") else Path(home)
+    # Same Home-vs-Path trap as runtime_log._home_root: a bare Path's `.root` is the
+    # filesystem root, not the instance — the supervisor passes `k.home.root` itself.
+    if isinstance(home, (str, Path)):
+        root = Path(home)
+    else:
+        root = Path(home.root)
     return root / ".clock" / _STATE
 
 

@@ -30,7 +30,13 @@ _LOG = "runtime.jsonl"
 
 
 def _home_root(home) -> Path:
-    return home.root if hasattr(home, "root") else Path(home)
+    # `home` arrives as a Home (kernel paths) or a bare Path/str (the supervisor keeps
+    # `k.home.root`). `Path.root` is the FILESYSTEM root — reading it as the instance
+    # root silently pointed every runtime artifact at `/` (measured live 2026-12-09:
+    # state.json never appeared until the distinction was made).
+    if isinstance(home, (str, Path)):
+        return Path(home)
+    return Path(home.root)
 
 
 def runtime_dir(home) -> Path:
