@@ -440,6 +440,28 @@ def trace(k, ident: str, *, since: str | None = None, until: str | None = None,
     return out
 
 
+def _fmt_bytes(n) -> str:
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return "?"
+
+
+def _fmt_ts(ts) -> str:
+    """Render an epoch float or ISO string as ISO; pass through what we cannot read."""
+    if isinstance(ts, (int, float)):
+        try:
+            return _iso(datetime.fromtimestamp(float(ts), timezone.utc))
+        except (OverflowError, OSError, ValueError):
+            return str(ts)
+    return str(ts) if ts else "-"
+
+
 def _fmt_age(ts) -> str:
     age = _age_h(ts)
     if age is None:
@@ -803,8 +825,15 @@ def observe_summary(k) -> dict:
     except Exception as e:
         refusals = {"error": f"{type(e).__name__}: {e}"}
     evo = _evolution_view(k, days=7)
-    daemon_alive = (pool.get("state_age_s") is not None
-                    and pool["state_age_s"] < 30)
+    svc = units.get("holon.service")
+    # state.json is rewritten every supervise pass (~5s) but a tick holds the loop
+    # for minutes, so freshness alone is not liveness: the unit state is, with a
+    # 15-minute telemetry-freshness floor for daemons systemd does not manage.
+    ages = [a for a in (pool.get("state_age_s"), tick.get("completed_age_s"))
+            if isinstance(a, (int, float))]
+    fresh = bool(ages) and min(ages) < 900
+    managed = svc in ("active", "activating", "inactive", "failed", "deactivating")
+    daemon_alive = svc in ("active", "activating") or (not managed and fresh)
     return {
         "planes": {
             "daemon": {"state_age_s": pool.get("state_age_s"),
@@ -858,7 +887,7 @@ def observe_runs(k, *, dept: str | None = None, driver: str | None = None,
 # ── human renderers for observe ──────────────────────────────────────────────
 def observe_summary_text(data: dict) -> str:
     p = data.get("planes") or {}
-    pl = p.get("pool") or {}
+    pl = data.get("pool") or {}
     pool = pl.get("pool") or {}
     writer = pl.get("writer") or {}
     dbb = pl.get("db_bytes") or {}
@@ -868,16 +897,16 @@ def observe_summary_text(data: dict) -> str:
     units = ((p.get("daemon") or {}).get("units")) or {}
     lines = [
         f"daemon: {'alive' if (p.get('daemon') or {}).get('alive') else 'STALE/DOWN'}"
-        f"  (state {pl.get('state_age_s')}s old)",
+        f"  (state {(p.get('daemon') or {}).get('state_age_s')}s old)",
         "units:   " + (", ".join(f"{u.split('.')[-2] if u.count('.')>1 else u}={s}"
                                  for u, s in units.items()) or "systemctl unavailable"),
-        f"tick:    completed_ok {tick.get('completed_ok_at') or '-'}"
+        f"tick:    completed_ok {_fmt_ts(tick.get('completed_ok_at'))}"
         + (f" ({tick.get('completed_age_s')}s ago)" if tick.get("completed_age_s") is not None else "")
         + (f"  ERROR: {str(tick.get('error'))[:90]}" if tick.get("error") else ""),
         f"pool:    {pool.get('active', '?')}/{pool.get('max_workers', '?')} active, "
         f"{pool.get('queued', '?')} queued, {pool.get('timed_out', 0)} timeouts"
         f"  writer q={writer.get('queue_depth', '?')} p95={writer.get('flush_p95_ms', '?')}ms",
-        f"db:      work.db {dbb.get('work.db')}B wal {dbb.get('work.db-wal')}B"
+        f"db:      work.db {_fmt_bytes(dbb.get('work.db'))} wal {_fmt_bytes(dbb.get('work.db-wal'))}"
         f"  busy={cont.get('busy_events', 0)}",
         f"notify:  seq {nt.get('notify_seq')} of {nt.get('events_top')} (lag {nt.get('lag')})"
         f"  last sent {_fmt_age(nt.get('last_sent_at'))} ago"
@@ -902,9 +931,9 @@ def observe_summary_text(data: dict) -> str:
 def observe_tick_text(data: dict) -> str:
     st = data.get("tick_state") or {}
     lines = [
-        f"tick_state: started {st.get('started_at') or '-'}"
+        f"tick_state: started {_fmt_ts(st.get('started_at'))}"
         + (f" ({data.get('started_age_s')}s ago)" if data.get("started_age_s") is not None else ""),
-        f"            completed_ok {st.get('completed_ok_at') or '-'}"
+        f"            completed_ok {_fmt_ts(st.get('completed_ok_at'))}"
         + (f" ({data.get('completed_age_s')}s ago)" if data.get("completed_age_s") is not None else ""),
         f"            duration {st.get('duration_ms', '-')}ms"
         + (f"  error: {st.get('error')}" if st.get("error") else ""),
@@ -981,7 +1010,8 @@ def observe_pool_text(data: dict) -> str:
         f"writer: queue_depth {writer.get('queue_depth', '?')}  processed {writer.get('processed', '?')}"
         f"  errors {writer.get('errors', '?')}  flush p50/p95/max "
         f"{writer.get('flush_p50_ms')}/{writer.get('flush_p95_ms')}/{writer.get('flush_max_ms')}ms",
-        f"db: work.db {dbb.get('work.db')}B  wal {dbb.get('work.db-wal')}B  shm {dbb.get('work.db-shm')}B",
+        f"db: work.db {_fmt_bytes(dbb.get('work.db'))}  wal {_fmt_bytes(dbb.get('work.db-wal'))}"
+        f"  shm {_fmt_bytes(dbb.get('work.db-shm'))}",
         f"contention: busy_events {cont.get('busy_events', 0)}  "
         f"max_wait {cont.get('max_wait_ms', 0)}ms  total_wait {cont.get('total_wait_ms', 0)}ms",
         f"runtime last hour: {rh.get('records', 0)} record(s) "
@@ -990,7 +1020,7 @@ def observe_pool_text(data: dict) -> str:
     tick = data.get("tick") or {}
     phases = (tick.get("phases") or {})
     if tick.get("completed_ok_at") or phases:
-        lines.append(f"tick: completed_ok {tick.get('completed_ok_at')}  "
+        lines.append(f"tick: completed_ok {_fmt_ts(tick.get('completed_ok_at'))}  "
                      f"duration {tick.get('duration_ms')}ms  phases {phases}")
     return "\n".join(lines)
 
