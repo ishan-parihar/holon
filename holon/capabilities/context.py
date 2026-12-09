@@ -774,29 +774,35 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     for (title, body), cls in zip(b.sections, cls_of):
         block = f"\n## {title}\n\n{body}\n"
         remaining = section_budget - used
-        if remaining <= 200:
-            b.degraded.append(f"budget exhausted before '{title}'")
-            continue
         if cls == "protected":
             room = remaining
+            if room <= 40:
+                b.degraded.append(f"budget exhausted before '{title}'")
+                continue
         elif cls == "recall":
             room = min(recall_alloc - recall_used, remaining)
-            if room <= 200:
+            if room <= 40:
                 b.degraded.append(f"recall budget spent before '{title}'")
                 continue
         elif cls == "kb":
             room = min(kb_alloc - kb_used, remaining)
-            if room <= 200:
+            if room <= 40:
                 b.degraded.append(f"knowledge budget spent before '{title}'")
                 continue
         else:
+            if remaining <= 200:
+                b.degraded.append(f"budget exhausted before '{title}'")
+                continue
             room = min(other_allowance - other_used, remaining)
             if room <= 200:
                 b.degraded.append(f"reserved for recall before '{title}'")
                 continue
-        # `room` is always > 200 here, so `room - 40` is a positive index: a block that does
-        # not fit is clipped to a real prefix plus the marker, never kept whole by a negative
-        # slice (the 25,195/24,000 overflow this loop produced live on 2026-12-09).
+        # `room` is always > its floor here, so `room - 40` is a positive index: a block that
+        # does not fit is clipped to a real prefix plus the marker, never kept whole by a
+        # negative slice (the 25,195/24,000 overflow this loop produced live on 2026-12-09).
+        # A keep class may render a small-but-COMPLETE section: the 200-char floor belongs to
+        # stage material only — measured by the suite, a 150-char recall block whose family
+        # share was 172 was refused as "recall budget spent" while it fit whole.
         if len(block) > room:
             block = block[: room - 40] + "\n…[truncated to fit budget]\n"
             b.degraded.append(f"truncated '{title}'")
