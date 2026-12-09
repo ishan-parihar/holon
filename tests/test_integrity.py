@@ -3464,7 +3464,13 @@ class MarkdownTables(KernelCase):
         }
         broken: dict[str, list[str]] = {}
         for p in docs:
-            text = p.read_text(errors="replace")
+            try:
+                text = p.read_text(errors="replace")
+            except FileNotFoundError:
+                # A transient probe (tests/scrub-probe.md is written and unlinked by the scrub
+                # pack's own test) can enter the rglob snapshot and vanish before its turn --
+                # a file that no longer exists cannot carry a broken citation.
+                continue
             for m in re.finditer(r"`((?:docs|holon|adapters|scripts)/[A-Za-z0-9_@./-]+\.md)`", text):
                 rel = m.group(1)
                 if rel in outside or (repo / rel).exists():

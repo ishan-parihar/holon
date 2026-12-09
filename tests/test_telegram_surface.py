@@ -3171,9 +3171,9 @@ class TestEveryButtonReachesItsHandler(unittest.TestCase):
             return "holon plan failed (exit 3): not the Chair's grade to approve"
         k.run = refuse
         k.actor = lambda i: vocab.CHAIR
-        bot = Bot(api, k, Path("/tmp/holon-telegram-refused-offset"))
+        bot = Bot(api, k, _scratch("refused"))
         rid = "tsk_01M5QXZ6MY437S0VFQN1KVCW2Y"
-        bot.pending[1] = {"mode": "confirm", "data": f"act:approve:{rid}",
+        bot.pending[(1, None)] = {"mode": "confirm", "data": f"act:approve:{rid}",
                           "verb": "approve", "id": rid}
         self._tap(bot, f"act:approve:{rid}")
         body = "\n".join(self._texts(api))
