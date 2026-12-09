@@ -111,12 +111,26 @@ def fingerprint(workdir: str | None, writes: list[str] | None) -> str | None:
             if base is None:
                 continue
             p = base / p
-        if not p.exists():
-            parts.append(f"{t}=absent")
-        elif p.is_file():
-            parts.append(f"{t}={_hash_file(p)}")
-        elif p.is_dir():
-            parts.append(f"{t}={_hash_dir(p)}")
+        try:
+            if not p.exists():
+                parts.append(f"{t}=absent")
+            elif p.is_file():
+                parts.append(f"{t}={_hash_file(p)}")
+            elif p.is_dir():
+                # os.walk swallows an unreadable dir's scandir error and hashes it
+                # as empty -- probe readability first so a denied dir is a marker,
+                # not a false match against a genuinely empty one.
+                if not os.access(p, os.R_OK | os.X_OK):
+                    parts.append(f"{t}=unreadable")
+                else:
+                    parts.append(f"{t}={_hash_dir(p)}")
+        except OSError:
+            # A declared read the kernel cannot open (agent-owned 0600 run
+            # artifact, measured live 2026-12-09 killing every tick in
+            # `_salvage`) is a fingerprint VALUE, not a crash: the marker is
+            # stable while the denial lasts and differs from any real hash, so
+            # `_stale` fails safe in both directions.
+            parts.append(f"{t}=unreadable")
     if not parts:
         return None
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
