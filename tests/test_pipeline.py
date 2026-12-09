@@ -238,6 +238,42 @@ class Rework(KernelCase):
         self.assertIsNotNone(c, "a plan declaring no reads was treated as stale")
         self.k.submit(c.run["id"], self.exec_env())
 
+    def test_an_unreadable_declared_read_is_a_marker_not_a_crash(self):
+        """Live 2026-12-09: a plan's `reads` named an agent-owned 0600 run artifact. The
+        kernel-side `reads_fingerprint` raised PermissionError inside `_salvage`, and every
+        tick died before sweep_leases/dispatch/schedules. An unreadable path must fingerprint
+        to a stable marker -- the plan stays submittable and `_stale` compares marker to
+        marker -- never raise."""
+        from holon.execution.staleness import fingerprint
+        secret = self.workdir / "agent-only.txt"
+        secret.write_text("agent bytes")
+        secret.chmod(0o000)
+        try:
+            fp1 = fingerprint(str(self.workdir), ["agent-only.txt"])
+            fp2 = fingerprint(str(self.workdir), ["agent-only.txt"])
+        finally:
+            secret.chmod(0o644)
+        self.assertIsNotNone(fp1, "an unreadable declared read must still fingerprint")
+        self.assertEqual(fp1, fp2, "the unreadable marker must be stable across calls")
+        readable = fingerprint(str(self.workdir), ["agent-only.txt"])
+        self.assertNotEqual(fp1, readable, "unreadable marker must differ from a real content hash")
+
+    def test_an_unreadable_declared_read_dir_is_a_marker_not_an_empty_hash(self):
+        """`os.walk` swallows an unreadable dir's scandir error, so without the probe a
+        permission-denied directory would hash identically to a genuinely empty one."""
+        from holon.execution.staleness import fingerprint
+        d = self.workdir / "sealed"
+        d.mkdir()
+        (d / "inner.txt").write_text("x")
+        d.chmod(0o000)
+        try:
+            fp = fingerprint(str(self.workdir), ["sealed"])
+        finally:
+            d.chmod(0o755)
+        self.assertIsNotNone(fp)
+        self.assertNotEqual(fp, fingerprint(str(self.workdir), ["sealed"]),
+                            "the denied dir must not hash like the readable one")
+
     def test_executor_failure_retries(self):
         t = self.add(dept="eng", task_class="demo")
         self.plan_and_approve(t, assignee=self.dev1, writes=[])

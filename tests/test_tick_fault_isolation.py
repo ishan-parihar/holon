@@ -96,6 +96,36 @@ class TheHeartbeatSurvivesAHousekeepingFault(KernelCase):
         self.assertIn("fired", out, "the tick must reach the schedule-firing stage")
         self.assertIsInstance(out["fired"], list)
 
+    def test_a_poison_salvage_cannot_kill_the_tick(self):
+        """Live 2026-12-09: `_salvage` ran UNGUARDED at the top of `_tick_locked`. A salvaged
+        plan's declared `reads` named an agent-owned 0600 artifact; `submit_plan`'s
+        reads_fingerprint raised PermissionError, the exception escaped the per-run
+        `except (IsolationError, TransitionError, ValueError)`, and EVERY tick died before
+        sweep_leases, dispatch and schedule firing -- schedules froze `next`, leases never
+        swept, dispatch went silent for hours while `.clock/last_tick` kept stamping.
+        One poison run must be skipped, not fatal."""
+        import json as _json
+        k = self.k
+        t = self.add(dept="eng")
+        c = k.claim("plan", self.hod, task_id=t["id"])
+        rid = c.run["id"]
+        run_dir = k.home.run_dir(rid)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "result.json").write_text(_json.dumps({"kind": "plan"}))
+        k.wconn.execute("UPDATE runs SET lease_until='2000-01-01T00:00:00.000000Z' WHERE id=?", (rid,))
+
+        def boom(*a, **kw):
+            raise PermissionError(13, "Permission denied")
+
+        k.submit = boom
+        out = k.tick(foreground=True)  # must NOT raise
+
+        self.assertIn("swept", out, "the tick must reach lease sweeping past the poison run")
+        self.assertTrue(
+            any(s.get("run") == rid for s in out.get("swept") or []),
+            f"the expired run must still be swept, got {out.get('swept')}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1092,7 +1092,13 @@ class DispatchMixin:
                 if isolation.read_agent_file(self.home.run_dir(rid) / "result.json") is None:
                     continue
                 self.submit(rid, defer=True)
-            except (isolation.IsolationError, TransitionError, ValueError):
+            except Exception:
+                # One poison run must not take the salvage pass -- and the whole
+                # tick behind it -- down. Measured live 2026-12-09: a salvaged
+                # plan's declared `reads` named an agent-owned 0600 artifact the
+                # kernel cannot open; `submit_plan`'s reads_fingerprint raised
+                # PermissionError straight through this loop and every tick died
+                # before sweep_leases/dispatch/schedules for hours.
                 continue
             with write_txn(self.wconn):
                 self.work._event("run", rid, None, None, "salvaged: its result was on disk when its lease expired",
