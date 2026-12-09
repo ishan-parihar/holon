@@ -3433,6 +3433,14 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                 duration_s=round(time.monotonic() - script_started, 3))
         after, partial = _snapshot(reachable)
         measured = _writes_between(before, after, reachable)
+        # THE KERNEL'S OWN LEDGER IS NOT THE COMMAND'S FOOTPRINT. `heartbeat` renews the run's
+        # lease and `set_run_usage` records its telemetry inside the measurement window, and
+        # both mutate work.db (+ its WAL sidecars). Whenever a scanned root happens to cover the
+        # runtime dir the diff reads those bookkeeping writes as the command's own -- an
+        # honest `touch t.txt` breached its approval on `work.db-wal` and closed failed
+        # (measured 2026-12-09). The command did not write the ledger; the kernel did.
+        db = str(self.home.work_db)
+        measured = [p for p in measured if p != db and not p.startswith(db + "-")]
         (rdir / "driver.log").write_text(f"$ {cmd}\n[cwd] {cwd}\n[exit] {code}\n{output}")
         self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
         # The result a person reads later is the command's OWN output, and it used to be the last
