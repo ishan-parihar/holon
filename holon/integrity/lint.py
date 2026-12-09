@@ -636,6 +636,9 @@ SHELL_WORDS = {"cd", "test", "[", "echo", "true", "false", "export", "exit", "se
                "command", "time", "env"}
 
 
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash"}
+
+
 def command_refs(cmd: str) -> tuple[list[str], list[str]]:
     """(executables, absolute paths) a shell command names: the first word of each simple command (after
     VAR=value assignments), and every /… or ~/… word that is not a redirect target or an option."""
@@ -646,13 +649,72 @@ def command_refs(cmd: str) -> tuple[list[str], list[str]]:
         words = list(lex)
     except ValueError:
         return [], []
-    exes, paths, start, redirect = [], [], True, False
-    for w in words:
+    return _scan_words(words)
+
+
+def _scan_words(words: list[str]) -> tuple[list[str], list[str]]:
+    """The word-level scan `command_refs` runs, recursive for the two nested command shapes.
+
+    Two shapes the flat scan got wrong, both measured as false `ref.command`/`ref.path`
+    findings on the live instance (2026-12-09):
+
+    * `test $(cmd) -ge 5` -- `$(` lexes as a `$`-terminated word then `(`, and the `)` that
+      closes the substitution was treated like a subshell close, resetting command-start so
+      the NEXT ARGUMENT (`-ge`) was reported as an executable that does not exist. The
+      substitution body IS a command list and is scanned recursively; after it closes, the
+      outer command's argument position is unchanged.
+    * `bash -c '<script>'` / `bash -lc '<script>'` -- the script arrives as ONE word, so a
+      path or executable inside it escaped the check entirely while the whole string was
+      itself misread as one giant path ("does not exist"). A shell invoked with `-c` has its
+      script argument scanned as a command in its own right.
+    """
+    exes, paths = [], []
+    start, redirect = True, False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "(" and i > 0 and (words[i - 1] == "$" or words[i - 1].endswith("$")):
+            # `$( ... )`: collect the body to its matching close and scan it as commands.
+            depth, j, inner = 1, i + 1, []
+            while j < len(words) and depth:
+                t = words[j]
+                if t == "(":
+                    depth += 1
+                elif t == ")":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                inner.append(t)
+                j += 1
+            ie, ip = _scan_words(inner)
+            exes += ie
+            paths += ip
+            i = j
+            continue
         if w and set(w) <= set("&|;()<>"):
             start, redirect = w in ("&&", "||", ";", "|", "(", ")"), w in (">", ">>", "<", "&>", "2>")
+            i += 1
             continue
         if start and "=" in w and not w.startswith(("/", "~")):
+            i += 1
             continue
+        if start and w in _SHELLS:
+            script_at = None
+            j = i + 1
+            while (j < len(words) and words[j].startswith("-")
+                   and not words[j].startswith("--") and words[j] != "-"):
+                if "c" in words[j][1:]:
+                    script_at = j + 1
+                    break
+                j += 1
+            if script_at is not None and script_at < len(words):
+                se, sp = command_refs(words[script_at])
+                exes += se
+                paths += sp
+                i = script_at + 1
+                start, redirect = False, False
+                continue
         if start:
             if w not in SHELL_WORDS:
                 exes.append(w)
@@ -660,6 +722,7 @@ def command_refs(cmd: str) -> tuple[list[str], list[str]]:
         elif w.startswith(("/", "~/")) and not redirect and "$" not in w and "*" not in w:
             paths.append(w)
         redirect = False
+        i += 1
     return exes, paths
 
 

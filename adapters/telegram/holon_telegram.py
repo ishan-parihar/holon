@@ -2797,9 +2797,11 @@ def probe(cfg: dict, only_json: bool = False) -> int:
       token        -- resolved, and FROM WHERE (a path or the environment; never the value)
       bot          -- who Telegram says this token answers as. A token that resolves to a
                       different bot than the one the Chair talks to is a split surface.
-      poller       -- `held` when a process holds this token's one allowed long-poll,
-                      `free` when NOTHING does (taps are accepted and never read), `unknown`
-                      when the wire could not answer.
+      poller       -- `held` when a fresh heartbeat proves a process holds this token's one
+                      allowed long-poll, `webhook` when getWebhookInfo shows a webhook owns
+                      the updates instead, `unknown` when the wire cannot answer without
+                      calling getUpdates -- which it never does, because that call is what
+                      409s the live poller.
 
     Exit is 0 whenever it produced a report: a probe that failed is a report, not a crash.
     """
@@ -2821,28 +2823,41 @@ def probe(cfg: dict, only_json: bool = False) -> int:
                           "name": str(who.get("first_name") or "")}
         else:
             out["errors"].append(f"getMe: {str(me.get('description'))[:200]}")
-        # A FRESH PULSE ALREADY ANSWERS THE QUESTION, AND THE PEEK WOULD DISTURB IT. Telegram
-        # allows ONE getUpdates consumer per token: a second call does not merely fail, it
-        # TERMINATES the serve's in-flight long-poll, and the serve records that as a 409 error
-        # on its own heartbeat. MEASURED 2026-11-25: the doctor's probe made the dashboard
-        # poller report `errors: 1, last_error: HTTP Error 409: Conflict`, and the doctor then
-        # warned "the poller is running but failing" -- a health check causing the symptom it
-        # reports. So when the pulse is fresh there is a consumer by definition, and the probe
-        # says `held` without touching the wire. The peek is kept for the case that needs it:
-        # a stale or missing pulse, where the direct answer is worth the disturbance.
+        # A FRESH PULSE ALREADY ANSWERS THE QUESTION, AND THE WIRE CALL WOULD DISTURB IT.
+        # Telegram allows ONE getUpdates consumer per token: a second call does not merely
+        # fail, it TERMINATES the serve's in-flight long-poll, and the serve records that as
+        # a 409 error on its own heartbeat. MEASURED 2026-11-25: the doctor's probe made the
+        # dashboard poller report `errors: 1, last_error: HTTP Error 409: Conflict`, and the
+        # doctor then warned "the poller is running but failing" -- a health check causing
+        # the symptom it reports. So when the pulse is fresh there is a consumer by
+        # definition, and the probe says `held` without touching the wire.
+        #
+        # WHEN THE PULSE IS STALE THE PROBE NO LONGER PEEKS AT getUpdates AT ALL. The old
+        # `offset=-1` peek still collided with the live long-poll whenever the heartbeat was
+        # merely behind (a slow tick, a restarted serve mid-cycle), producing self-inflicted
+        # 409 bursts on a HEALTHY poller. `getWebhookInfo` is read-only metadata that cannot
+        # conflict with a long-poll consumer: it answers the one question the wire can still
+        # answer honestly -- whether a webhook (not a poller) owns this token's updates. With
+        # no webhook and no fresh pulse, `free` vs `held` is simply not provable without
+        # disturbing the poller, so the probe reports `unknown` and leaves the verdict to the
+        # heartbeat checks that already own liveness.
         age = (out["heartbeat"] or {}).get("age_s")
         if age is not None and age <= 180 and not (out["heartbeat"] or {}).get("errors"):
             out["poller"] = "held"
         else:
-            # `offset=-1` PEEKS at the last update without confirming it, so the probe cannot
-            # consume a tap the serve was about to read.
-            got = api.get("getUpdates", {"offset": -1, "limit": 1, "timeout": 0})
-            if got.get("ok"):
-                out["poller"] = "free"
-            elif int(got.get("error_code") or 0) == 409:
-                out["poller"] = "held"
+            wh = api.get("getWebhookInfo")
+            if wh.get("ok"):
+                wurl = str((wh.get("result") or {}).get("url") or "")
+                if wurl:
+                    out["poller"] = "webhook"
+                    out["errors"].append(
+                        "webhook: a webhook URL is set on this token; it conflicts "
+                        "with the long-poll serve")
+                # else: no webhook -- but free-vs-held is unprovable without a getUpdates
+                # peek, so `unknown` stands rather than risk the 409 the peek causes.
             else:
-                out["errors"].append(f"getUpdates: {str(got.get('description'))[:200]}")
+                out["errors"].append(
+                    f"getWebhookInfo: {str(wh.get('description') or 'request failed')[:200]}")
     if only_json:
         print(json.dumps(out, indent=2, sort_keys=True))
     else:

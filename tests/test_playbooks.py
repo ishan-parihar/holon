@@ -431,6 +431,25 @@ class Smoke(LaneCase):
         exes, paths = lint.command_refs("cd ~/x && FOO=1 python3 /a/b.py --x > /out/log | grep -v y")
         self.assertEqual((exes, paths), (["python3", "grep"], ["~/x", "/a/b.py"]), "a cd target must exist too")
 
+    def test_command_refs_sees_through_substitutions_and_shell_c_strings(self):
+        """Two nested command shapes the flat scan misread (measured 2026-12-09 on the live
+        instance's own smoke corpus):
+
+        * `test $(cmd) -ge 5` -- the `)` closing a command substitution is not a command
+          separator, so `-ge` was reported as an executable that does not exist.
+        * `bash -c '<script>'` -- the script is ONE word; scanned flat, the whole string
+          read as a single nonexistent path while the executables inside it escaped the
+          check entirely.
+        """
+        exes, paths = lint.command_refs(
+            'test $(ls "$HOLON_HOME/x"*.md 2>/dev/null | wc -l) -ge 5')
+        self.assertEqual(exes, ["ls", "wc"], "the substitution body is a command list")
+        self.assertEqual(paths, [], "-ge is test's argument, not an executable")
+        exes, paths = lint.command_refs(
+            "bash -c '/venv/bin/python /dept/tool.py check | grep -q ok && echo done'")
+        self.assertEqual(exes, ["/venv/bin/python", "grep"])
+        self.assertEqual(paths, ["/dept/tool.py"])
+
 
 class Fallback(LaneCase):
     def test_a_slow_second_endpoint_answers_only_decisions_that_can_wait(self):
