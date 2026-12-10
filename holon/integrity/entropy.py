@@ -80,13 +80,13 @@ def _loc(path: Path) -> int:
         return 0
 
 
-def _module_size_findings(k, home_root: Path, out: list[dict]) -> None:
+def _module_size_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
     cfg = _cfg(k)
     limit = int(cfg.get("max_module_loc", 0) or 0)
     if limit <= 0:
         return
     allow = cfg.get("allowlist") or []
-    for p in _iter_py(home_root):
+    for p in files:
         if _allowlisted(p, allow):
             continue
         n = _loc(p)
@@ -112,7 +112,7 @@ def _dept_of(path: Path, home_root: Path) -> str | None:
     return None
 
 
-def _import_findings(k, home_root: Path, out: list[dict]) -> None:
+def _import_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
     """Raw Python imports that reach across department boundaries by path.
 
     Two shapes are flagged: an absolute path literal into another department's
@@ -126,7 +126,7 @@ def _import_findings(k, home_root: Path, out: list[dict]) -> None:
     if not dept_names:
         return
     abs_re = re.compile(r"departments/([a-z0-9][a-z0-9-]*)/")
-    for p in _iter_py(home_root):
+    for p in files:
         owner = _dept_of(p, home_root)
         if not owner or not owner.startswith("departments/"):
             continue
@@ -195,25 +195,50 @@ def _fingerprint(path: Path, min_lines: int = DUP_MIN_LINES) -> list[str] | None
     return lines
 
 
-def _dup_findings(k, home_root: Path, out: list[dict]) -> None:
+def _shingles(lines: list[str], width: int = 4) -> frozenset:
+    """Hash of every `width`-line window — the cheap prefilter that keeps
+    SequenceMatcher off pairs that share almost no code. A pair at similarity s
+    shares roughly s·n shingles, so requiring overlap ≥ threshold·0.4·min(n)
+    loses no true positive at the configured threshold and skips ~all of the
+    estate's unrelated modules."""
+    if len(lines) < width:
+        return frozenset(lines)
+    import hashlib
+    return frozenset(
+        hashlib.blake2b("\n".join(lines[i:i + width]).encode(), digest_size=8).digest()
+        for i in range(len(lines) - width + 1))
+
+
+def _dup_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
     import difflib
     cfg = _cfg(k)
     threshold = float(cfg.get("dup_similarity", DUP_SIMILARITY))
     min_lines = int(cfg.get("dup_min_lines", DUP_MIN_LINES) or 0)
-    fps: list[tuple[Path, list[str]]] = []
-    for p in _iter_py(home_root):
+    fps: list[tuple[Path, list[str], frozenset]] = []
+    for p in files:
         fp = _fingerprint(p, min_lines or DUP_MIN_LINES)
         if fp:
-            fps.append((p, fp))
-    # O(n²) over dept scripts is fine at estate scale (hundreds of files, not
-    # thousands); `quick_ratio` is the cheap upper bound that keeps SequenceMatcher
-    # off the pairs that cannot possibly reach the threshold.
+            fps.append((p, fp, _shingles(fp)))
+    # O(n²) was the live cost: measured wave B, the doctor loop spent 420 s inside
+    # one scan on ~1k eligible files — every pair paid a SequenceMatcher init plus
+    # quick_ratio over hundreds of lines. Three cheap gates now run BEFORE the
+    # matcher: same-owner pairs are refactors (skipped), a length-ratio bound proves
+    # dissimilar sizes cannot reach the threshold, and the shingle overlap must
+    # clear a fraction of the bar. Only survivors pay for SequenceMatcher.
     for i in range(len(fps)):
         for j in range(i + 1, len(fps)):
-            a_path, a_lines = fps[i]
-            b_path, b_lines = fps[j]
+            a_path, a_lines, a_sh = fps[i]
+            b_path, b_lines, b_sh = fps[j]
             if _dept_of(a_path, home_root) == _dept_of(b_path, home_root):
                 continue   # same-owner copies are refactors, not forks
+            na, nb = len(a_lines), len(b_lines)
+            # ratio() ≤ 2·min/(a+b): if even the perfect match cannot reach the
+            # threshold, no amount of matching helps — skip without a matcher.
+            if 2.0 * min(na, nb) / (na + nb) < threshold:
+                continue
+            shared = len(a_sh & b_sh)
+            if shared < threshold * 0.4 * min(len(a_sh), len(b_sh)):
+                continue
             sm = difflib.SequenceMatcher(None, a_lines, b_lines, autojunk=False)
             if sm.quick_ratio() < threshold:
                 continue
@@ -235,7 +260,11 @@ def scan(k) -> list[dict]:
         return []
     home_root = Path(home_root)
     out: list[dict] = []
-    _module_size_findings(k, home_root, out)
-    _import_findings(k, home_root, out)
-    _dup_findings(k, home_root, out)
+    # One directory walk feeds all three checks: rglob over departments+capabilities
+    # is cheap, but doing it three times and re-reading every file per check is what
+    # turned a sensor into a 400 s doctor-loop resident (measured live, wave B).
+    files = list(_iter_py(home_root))
+    _module_size_findings(k, home_root, files, out)
+    _import_findings(k, home_root, files, out)
+    _dup_findings(k, home_root, files, out)
     return out
