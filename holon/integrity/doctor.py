@@ -1719,6 +1719,11 @@ def run(k) -> list[dict]:
         t = _monotonic()
         checks_ms[name] = checks_ms.get(name, 0.0) + (t - _seg[0]) * 1000.0
         _seg[0] = t
+        # Flush on every mark, not just at the end: a check that raises
+        # mid-run (a corrupt capability DB did exactly this live) must not
+        # take the whole breakdown down with it -- the tick reads whatever
+        # sections completed, which is the diagnostic the crash needs.
+        k._doctor_check_ms = {n: round(v, 1) for n, v in checks_ms.items()}
 
 
     def add(severity: str, check: str, message: str, **extra) -> None:
