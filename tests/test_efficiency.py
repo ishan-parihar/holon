@@ -128,7 +128,7 @@ class TokenOutliers(Efficiency):
 
     def test_the_cycle_cap_bounds_what_the_optimizer_may_spend(self):
         s1, p1 = self._recurring("One")
-        s2, p2 = self._recurring("Two")
+        s2, p2 = self._recurring("Two", cron="0 10 * * *")   # distinct clock: same cron+command is a refused duplicate
         self._eff_cfg(token_recent_runs=1, token_baseline_runs=2,
                       token_outlier_mult=1.5, max_tasks_per_cycle=1)
         base = datetime(2026, 12, 1, tzinfo=timezone.utc)

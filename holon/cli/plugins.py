@@ -39,10 +39,37 @@ def cmd_plugin_list(args, k):
     lines = [f"{r.get('id')}: {r.get('version')} [{r.get('kind')}]" for r in rows]
     _out(args, rows, "\n".join(lines))
 
+def _admit_plugin(k, source) -> None:
+    """Run the universal admission battery over a plugin directory before install (wave B).
+
+    The manifest plus every script/hook payload the plugin ships is checked; a plugin is
+    code the kernel will run, so it is held to the same bar as a department script. The
+    rehearsal `plugins.add` already performs covers health; this covers the bytes.
+    """
+    from holon.integrity import admit as _admit
+    src = Path(source)
+    if not src.is_dir():
+        return                      # plugins.add reports the missing dir itself
+    targets = [src / "holon.plugin.toml"] if (src / "holon.plugin.toml").exists() else []
+    targets += [p for p in sorted(src.rglob("*"))
+                if p.is_file() and p.suffix in (".py", ".sh", ".bash")][:50]
+    findings: list[dict] = []
+    for t in targets:
+        v = _admit.gate_path(k, t, kind="plugin" if t.name == "holon.plugin.toml" else "script")
+        findings.extend(v.get("findings") or [])
+    if any(f.get("severity") == "error" for f in findings):
+        first = next(f for f in findings if f.get("severity") == "error")
+        raise _admit.AdmitError(findings,
+                                f"plugin admission refused: {first.get('message')} "
+                                f"({first.get('error_code')}) — re-check with `holon admit "
+                                f"{src} --json`")
+
+
 @command("plugin add", "chair", "install a plugin from a directory carrying holon.plugin.toml",
          arg("source", help="the plugin's directory"))
 def cmd_plugin_add(args, k):
     from holon.capabilities import plugins
+    _admit_plugin(k, args.source)
     r = plugins.add(k.home, args.source, __version__)
     _out(args, r, f"installed {r['installed']}: {r.get('version')} hooks {', '.join(r.get('hooks') or [])}"
                    + (f" (health: {r['health']['why']})" if r.get("health") else ""))
@@ -58,6 +85,7 @@ def cmd_plugin_remove(args, k):
          arg("id"), arg("source", help="the new version's directory"))
 def cmd_plugin_upgrade(args, k):
     from holon.capabilities import plugins
+    _admit_plugin(k, args.source)
     r = plugins.upgrade(k.home, args.id, args.source, __version__)
     _out(args, r, f"upgraded {r['installed']} to {r.get('version')}")
 

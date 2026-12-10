@@ -500,7 +500,10 @@ DEFAULT_CONFIG = {
                   # [REDACTED:<kind>] (the HOLON-MEM v2 G2 contract); "reject" refuses the write
                   # and names the indirection (an env-var NAME via [secrets.dept.<slug>]) to
                   # store instead.
-                  "secret_guard": "scrub"},
+                  "secret_guard": "scrub",
+                  # Wave B: one window for every memory log table. Per-table `[retention]
+                  # *_days` keys still win; this only fills a slot left at 0 (keep).
+                  "log_retention_d": 0},
     # The dream pass (0009). `enabled` is the only key that decides whether the loop runs it at all;
     # `auto_commit` is separate and defaults to False, because a pass that wrote to memory without a
     # reader is exactly the unattended write this whole subsystem exists to avoid.
@@ -614,7 +617,20 @@ DEFAULT_CONFIG = {
     # snapshotted to `$HOLON_HOME/execution/archive/runs-detail.jsonl` and the columns cleared —
     # the thin numeric summary fields stay on the row. 0 = keep everything, the same convention
     # every window in this table follows; 14 is the value the phase-2 audit recommends.
-    "gc": {"archive_run_detail_after_d": 0},
+    "gc": {"archive_run_detail_after_d": 0,
+           # Wave B ledger archival: snapshot-then-collect into `execution/archive/*.jsonl`.
+           # `archive_dispatches_after_d` archives TERMINAL dispatch rows (the `refused` noise);
+           # `archive_outputs_after_d` moves aged outputs' heavy columns (body/documentation)
+           # to JSONL and leaves a self-describing stub on the row — `body` is NOT NULL by
+           # schema. 0 = keep, the convention every window in this file follows.
+           "archive_dispatches_after_d": 0, "archive_outputs_after_d": 0},
+    # Wave B anti-entropy sensor (`holon/integrity/entropy.py`, `holon doctor` check
+    # `entropy.structural`): structural drift the lint rules cannot see — monoliths,
+    # cross-department raw imports, near-duplicate forks. `max_module_loc` 0 = the size
+    # check is off; `allowlist` is a list of path substrings for known tracked exceptions;
+    # `dup_similarity`/`dup_min_lines` tune the fork fingerprint.
+    "anti_entropy": {"max_module_loc": 0, "allowlist": [],
+                     "dup_similarity": 0.70, "dup_min_lines": 60},
     # Wave 1: database maintenance + contention. `wal_checkpoint_every_min` keeps the -wal file
     # bounded (0 = never). `lock_contention_ms` / `lock_contention_busy` are the doctor thresholds
     # for the `db.lock_contention` check: a single write that waited longer than the former, or more
@@ -648,6 +664,15 @@ DEFAULT_CONFIG = {
     # to close. Instance-specific prefixes (a department's own timer family) belong in the
     # instance's holon.toml, never in the kernel's defaults.
     "automations": {"untracked_timer_prefixes": ["holon-"]},
+    # The universal admission gate (hardening wave B, `holon/integrity/admit.py`): every new or
+    # modified script/plugin/skill/automation must pass the battery before it can go active.
+    # `enabled=false` turns the feature off entirely; `enforce=false` keeps `holon admit`
+    # usable as a checker but stops creation seams from refusing. `enforce_after` (ISO-8601)
+    # is the grandfather epoch: files older than it are pre-gate legacy and are baselined on
+    # first sight; set it to the deploy timestamp at rollout. `timeout_s` bounds each smoke
+    # probe; `skip_smoke_kinds` names kinds exempt from the probe requirement.
+    "admit": {"enabled": True, "enforce": True, "enforce_after": "",
+              "timeout_s": 30, "skip_smoke_kinds": []},
     # `0` is OFF for a maximum only where the metric is not a rate and zero is not a meaningful
     # ceiling. The rate bounds keep their own convention: a rate's own maximum (1.0) is
     # unreachable and so is off by itself, and `rejection_rate_max = 0` is the real bound "no

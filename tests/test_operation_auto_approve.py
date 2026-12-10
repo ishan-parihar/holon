@@ -72,7 +72,9 @@ class LowRiskScriptOperationsArePolicyApproved(KernelCase):
         # propose dedupes by title only while an approval is PENDING; once the policy decided,
         # a re-add is a fresh proposal — the same semantics a manual approval has today.
         self._op()
-        b = self._op()
+        # a different clock: an identical cron+command is a duplicate schedule and admission
+        # refuses it — the dedup question is about the DECISION, not the clock.
+        b = self._op(cron="0 4 * * *")
         self.assertEqual(self.k.work.get(b["id"])["status"], "done")
         self.assertEqual(self.k.work.get(b["id"])["decided_by"],
                          "policy:operation_auto_approve")

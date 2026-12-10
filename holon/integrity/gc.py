@@ -121,7 +121,133 @@ def plan(k) -> dict:
             (_iso(now - timedelta(days=disp_days)),)).fetchone()[0]
     out["memory_logs"] = _memory_log_plan(k, r, now)
     out["aos_stores"] = _aos_plan(k, r, now)
+    out["dispatch_archive"] = _dispatch_archive_plan(k, now)
+    out["output_archive"] = _output_archive_plan(k, now)
     return out
+
+
+# ── wave-B archival: JSONL snapshots before the row goes or the column clears ──
+# `events` stays append-only forever (the hash chain is the audit trail). What these two
+# windows collect is the LEDGER NOISE and the HEAVY BODIES: `dispatches` is ~95% `refused`
+# rows on a live estate (every gated wake writes one), and `outputs.body` is the 30 MB column.
+# Archival writes the whole row / the heavy columns to `$HOLON_HOME/execution/archive/*.jsonl`
+# first — one JSON object per record — then removes what the window expired. The summary an
+# operator actually reads (counts, statuses, dates) survives in the archive AND in the
+# per-table count `plan` reports.
+
+def _gc_days(k, key: str) -> int:
+    return int(k.config.get("gc", {}).get(key, 0) or 0)
+
+
+def _archive_path(k, name: str) -> Path:
+    return k.home.root / "execution" / "archive" / name
+
+
+def _dispatch_archive_plan(k, now: datetime) -> dict:
+    """`[gc] archive_dispatches_after_d`: terminal dispatch rows past the window."""
+    days = _gc_days(k, "archive_dispatches_after_d")
+    out = {"days": days, "rows": 0,
+           "path": str(_archive_path(k, "dispatches.jsonl"))}
+    if days <= 0:
+        return out
+    cutoff = _iso(now - timedelta(days=days))
+    out["rows"] = k.wconn.execute(
+        "SELECT count(*) FROM dispatches WHERE spawned_at < ? AND finished_at IS NOT NULL",
+        (cutoff,)).fetchone()[0]
+    return out
+
+
+def _archive_dispatches(k, plan: dict) -> int:
+    """Snapshot old terminal dispatches to JSONL, then delete them. Returns rows archived."""
+    days = int((plan or {}).get("days", 0) or 0)
+    if days <= 0 or not (plan or {}).get("rows"):
+        return 0
+    path = Path(plan["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    rows = k.wconn.execute(
+        "SELECT id, schedule_id, employee_id, stage, spawned_at, finished_at, outcome, why,"
+        " run_id, trace_id FROM dispatches"
+        " WHERE spawned_at < ? AND finished_at IS NOT NULL", (cutoff,)).fetchall()
+    archived_at = _iso(datetime.now(timezone.utc))
+    archived = 0
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rows:
+            snap = {"archived_at": archived_at, "dispatch_id": r["id"],
+                    "schedule_id": r["schedule_id"], "employee_id": r["employee_id"],
+                    "stage": r["stage"], "spawned_at": r["spawned_at"],
+                    "finished_at": r["finished_at"], "outcome": r["outcome"],
+                    "why": r["why"], "run_id": r["run_id"], "trace_id": r["trace_id"]}
+            fh.write(json.dumps(snap, ensure_ascii=False) + "\n")
+            archived += 1
+    if archived:
+        with db.write_txn(k.wconn):
+            k.wconn.execute(
+                "DELETE FROM dispatches WHERE spawned_at < ? AND finished_at IS NOT NULL",
+                (cutoff,))
+    return archived
+
+
+def _output_archive_plan(k, now: datetime) -> dict:
+    """`[gc] archive_outputs_after_d`: aged outputs whose heavy columns move to JSONL.
+
+    The row stays — `summary`, `kind`, `task_id`, `run_id`, `created_at`, `superseded` are the
+    record; `body` and `documentation` are the weight. `body` is NOT NULL by schema, so the
+    column is not cleared but REPLACED by a small self-describing stub that names the archive
+    it moved to — a reader of an aged output learns where its payload went instead of finding
+    a NULL it must guess about. Like `runs-detail`, the thin summary stays on the row.
+    """
+    days = _gc_days(k, "archive_outputs_after_d")
+    out = {"days": days, "rows": 0,
+           "path": str(_archive_path(k, "outputs.jsonl"))}
+    if days <= 0:
+        return out
+    cutoff = _iso(now - timedelta(days=days))
+    out["rows"] = k.wconn.execute(
+        "SELECT count(*) FROM outputs WHERE created_at < ?"
+        " AND (body IS NOT NULL OR documentation IS NOT NULL)"
+        " AND body NOT LIKE '{\"_gc_archive\":%'", (cutoff,)).fetchone()[0]
+    return out
+
+
+def _archive_outputs(k, plan: dict) -> int:
+    """Snapshot aged outputs' heavy columns to JSONL, then clear them. Returns rows archived."""
+    days = int((plan or {}).get("days", 0) or 0)
+    if days <= 0 or not (plan or {}).get("rows"):
+        return 0
+    path = Path(plan["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    rows = k.wconn.execute(
+        "SELECT id, task_id, run_id, kind, body, summary, documentation, verified,"
+        " verified_by, verifier_note, created_at FROM outputs"
+        " WHERE created_at < ? AND (body IS NOT NULL OR documentation IS NOT NULL)"
+        " AND body NOT LIKE '{\"_gc_archive\":%'",
+        (cutoff,)).fetchall()
+    archived_at = _iso(datetime.now(timezone.utc))
+    archived = 0
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rows:
+            snap = {"archived_at": archived_at, "output_id": r["id"],
+                    "task_id": r["task_id"], "run_id": r["run_id"], "kind": r["kind"],
+                    "summary": r["summary"], "verified": r["verified"],
+                    "verified_by": r["verified_by"], "verifier_note": r["verifier_note"],
+                    "created_at": r["created_at"],
+                    "body": _loads(r["body"]), "documentation": _loads(r["documentation"])}
+            fh.write(json.dumps(snap, ensure_ascii=False) + "\n")
+            archived += 1
+    if archived:
+        stub = json.dumps({"_gc_archive": True, "archive": plan["path"],
+                           "note": "body and documentation moved to the gc archive; "
+                                   "the summary columns still describe this output"},
+                          ensure_ascii=False)
+        with db.write_txn(k.wconn):
+            k.wconn.execute(
+                "UPDATE outputs SET body=?, documentation=NULL"
+                " WHERE created_at < ? AND (body IS NOT NULL OR documentation IS NOT NULL)"
+                " AND body NOT LIKE '{\"_gc_archive\":%'",
+                (stub, cutoff))
+    return archived
 
 
 # The AOS stores grow one row per run/invocation, and nothing collected them: a
@@ -250,6 +376,23 @@ def _loads(v):
         return v
 
 
+def _effective_log_retention(k, r: dict) -> dict:
+    """`[retention]` with `[memory] log_retention_d` folded in as the shared fallback.
+
+    The per-table `*_days` keys stay the precise instrument; the shared window exists because
+    an instance that wants "keep a quarter of logs" should not have to name four keys and
+    discover a fifth table later. A per-table value ALWAYS wins — the shared window only
+    fills a slot that is still 0 (keep), never shortens a window the Chair named.
+    """
+    eff = dict(r)
+    shared = int(k.config.get("memory", {}).get("log_retention_d", 0) or 0)
+    if shared > 0:
+        for _table, _column, key in MEMORY_LOG_WINDOWS:
+            if int(eff.get(key, 0) or 0) <= 0:
+                eff[key] = shared
+    return eff
+
+
 def _memory_log_plan(k, r: dict, now: datetime) -> dict:
     """What `[retention] *_days` would collect from memory.db, read-only (M-4).
 
@@ -257,9 +400,10 @@ def _memory_log_plan(k, r: dict, now: datetime) -> dict:
     law 3). The windows default to 0 = keep, so an instance that has never named one reports zeros
     and collects nothing.
     """
+    eff = _effective_log_retention(k, r)
     out: dict = {}
     for table, _column, key in MEMORY_LOG_WINDOWS:
-        days = int(r.get(key, 0) or 0)
+        days = int(eff.get(key, 0) or 0)
         if days <= 0:
             out[table] = {"days": 0, "rows": 0}
             continue
@@ -351,10 +495,15 @@ def apply(k, p: dict, force: bool = False) -> dict:
     # updated the signature and not this reference left a `NameError` on the first line that
     # touched a memory window -- so `gc` aborted after doing its deletions, having reported
     # nothing, and every test that collected the ledger saw only the crash.
-    retention = k.config.get("retention", {})
+    retention = _effective_log_retention(k, k.config.get("retention", {}))
     if any(int(retention.get(key, 0) or 0) > 0 for _t, _c, key in MEMORY_LOG_WINDOWS):
         logs = k.memory.prune_logs(retention)
     archived = _archive_run_details(k, p.get("run_details") or {})
+    # wave-B JSONL archival: snapshot-then-collect, so `gc` never drops a row it has not first
+    # written to `execution/archive/*.jsonl`. Independent of the retention windows above — the
+    # `[gc]` keys own their own clocks.
+    disp_archived = _archive_dispatches(k, p.get("dispatch_archive") or {})
+    out_archived = _archive_outputs(k, p.get("output_archive") or {})
     k.auth._put("gc:last_run", _iso(datetime.now(timezone.utc)))   # doctor nudges when this goes stale
     from holon.integrity import backup as backup_mod
     pruned = backup_mod.prune(str(p["backup_dir"]),
@@ -363,5 +512,6 @@ def apply(k, p: dict, force: bool = False) -> dict:
             "digests_preserved": digests, "details_archived": archived,
             "archive_path": (p.get("run_details") or {}).get("path"),
             "messages_deleted": msgs, "dispatches_deleted": disp, "memory_logs": logs,
+            "dispatches_archived": disp_archived, "outputs_archived": out_archived,
             "aos_stores": _aos_apply(k, p.get("aos_stores") or {}),
             "backups_pruned": [{"path": str(Path(r["path"]).name), "bytes": r["bytes"]} for r in pruned]}

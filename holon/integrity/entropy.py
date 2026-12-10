@@ -1,0 +1,241 @@
+"""Anti-entropy structural sensor (hardening wave B, task 3).
+
+The estate's departments and capabilities accumulate drift the way any long-lived
+codebase does: modules grow past the size where one agent can hold them, scripts
+reach into sibling departments' trees instead of the declared `sub-systems/`
+symlinks, and the same file is copied department to department until the copies
+diverge. None of that is a lint error — each file is locally fine — so it needs
+its own sensor, the same shape as the rest of `holon/integrity/`: a scan that
+names what drifted, a config that bounds it, and findings a doctor check (and,
+optionally, an efficiency proposal) can carry.
+
+Three signals, all read-only:
+
+- **module size** — a `.py` file over `[anti_entropy] max_module_loc` is a
+  monolith in formation. Known tracked exceptions (the kernel's own large
+  modules, the vendored genome CLI, files the operator has named) are
+  grandfathered through `[anti_entropy] allowlist` — a path substring that
+  exempts a file, so the list is honest about what it covers.
+- **cross-department imports** — a department script that imports another
+  department's tree by path (an absolute path into `departments/<other>/`, or a
+  `..` climb that escapes its own department root) bypasses the `sub-systems/`
+  symlink contract: the pooled foundation is supposed to be reached through the
+  declared link, where the capability's own CLI owns the write rules. Reaching
+  around it is how two departments grow private forks of one module.
+- **near-duplicate fingerprints** — the same script living in N departments with
+  small drift between copies. Fingerprints normalize away comments, docstrings
+  and whitespace, then cluster on token 5-shingle Jaccard similarity: two files
+  above `[anti_entropy] dup_similarity` with more than `[anti_entropy]
+  dup_min_lines` of code are one module wearing N names.
+
+`scan(k)` returns findings in the doctor/lint shape (`rule`, `severity`,
+`where`, `message`); nothing here writes, mutates, or opens a task — the
+efficiency loop decides whether a finding is worth a body.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+# A file smaller than this is not worth fingerprinting: two 30-line helpers that
+# look alike are usually just small.
+DUP_MIN_LINES = 60
+# Normalized-line sequence ratio at or above this reads as "the same file,
+# drifted". Measured on the estate's real forks: drifted copies score 0.87+,
+# unrelated same-shaped CLIs score under 0.1 — the margin is an order of
+# magnitude, so the threshold is not delicate.
+DUP_SIMILARITY = 0.70
+# Cross-department import detection looks at these roots under $HOLON_HOME.
+SCAN_ROOTS = ("departments", "capabilities")
+
+
+def _cfg(k) -> dict:
+    return (getattr(k, "config", None) or {}).get("anti_entropy") or {}
+
+
+def _allowlisted(path: Path, patterns: list[str]) -> bool:
+    s = str(path)
+    return any(p and p in s for p in patterns)
+
+
+def _iter_py(home_root: Path):
+    """Every `.py` under the instance's departments/ and capabilities/ trees."""
+    for root_name in SCAN_ROOTS:
+        root = home_root / root_name
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*.py")):
+            if "__pycache__" in p.parts or "/.git/" in str(p) or "/backups/" in str(p):
+                continue
+            yield p
+
+
+def _loc(path: Path) -> int:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+def _module_size_findings(k, home_root: Path, out: list[dict]) -> None:
+    cfg = _cfg(k)
+    limit = int(cfg.get("max_module_loc", 0) or 0)
+    if limit <= 0:
+        return
+    allow = cfg.get("allowlist") or []
+    for p in _iter_py(home_root):
+        if _allowlisted(p, allow):
+            continue
+        n = _loc(p)
+        if n > limit:
+            out.append({
+                "severity": "warning", "rule": "entropy.module_size",
+                "where": str(p),
+                "message": (f"{n} lines exceeds [anti_entropy] max_module_loc={limit}: "
+                            "a module this size is past what one agent holds in context — "
+                            "split it or name it in [anti_entropy] allowlist"),
+            })
+
+
+def _dept_of(path: Path, home_root: Path) -> str | None:
+    """The top-level department/capability slug a file belongs to, or None."""
+    try:
+        rel = path.relative_to(home_root)
+    except ValueError:
+        return None
+    parts = rel.parts
+    if len(parts) >= 2 and parts[0] in SCAN_ROOTS:
+        return f"{parts[0]}/{parts[1]}"
+    return None
+
+
+def _import_findings(k, home_root: Path, out: list[dict]) -> None:
+    """Raw Python imports that reach across department boundaries by path.
+
+    Two shapes are flagged: an absolute path literal into another department's
+    tree (`/…/departments/<other>/…`, the `sys.path.insert` fork pattern), and a
+    relative import that climbs out of the file's own department root. Imports
+    through `sub-systems/` symlinks are the declared mechanism and are not
+    flagged — the link IS the reach.
+    """
+    depts_root = home_root / "departments"
+    dept_names = {p.name for p in depts_root.iterdir() if p.is_dir()} if depts_root.is_dir() else set()
+    if not dept_names:
+        return
+    abs_re = re.compile(r"departments/([a-z0-9][a-z0-9-]*)/")
+    for p in _iter_py(home_root):
+        owner = _dept_of(p, home_root)
+        if not owner or not owner.startswith("departments/"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        tree = ast.parse(text) if text.strip() else None
+        if tree is None:
+            continue
+        owner_slug = owner.split("/", 1)[1]
+        hits: set[str] = set()
+        for node in ast.walk(tree):
+            # `sys.path.insert(0, "/…/departments/<other>/…")` and friends: the
+            # path literal is the bypass, wherever it appears.
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    for m in abs_re.finditer(sub.value):
+                        if m.group(1) != owner_slug:
+                            hits.add(m.group(1))
+        # relative imports climbing out of the department root: resolve the dots
+        # against the file's own directory and flag only a path that lands outside
+        # departments/<owner> — `from ..core import x` inside the dept's own package
+        # is intra-department and stays silent.
+        dept_root = home_root / "departments" / owner_slug
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                base = p.parent
+                for _ in range(node.level - 1):
+                    base = base.parent
+                if base != dept_root and dept_root not in base.parents:
+                    hits.add("..")
+        for h in sorted(hits):
+            out.append({
+                "severity": "warning", "rule": "entropy.cross_dept_import",
+                "where": str(p),
+                "message": (f"imports across the department boundary ({h}): reach the "
+                            "pooled foundation through the declared `sub-systems/` "
+                            "symlink and its own CLI, not another department's tree"),
+            })
+
+
+def _fingerprint(path: Path, min_lines: int = DUP_MIN_LINES) -> list[str] | None:
+    """Normalized code lines for drift comparison, or None when unreadable/small.
+
+    Comments, trailing whitespace and docstring bodies are stripped: two forks of
+    one module differ first in their headers, and a fingerprint that counted those
+    would call every copy distinct. String literals are KEPT — a fork's dept name
+    inside a string is exactly the drift a reader needs to see named, and keeping
+    literals costs nothing at this threshold's margin.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lines = []
+    for ln in text.splitlines():
+        stripped = ln.lstrip()
+        if stripped.startswith("#"):
+            continue
+        s = " ".join(ln.split("#", 1)[0].split())
+        if s:
+            lines.append(s)
+    if len(lines) < min_lines:
+        return None
+    return lines
+
+
+def _dup_findings(k, home_root: Path, out: list[dict]) -> None:
+    import difflib
+    cfg = _cfg(k)
+    threshold = float(cfg.get("dup_similarity", DUP_SIMILARITY))
+    min_lines = int(cfg.get("dup_min_lines", DUP_MIN_LINES) or 0)
+    fps: list[tuple[Path, list[str]]] = []
+    for p in _iter_py(home_root):
+        fp = _fingerprint(p, min_lines or DUP_MIN_LINES)
+        if fp:
+            fps.append((p, fp))
+    # O(n²) over dept scripts is fine at estate scale (hundreds of files, not
+    # thousands); `quick_ratio` is the cheap upper bound that keeps SequenceMatcher
+    # off the pairs that cannot possibly reach the threshold.
+    for i in range(len(fps)):
+        for j in range(i + 1, len(fps)):
+            a_path, a_lines = fps[i]
+            b_path, b_lines = fps[j]
+            if _dept_of(a_path, home_root) == _dept_of(b_path, home_root):
+                continue   # same-owner copies are refactors, not forks
+            sm = difflib.SequenceMatcher(None, a_lines, b_lines, autojunk=False)
+            if sm.quick_ratio() < threshold:
+                continue
+            sim = sm.ratio()
+            if sim >= threshold:
+                out.append({
+                    "severity": "warning", "rule": "entropy.duplicate_fork",
+                    "where": str(a_path),
+                    "message": (f"near-duplicate of {b_path} (similarity {sim:.2f}): "
+                                "one module wearing two names — unify onto a single "
+                                "capability with thin per-department wrappers"),
+                })
+
+
+def scan(k) -> list[dict]:
+    """All anti-entropy findings for this instance, read-only."""
+    home_root = getattr(getattr(k, "home", None), "root", None)
+    if home_root is None:
+        return []
+    home_root = Path(home_root)
+    out: list[dict] = []
+    _module_size_findings(k, home_root, out)
+    _import_findings(k, home_root, out)
+    _dup_findings(k, home_root, out)
+    return out

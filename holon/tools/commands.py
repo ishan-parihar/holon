@@ -32,7 +32,7 @@ FAMILY_ORDER = [
     # migrations and snapshots first, and R7 made it the ONLY thing that may -- a database that is
     # behind refuses to open rather than upgrading itself. A reader looking for "how do I upgrade
     # this instance" should not have to know whether the answer is an operation or a capability.
-    ("operating the instance", "migrate", "backup", "restore", "doctor", "lint"),
+    ("operating the instance", "migrate", "backup", "restore", "doctor", "lint", "admit"),
     # the capability registry: what this organization can do, searchable and sortable. It sits
     # beside `bylaws` because a unit manifest IS the registry, and these are its readers. `cap` is
     # the graph view of the same registry -- closure, impact, the daily audit -- so it is named

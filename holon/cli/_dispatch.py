@@ -120,7 +120,7 @@ HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "supervisor", "automation", "adapter", "broker", "isolation",
         "watchdog")),
     ("Integrity, Doctor & Merge Audit", (
-        "doctor", "lint", "audit", "merge-audit", "queues", "events",
+        "doctor", "lint", "admit", "audit", "merge-audit", "queues", "events",
         "metrics", "incident", "guards", "scope", "route", "drivers",
         "trace", "observe")),
     ("Setup & Reference", (
@@ -314,6 +314,15 @@ def _parse(argv: list[str]):
             sys.stderr.write(text)
         raise
 
+# The one next-command hint per exception family, for refusals that carry no structured
+# envelope. Deliberately tiny: a hint that is wrong is worse than none, so only families
+# whose remedy is uniform are listed.
+_REFUSAL_HINT = {
+    "TransitionError": "holon status --json  # see what state the work is actually in",
+    "NotFound": "holon queues  # the read-only depth view: what is waiting and where",
+    "AdmitError": "holon admit <path> --json  # the full repair envelope",
+}
+
 _OBSERVE_VALUE_FLAGS = {"--home", "--token", "--mode", "--command-id", "--supersedes"}
 
 
@@ -495,10 +504,36 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
         print(f"holon: not allowed: {e}", file=sys.stderr)
         return FORBIDDEN
     except (LookupError, ValueError, RuntimeError, OSError) as e:
+        # CONSTRAINT-AS-CONTEXT (hardening wave B): an exception carrying `.findings` (the
+        # admission gate's AdmitError, and any future structured refusal) emits its repair
+        # envelope, not just a sentence — a small agent that caused the refusal can fix it
+        # from the payload alone: error_code, file:line, invariant, fix steps, next command.
+        findings = getattr(e, "findings", None)
+        if findings:
+            from holon.integrity.admit import envelope as _envelope
+            env = _envelope(findings)
+            env["error"] = type(e).__name__
+            env["message"] = str(e)
+            if args.json:
+                print(json.dumps(env, indent=2, default=str))
+            else:
+                print(f"holon: {env['error_code']}: {env['message']}", file=sys.stderr)
+                for step in env.get("exact_fix_steps") or []:
+                    print(f"  fix: {step}", file=sys.stderr)
+                if env.get("copy_paste_command"):
+                    print(f"  run: {env['copy_paste_command']}", file=sys.stderr)
+            return 1
         if args.json:
             print(json.dumps({"error": type(e).__name__, "message": str(e)}))
         else:
             print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+            # ACTIONABLE NEXT STEP (wave B): a bare exception name tells a naive agent
+            # nothing it can act on. Every refusal names the command that answers the
+            # question it actually has — status for "did it land", doctor for "is the
+            # instance healthy", admit for "will this be accepted".
+            hint = _REFUSAL_HINT.get(type(e).__name__)
+            if hint:
+                print(f"holon: next: {hint}", file=sys.stderr)
         return 1
     except sqlite3.Error as e:
         # A database error is an answer, not a crash. Measured live 2026-11-06: an isolated body
@@ -510,6 +545,8 @@ def main(argv: list[str] | None = None, broker: dict | None = None) -> int:
             print(json.dumps({"error": type(e).__name__, "message": str(e)}))
         else:
             print(f"holon: {type(e).__name__}: {e}", file=sys.stderr)
+            print("holon: next: holon doctor --json  # a database error is instance state; "
+                  "doctor names which check owns it", file=sys.stderr)
         return 1
     finally:
         _core._FILES = None

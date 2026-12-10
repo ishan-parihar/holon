@@ -150,6 +150,31 @@ class KnowledgeBases(KernelCase):
         (repo / "genome.toml").unlink()
         self.assertEqual(kb.search(self.home, "anything", dept="eng"), [])
 
+    def test_search_queries_kbs_on_a_bounded_parallel_pool(self):
+        """Wave B: `genome ask --index` per KB ran SERIALLY — N KBs meant up to N×20s inside
+        every context compile. The fan-out now runs on a bounded pool; this pins both the
+        concurrency (two KBs in flight at once) and the deterministic registry-order output."""
+        import time
+        kb.seed(self.k, self.chair, "software", "orgwide", None)   # second candidate KB
+        inflight = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def fake_ask(repo, query, timeout):
+            with lock:
+                inflight["now"] += 1
+                inflight["max"] = max(inflight["max"], inflight["now"])
+            time.sleep(0.15)
+            with lock:
+                inflight["now"] -= 1
+            return {"hits": [{"path": "a.md", "start": 1, "end": 2, "heading": "H"}],
+                    "entities": []}
+
+        with mock.patch.object(kb, "_ask_index", side_effect=fake_ask):
+            hits = kb.search(self.home, "q", dept="eng", k=10)
+        self.assertEqual(inflight["max"], 2, "the two KBs must be queried concurrently")
+        self.assertEqual([h["kb"] for h in hits], ["orgwide", self.slug],
+                         "hits stay in registry order regardless of completion order")
+
     def test_a_stage_in_the_department_compiles_with_its_kb(self):
         t = self.add("Ship the pipeline", dept="eng")
         stage = self.k.work.stages(t["id"])[0]

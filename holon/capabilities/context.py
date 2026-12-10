@@ -31,6 +31,12 @@ RECALL_TITLES = ("Relevant memory", "Possibly relevant", "Related past work", "R
 # the knowledge bases are retrieval like the recall family but reference, not memory: they get
 # their own bounded share so stage material cannot crowd out the routing map every stage needs
 KB_TITLES = ("Knowledge bases", "Knowledge hits")
+# ...but inside that share the TASK-MATCHED hits are the retrieval the bundle exists for,
+# while the wake dumps are orientation garnish. They are a separate class with a reserved
+# slice computed before the dumps can spend it: measured live (wave B), the dumps consumed
+# the whole ~4.8k `kb_alloc` and `Knowledge hits` rendered as clipped scraps on nearly
+# every bundle (`context_log` degraded: "truncated 'Knowledge hits'").
+KB_HIT_TITLES = ("Knowledge hits",)
 # authoritative and small: the floor never sacrifices these, only large stage material does
 PROTECTED_TITLES = ("Your role", "Task", "Constraints, decisions, preferences", "Project state")
 # M-6: what may cross a scope boundary unasked. Steering kinds (constraint/decision/preference) are
@@ -755,6 +761,8 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             return "protected"
         if title.startswith(RECALL_TITLES):
             return "recall"
+        if title.startswith(KB_HIT_TITLES):
+            return "kbhits"
         if title.startswith(KB_TITLES):
             return "kb"
         return "other"
@@ -762,15 +770,23 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
     cls_of = [_cls(t) for t, _ in b.sections]
     prot_total = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "protected")
     recall_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "recall")
-    kb_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "kb")
     # Slack returns: a bundle whose recall is small does not reserve more than it needs, so
     # stage material gets the difference back (the floor is a CAP for the family, not a quota).
     recall_alloc = min(recall_want, recall_cap)
     # The KB share is a fifth of the section budget, capped: routing + two wake cuts + hits
     # measure ~4.5k live, and a bigger ask means the registry grew — clip, never starve.
-    kb_alloc = min(kb_want, min(section_budget // 5, 6000))
-    other_allowance = max(section_budget - prot_total - recall_alloc - kb_alloc, 0)
-    blocks, used, other_used, recall_used, kb_used, kept = [], 0, 0, 0, 0, []
+    kb_pool = min(section_budget // 5, 6000)
+    hits_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of)
+                    if c == "kbhits")
+    # The hits' reserved slice comes OUT of the pool before the wake dumps budget against what
+    # is left — a slice, not a second pool, so the KB family still cannot exceed `kb_pool`.
+    # Half the pool is the ceiling: hits are k-bounded (a handful of short lines), so the
+    # reserve is generous while the dumps keep at least half for orientation.
+    hits_alloc = min(hits_want, kb_pool // 2)
+    kb_want = sum(len(f"\n## {t}\n\n{body}\n") for (t, body), c in zip(b.sections, cls_of) if c == "kb")
+    kb_alloc = min(kb_want, kb_pool - hits_alloc)
+    other_allowance = max(section_budget - prot_total - recall_alloc - hits_alloc - kb_alloc, 0)
+    blocks, used, other_used, recall_used, kb_used, hits_used, kept = [], 0, 0, 0, 0, 0, []
     for (title, body), cls in zip(b.sections, cls_of):
         block = f"\n## {title}\n\n{body}\n"
         remaining = section_budget - used
@@ -783,6 +799,11 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             room = min(recall_alloc - recall_used, remaining)
             if room <= 40:
                 b.degraded.append(f"recall budget spent before '{title}'")
+                continue
+        elif cls == "kbhits":
+            room = min(hits_alloc - hits_used, remaining)
+            if room <= 40:
+                b.degraded.append(f"knowledge-hit budget spent before '{title}'")
                 continue
         elif cls == "kb":
             room = min(kb_alloc - kb_used, remaining)
@@ -814,6 +835,8 @@ def compile_context(home: Home, work: Work, memory: Memory, node_id: str,
             recall_used += len(block)
         elif cls == "kb":
             kb_used += len(block)
+        elif cls == "kbhits":
+            hits_used += len(block)
         kept.append(title)
     # M-1/R4: a memory write is never allowed to fail a dispatch, and every failure is collected
     # BEFORE the gap block is rendered so the agent is told. The bundle is the stage's whole input;

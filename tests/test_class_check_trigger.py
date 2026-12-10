@@ -175,6 +175,35 @@ class AClassCheckBindingRuns(KernelCase):
         self.assertEqual(marker.read_text().splitlines(), ["ran"],
                          "two classes bound to one check name must run that check ONCE per sweep")
 
+    def test_the_cadence_gate_skips_the_probe_but_keeps_binding_validation(self):
+        """`[cadence] class_check_every_min` throttles the estate-wide probe, not the law.
+
+        The bound check is a ~23 s health script measured live inside EVERY tick; the
+        cadence exists so routine ticks stop paying it. What must NOT regress: a dead
+        binding is still reported every tick (validation is free), and a skipped probe
+        only delays a gate's RE-ARM — the fail-safe direction — it never admits work.
+        """
+        marker = self.tmp / "cadence-ran"
+        script = self.tmp / "cadence.sh"
+        script.write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+        script.chmod(0o755)
+        self.configure('[breaker]\nclass_checks = { permission = "cadence" }\n'
+                       '[cadence]\nclass_check_every_min = 60\n'
+                       f'[checks.class.cadence]\ncommands = ["{script}"]\ntimeout = 30\n')
+        # First sweep: nothing recorded, so the probe is due and runs once.
+        self.k._guard_triggers()
+        self.assertEqual(marker.read_text().splitlines(), ["ran"])
+        # Second sweep inside the window: the probe is skipped — no second line.
+        self.k._guard_triggers()
+        self.assertEqual(marker.read_text().splitlines(), ["ran"],
+                         "a probe inside its cadence window must not re-run")
+        # A DEAD binding is still reported while the probe is gated: validation never sleeps.
+        self.configure('[breaker]\nclass_checks = { permission = "gone" }\n'
+                       '[cadence]\nclass_check_every_min = 60\n')
+        out = self.k._guard_triggers()
+        self.assertTrue(any("does not exist" in str(t.get("error", "")) for t in out),
+                        "binding validation must still run every tick")
+
     def test_a_named_guard_still_reopens_its_own_incident_when_it_fails(self):
         """The pre-existing contract, unchanged: a guards row is a named re-check of ONE incident.
 
