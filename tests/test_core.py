@@ -148,6 +148,23 @@ class Contract(unittest.TestCase):
         with_no_price = usage_of({"usage": {"input_tokens": 7}})
         self.assertEqual(with_no_price["tokens_in"], 7, "tokens still measured without a price")
 
+    def test_cumulative_usage_lines_take_the_last_line_not_the_sum(self):
+        """A driver that declares `tokens_cumulative` reports session totals per line:
+        each line already includes every earlier call, so summing counts the first call
+        once per subsequent line (measured live: those lines read 23k, 38k, 43k — a sum
+        of 104k for a 43k session). The run's usage is the last line, alone.
+        """
+        from holon.execution.drivers import usage_from_lines
+        pattern = r"token_usage input=(?P<tokens_in>\d+) output=(?P<tokens_out>\d+)"
+        text = ("[trace] token_usage input=23315 output=638\n"
+                "[trace] token_usage input=37909 output=3771\n"
+                "[trace] token_usage input=43448 output=97\n")
+        got = usage_from_lines(pattern, text, cumulative=True)
+        self.assertEqual(got["tokens_in"], 43448, "the session total is the last line")
+        self.assertEqual(got["tokens_out"], 97)
+        self.assertEqual(usage_from_lines(pattern, text)["tokens_in"], 104672,
+                         "the non-cumulative sum stays the default for per-call drivers")
+
 
 class Migrations(unittest.TestCase):
     def test_concurrent_log_event_writers_leave_one_unbroken_chain(self):
