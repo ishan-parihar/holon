@@ -315,6 +315,34 @@ class Rework(KernelCase):
         self.assertEqual((run["tokens_in"], run["tokens_out"], run["tool_calls"]), (321, 12, 4),
                          "the harness's own usage.json is recovered for a run that never submitted")
 
+    def test_a_swept_run_recovers_tokens_from_driver_log_usage_lines(self):
+        """A run that reached collect_output but never submit still left driver.log —
+        the same per-call usage lines the live path parses, recoverable through the
+        driver's own declared `usage_line`/`tokens_cumulative`. Measured live
+        2026-12-10: killed runs kept NULL tokens_* while their driver.log held the
+        harness's last session total."""
+        t = self.add(dept="eng")
+        c = self.k.claim("plan", self.hod)
+        rid = c.run["id"]
+        dd = self.home.drivers_dir
+        dd.mkdir(parents=True, exist_ok=True)
+        (dd / "fakecum.toml").write_text(
+            'name = "fakecum"\ncommand = "true"\n'
+            'usage_line = \'token_usage input=(?P<tokens_in>[0-9]+) output=(?P<tokens_out>[0-9]+)\'\n'
+            'tokens_cumulative = true\n')
+        self.k.wconn.execute("UPDATE runs SET driver='fakecum' WHERE id=?", (rid,))
+        (self.home.run_dir(rid) / "driver.log").write_text(
+            "$ fakecum ...\n[cwd] /x\n[exit] 0\n--- stdout ---\n"
+            "[trace] token_usage input=100 output=5\n"
+            "[trace] token_usage input=250 output=9\n"
+            "--- stderr ---\n")
+        self.k.wconn.execute("UPDATE runs SET lease_until='2000-01-01T00:00:00.000000Z' WHERE id=?", (rid,))
+        swept = self.k.work.sweep_leases()
+        self.k._record_swept_usage(swept)
+        run = self.k.work.get_run(rid)
+        self.assertEqual((run["tokens_in"], run["tokens_out"]), (250, 9),
+                         "the last cumulative line is the session total — the run's own spend")
+
     def test_execute_contract_breach_becomes_partial_for_the_verifier(self):
         t = self.add(dept="eng", task_class="demo")
         self.plan_and_approve(t, assignee=self.dev1, writes=[])

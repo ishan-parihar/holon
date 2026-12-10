@@ -1443,6 +1443,26 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         for k in ("tokens_in", "tokens_out", "cost", "tool_calls", "duration_s", "build"):
             if u.get(k) is None and e.get(k) is not None:
                 u[k] = e[k]
+        # A run that reached collect_output but never submit — crash-close, lease sweep —
+        # still left driver.log: the same usage lines collect_output would have parsed,
+        # read back through the driver's own declared pattern. usage.json and the
+        # envelope's claim still win; this only fills what they never recorded.
+        if u.get("tokens_in") is None and run.get("driver"):
+            try:
+                d = drivers.get(self.home, run["driver"])
+                text = isolation.read_agent_file(
+                    self.home.run_dir(run["id"]) / "driver.log")
+                if text and "--- stdout ---" in text:
+                    body = text.split("--- stdout ---", 1)[1]
+                    u_line = drivers.usage_from_lines(
+                        d.usage_line, body,
+                        cumulative=bool(getattr(d, "tokens_cumulative", False)))
+                    if u_line:
+                        for k in ("tokens_in", "tokens_out", "cost"):
+                            if u.get(k) is None and u_line.get(k) is not None:
+                                u[k] = u_line[k]
+            except Exception:
+                pass
         if u.get("build") is None and run.get("driver"):
             build = self._driver_build(run["driver"])
             if build:
