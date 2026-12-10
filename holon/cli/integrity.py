@@ -470,13 +470,17 @@ def cmd_gc(args, k):
     from holon.integrity import gc
     p = gc.plan(k)
     if not args.apply:
-        _out(args, p, f"{len(p['run_dirs'])} run directories, {p['messages']} messages "
-                      f"(dry run; --apply collects them)")
+        da, oa = p.get("dispatch_archive") or {}, p.get("output_archive") or {}
+        _out(args, p, f"{len(p['run_dirs'])} run directories, {p['messages']} messages, "
+                      f"{da.get('rows', 0)} dispatches + {oa.get('rows', 0)} output bodies "
+                      f"to archive (dry run; --apply collects them)")
         return
     out = gc.apply(k, p, force=args.force)
     _out(args, out, f"removed {out['run_dirs_removed']} run directories "
                     f"({out['run_dirs_trimmed_to_kept_files']} trimmed to their kept files), "
-                    f"{out['messages_deleted']} messages")
+                    f"{out['messages_deleted']} messages, archived "
+                    f"{out.get('dispatches_archived', 0)} dispatches + "
+                    f"{out.get('outputs_archived', 0)} output bodies")
 
 @command("keys list", "chair", "the Chair key files in the default key dir, and which belong to this "
          "instance -- a scratch instance's key outlives it; deletion is yours, by hand",
