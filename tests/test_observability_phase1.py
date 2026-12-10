@@ -492,6 +492,20 @@ class WaveAHardening(KernelCase):
         self.assertIn("doctor checks(ms)", text)
         self.assertLess(text.index("graph=4200.0"), text.index("units=12.0"))
 
+    def test_doctor_run_survives_a_time_patch_without_monotonic(self):
+        """The section clock binds `monotonic` at import: tests that patch
+        `doctor.time` wholesale — a namespace carrying only `time()` — must not
+        crash the sweep (regression: `AttributeError: SimpleNamespace.monotonic`,
+        found by the full suite 2026-12-11)."""
+        import types
+        from unittest import mock
+        from holon.integrity import doctor
+        with mock.patch.object(doctor, "time",
+                               types.SimpleNamespace(time=lambda: time.time())):
+            doctor.run(self.k)
+        ms = getattr(self.k, "_doctor_check_ms", None) or {}
+        self.assertTrue(ms, "a completed run must leave its per-section timings behind")
+
     def test_tick_report_returns_phases_and_the_slowest_loops(self):
         k = self.k
         k._trigger_ms = {"wake": 1.0, "doctor": 9000.0, "gc": 2.0, "a": 3.0, "b": 4.0}

@@ -72,15 +72,35 @@ def _iter_py(home_root: Path):
             yield p
 
 
-def _loc(path: Path) -> int:
+def _text_cache() -> dict:
+    return {}
+
+
+def _read(path: Path, cache: dict) -> str | None:
+    """One read per file per scan: the three checks used to open every `.py`
+    three times (loc count, AST parse, fingerprint), which on ~1k files was
+    the scan's dominant cost after the matcher prefilters landed."""
+    if path in cache:
+        return cache[path]
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            return sum(1 for _ in fh)
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        text = None
+    cache[path] = text
+    return text
+
+
+def _loc(path: Path, cache: dict) -> int:
+    text = _read(path, cache)
+    if text is None:
         return 0
+    # Same count `for _ in fh` produced: newline count, plus a final
+    # unterminated line when the file does not end in one.
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
-def _module_size_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
+def _module_size_findings(k, home_root: Path, files: list[Path], out: list[dict],
+                          cache: dict) -> None:
     cfg = _cfg(k)
     limit = int(cfg.get("max_module_loc", 0) or 0)
     if limit <= 0:
@@ -89,7 +109,7 @@ def _module_size_findings(k, home_root: Path, files: list[Path], out: list[dict]
     for p in files:
         if _allowlisted(p, allow):
             continue
-        n = _loc(p)
+        n = _loc(p, cache)
         if n > limit:
             out.append({
                 "severity": "warning", "rule": "entropy.module_size",
@@ -112,7 +132,8 @@ def _dept_of(path: Path, home_root: Path) -> str | None:
     return None
 
 
-def _import_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
+def _import_findings(k, home_root: Path, files: list[Path], out: list[dict],
+                     cache: dict) -> None:
     """Raw Python imports that reach across department boundaries by path.
 
     Two shapes are flagged: an absolute path literal into another department's
@@ -130,29 +151,29 @@ def _import_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> 
         owner = _dept_of(p, home_root)
         if not owner or not owner.startswith("departments/"):
             continue
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        owner_slug = owner.split("/", 1)[1]
+        text = _read(p, cache)
+        if text is None:
             continue
         tree = ast.parse(text) if text.strip() else None
         if tree is None:
             continue
-        owner_slug = owner.split("/", 1)[1]
         hits: set[str] = set()
-        for node in ast.walk(tree):
-            # `sys.path.insert(0, "/…/departments/<other>/…")` and friends: the
-            # path literal is the bypass, wherever it appears.
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    for m in abs_re.finditer(sub.value):
-                        if m.group(1) != owner_slug:
-                            hits.add(m.group(1))
         # relative imports climbing out of the department root: resolve the dots
         # against the file's own directory and flag only a path that lands outside
         # departments/<owner> — `from ..core import x` inside the dept's own package
         # is intra-department and stays silent.
         dept_root = home_root / "departments" / owner_slug
         for node in ast.walk(tree):
+            # `sys.path.insert(0, "/…/departments/<other>/…")` and friends: the
+            # path literal is the bypass, wherever it appears. `ast.walk` already
+            # yields every descendant — the previous shape re-walked each node's
+            # whole subtree, visiting every Constant once per ancestor (quadratic;
+            # measured as the scan's dominant cost, wave C).
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for m in abs_re.finditer(node.value):
+                    if m.group(1) != owner_slug:
+                        hits.add(m.group(1))
             if isinstance(node, ast.ImportFrom) and node.level:
                 base = p.parent
                 for _ in range(node.level - 1):
@@ -169,7 +190,7 @@ def _import_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> 
             })
 
 
-def _fingerprint(path: Path, min_lines: int = DUP_MIN_LINES) -> list[str] | None:
+def _fingerprint(path: Path, cache: dict, min_lines: int = DUP_MIN_LINES) -> list[str] | None:
     """Normalized code lines for drift comparison, or None when unreadable/small.
 
     Comments, trailing whitespace and docstring bodies are stripped: two forks of
@@ -178,9 +199,8 @@ def _fingerprint(path: Path, min_lines: int = DUP_MIN_LINES) -> list[str] | None
     inside a string is exactly the drift a reader needs to see named, and keeping
     literals costs nothing at this threshold's margin.
     """
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    text = _read(path, cache)
+    if text is None:
         return None
     lines = []
     for ln in text.splitlines():
@@ -209,16 +229,19 @@ def _shingles(lines: list[str], width: int = 4) -> frozenset:
         for i in range(len(lines) - width + 1))
 
 
-def _dup_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> None:
+def _dup_findings(k, home_root: Path, files: list[Path], out: list[dict],
+                  cache: dict) -> None:
     import difflib
     cfg = _cfg(k)
     threshold = float(cfg.get("dup_similarity", DUP_SIMILARITY))
     min_lines = int(cfg.get("dup_min_lines", DUP_MIN_LINES) or 0)
-    fps: list[tuple[Path, list[str], frozenset]] = []
+    fps: list[tuple[Path, str | None, list[str], frozenset]] = []
     for p in files:
-        fp = _fingerprint(p, min_lines or DUP_MIN_LINES)
+        fp = _fingerprint(p, cache, min_lines or DUP_MIN_LINES)
         if fp:
-            fps.append((p, fp, _shingles(fp)))
+            # `_dept_of` resolves once per file here — calling it inside the
+            # pair loop paid a `relative_to` per pair (~200k live, wave C).
+            fps.append((p, _dept_of(p, home_root), fp, _shingles(fp)))
     # O(n²) was the live cost: measured wave B, the doctor loop spent 420 s inside
     # one scan on ~1k eligible files — every pair paid a SequenceMatcher init plus
     # quick_ratio over hundreds of lines. Three cheap gates now run BEFORE the
@@ -227,9 +250,9 @@ def _dup_findings(k, home_root: Path, files: list[Path], out: list[dict]) -> Non
     # clear a fraction of the bar. Only survivors pay for SequenceMatcher.
     for i in range(len(fps)):
         for j in range(i + 1, len(fps)):
-            a_path, a_lines, a_sh = fps[i]
-            b_path, b_lines, b_sh = fps[j]
-            if _dept_of(a_path, home_root) == _dept_of(b_path, home_root):
+            a_path, a_dept, a_lines, a_sh = fps[i]
+            b_path, b_dept, b_lines, b_sh = fps[j]
+            if a_dept == b_dept:
                 continue   # same-owner copies are refactors, not forks
             na, nb = len(a_lines), len(b_lines)
             # ratio() ≤ 2·min/(a+b): if even the perfect match cannot reach the
@@ -260,11 +283,13 @@ def scan(k) -> list[dict]:
         return []
     home_root = Path(home_root)
     out: list[dict] = []
-    # One directory walk feeds all three checks: rglob over departments+capabilities
-    # is cheap, but doing it three times and re-reading every file per check is what
-    # turned a sensor into a 400 s doctor-loop resident (measured live, wave B).
+    # One directory walk feeds all three checks, and one read per file feeds all
+    # three checks: rglob over departments+capabilities is cheap, but doing the
+    # walk three times — or opening every `.py` three times — is what turned a
+    # sensor into a 400 s doctor-loop resident (measured live, wave B).
     files = list(_iter_py(home_root))
-    _module_size_findings(k, home_root, files, out)
-    _import_findings(k, home_root, files, out)
-    _dup_findings(k, home_root, files, out)
+    cache = _text_cache()
+    _module_size_findings(k, home_root, files, out, cache)
+    _import_findings(k, home_root, files, out, cache)
+    _dup_findings(k, home_root, files, out, cache)
     return out
