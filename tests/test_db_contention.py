@@ -48,7 +48,7 @@ class ClassifyDoesNotHoldTheLockAcrossIO(KernelCase):
         observed = {}
         real = failure_mod.classify_log
 
-        def slow(path):
+        def slow(path, **kw):
             # during the (simulated) slow read, a separate writer must be able to take the lock
             c = sqlite3.connect(db_file, timeout=0.3, isolation_level=None)
             try:
@@ -59,7 +59,7 @@ class ClassifyDoesNotHoldTheLockAcrossIO(KernelCase):
                 observed["free"] = False
             finally:
                 c.close()
-            return real(path)
+            return real(path, **kw)
 
         failure_mod.classify_log = slow
         try:

@@ -561,10 +561,6 @@ class ArmedWatchdog(unittest.TestCase):
         finally:
             os.environ.pop("WATCHDOG_USEC", None)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class SelfReloadOnCleanDrift(unittest.TestCase):
     """Hardening wave A: children reloading onto new code while the daemon's own
     `tick_fn`/`Kernel` stayed stale was the self-drift hole. On a clean digest change the
@@ -628,3 +624,6 @@ class SelfReloadOnCleanDrift(unittest.TestCase):
         self.assertFalse(sup._stop.is_set(), "no hook: the daemon keeps running")
         self.assertIn("drift_reload", [e["event"] for e in sup.events])
         self.assertNotIn("drift_self_reload", [e["event"] for e in sup.events])
+
+if __name__ == "__main__":
+    unittest.main()
