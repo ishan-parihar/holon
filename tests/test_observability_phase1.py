@@ -506,6 +506,24 @@ class WaveAHardening(KernelCase):
         ms = getattr(self.k, "_doctor_check_ms", None) or {}
         self.assertTrue(ms, "a completed run must leave its per-section timings behind")
 
+    def test_a_check_that_raises_still_leaves_the_partial_breakdown(self):
+        """Live 2026-12-11: a corrupt `memory.db` made `_memory_structural` raise
+        `sqlite3.DatabaseError`, `doctor.run` died mid-sweep, and `tick_state`
+        recorded `doctor_checks: null` — the breakdown existed only on success.
+        Sections must flush as they close so the crash keeps its diagnostics."""
+        from unittest import mock
+        from holon.integrity import doctor
+
+        def boom(k, add):
+            raise RuntimeError("simulated corrupt store")
+
+        with mock.patch.object(doctor, "_memory_structural", boom):
+            with self.assertRaises(RuntimeError):
+                doctor.run(self.k)
+        ms = getattr(self.k, "_doctor_check_ms", None) or {}
+        self.assertIn("units", ms, "sections before the crash must be recorded")
+        self.assertNotIn("entropy", ms, "sections after the crash never ran")
+
     def test_tick_report_returns_phases_and_the_slowest_loops(self):
         k = self.k
         k._trigger_ms = {"wake": 1.0, "doctor": 9000.0, "gc": 2.0, "a": 3.0, "b": 4.0}
