@@ -624,7 +624,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         return True, None
 
     def _admit_or_raise(self, command: str, *, kind: str = "script",
-                        dept: str | None = None) -> dict:
+                        dept: str | None = None, workdir: str | None = None) -> dict:
         """The universal admission gate at a creation seam (hardening wave B).
 
         Runs `integrity.admit.gate_command` — verdict cache → legacy baseline → full battery —
@@ -637,7 +637,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         (the checker `holon admit` keeps working either way).
         """
         from holon.integrity import admit as _admit
-        verdict = _admit.gate_command(self, command, dept=dept)
+        verdict = _admit.gate_command(self, command, dept=dept, workdir=workdir)
         if not verdict.get("ok"):
             findings = verdict.get("findings") or []
             first = findings[0] if findings else {}
@@ -3090,7 +3090,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # secrets, .venv imports, file mode, smoke probe. Files that predate the gate are
         # baselined once and pass untouched; a modified or new file is checked in full. The
         # verdict is cached by content hash, so the fire path never re-runs the battery.
-        self._admit_or_raise(command, kind="script", dept=dept)
+        # `workdir` is passed so a `cd <declared workdir>` step is not refused as a host path.
+        self._admit_or_raise(command, kind="script", dept=dept, workdir=workdir)
         floor, reasons = self.price_script(title=title, intent=intent, command=command, dept_id=dept_id,
                                            dept_slug=dept, task_class=task_class, risk=risk,
                                            writes=list(writes or []), workdir=workdir)
@@ -3195,7 +3196,7 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         # recurring command is unattended code that fires on a clock, so it is held to the
         # same bar. Cron-vs-cron overlap is enforced at `schedules.insert`, the one writer.
         if command:
-            self._admit_or_raise(command, kind="script", dept=dept)
+            self._admit_or_raise(command, kind="script", dept=dept, workdir=workdir)
         if steps is not None:
             problems = contract.step_problems("steps", steps)
             if problems:

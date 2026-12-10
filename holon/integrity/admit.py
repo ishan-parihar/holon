@@ -98,6 +98,33 @@ _SECRET_RES = (
 # not enough (a container path is legitimate); the second component must look like a user.
 _HOST_PATH_RE = re.compile(r"(/home/[^/\s'\"]+|/Users/[^/\s'\"]+|/root\b)")
 
+# The full path token, for the declared-workdir exemption: _HOST_PATH_RE captures only
+# `/home/<user>` (enough to flag, not enough to prove a token lives under the workdir).
+_HOST_PATH_TOKEN_RE = re.compile(r"/(?:home|Users)/[^\s'\";|&<>]+|/root(?:/[^\s'\";|&<>]*)?")
+
+
+def _host_path_outside(line: str, allowed: list[Path]) -> str | None:
+    """The first host-home path token in `line` that is NOT under an allowed root.
+
+    The inline command check flags any user-home path because stored commands must be
+    portable. A command's DECLARED workdir is already instance-bound configuration — the
+    kernel cds there itself — so naming it absolutely is not the portability defect. Every
+    other home path in the same command still flags.
+    """
+    saw_token = False
+    for m in _HOST_PATH_TOKEN_RE.finditer(line):
+        saw_token = True
+        try:
+            p = Path(m.group(0).rstrip(".,):]")).expanduser().resolve()
+        except OSError:
+            continue
+        if not any(p == root or root in p.parents for root in allowed):
+            return m.group(0)
+    if saw_token:
+        return None
+    m = _HOST_PATH_RE.search(line)
+    return m.group(1) if m else None
+
 # Raw-write shapes: the call forms a naive agent reaches for first.
 _RAW_WRITE_RES = (
     re.compile(r"""open\([^)]*['"][wax][+b]?['"]"""),
@@ -836,7 +863,7 @@ def admit_automation(k, *, cron: str, kind: str, dept: str | None = None,
 
 
 def admit_command(k, command: str, *, dept: str | None = None,
-                  force_new: bool = False) -> dict:
+                  force_new: bool = False, workdir: str | None = None) -> dict:
     """Admission for a kernel-run command (the script lane): resolve the script file(s) it
     will execute — the SAME resolution `script_file_digests` uses for the approved-bytes
     binding, so the gate and the hash check can never disagree about what a command runs —
@@ -852,13 +879,21 @@ def admit_command(k, command: str, *, dept: str | None = None,
     except Exception:
         targets = []
     if not targets:
-        # no file: check the command line itself for host paths and secrets
+        # no file: check the command line itself for host paths and secrets. The declared
+        # workdir is exempt: it is instance-bound configuration the kernel itself cds into,
+        # not portable code smuggling a host path.
+        allowed: list[Path] = []
+        if workdir:
+            try:
+                allowed.append(Path(workdir).expanduser().resolve())
+            except OSError:
+                pass
         for i, line in enumerate((command or "").splitlines() or [command or ""], 1):
-            m = _HOST_PATH_RE.search(line)
-            if m:
+            outside = _host_path_outside(line, allowed) if _HOST_PATH_RE.search(line) else None
+            if outside:
                 findings.append(_finding(
                     "host_path", f"command:{i}",
-                    f"the command hardcodes a host path `{m.group(1)}`.",
+                    f"the command hardcodes a host path `{_HOST_PATH_RE.search(line).group(1)}`.",
                     line=i, fix=["use $HOLON_HOME or a relative path"],
                     command="holon admit <script-file>"))
                 break
@@ -1108,7 +1143,8 @@ def gate_path(k, path: Path, *, kind: str | None = None, smoke_cmd: str | None =
     return verdict
 
 
-def gate_command(k, command: str, *, dept: str | None = None, force_new: bool = False) -> dict:
+def gate_command(k, command: str, *, dept: str | None = None, force_new: bool = False,
+                 workdir: str | None = None) -> dict:
     """The enforcement wrapper around `admit_command`: per-file gate_path, aggregate verdict.
 
     A command with no resolvable file is checked inline (host paths in the command line) and
@@ -1125,7 +1161,7 @@ def gate_command(k, command: str, *, dept: str | None = None, force_new: bool = 
         files = []
     if not files:
         # no resolvable file: the lightweight inline check (host paths in the command line)
-        return admit_command(k, command, dept=dept, force_new=force_new)
+        return admit_command(k, command, dept=dept, force_new=force_new, workdir=workdir)
     findings: list[dict] = []
     ok = True
     for f in files:

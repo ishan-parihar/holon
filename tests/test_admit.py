@@ -197,6 +197,24 @@ class AdmitEnforcement(KernelCase):
                                    dept="eng", author="emp:" + self.hod)
         self.assertIn("work", r)
 
+    def test_declared_workdir_may_be_named_absolutely(self):
+        # A `cd <workdir>` step names a path the kernel itself cds into — instance-bound
+        # configuration, not portable code. Found live: TMPDIR under $HOME made the
+        # ScratchStepCase fixture's own workdir trip host_path.
+        workdir = self.dir / "scratch"
+        workdir.mkdir()
+        v = admit.gate_command(self.k, f"cd {workdir} && pwd", dept="eng",
+                               workdir=str(workdir))
+        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
+
+    def test_a_home_path_outside_the_workdir_still_refuses(self):
+        workdir = self.dir / "scratch"
+        workdir.mkdir()
+        v = admit.gate_command(self.k, f"cd {workdir} && echo {HOST_DIR}/other/x",
+                               dept="eng", workdir=str(workdir))
+        self.assertFalse(v["ok"])
+        self.assertIn("host_path", {f["error_code"] for f in v["findings"]})
+
     def test_grandfathered_legacy_file_passes(self):
         # a file whose mtime predates the admit epoch is baselined, not checked
         p = self.dir / "legacy.py"
