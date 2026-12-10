@@ -827,6 +827,7 @@ class DispatchMixin:
             # Disarmed in `finally` so nothing outside the tick ever reads a stale probe.
             self._exec_memo = {}
             self._exec_memo_active = True
+            self._doctor_check_ms = None
             try:
                 try:
                     out = self._tick_locked(foreground)
@@ -838,7 +839,8 @@ class DispatchMixin:
                 self._exec_memo = None
             tick_state.mark_completed(self.home, getattr(self, "_tick_phases", None),
                                       (time.monotonic() - _t0) * 1000.0,
-                                      loops=getattr(self, "_trigger_ms", None))
+                                      loops=getattr(self, "_trigger_ms", None),
+                                      doctor=getattr(self, "_doctor_check_ms", None))
             return out
         finally:
             if lock_fd is not None:
@@ -859,9 +861,12 @@ class DispatchMixin:
         phases = getattr(self, "_tick_phases", None) or {}
         loops = getattr(self, "_trigger_ms", None) or {}
         slow = sorted(loops.items(), key=lambda kv: -(kv[1] or 0.0))[:10]
+        doc = getattr(self, "_doctor_check_ms", None) or {}
+        doc_slow = sorted(doc.items(), key=lambda kv: -(kv[1] or 0.0))[:10]
         return {"phases": {k: round(float(v), 1) for k, v in phases.items()},
                 "loops": {k: round(float(v), 1) for k, v in slow},
-                "loops_total": len(loops)}
+                "loops_total": len(loops),
+                "doctor_checks": {k: round(float(v), 1) for k, v in doc_slow}}
 
     def _tick_lock_busy(self, lock_path: Path) -> None:
         """A tick found `.tick.lock` held: alarm if the live holder has held it past the TTL.
