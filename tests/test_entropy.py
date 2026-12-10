@@ -115,6 +115,25 @@ class EntropyScan(unittest.TestCase):
         # and a kernel-less object scans clean rather than raising
         self.assertEqual(entropy.scan(object()), [])
 
+    def test_each_file_is_read_once_per_scan(self):
+        """The three checks share one read cache: opening every `.py` once per
+        check was the scan's dominant cost after the matcher prefilters (wave C,
+        measured 12.3 s -> 2.9 s live). A regression here triples the I/O silently."""
+        from unittest import mock
+        _dept(self.tmp, "alpha", "a.py", _fork_body())
+        _dept(self.tmp, "beta", "b.py", _fork_body(drift=4))
+        reads = []
+        real = Path.read_text
+        def counting(self, *a, **kw):
+            reads.append(str(self))
+            return real(self, *a, **kw)
+        with mock.patch.object(Path, "read_text", counting):
+            entropy.scan(_k(self.tmp))
+        scanned = [r for r in reads if "/departments/" in r]
+        self.assertEqual(len(scanned), len(set(scanned)),
+                         f"a file was read more than once: {scanned}")
+        self.assertEqual(len(scanned), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from holon.execution import breaker
 from holon.execution import autonomy
 from holon.execution.service import operation_commands
 import time
+from time import monotonic as _monotonic
 
 # the strategy seam's versions this Holon reads (CONTRACT §9a); a store declaring another is
 # reported, not guessed at
@@ -1710,10 +1711,12 @@ def run(k) -> list[dict]:
     # Per-section wall time, carried to `tick_state` by the tick so `observe tick`
     # can name the slow checks. Each `_mark` closes the section since the last one.
     checks_ms: dict[str, float] = {}
-    _seg = [time.monotonic()]
+    # `_monotonic`, not `time.monotonic`: tests patch `doctor.time` wholesale with
+    # a namespace carrying only `time()` — the section clock must not die with it.
+    _seg = [_monotonic()]
 
     def _mark(name: str) -> None:
-        t = time.monotonic()
+        t = _monotonic()
         checks_ms[name] = checks_ms.get(name, 0.0) + (t - _seg[0]) * 1000.0
         _seg[0] = t
 
