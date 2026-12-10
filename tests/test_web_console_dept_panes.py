@@ -49,9 +49,13 @@ RUNS = {"runs": [
 
 SCHEDULES = [
     {"id": "sch_a", "name": "daily sweep", "cron": "0 6 * * *", "enabled": True,
-     "dept": "eng", "stage": "execute", "employee_id": "emp_1"},
+     "employee_id": "emp_1", "stage": "execute", "last_run_at": "2026-01-01T06:00:00Z",
+     "missed": 0, "failure_streak": 0, "next_run_at": "2026-01-02T06:00:00Z"},
     {"id": "sch_b", "name": "hourly check", "cron": "0 * * * *", "enabled": False,
-     "dept": "ops", "stage": "verify", "employee_id": "emp_2"},
+     "employee_id": "emp_2", "stage": "verify", "last_run_at": "2026-01-01T07:00:00Z",
+     "missed": 2, "failure_streak": 1, "next_run_at": None},
+    {"id": "sch_c", "name": "ownerless wake", "cron": "*/15 * * * *", "enabled": True,
+     "employee_id": None, "stage": "shape"},
 ]
 
 
@@ -109,10 +113,12 @@ class DeptSessionsPane(unittest.TestCase):
 
 class DeptSchedulesPane(unittest.TestCase):
     def test_schedules_keeps_only_this_departments_rows(self):
+        # Schedules name an employee, not a department: the join is emp->dept.
         with mock.patch.object(holon_web, "_run", side_effect=_routed):
             out = holon_web._default_reads()["schedules"]("dept=eng")
         self.assertEqual(1, out["count"])
-        self.assertEqual("sch_a", out["schedules"][0]["id"])
+        self.assertEqual("sch_a", out["schedules"][0]["id"],
+                         "ownerless and other-department rows are excluded")
 
     def test_schedules_malformed_answer_is_said_not_hidden(self):
         with mock.patch.object(holon_web, "_run", return_value=(0, "not json")):

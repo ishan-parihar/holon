@@ -688,13 +688,24 @@ def _default_reads() -> dict:
                     "body": out.strip()[:200]}
         if not isinstance(rows, list):
             return {"error": "the schedule read answered " + type(rows).__name__ + ", not a list"}
+        # Schedules name an employee, not a department: the department's rows are the
+        # ones whose employee sits in it (the same emp->dept join `sessions` makes).
+        # Filtering on a `dept` field schedules do not carry answered empty for every
+        # department — the pane read as health while saying nothing.
+        code2, out2 = _run(["emp", "list", "--json"])
+        try:
+            emps = json.loads(out2) if out2.strip().startswith("[") else []
+        except ValueError:
+            emps = []
+        mine = {str(e.get("id")) for e in emps
+                if isinstance(e, dict) and str(e.get("dept") or "") == slug}
         keep = []
         for r in rows:
-            if not isinstance(r, dict) or str(r.get("dept") or r.get("department") or "") != slug:
+            if not isinstance(r, dict) or str(r.get("employee_id") or "") not in mine:
                 continue
             keep.append({k: r.get(k) for k in
-                         ("id", "name", "cron", "enabled", "last_fire", "missed",
-                          "refused", "stage", "employee_id", "next_run")})
+                         ("id", "name", "cron", "enabled", "last_run_at", "missed",
+                          "failure_streak", "stage", "employee_id", "next_run_at")})
         return {"dept": slug, "count": len(keep), "schedules": keep[:60]}
 
     def trace(qs: str = ""):
