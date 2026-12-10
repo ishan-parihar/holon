@@ -135,6 +135,7 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon restore` `--force` `--verify-only` <path> | chair | restore a backup into this instance (verifies its checksums first) |
 | `holon doctor` `--cold-start` `--detail` | any | check the instance's live state: integrity, invariants, audit chain, security, and the operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). It REPORTS the smoke verdicts, so it answers 'is this instance healthy' without re-running them; `holon smoke` re-runs them (and writes the cache), which is worth its ~50s only when you need a fresh reading rather than the last one. Under `--mode ro` a `smoke.verdicts` finding names when they were measured |
 | `holon lint` `--pack` `--strict` `--owner` | any | check the distribution and instance artifacts: schema, references, bindings, depth, redundancy, agnosticism, tables |
+| `holon admit` `--kind` `--command` `--cron` `--dept` `--smoke-cmd` `--timeout` `--skip-smoke` `--force-new` <path> | any | the universal pre-activation gate: run the admission battery on a script, plugin manifest, unit manifest, skill, automation, department or command before it may go active. Refusals carry a structured repair envelope (error_code, file:line, invariant, fix steps, copy-paste command) |
 
 ## capabilities
 

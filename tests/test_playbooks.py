@@ -171,7 +171,12 @@ class LegacyImport(LaneCase):
         pool = self.tmp / "acme"
         (pool / "cron-jobs").mkdir(parents=True)
         (pool / "scripts").mkdir()
-        (pool / "scripts" / "digest.py").write_text("print('ok')\n")
+        (pool / "scripts" / "digest.py").write_text(
+            "import sys\n"
+            "if '--self-test' in sys.argv:\n"
+            "    print('ok')\n"
+            "    sys.exit(0)\n"
+            "print('ok')\n")
         f = pool / "cron-jobs" / "daily-digest.md"
         f.write_text('---\nname: "daily-digest"\ndescription: "One digest a day:\n  the actionable items."\n'
                      'schedule: "0 11 * * *"\nstatus: "active"\nno_agent: true\ndeliver: "telegram:1:2"\n'

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import unittest
 
+from holon.execution.service import Kernel
 from tests.helpers import KernelCase
 
 
@@ -125,6 +126,82 @@ class TheHeartbeatSurvivesAHousekeepingFault(KernelCase):
             any(s.get("run") == rid for s in out.get("swept") or []),
             f"the expired run must still be swept, got {out.get('swept')}",
         )
+
+
+class TheTickMemoisesRepeatedProbes(KernelCase):
+    """Hardening wave B: the class-check, guard and invariant loops can name the SAME
+    `[checks.class]` command, and each used to pay its full subprocess cost — measured
+    live, one ~23 s health script ran three times per tick (~59 s of every ~97 s tick).
+    `_exec` now memoises inside the `tick()` window only: identical (cmd, cwd, env,
+    timeout) probes answer once per tick, and nothing outside the window ever reads a
+    stale answer."""
+
+    def _counting_execute(self, calls):
+        from holon.execution import drivers
+        real = drivers.execute
+
+        def counting(cmd, cwd, env, timeout_s, alive=None, alive_every_s=15.0):
+            calls.append(cmd)
+            return real(cmd, cwd, env, timeout_s, alive=alive, alive_every_s=alive_every_s)
+        return counting
+
+    def test_identical_probes_run_once_while_the_memo_is_armed(self):
+        from unittest import mock
+        calls = []
+        k = self.k
+        k._exec_memo = {}
+        k._exec_memo_active = True
+        try:
+            with mock.patch("holon.execution.drivers.execute",
+                            side_effect=self._counting_execute(calls)):
+                k._exec("probe-alpha", "/tmp", {}, 5)
+                k._exec("probe-alpha", "/tmp", {}, 5)   # memo hit — must not re-run
+                k._exec("probe-beta", "/tmp", {}, 5)
+                k._exec("probe-alpha", "/tmp", {}, 9)   # different timeout — different probe
+        finally:
+            k._exec_memo_active = False
+            k._exec_memo = None
+        self.assertEqual(calls, ["probe-alpha", "probe-beta", "probe-alpha"])
+
+    def test_the_memo_is_disarmed_outside_the_tick_window(self):
+        from unittest import mock
+        calls = []
+        k = self.k
+        # No arming: a plain _exec must run every time, memo or no memo.
+        with mock.patch("holon.execution.drivers.execute",
+                        side_effect=self._counting_execute(calls)):
+            k._exec("probe-gamma", "/tmp", {}, 5)
+            k._exec("probe-gamma", "/tmp", {}, 5)
+        self.assertEqual(calls, ["probe-gamma", "probe-gamma"])
+
+    def test_tick_arms_and_disarms_the_memo_itself(self):
+        from unittest import mock
+        k = self.k
+        # Give the tick ONE real probe to run: a bound class check fires inside
+        # `_class_check_triggers` every tick, which is exactly where the live ~23 s
+        # health script ran three times.
+        text = k.home.config_file.read_text()
+        text += ('\n[checks.class.probe-health]\ncommands = ["true"]\ntimeout = 5\n'
+                 '\n[breaker.class_checks]\npermission = "probe-health"\n')
+        k.home.config_file.write_text(text)
+        k.close()
+        k = Kernel(self.home)
+        seen = []
+        from holon.execution import drivers
+        real_execute = drivers.execute
+
+        def spy(cmd, cwd, env, timeout_s, alive=None, alive_every_s=15.0):
+            seen.append(getattr(k, "_exec_memo_active", False))
+            return real_execute(cmd, cwd, env, timeout_s, alive=alive,
+                                alive_every_s=alive_every_s)
+
+        with mock.patch("holon.execution.drivers.execute", side_effect=spy):
+            k.tick(foreground=True)
+        # Whatever probes the tick ran saw the memo armed; afterwards it is disarmed.
+        self.assertTrue(seen, "the tick ran no probes — the arm/disarm path was not exercised")
+        self.assertTrue(all(seen), f"a probe ran outside the memo window: {seen}")
+        self.assertFalse(getattr(k, "_exec_memo_active", False))
+        self.assertIsNone(getattr(k, "_exec_memo", "missing"))
 
 
 if __name__ == "__main__":

@@ -52,6 +52,15 @@ def cmd_config_set(args, k):
          arg("name"), arg("--file", path=True), arg("--dept"))
 def cmd_skill_fork(args, k):
     written = k.skills.fork(args.name, args.dept, args.file)
+    # ADMISSION GATE (wave B): a forked skill is a modified addition — the copies are checked
+    # before they are reported written.
+    from holon.integrity import admit as _admit
+    for p in written:
+        v = _admit.gate_path(k, Path(p), kind="skill", skip_smoke=True)
+        if not v.get("ok"):
+            first = (v.get("findings") or [{}])[0]
+            raise _admit.AdmitError(v.get("findings") or [],
+                                    f"skill admission refused for {p}: {first.get('message')}")
     _out(args, [str(p) for p in written], "\n".join(f"forked {p}" for p in written) or "already tailored")
 
 @command("skill promote", "chair",
@@ -61,6 +70,13 @@ def cmd_skill_fork(args, k):
                                                         help="replace the organization layer's copy"))
 def cmd_skill_promote(args, k):
     written = k.skills.promote(args.name, args.dept, args.force)
+    from holon.integrity import admit as _admit
+    for p in written:
+        v = _admit.gate_path(k, Path(p), kind="skill", skip_smoke=True)
+        if not v.get("ok"):
+            first = (v.get("findings") or [{}])[0]
+            raise _admit.AdmitError(v.get("findings") or [],
+                                    f"skill admission refused for {p}: {first.get('message')}")
     _out(args, {"name": args.name, "dept": args.dept, "written": [str(p) for p in written]},
          "\n".join(f"promoted {p}" for p in written)
          + f"\nevery department now resolves {args.name} from the organization layer"
@@ -84,6 +100,15 @@ def cmd_skill_audit(args, k):
          arg("--roles"), arg("--dept"))
 def cmd_skill_new(args, k):
     p = k.skills.new(args.name, args.kind, args.description, args.roles.split(",") if args.roles else None, args.dept)
+    # ADMISSION GATE (wave B): a skill is instructions a body will follow; its frontmatter is
+    # checked before it is reported created (the scaffold's own template should always pass —
+    # a failure here means the template or the name validation drifted).
+    from holon.integrity import admit as _admit
+    v = _admit.gate_path(k, p, kind="skill", skip_smoke=True)
+    if not v.get("ok"):
+        first = (v.get("findings") or [{}])[0]
+        raise _admit.AdmitError(v.get("findings") or [],
+                                f"skill admission refused: {first.get('message')}")
     _out(args, {"path": str(p)}, f"created {p}")
 
 @command("skill check", "any", "validate every skill (frontmatter, links, roles)", arg("--dept"), mutates=False)

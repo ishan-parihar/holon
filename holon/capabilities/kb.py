@@ -331,19 +331,40 @@ def _ask_index(repo: Path, query: str, timeout: int = 20) -> dict | None:
 
 
 def search(home: Home, query: str, dept: str | None = None, k: int = 4,
-           per_kb: int = 2, timeout: int = 20) -> list[dict]:
+           per_kb: int = 2, timeout: int = 20, workers: int = 4) -> list[dict]:
     """Task-matched `genome ask --index` hits across the organization KB and the task
     department's KBs — the nested-scope retrieval the flat 1,500-char wake cannot give.
-    Read verbs only; each KB is fail-open so one corrupt index cannot starve the rest."""
-    hits: list[dict] = []
+    Read verbs only; each KB is fail-open so one corrupt index cannot starve the rest.
+
+    The per-KB `genome ask` subprocesses run on a bounded pool (`workers`), not serially:
+    measured wave B, N registered KBs meant up to N × `timeout` seconds inside every
+    context compile — at 10 KBs a single slow index could hold a brief for three minutes.
+    Pool width 4 keeps the fan-out bounded while collapsing the wall clock to roughly
+    ceil(N/4) × timeout worst case; hits are emitted in registry order so the list stays
+    deterministic."""
+    from concurrent.futures import ThreadPoolExecutor
+    cands: list[tuple[str, Path, object]] = []
     for slug, e in sorted(_registry(home).items()):
         bound = e.get("dept")
         if bound and bound != dept:
             continue
         repo = _root(home) / slug
-        if not (repo / "genome.toml").exists():
-            continue
-        doc = _ask_index(repo, query, timeout)
+        if (repo / "genome.toml").exists():
+            cands.append((slug, repo, bound))
+    if not cands:
+        return []
+    docs: dict[str, dict | None] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(cands)))) as pool:
+        futs = {pool.submit(_ask_index, repo, query, timeout): slug
+                for slug, repo, _bound in cands}
+        for fut, slug in futs.items():
+            try:
+                docs[slug] = fut.result()
+            except Exception:
+                docs[slug] = None
+    hits: list[dict] = []
+    for slug, _repo, bound in cands:
+        doc = docs.get(slug)
         if not doc:
             continue
         scope = ORG_SCOPE if not bound else bound

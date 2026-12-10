@@ -21,7 +21,9 @@ assembled document never exceeds `budget`.
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from holon.capabilities import kb
 from holon.capabilities.context import compile_context
 from holon.execution.service import Kernel
 from tests.helpers import KernelCase
@@ -164,6 +166,32 @@ class ContextBudget(KernelCase):
         self.assertLessEqual(len(md), 12000)
         self.assertIn("## Task", md)
         self.assertIn("## Your role", md)
+
+    def test_task_matched_kb_hits_survive_the_wake_dumps(self):
+        """Wave B: the routing+wake section used to spend the whole `kb_alloc` before
+        `Knowledge hits` rendered, so task-matched retrieval arrived clipped on nearly
+        every bundle. Hits now hold a reserved slice of the KB pool computed BEFORE the
+        dumps budget — with 7k of wake garnish the hits must still render whole."""
+        w = self.add("Build the report", dept="eng")
+        hits = [{"kb": "pipe-kb", "scope": "eng", "kind": "entity",
+                 "where": "ent:staff-engineer", "text": "[role] Staff engineer — " + "hit " * 60}
+                for _ in range(4)]
+        with mock.patch.object(kb, "routing",
+                               return_value=[{"slug": "pipe-kb", "dept": "eng",
+                                              "blueprint": "x", "indexed": True}]), \
+             mock.patch.object(kb, "wake_for_dept", return_value="wake " * 900), \
+             mock.patch.object(kb, "wake_for_org", return_value="org " * 400), \
+             mock.patch.object(kb, "search", return_value=hits):
+            md, meta = compile_context(self.k.home, self.k.work, self.k.memory,
+                                       self._plan_node(w), budget=24000, recall_floor=3600,
+                                       unread_cap=0, employee=self._employee())
+        self.assertLessEqual(len(md), 24000)
+        self.assertTrue(any(t.startswith("Knowledge hits") for t in meta["sections"]),
+                        f"hits were starved by the wake dumps: kept={meta['sections']}")
+        self.assertIn("## Knowledge hits", md)
+        self.assertIn("Staff engineer", md)
+        self.assertFalse(any("Knowledge hits" in d for d in meta["degraded"]),
+                         f"hits were clipped: {meta['degraded']}")
 
 
 if __name__ == "__main__":

@@ -3695,6 +3695,17 @@ def run(k) -> list[dict]:
     if k.config["planner"].get("trust_harness_read_only"):
         add("warning", "config.read_only", "[planner] trust_harness_read_only = true: the kernel's read-only "
                                            "guard is skipped for harnesses that claim to enforce it")
+    # Wave B anti-entropy sensor (`holon/integrity/entropy.py`): structural drift the lint
+    # rules cannot see — modules past `[anti_entropy] max_module_loc`, cross-department raw
+    # imports bypassing `sub-systems/` links, near-duplicate forks across departments.
+    # Read-only; `cap_repeats` bounds the report like every other check.
+    try:
+        from holon.integrity import entropy as _entropy
+        for f in _entropy.scan(k):
+            add(f.get("severity", "warning"), f["rule"], f["message"], where=f.get("where"))
+    except Exception as e:      # a sensor that cannot read must not silence the rest
+        add("warning", "entropy.structural",
+            f"the anti-entropy scan could not run: {type(e).__name__}: {e}")
     return cap_repeats(out)
 
 

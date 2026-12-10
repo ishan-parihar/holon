@@ -26,6 +26,7 @@ from holon.core.paths import Home, HomeNotSet
 
 from holon.cli._core import (EXIT_CODES, FORBIDDEN, NOTHING, UsageError, _compact_manifest, _out,
                              arg, command, manifest)
+from holon.integrity.admit import ADMIT_KINDS
 
 # ── integrity ─────────────────────────────────────────────────────────────
 @command("audit samples", "any", "employee approvals sampled for the Chair to re-judge",
@@ -281,6 +282,54 @@ _DOCTOR_REMEDIATION = {
     "scope.drift": "holon adapter test",
 }
 
+
+@command("admit", "any", "the universal pre-activation gate: run the admission battery on a "
+         "script, plugin manifest, unit manifest, skill, automation, department or command "
+         "before it may go active. Refusals carry a structured repair envelope "
+         "(error_code, file:line, invariant, fix steps, copy-paste command)",
+         arg("path", help="file path, or a command line when --command is given"),
+         arg("--kind", choices=list(ADMIT_KINDS),
+             help="admission kind (auto-detected from the path when omitted)"),
+         arg("--command", action="store_true",
+             help="treat TARGET as a kernel-run command line and check the script it resolves"),
+         arg("--cron", help="with --command off: admit an automation declaration (cron expression)"),
+         arg("--dept", help="department scope for overlap checks"),
+         arg("--smoke-cmd", help="the probe that proves the candidate works (default: --self-test / test_*.py)"),
+         arg("--timeout", type=int, default=30, help="smoke probe timeout in seconds"),
+         arg("--skip-smoke", action="store_true", help="skip the smoke probe (not recommended)"),
+         arg("--force-new", action="store_true",
+             help="admit despite findings (records the override in the verdict)"),
+         mutates=False, readonly=True)
+def cmd_admit(args, k):
+    from holon.integrity import admit as _admit
+    kinds = _admit.ADMIT_KINDS
+    kind = getattr(args, "kind", None)
+    if kind is not None and kind not in kinds:
+        raise UsageError(f"--kind must be one of: {', '.join(kinds)}")
+    home_root = k.home.root if k is not None and getattr(k, "home", None) else None
+    if getattr(args, "cron", None):
+        v = _admit.admit_automation(k, cron=args.cron, kind="schedule",
+                                    dept=getattr(args, "dept", None),
+                                    force_new=getattr(args, "force_new", False))
+    elif getattr(args, "command", False):
+        v = _admit.admit_command(k, args.path, dept=getattr(args, "dept", None),
+                                 force_new=getattr(args, "force_new", False))
+    else:
+        v = _admit.admit_file(Path(args.path).expanduser(), kind=kind,
+                              home_root=home_root,
+                              smoke_cmd=getattr(args, "smoke_cmd", None),
+                              timeout_s=getattr(args, "timeout", 30) or 30,
+                              skip_smoke=getattr(args, "skip_smoke", False),
+                              force_new=getattr(args, "force_new", False))
+        # record the verdict so activation points and re-checks are cheap
+        if k is not None and v.get("path") and v.get("sha256"):
+            _admit.record_verdict(k, v.get("kind") or "script", Path(v["path"]), v)
+    _out(args, v,
+         ("ADMITTED " if v.get("ok") else "REFUSED ")
+         + (v.get("path") or v.get("command") or v.get("cron") or "")
+         + ("" if v.get("ok") else "\n" + json.dumps(v.get("envelope") or {}, indent=2,
+                                                    default=str)))
+    return 0 if v.get("ok") else 1
 
 @command("doctor", "any", "check the instance's live state: integrity, invariants, audit chain, security, and the "
          "operationalization backstops (schedule.unstaffed, schedule.workdir, schedule.nowake, artifacts.dangling). "

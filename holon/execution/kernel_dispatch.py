@@ -821,11 +821,21 @@ class DispatchMixin:
             # not express (the supervisor used to stamp it BEFORE the sweep ran).
             tick_state.mark_started(self.home)
             _t0 = time.monotonic()
+            # ARM THE PER-TICK EXEC MEMO for exactly the `_tick_locked` window: the guard,
+            # invariant and class-check loops re-run the same [checks.class] probes, and one
+            # memoised answer per probe per tick is what takes ~59 s off every heartbeat.
+            # Disarmed in `finally` so nothing outside the tick ever reads a stale probe.
+            self._exec_memo = {}
+            self._exec_memo_active = True
             try:
-                out = self._tick_locked(foreground)
-            except Exception as e:
-                tick_state.mark_failed(self.home, e)
-                raise
+                try:
+                    out = self._tick_locked(foreground)
+                except Exception as e:
+                    tick_state.mark_failed(self.home, e)
+                    raise
+            finally:
+                self._exec_memo_active = False
+                self._exec_memo = None
             tick_state.mark_completed(self.home, getattr(self, "_tick_phases", None),
                                       (time.monotonic() - _t0) * 1000.0,
                                       loops=getattr(self, "_trigger_ms", None))
@@ -1068,7 +1078,20 @@ class DispatchMixin:
         spawn_cap = self.script_spawn_cap()
         spawned = 0
         _mark("dispatch_ms")
+        # SUB-PHASES OF dispatch_ms (hardening wave B): the section between the two
+        # `dispatch_ms` marks is one number covering rearm + the schedule loop + the
+        # post-execute sweep + the script sweep — ~53-58 s live with no attribution.
+        # `_submark` keeps its OWN clock so the parent `dispatch_ms` total is untouched:
+        # the subs partition the section for `observe tick`, they do not steal from it.
+        _sub = [time.monotonic()]
+
+        def _submark(name: str) -> None:
+            t = time.monotonic()
+            phases[name] = phases.get(name, 0.0) + (t - _sub[0]) * 1000.0
+            _sub[0] = t
+
         self._rearm_backed_off_wakes()
+        _submark("dispatch_rearm_ms")
         for s in self.schedules.take_due():
             # THE SPAWN CEILING IS READ ONCE, FROM THE SHARED READER. A bound the tick recomputes
             # is a bound that can disagree with what the reader reports -- and the first version of
@@ -1211,12 +1234,14 @@ class DispatchMixin:
             else:
                 self._spawn_dispatch(s["employee_id"], s["stage"], s["id"])
                 fired.append({"schedule": s["id"], "spawned": True})
+        _submark("dispatch_spawn_ms")
         for wid in self.held_checks():  # results an agent handed in itself, whose dispatcher did not finish them
             if foreground:
                 fired.append({"post_execute": wid, **{k: v for k, v in self.post_execute(wid).items() if k != "work"}})
             else:
                 self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "post-execute", wid])
                 fired.append({"post_execute": wid, "spawned": True})
+        _submark("dispatch_classify_ms")
         # THE SCRIPT SWEEP HONOURS THE SPAWN BOUND, and the bound counts SCRIPT STAGES. This is
         # the sweep that spends them -- the recurring branch above can only reach a script stage
         # through a plan, and an instance that declares the bound must have it enforced where the
@@ -1245,6 +1270,7 @@ class DispatchMixin:
                 self._spawn([sys.executable, "-m", "holon", "--home", str(self.home.root), "run-script", sid])
                 spawned += 1
                 fired.append({"script": sid, "spawned": True})
+        _submark("dispatch_spawn_ms")
         # The heartbeat's liveness stamp: the last successful tick's unix seconds, at
         # .clock/last_tick — the file the gateway's clock organ and the kernel's own
         # timer both write, and the doctor's heartbeat.stale check reads. Best-effort by

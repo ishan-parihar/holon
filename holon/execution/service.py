@@ -462,6 +462,20 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
 
     def _exec(self, cmd: str, cwd: str, env: dict, timeout_s: float, alive=None,
               alive_every_s: float | None = None) -> tuple[int, str]:
+        # PER-TICK PROBE MEMO (hardening wave B): the class-check, guard and invariant loops
+        # can all name the SAME [checks.class] command, and each used to pay its full
+        # subprocess cost — measured live, one ~23 s health script ran three times per tick
+        # (~59 s of every ~97 s tick). The memo lives only inside `_tick_locked`: `tick()`
+        # arms it and disarms it, so a CLI or post-tick `_exec` never reads a stale answer,
+        # and an `alive` callback (a caller that must observe liveness mid-run) is never
+        # memoized. Check commands are read-only probes by contract; memoizing can only make
+        # them run FEWER times, never change what they answer within one tick.
+        key = None
+        if alive is None and getattr(self, "_exec_memo_active", False):
+            key = (cmd, cwd, tuple(sorted(env.items())), float(timeout_s), alive_every_s)
+            hit = self._exec_memo.get(key)
+            if hit is not None:
+                return hit
         iso = self.isolation
         poll = {"alive_every_s": alive_every_s} if alive_every_s is not None else {}
         if iso:
@@ -485,7 +499,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         else:
             code, out, err = drivers.execute(cmd, cwd, {**self._check_env(), **env}, timeout_s,
                                              alive=alive, **poll)
-        return code, out + err
+        result = (code, out + err)
+        if key is not None:
+            self._exec_memo[key] = result
+        return result
 
     def _dept_scope(self, dept_id: str | None) -> str | None:
         return f"dept:{self.org.dept(dept_id)['slug']}" if dept_id else None
@@ -605,6 +622,31 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             return False, ("approved script bytes changed since approval: "
                            + (", ".join(changed[:3]) or "content digest differs"))
         return True, None
+
+    def _admit_or_raise(self, command: str, *, kind: str = "script",
+                        dept: str | None = None) -> dict:
+        """The universal admission gate at a creation seam (hardening wave B).
+
+        Runs `integrity.admit.gate_command` — verdict cache → legacy baseline → full battery —
+        and raises `admit.AdmitError` (a ValueError carrying `.findings`/`.envelope`) when the
+        candidate fails. The envelope is the constraint-as-context payload: error_code,
+        file:line, the invariant broken, exact fix steps and a copy-paste command, so a small
+        agent that wrote the script can repair it from the refusal alone.
+
+        `[admit] enabled = false` / `enforce = false` in holon.toml disables enforcement
+        (the checker `holon admit` keeps working either way).
+        """
+        from holon.integrity import admit as _admit
+        verdict = _admit.gate_command(self, command, dept=dept)
+        if not verdict.get("ok"):
+            findings = verdict.get("findings") or []
+            first = findings[0] if findings else {}
+            raise _admit.AdmitError(
+                findings,
+                f"admission refused for `{command[:120]}`: {first.get('message', 'failed checks')} "
+                f"({first.get('error_code', 'unknown')}) — fix and re-check with `holon admit "
+                f"<script> --json`")
+        return verdict
 
     def approve(self, ref: str, note: str | None = None, recurring: bool = False, review_run: str | None = None):
         return self.decide(ref, "approve", note, recurring, review_run)
@@ -732,6 +774,23 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         if not bound:
             return []
         out: list[dict] = []
+        # CADENCE (hardening wave B): the bound probes are estate-wide health scripts —
+        # measured live, one ~23 s command ran inside EVERY 2-minute tick across the
+        # guards and invariants loops. `[cadence] class_check_every_min` (0 = every
+        # tick, the default) throttles only the PROBE execution: binding validation
+        # still runs every tick, and a skipped probe can only delay a gate's RE-ARM —
+        # the fail-safe direction — never admit work a check would have refused.
+        every = int(((self.config.get("cadence") or {}).get("class_check_every_min", 0)) or 0)
+        probe_due = True
+        if every:
+            last = self._setting("class_check_ts")
+            probe_due = not (last and last > (datetime.now(timezone.utc)
+                                             - timedelta(minutes=every)).strftime(
+                                                 "%Y-%m-%dT%H:%M:%S.%fZ"))
+            if probe_due:
+                with write_txn(self.wconn):
+                    self.wconn.execute(
+                        "INSERT OR REPLACE INTO settings VALUES ('class_check_ts', ?)", (now(),))
         # class_checks is class -> check NAME, and two classes may name the same repair
         # (`permission` and `tools_refused` are one boundary family). The check's answer cannot
         # differ between them, so it runs ONCE per sweep -- iterating the mapping naively ran a
@@ -746,6 +805,8 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 # silently skipped: this is the exact state the binding exists to prevent.
                 out.append({"class_check": name, "failure_class": failure_class,
                             "error": f"[checks.class.{name}] does not exist: the binding is dead"})
+                continue
+            if not probe_due:
                 continue
             cmds = spec.get("commands") or []
             code, tail = 0, ""
@@ -837,15 +898,20 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             binding, subject = _key("binding"), _key("subject")
             if not binding or binding.startswith("test:"):
                 continue          # a suite test is the release gate, not the heartbeat's
-            cmds = ((self.config.get("checks") or {}).get("class") or {}).get(binding, {}).get("commands", [])
+            spec = ((self.config.get("checks") or {}).get("class") or {}).get(binding, {})
+            cmds = spec.get("commands", [])
             if not cmds:
                 # A binding whose class is gone is a corpus defect, not a runtime incident: the doctor's
                 # ad.dead_binding reports it, and minting an incident per record per tick would make the
                 # incident stream the noise the binding exists to remove.
                 continue
             code, tail = 0, ""
+            # The DECLARED timeout, same as _class_check_triggers: passing a private 120 here gave
+            # the same probe a different _exec signature than the guards loop's call, so the per-tick
+            # memo saw two distinct calls and ran the ~23 s health script twice every heartbeat.
             for cmd in cmds:
-                c, tt = self._exec(cmd, str(self.home.root), {}, 120)
+                c, tt = self._exec(cmd, str(self.home.root), {},
+                                   float(spec.get("timeout") or 120))
                 code, tail = (code or c, tt or tail)
             # The other half of the loop: an invariant that holds again closes the incident its
             # violation opened, the same way the doctor's sweep closes a check that reads clean. Without
@@ -2999,6 +3065,12 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         dept_id = self.org.dept(dept)["id"]
         # A department's reach is the department's own, on every route that files a command.
         self._refuse_command_in_another_department(author, dept_id, dept)
+        # ADMISSION GATE (hardening wave B): a command that names department code must pass the
+        # universal battery before it can be proposed — syntax, host paths, raw store writes,
+        # secrets, .venv imports, file mode, smoke probe. Files that predate the gate are
+        # baselined once and pass untouched; a modified or new file is checked in full. The
+        # verdict is cached by content hash, so the fire path never re-runs the battery.
+        self._admit_or_raise(command, kind="script", dept=dept)
         floor, reasons = self.price_script(title=title, intent=intent, command=command, dept_id=dept_id,
                                            dept_slug=dept, task_class=task_class, risk=risk,
                                            writes=list(writes or []), workdir=workdir)
@@ -3099,6 +3171,11 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         `event` (H7): 'event:<pattern>' — no cron; the runtime that sees a matching event fires it
         (`holon operation fire`), once per [events] cooldown_s; Holon never matches events itself."""
         self._validate_routine_args(title, intent, cron=cron, event=event, lane=lane, command=command)
+        # ADMISSION GATE (hardening wave B): same battery as the one-off script lane — a
+        # recurring command is unattended code that fires on a clock, so it is held to the
+        # same bar. Cron-vs-cron overlap is enforced at `schedules.insert`, the one writer.
+        if command:
+            self._admit_or_raise(command, kind="script", dept=dept)
         if steps is not None:
             problems = contract.step_problems("steps", steps)
             if problems:
@@ -3597,6 +3674,34 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 with write_txn(self.wconn):
                     self.work._event("schedule", sid[0], None, None,
                                      f"disabled: {why}", actor="kernel")
+            return self.submit(run["id"], {"outcome": "failure", "summary": why,
+                                           "documentation": why}, 2)
+        # ADMISSION VERDICT AT FIRE TIME (hardening wave B): the approved-bytes check above
+        # proves the file is what was signed; this proves what was signed was ever admitted.
+        # Only a RECORDED refusal blocks — an unrecorded file is legacy (baselined at the
+        # creation seam or predating the gate) and the hash binding already pins its bytes.
+        # Cheap by construction: verdict_for is a settings read keyed by content hash, never
+        # a battery re-run.
+        from holon.integrity import admit as _admit
+        admit_fail = None
+        try:
+            from holon.execution.kernel_lib import script_file_digests
+            for _p in script_file_digests(cmd):
+                _v = _admit.verdict_for(self, "script", Path(_p))
+                if _v is not None and not _v.get("ok"):
+                    admit_fail = _p
+                    break
+        except Exception:
+            admit_fail = None      # the integrity check must never be the availability path
+        if admit_fail:
+            why = (f"its script {admit_fail} carries a recorded admission refusal; "
+                   "re-admit it (`holon admit <script> --json`) after fixing what the envelope names")
+            rdir = self.home.run_dir(run["id"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            (rdir / "driver.log").write_text(f"$ {cmd}\nREFUSED: {why}\n")
+            self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
+            self._incident(f"Incident: admitted-refused script fired for {node['parent_id']}",
+                           f"`{cmd[:300]}`\n\n{why}")
             return self.submit(run["id"], {"outcome": "failure", "summary": why,
                                            "documentation": why}, 2)
         rdir = self.home.run_dir(run["id"])

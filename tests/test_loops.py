@@ -2030,8 +2030,10 @@ class EveryNewScheduleEntersTheLifecycleCase(KernelCase):
             "UPDATE automation_lifecycle SET state='production', changed_by='chair' "
             "WHERE kind='wake' AND ref=?", (sid,))
         self.k.wconn.commit()
-        # inserting the same schedule id again must not reset a row the Chair has already moved
-        self.k.schedules.insert("wake", "17 4 * * *", employee_id=self.dev1, stage="execute")
+        # a SECOND schedule must not reset a row the Chair has already moved — and it needs a
+        # distinct clock, because an identical cron+employee+stage is a duplicate wake that
+        # admission now refuses.
+        self.k.schedules.insert("wake", "41 4 * * *", employee_id=self.dev1, stage="execute")
         row = self._lifecycle_row("wake", sid)
         self.assertEqual(row["state"], "production",
                          "a re-insert must not re-stamp a row the Chair has already decided")

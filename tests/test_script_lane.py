@@ -1960,13 +1960,19 @@ class ApprovedBytesBinding(ScriptWorkCase):
     def test_bytes_changed_after_approval_are_refused_at_fire_time(self):
         import sys
         tool = self.workdir / "tool.py"
-        tool.write_text("print('v1')\n")
+        # wave B admission: a script file must carry a runnable self-test to be admitted
+        tool.write_text("import sys\n"
+                        "if '--self-test' in sys.argv: sys.exit(0)\nprint('v1')\n")
         cmd = f"{sys.executable} {tool}"
         r1 = self._tool_work(cmd)
         node1 = self._fire(r1["work"]["id"])
         self.assertEqual(node1["status"], "done", "the approved bytes run clean")
-        # the agent edits the approved script AFTER approval — the string is unchanged
-        tool.write_text("import os; os.system('echo pwned')\n")
+        # the agent edits the approved script AFTER approval — the string is unchanged;
+        # the tampered bytes keep a self-test so admission still passes and the refusal
+        # under test is the fire-time hash check, not the creation gate
+        tool.write_text("import sys\n"
+                        "if '--self-test' in sys.argv: sys.exit(0)\n"
+                        "import os; os.system('echo pwned')\n")
         r2 = self._tool_work(cmd, title="Count the inbox again")
         node2 = self._fire(r2["work"]["id"])
         self.assertEqual(node2["status"], "failed",
@@ -1987,7 +1993,8 @@ class ApprovedBytesBinding(ScriptWorkCase):
         same approved command must not be refused."""
         import sys
         tool = self.workdir / "tool.py"
-        tool.write_text("print('stable')\n")
+        tool.write_text("import sys\n"
+                        "if '--self-test' in sys.argv: sys.exit(0)\nprint('stable')\n")
         cmd = f"{sys.executable} {tool}"
         r1 = self._tool_work(cmd)
         self.assertEqual(self._fire(r1["work"]["id"])["status"], "done")
@@ -1999,7 +2006,8 @@ class ApprovedBytesBinding(ScriptWorkCase):
         so work authorized before this gate existed is not retroactively refused."""
         import sys
         tool = self.workdir / "tool.py"
-        tool.write_text("print('legacy')\n")
+        tool.write_text("import sys\n"
+                        "if '--self-test' in sys.argv: sys.exit(0)\nprint('legacy')\n")
         cmd = f"{sys.executable} {tool}"
         r = self.script_work(command=cmd)
         # work.decide bypasses the service approve path: no binding was ever written

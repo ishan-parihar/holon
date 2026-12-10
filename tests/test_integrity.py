@@ -2961,6 +2961,120 @@ class Retention(KernelCase):
         self.assertIn(("retention.overdue", "warning"), rules(), "stale again: say so again")
 
 
+class GcArchive(KernelCase):
+    """Wave B: `[gc] archive_dispatches_after_d` / `archive_outputs_after_d` snapshot-then-
+    collect the two unbounded `work.db` tables into `execution/archive/*.jsonl` — the row (or
+    its summary columns) stays, `events` is never touched. `[memory] log_retention_d` is the
+    shared fallback window for memory's log tables; a per-table `[retention] *_days` still wins.
+    """
+
+    OLD = "2020-01-01T00:00:00.000000Z"
+
+    def _configure_gc(self, extra: str = ""):
+        text = self.home.config_file.read_text()
+        text += ("\n[gc]\narchive_dispatches_after_d = 1\narchive_outputs_after_d = 1\n"
+                 + extra)
+        self.home.config_file.write_text(text)
+        self.k.close()
+        self.k = Kernel(self.home)
+
+    def _seed_rows(self):
+        t = self.add(dept="eng", task_class="demo")
+        w = self.k.wconn
+        # one terminal dispatch past the window, one still ACTIVE (finished_at NULL — must survive),
+        # one terminal dispatch INSIDE the window
+        w.execute("INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at,"
+                  " finished_at, outcome, why) VALUES ('dsp_old',NULL,'emp:x','wake',?,?,"
+                  " 'refused','gate')", (self.OLD, self.OLD))
+        w.execute("INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at)"
+                  " VALUES ('dsp_live',NULL,'emp:x','wake',?)", (self.OLD,))
+        w.execute("INSERT INTO dispatches (id, schedule_id, employee_id, stage, spawned_at,"
+                  " finished_at, outcome, why) VALUES ('dsp_new',NULL,'emp:x','wake',?,?,"
+                  " 'spawned','ok')", (now(), now()))
+        # an aged output with a heavy body + documentation, and a fresh one
+        w.execute("INSERT INTO outputs (id, task_id, kind, body, summary, documentation,"
+                  " created_at) VALUES ('out_old',?,'result',?,?,?,?)",
+                  (t["id"], json.dumps({"payload": "x" * 500}), "old summary",
+                   json.dumps({"doc": "y" * 500}), self.OLD))
+        w.execute("INSERT INTO outputs (id, task_id, kind, body, summary, created_at)"
+                  " VALUES ('out_new',?,'result',?,?,?)",
+                  (t["id"], json.dumps({"payload": "fresh"}), "new summary", now()))
+        w.commit()
+        return t
+
+    def test_dispatch_archive_snapshots_then_deletes_terminal_rows_only(self):
+        from holon.integrity import gc
+        self._seed_rows()
+        self._configure_gc()
+        events_before = self.k.wconn.execute("SELECT count(*) FROM events").fetchone()[0]
+        p = gc.plan(self.k)
+        self.assertEqual(p["dispatch_archive"]["rows"], 1, "only the old TERMINAL row is due")
+        self.assertEqual(p["output_archive"]["rows"], 1)
+        out = gc.apply(self.k, p, force=True)
+        self.assertEqual(out["dispatches_archived"], 1)
+        self.assertEqual(out["outputs_archived"], 1)
+        ids = {r[0] for r in self.k.wconn.execute("SELECT id FROM dispatches")}
+        self.assertEqual(ids, {"dsp_live", "dsp_new"},
+                         "the active dispatch and the fresh one both survive")
+        arc = self.home.root / "execution" / "archive" / "dispatches.jsonl"
+        self.assertTrue(arc.exists())
+        snap = json.loads(arc.read_text().strip())
+        self.assertEqual(snap["dispatch_id"], "dsp_old")
+        self.assertEqual(snap["outcome"], "refused")
+        self.assertEqual(snap["why"], "gate")
+        # the aged output keeps its row and summary; body becomes the archive stub
+        row = self.k.wconn.execute(
+            "SELECT body, summary, documentation FROM outputs WHERE id='out_old'").fetchone()
+        self.assertEqual(row["summary"], "old summary")
+        stub = json.loads(row["body"])
+        self.assertTrue(stub["_gc_archive"])
+        self.assertIn("outputs.jsonl", stub["archive"])
+        self.assertIsNone(row["documentation"])
+        out_arc = self.home.root / "execution" / "archive" / "outputs.jsonl"
+        snap = json.loads(out_arc.read_text().strip())
+        self.assertEqual(snap["output_id"], "out_old")
+        self.assertEqual(snap["body"]["payload"], "x" * 500, "the heavy body is in the archive")
+        # a second plan finds nothing left to archive — the stub is not re-counted
+        p2 = gc.plan(self.k)
+        self.assertEqual(p2["dispatch_archive"]["rows"], 0)
+        self.assertEqual(p2["output_archive"]["rows"], 0)
+        events_after = self.k.wconn.execute("SELECT count(*) FROM events").fetchone()[0]
+        self.assertEqual(events_before, events_after, "events is append-only — archival never writes it")
+
+    def test_memory_log_retention_shared_window_and_per_table_override(self):
+        from holon.integrity import gc
+        # seed one old + one fresh row in two log tables
+        mc = self.k.mconn
+        mc.execute("INSERT INTO episodes (id, scope, ts, digest) VALUES ('ep_old','s',?,'d')",
+                   (self.OLD,))
+        mc.execute("INSERT INTO episodes (id, scope, ts, digest) VALUES ('ep_new','s',?,'d')",
+                   (now(),))
+        mc.execute("INSERT INTO usage_log (item_id, run_id, ts) VALUES ('it_old','r',?)",
+                   (self.OLD,))
+        mc.execute("INSERT INTO usage_log (item_id, run_id, ts) VALUES ('it_new','r',?)",
+                   (now(),))
+        mc.commit()
+        # shared window 30d via [memory]; per-table override usage_log_days=90 via [retention]
+        text = self.home.config_file.read_text()
+        text += ("\n[memory]\nlog_retention_d = 30\n"
+                 "\n[retention]\nusage_log_days = 90\n")
+        self.home.config_file.write_text(text)
+        self.k.close()
+        self.k = Kernel(self.home)
+        mc = self.k.mconn
+        p = gc.plan(self.k)
+        self.assertEqual(p["memory_logs"]["episodes"]["days"], 30, "shared window fills the slot")
+        self.assertEqual(p["memory_logs"]["usage_log"]["days"], 90,
+                         "a named per-table window always wins over the shared one")
+        out = gc.apply(self.k, p, force=True)
+        self.assertEqual(out["memory_logs"]["episodes"]["rows"], 1)
+        self.assertEqual(out["memory_logs"]["usage_log"]["rows"], 1)
+        left = {r[0] for r in mc.execute("SELECT id FROM episodes")}
+        self.assertEqual(left, {"ep_new"})
+        left_u = {r[0] for r in mc.execute("SELECT item_id FROM usage_log")}
+        self.assertEqual(left_u, {"it_new"})
+
+
 class KeysList(KernelCase):
     """H-14: the Chair's key dir collects orphans (scratch instances); `holon keys list --orphans`
     names them — deletion stays the Chair's, by hand."""

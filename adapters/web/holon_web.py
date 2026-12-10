@@ -191,9 +191,10 @@ main{padding:18px;max-width:1100px;margin:0 auto}
 <script>
 const $=(s)=>document.querySelector(s);
 let TOKEN=null, TAB='approvals', OPEN=null;
-const PANES=[['approvals','Approvals'],['needs','Needs you'],['health','Health'],
+const PANES=[['approvals','Approvals'],['needs','Needs you'],['health','Health'],['board','Board'],['sessions','Sessions'],['schedules','Schedules'],
   ['runtime','Runtime'],['tick','Tick'],['pool','Pool'],['notify','Notify'],
   ['runs','Runs'],['evolution','Evolution'],['trace','Trace']];
+let DEPT=new URLSearchParams(location.search).get('dept')||'';
 /* THE PHASE-2 PANES ARE JSON, NOT ROWS. `observe`/`supervisor status`/`trace` answer structured
    documents, so they get a generic recursive view instead of the approvals row shape: a dict
    becomes labelled cards, a list becomes cards, scalars become text. One renderer for every
@@ -256,7 +257,7 @@ function detail(r){
 async function render(){
   if(!TOKEN)await session();
   tabs();
-  let j;try{const r=await fetch('/api/'+TAB,{headers:{'X-Holon-Session':TOKEN}});
+  let j;try{const r=await fetch('/api/'+TAB+(DEPT&&['board','sessions','schedules'].includes(TAB)?'?dept='+encodeURIComponent(DEPT):''),{headers:{'X-Holon-Session':TOKEN}});
     if(r.status===403){await session();return render();} j=await r.json();}catch(e){return;}
   const main=$('#main');
   if(TAB==='approvals'&&OPEN){
@@ -279,6 +280,28 @@ async function render(){
       ? j.map(g=>`<div class="grp"><h3>${esc(g.text)} &middot; ${g.count}</h3>`+
           (g.items||[]).map(row).join('')+'</div>').join('')
       : '<div class="empty">Nothing needs you.</div>';
+  } else if(['board','sessions','schedules'].includes(TAB)){
+    /* DEPT-SCOPED PANES. The server answers {dept, groups|schedules|runs, count} — or an
+       {error} when no dept was named. The error is said out loud: an empty pane that reads
+       as health is the silent-empty defect class this console exists to refuse. */
+    if(!DEPT){main.innerHTML='<div class="empty">Name a department: append ?dept=&lt;slug&gt; to the URL (e.g. ?dept=career-pipeline).</div>';}
+    else if(j&&j.error){main.innerHTML=`<div class="empty">${esc(j.error)}</div>`;}
+    else if(TAB==='board'){
+      main.innerHTML=(j.groups||[]).length
+        ? j.groups.map(g=>`<div class="grp"><h3>${esc(g.stage)} &middot; ${g.count}</h3>`+
+            (g.rows||[]).map(x=>`<div class="row" style="grid-template-columns:1fr 90px 110px"><span class="t">${esc(x.title||x.id)}</span><span class="dept">${esc(x.status)}</span><span class="dept">${esc(x.assignee||'')}</span></div>`).join('')+'</div>').join('')
+        : '<div class="empty">No open work for this department.</div>';
+    } else if(TAB==='sessions'){
+      main.innerHTML=(j.runs||[]).length
+        ? `<div class="grp"><h3>Runs &middot; ${j.count}</h3>`+
+          j.runs.map(x=>`<div class="row" style="grid-template-columns:150px 1fr 110px 90px"><span class="dept">${esc(x.kind||'')}</span><span class="t">${esc(x.id)}</span><span class="dept">${esc(x.status)}${x.driver?' · '+esc(x.driver):''}</span><span class="dept">${x.tokens_in!=null?esc(x.tokens_in)+' tok':''}</span></div>`).join('')+'</div>'
+        : '<div class="empty">No recent runs for this department.</div>';
+    } else {
+      main.innerHTML=(j.schedules||[]).length
+        ? `<div class="grp"><h3>Schedules &middot; ${j.count}</h3>`+
+          j.schedules.map(x=>`<div class="row" style="grid-template-columns:1fr 110px 110px 90px"><span class="t">${esc(x.name||x.id)}</span><span class="dept">${esc(x.cron||'')}</span><span class="dept">${x.enabled?'on':'OFF'}</span><span class="dept">${esc(x.stage||'')}</span></div>`).join('')+'</div>'
+        : '<div class="empty">No schedules owned by this department.</div>';
+    }
   } else if(TAB==='trace'){
     /* TRACE TAKES AN ID, SO IT DOES NOT AUTO-FETCH: the pane renders an input and the button
        asks `/api/trace?id=…`. The id rides the query string — the same charset check the pane
@@ -576,6 +599,104 @@ def _default_reads() -> dict:
         Context panel's data in one read."""
         return _observe_json("observe", "runs", "--limit", "30")
 
+    def board(qs: str = ""):
+        """`/api/board?dept=<slug>` → the department's stage board.
+
+        One read per stage group from `task list --dept <slug> --stages`, capped so a
+        backlog of hundreds cannot flood the pane: counts stay exact, rows are trimmed to
+        the newest few per group. The slug is charset-checked before it becomes argv (the
+        same option-injection guard `trace` applies to ids).
+        """
+        from urllib.parse import parse_qs
+        slug = (parse_qs(qs).get("dept") or [""])[0].strip()
+        if not slug or not all(c.isalnum() or c in "-_" for c in slug):
+            return {"error": "board needs ?dept=<department slug>"}
+        code, out = _run(["task", "list", "--dept", slug, "--stages", "--limit", "400"])
+        if out.strip() and not out.strip().startswith("["):
+            return {"error": "the board read answered something that is not JSON",
+                    "body": out.strip()[:200]}
+        try:
+            rows = json.loads(out) if out.strip().startswith("[") else []
+        except ValueError:
+            return {"error": "the board read answered something that is not JSON",
+                    "body": out.strip()[:200]}
+        if not isinstance(rows, list):
+            return {"error": "the board read answered " + type(rows).__name__ + ", not a list"}
+        groups: dict = {}
+        for r in rows:
+            stage = str(r.get("stage") or "(work)") or "(work)"
+            groups.setdefault(stage, []).append({
+                "id": r.get("id") or "", "title": r.get("title") or r.get("id") or "",
+                "status": r.get("status") or "", "priority": r.get("priority"),
+                "risk": r.get("risk") or "", "assignee": r.get("assignee") or "",
+                "created_at": r.get("created_at") or ""})
+        return {"dept": slug,
+                "groups": [{"stage": s, "count": len(v), "rows": v[:8]}
+                           for s, v in sorted(groups.items(), key=lambda kv: -len(kv[1]))]}
+
+    def sessions(qs: str = ""):
+        """`/api/sessions?dept=<slug>` → recent runs for one department.
+
+        The session stream the old harness dashboard showed (live agent runs, drivers,
+        tokens, failure classes) re-read from `observe runs` over the work DB, filtered
+        to the department's employees: the runs a HOD watches, without a second runtime.
+        """
+        from urllib.parse import parse_qs
+        slug = (parse_qs(qs).get("dept") or [""])[0].strip()
+        if not slug or not all(c.isalnum() or c in "-_" for c in slug):
+            return {"error": "sessions needs ?dept=<department slug>"}
+        code, out = _run(["emp", "list", "--json"])
+        try:
+            emps = json.loads(out) if out.strip().startswith("[") else []
+        except ValueError:
+            emps = []
+        mine = {str(e.get("id")) for e in emps
+                if isinstance(e, dict) and str(e.get("dept") or "") == slug}
+        payload = _observe_json("observe", "runs", "--limit", "80")
+        runs = payload.get("runs") if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            return {"error": "the runs read answered without a runs list"}
+        keep = []
+        for r in runs:
+            if str(r.get("employee_id") or "") not in mine:
+                continue
+            keep.append({k: r.get(k) for k in
+                         ("id", "task_id", "kind", "employee_id", "driver", "status",
+                          "started_at", "ended_at", "duration_s", "tokens_in",
+                          "tokens_out", "exit_code", "failure_class")})
+        return {"dept": slug, "count": len(keep), "runs": keep[:30]}
+
+    def schedules(qs: str = ""):
+        """`/api/schedules?dept=<slug>` → the department's schedule health.
+
+        Rows are trimmed: the pane answers "what is failing, missed or refused here",
+        not a dump of every firing. A slug that owns no schedules answers an empty list,
+        which the renderer says out loud rather than reading as health.
+        """
+        from urllib.parse import parse_qs
+        slug = (parse_qs(qs).get("dept") or [""])[0].strip()
+        if not slug or not all(c.isalnum() or c in "-_" for c in slug):
+            return {"error": "schedules needs ?dept=<department slug>"}
+        code, out = _run(["schedule", "list", "--json"])
+        if out.strip() and not out.strip().startswith("["):
+            return {"error": "the schedule read answered something that is not JSON",
+                    "body": out.strip()[:200]}
+        try:
+            rows = json.loads(out) if out.strip().startswith("[") else []
+        except ValueError:
+            return {"error": "the schedule read answered something that is not JSON",
+                    "body": out.strip()[:200]}
+        if not isinstance(rows, list):
+            return {"error": "the schedule read answered " + type(rows).__name__ + ", not a list"}
+        keep = []
+        for r in rows:
+            if not isinstance(r, dict) or str(r.get("dept") or r.get("department") or "") != slug:
+                continue
+            keep.append({k: r.get(k) for k in
+                         ("id", "name", "cron", "enabled", "last_fire", "missed",
+                          "refused", "stage", "employee_id", "next_run")})
+        return {"dept": slug, "count": len(keep), "schedules": keep[:60]}
+
     def trace(qs: str = ""):
         """`/api/trace?id=<any holon id or event seq>` → the `holon trace` causal story. The id
         is charset-checked before it becomes argv: the pane must not become an option-injection
@@ -588,7 +709,8 @@ def _default_reads() -> dict:
 
     return {"approvals": approvals, "needs": needs, "health": health,
             "runtime": runtime, "tick": tick, "notify": notify, "pool": pool,
-            "evolution": evolution, "runs": runs, "trace": trace}
+            "evolution": evolution, "runs": runs, "board": board,
+            "sessions": sessions, "schedules": schedules, "trace": trace}
 
 
 # A FINDING→REMEDY MAP, keyed by the check name the doctor already emits. Prefixes are NOT used:

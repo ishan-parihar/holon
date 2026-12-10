@@ -503,6 +503,19 @@ def venture_import(k, pool: Path, dept: str, dry_run: bool = True) -> dict:
     # the department, with the pool's charter
     if any(d["slug"] == dept for d in k.org.depts()):
         raise ValueError(f"department {dept} already exists; an import does not replace one")
+    # ADMISSION GATE (wave B): the venture's manifests are admitted before the department
+    # exists — a malformed `_org.yaml`/`smoke.yaml` refuses the import, not the first cron.
+    # Scripts are gated per-operation at `add_operation`; grandfathering still applies, so a
+    # pool that predates the gate imports clean.
+    from holon.integrity import admit as _admit
+    for manifest in (v["pool"] / "_org.yaml", v["pool"] / "smoke.yaml"):
+        if manifest.exists():
+            gv = _admit.gate_path(k, manifest, kind="dept")
+            if not gv.get("ok"):
+                first = (gv.get("findings") or [{}])[0]
+                raise _admit.AdmitError(gv.get("findings") or [],
+                                        f"venture admission refused for {manifest.name}: "
+                                        f"{first.get('message')}")
     k.org.create_dept(dept, dept.replace("-", " ").title(), v["charter"],
                        profile=bylaws.load_profile("light", k.home))
 

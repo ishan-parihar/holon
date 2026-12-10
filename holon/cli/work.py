@@ -380,6 +380,22 @@ def cmd_automation_show(args, k):
          arg("--health", help="a command whose exit is its health (optional)"))
 def cmd_automation_adopt(args, k):
     from holon.execution import automations
+    from holon.integrity import admit as _admit
+    # ADMISSION GATE (wave B): the health probe is a command the registry will run, and the
+    # cadence is a clock — both are admitted before the row is recorded. An adopted unit
+    # keeps its own clock, so this checks the DECLARATION, not a schedule insert.
+    if args.health:
+        v = _admit.gate_command(k, args.health)
+        if not v.get("ok"):
+            first = (v.get("findings") or [{}])[0]
+            raise _admit.AdmitError(v.get("findings") or [],
+                                    f"health probe admission refused: {first.get('message')}")
+    if args.cadence:
+        try:
+            from holon.execution.cron import Cron
+            Cron(args.cadence)
+        except Exception as e:
+            raise UsageError(f"--cadence `{args.cadence}` does not parse as cron: {e}")
     r = automations.adopt(k, backend=args.backend, unit=args.unit, purpose=args.purpose,
                           dept=args.dept, owner=args.owner, cadence=args.cadence, health=args.health)
     _out(args, r, f"{r['ref']} adopted ({args.backend}): {r['purpose']}")

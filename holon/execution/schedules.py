@@ -258,6 +258,9 @@ class Schedules:
         sid = new_id("schedule")
         if kind == "recurring":
             self._refuse_shadowed(sid, self._command_of(template_id))
+        self._admit_cron(kind, cron, employee_id=employee_id, stage=stage,
+                         command=self._command_of(template_id) if kind == "recurring" else None,
+                         schedule_id=sid)
         self.conn.execute(
             "INSERT INTO schedules (id, kind, cron, employee_id, stage, template_id, next_run_at, event, created_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -318,6 +321,14 @@ class Schedules:
         c = Cron(cron) if cron else None
         if not cron:
             raise ValueError(f"{sid} is a recurring schedule: it needs a clock")
+        # A MOVED CLOCK IS A NEW ADDITION: the new cron goes through the same admission the
+        # insert path runs, strictly — landing a legacy schedule on a twin's window is exactly
+        # the duplicate the gate exists to refuse.
+        self._admit_cron(s["kind"], cron, employee_id=s.get("employee_id"),
+                         stage=s.get("stage"),
+                         command=self._command_of(s.get("template_id"))
+                         if s["kind"] == "recurring" else None,
+                         schedule_id=sid, exclude_id=sid)
         nxt = _iso(c.next_after(datetime.now(timezone.utc))) if c else None
         with write_txn(self.conn):
             # `schedules` carries no `updated_at`: the record of a clock's movement is the
@@ -352,6 +363,17 @@ class Schedules:
                                             escape="or --force for the Chair's explicit word"))
         if enabled and not force:
             self._refuse_shadowed(sid, self._command_of(s["template_id"]))
+            # A row that predates the admission epoch is legacy: re-arming it reports a
+            # duplicate clock as a warning rather than refusing — its twin was already
+            # firing before the gate existed, so the pair is a finding for the operator,
+            # not a new violation to block on. `insert` stays strict: a NEW clock is a
+            # new addition and must pass.
+            self._admit_cron(s["kind"], s["cron"], employee_id=s.get("employee_id"),
+                             stage=s.get("stage"),
+                             command=self._command_of(s["template_id"])
+                             if s["kind"] == "recurring" else None,
+                             schedule_id=sid, exclude_id=sid,
+                             legacy=self._legacy_schedule(s))
         with write_txn(self.conn):
             nxt = (_iso(Cron(s["cron"]).next_after(datetime.now(timezone.utc)))
                    if enabled and s["cron"] else s["next_run_at"])
@@ -361,6 +383,60 @@ class Schedules:
                     else (reason if reason else None))
             self.work._event("schedule", sid, None, "enabled" if enabled else "disabled", note)
         return self.get(sid)
+
+    def _admit_cron(self, kind: str, cron: str, *, employee_id: str | None = None,
+                    stage: str | None = None, command: str | None = None,
+                    schedule_id: str | None = None, exclude_id: str | None = None,
+                    legacy: bool = False) -> None:
+        """ADMISSION GATE (hardening wave B): cron validity + duplicate-clock detection.
+
+        `insert` is the one writer of the schedules table, so this is the one place a new or
+        re-enabled clock is checked: an identical cron already firing the SAME command (or
+        waking the same employee for the same stage) is a duplicate clock and is refused with
+        the structured envelope; the same cron on a different job is a warning, not a refusal.
+        `[admit] enabled = false` in holon.toml disables it. `self.kernel` may be None in
+        bare-Schedules tests — the check needs only conn+work, so a shim stands in.
+        """
+        if not cron:
+            return                      # event triggers carry no clock
+        from types import SimpleNamespace
+        from holon.integrity import admit as _admit
+        k = self.kernel or SimpleNamespace(
+            wconn=self.conn, work=self.work, home=self.home,
+            config=(self.kernel.config if self.kernel is not None else {}) or {})
+        if not _admit.admit_enabled(k):
+            return
+        verdict = _admit.admit_automation(
+            k, cron=cron, kind=kind, employee_id=employee_id, stage=stage,
+            command=command, exclude_id=exclude_id or schedule_id, legacy=legacy)
+        if not verdict.get("ok"):
+            findings = verdict.get("findings") or []
+            first = findings[0] if findings else {}
+            raise ValueError(
+                f"admission refused for schedule `{cron}` ({kind}): "
+                f"{first.get('message', 'duplicate clock')} "
+                f"({first.get('error_code', 'unknown')}) — "
+                + "; ".join(first.get("exact_fix_steps") or []))
+
+    def _legacy_schedule(self, s: dict) -> bool:
+        """True when the schedule row predates the admission epoch — a pre-gate clock whose
+        duplicate findings downgrade to warnings on re-enable (see `_admit_cron`)."""
+        from holon.integrity import admit as _admit
+        created = s.get("created_at")
+        if not created:
+            return False
+        try:
+            import datetime as _dt
+            ts = _dt.datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+            epoch = _dt.datetime.fromisoformat(
+                str(_admit._epoch(self.kernel)).replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=_dt.timezone.utc)
+            if epoch.tzinfo is None:
+                epoch = epoch.replace(tzinfo=_dt.timezone.utc)
+            return ts < epoch
+        except (ValueError, AttributeError, TypeError):
+            return False
 
     def _command_of(self, template_id: str | None) -> str | None:
         """The shell command a recurring schedule's plan body carries — the identity the dual-pair
