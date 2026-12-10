@@ -396,7 +396,9 @@ def collect_output(driver: Driver, *, result_path: str, log_path: Path, cmd: str
     if source and source != "result.json":
         log_path.write_text(log_path.read_text() + f"\n[envelope from] {source}\n")
 
-    usage, calls = usage_of(outer), usage_from_lines(driver.usage_line, stdout + "\n" + stderr)
+    usage, calls = usage_of(outer), usage_from_lines(
+        driver.usage_line, stdout + "\n" + stderr,
+        cumulative=bool(getattr(driver, "tokens_cumulative", False)))
     if calls:  # every call, counted the harness's way (some count cached input inside input, some apart)
         usage = {**calls, "cost": (usage or {}).get("cost")}
     # The kernel's own wall clock is the one measurement EVERY driver produces: a harness
@@ -464,9 +466,14 @@ def usage_of(outer: dict | None) -> dict | None:
     return {"tokens_in": tin, "tokens_out": tout, "cost": cost}
 
 
-def usage_from_lines(pattern: str, text: str) -> dict | None:
-    """Tokens summed over a harness's per-call usage lines: complete even when the harness was stopped
-    (its agent had already submitted) before it could print its own summary."""
+def usage_from_lines(pattern: str, text: str, cumulative: bool = False) -> dict | None:
+    """Tokens over a harness's per-call usage lines: complete even when the harness was stopped
+    (its agent had already submitted) before it could print its own summary.
+
+    `cumulative=True` (the driver declares `tokens_cumulative`): each line already carries
+    the session total so far, so the run's usage is the LAST line alone — summing
+    cumulative lines counts every early call once per subsequent line. The raw lines stay
+    in the run log for audit either way."""
     hits = list(re.finditer(pattern, text)) if pattern else []
     if not hits:
         return None
@@ -477,6 +484,11 @@ def usage_from_lines(pattern: str, text: str) -> dict | None:
     # already submitted) therefore yielded tokens and never a cost, so
     # `cost_per_verified_result` had no sample and its bound could not fire.
     costs = [float(m["cost"]) for m in hits if m.re.groupindex.get("cost") and m["cost"]]
+    if cumulative:
+        last = hits[-1]
+        return {"tokens_in": int(last["tokens_in"]),
+                "tokens_out": int(last["tokens_out"]),
+                "cost": float(last["cost"]) if (last.re.groupindex.get("cost") and last["cost"]) else None}
     return {"tokens_in": sum(int(m["tokens_in"]) for m in hits),
             "tokens_out": sum(int(m["tokens_out"]) for m in hits),
             "cost": sum(costs) if costs else None}
