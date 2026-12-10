@@ -1422,3 +1422,61 @@ class CodeFingerprintContent(unittest.TestCase):
         (pkg / "a.py").write_text("x = 2\n")
         self.assertNotEqual(isolation._scan_code_fingerprint(pkg)["digest"], d1["digest"],
                             "a content change must move the digest")
+
+
+class CompliantAclSkip(unittest.TestCase):
+    """Hardening wave A §3.3: `isolation apply` re-runs `setfacl -R` over trees that are
+    already granted — every pass mask-resets ACLs on live session dirs mid-dispatch.
+    A recursive grant the tree already satisfies is skipped instead; the skip reads the
+    same raw xattrs `_acl_entry` verifies with, so 'compliant' means what the verifier
+    would measure afterwards."""
+
+    def setUp(self):
+        self.user = getpass.getuser()
+        self.root = Path(tempfile.mkdtemp(prefix="holon-acl-"))
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "f.txt").write_text("x")
+        (self.root / "top.txt").write_text("y")
+
+    def _grant_all(self):
+        for args in (["setfacl", "-R", "-m", f"u:{self.user}:rwX", str(self.root)],
+                     ["setfacl", "-R", "-d", "-m", f"u:{self.user}:rwX", str(self.root)]):
+            subprocess.run(args, check=True, capture_output=True)
+
+    def test_a_fully_granted_tree_is_skipped(self):
+        self._grant_all()
+        cmd = ["setfacl", "-R", "-m", f"u:{self.user}:rwX", str(self.root)]
+        self.assertTrue(isolation._skip_compliant_acl(cmd))
+        dcmd = ["setfacl", "-R", "-d", "-m", f"u:{self.user}:rwX", str(self.root)]
+        self.assertTrue(isolation._skip_compliant_acl(dcmd))
+
+    def test_an_ungranted_tree_is_not_skipped(self):
+        cmd = ["setfacl", "-R", "-m", f"u:{self.user}:rwX", str(self.root)]
+        self.assertFalse(isolation._skip_compliant_acl(cmd))
+
+    def test_a_partially_granted_tree_is_not_skipped(self):
+        """One ungranted entry means the recursive command still has work to do —
+        skipping on 'mostly compliant' is how a boundary silently stays open."""
+        self._grant_all()
+        # revoke the grant on one file: setfacl -b removes the ACL entirely
+        subprocess.run(["setfacl", "-b", str(self.root / "sub" / "f.txt")],
+                       check=True, capture_output=True)
+        cmd = ["setfacl", "-R", "-m", f"u:{self.user}:rwX", str(self.root)]
+        self.assertFalse(isolation._skip_compliant_acl(cmd))
+
+    def test_apply_skips_the_compliant_command_and_records_it(self):
+        self._grant_all()
+        cmd = ["setfacl", "-R", "-m", f"u:{self.user}:rwX", str(self.root)]
+        plan = {"acl": [cmd], "agent_repairs": []}
+        failed = isolation.apply(plan)
+        self.assertEqual(failed, [])
+        self.assertEqual(plan.get("skipped_compliant"), 1,
+                         "a skipped grant is reported, not silent")
+
+    def test_a_non_recursive_or_multi_entry_command_is_never_skipped(self):
+        """Partial parsing is how a skip becomes a hole: only the one shape the walker
+        fully understands (`setfacl -R [-d] -m u:AGENT:MODE path`) is eligible."""
+        cmd = ["setfacl", "-m", f"u:{self.user}:rwX", str(self.root)]
+        self.assertFalse(isolation._skip_compliant_acl(cmd))
+        cmd2 = ["setfacl", "-R", "-m", f"u:{self.user}:rwX,m::rwx", str(self.root)]
+        self.assertFalse(isolation._skip_compliant_acl(cmd2))

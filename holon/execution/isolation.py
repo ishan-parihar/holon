@@ -26,6 +26,7 @@ import os
 import select
 import signal
 import pwd
+import re
 import socket
 import struct
 import subprocess
@@ -1461,17 +1462,10 @@ def probe(k) -> dict:
             "unreadable": ask("-r", r["reads"], "||")}
 
 
-def _acl_entry(path: Path, uid: int) -> tuple[int, int] | None:
-    """The agent's named entry on a path: (granted, effective), or None when it has no entry.
-
-    The RAW xattr, not `getfacl`'s rendering. A POSIX ACL stores a 4-byte id per entry, and an
-    entry whose id the writing process could not map is stored as ACL_UNDEFINED_ID
-    (4294967295): a setfacl that exits 0 can therefore write a grant that names nobody at all.
-    The mask is the second half of the same trap — a named entry of `x` under a mask of 0 is
-    present, correct-looking, and worth nothing.
-    """
+def _acl_entry_xattr(path: Path, xattr: str, uid: int) -> tuple[int, int] | None:
+    """`_acl_entry` against an arbitrary ACL xattr (`..._access` or `..._default`)."""
     try:
-        raw = os.getxattr(path, "system.posix_acl_access")
+        raw = os.getxattr(path, xattr)
     except OSError:
         return None
     if len(raw) < 8 or struct.unpack("<I", raw[:4])[0] != 2:
@@ -1489,6 +1483,18 @@ def _acl_entry(path: Path, uid: int) -> tuple[int, int] | None:
         if eid == uid:
             return perm, perm & mask
     return None
+
+
+def _acl_entry(path: Path, uid: int) -> tuple[int, int] | None:
+    """The agent's named entry on a path: (granted, effective), or None when it has no entry.
+
+    The RAW xattr, not `getfacl`'s rendering. A POSIX ACL stores a 4-byte id per entry, and an
+    entry whose id the writing process could not map is stored as ACL_UNDEFINED_ID
+    (4294967295): a setfacl that exits 0 can therefore write a grant that names nobody at all.
+    The mask is the second half of the same trap — a named entry of `x` under a mask of 0 is
+    present, correct-looking, and worth nothing.
+    """
+    return _acl_entry_xattr(path, "system.posix_acl_access", uid)
 
 
 def _acl_is_malformed(path: Path) -> bool:
@@ -1615,6 +1621,125 @@ def _text_bits(perm: int) -> str:
     return ("r" if perm & 4 else "-") + ("w" if perm & 2 else "-") + ("x" if perm & 1 else "-")
 
 
+# ── incremental apply: skip subtrees that are already compliant ────────────────
+# `setfacl -R` recalculates every file's ACL mask as it walks. On a live instance the
+# department/harness trees hold THOUSANDS of session directories bodies are writing
+# into right now, so a full recursive pass is a mask-reset sweep across active work —
+# the same class the 190-file backup denial came from. The steady state is compliant,
+# so `apply` now PROVES compliance by reading the xattrs (no subprocess, no mutation)
+# and skips the recursive command entirely when every entry already carries the
+# grant. Any doubt — an unreadable entry, a missing default ACL, a tree over the cap —
+# falls through to the setfacl it always ran.
+_ACL_WALK_CAP = 50_000
+
+
+def _mode_need(mode: str, is_dir: bool) -> int:
+    """The effective permission bits a `u:agent:MODE` grant must leave on an entry.
+
+    `X` is execute-only-for-directories (and already-executable files): for compliance
+    purposes a file needs `rw` under `rwX`/`rX`, a dir needs the `x` as well.
+    """
+    need = 0
+    if "r" in mode:
+        need |= 4
+    if "w" in mode:
+        need |= 2
+    if "x" in mode or ("X" in mode and is_dir):
+        need |= 1
+    return need
+
+
+def _tree_compliant(path: Path, uid: int, mode: str, *, check_default: bool,
+                    cap: int = _ACL_WALK_CAP) -> bool:
+    """Does EVERY entry under `path` already grant the agent `mode` effectively?
+
+    Reads `system.posix_acl_access` (and `_default` on directories when the plan's
+    `-d` half is being skipped) — the same raw-xattr truth `_acl_entry` verifies with,
+    so "compliant" here means exactly what `_unguarded` would measure afterwards.
+    Symlinks are skipped: `setfacl -R` does not traverse them either. Returns False on
+    any unreadable entry, a missing named grant, an insufficient mask, or a tree past
+    `cap` — the caller then runs the recursive command as before.
+    """
+    try:
+        if not path.is_dir():
+            need = _mode_need(mode, False)
+            entry = _acl_entry(path, uid)
+            return entry is not None and (entry[1] & need) == need
+        # the top directory is an entry too: `setfacl -R` sets it, so compliance must
+        need = _mode_need(mode, True)
+        entry = _acl_entry(path, uid)
+        if entry is None or (entry[1] & need) != need:
+            return False
+    except OSError:
+        return False
+    seen = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            for name in list(dirnames) + filenames:
+                p = Path(dirpath) / name
+                if p.is_symlink():
+                    continue
+                seen += 1
+                if seen > cap:
+                    return False
+                is_dir = p.is_dir()
+                need = _mode_need(mode, is_dir)
+                entry = _acl_entry(p, uid)
+                if entry is None or (entry[1] & need) != need:
+                    return False
+                if check_default and is_dir:
+                    dent = _acl_entry_xattr(p, "system.posix_acl_default", uid)
+                    if dent is None or (dent[1] & need) != need:
+                        return False
+            # the directory itself carries the default-ACL half of the grant
+            if check_default:
+                d = Path(dirpath)
+                dent = _acl_entry_xattr(d, "system.posix_acl_default", uid)
+                if dent is None or (dent[1] & _mode_need(mode, True)) != _mode_need(mode, True):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def _recursive_acl_spec(cmd: list[str]):
+    """`(path, agent, mode, is_default)` for a `setfacl -R … u:AGENT:MODE path` command,
+    else None — the only shape the compliance skip understands. A spec carrying a
+    second entry (`m::rwx`) or several paths is left alone: partial parsing is how a
+    skip becomes a hole."""
+    if len(cmd) < 4 or cmd[0] != "setfacl" or "-R" not in cmd[1:-2]:
+        return None
+    try:
+        mi = cmd.index("-m")
+    except ValueError:
+        return None
+    is_default = "-d" in cmd[:mi]
+    spec = cmd[mi + 1]
+    paths = cmd[mi + 2:]
+    if len(paths) != 1 or "," in spec:
+        return None
+    m = re.match(r"^u:([^:]+):([rwxX-]+)$", spec)
+    if not m:
+        return None
+    return Path(paths[0]), m.group(1), m.group(2), is_default
+
+
+def _skip_compliant_acl(cmd: list[str]) -> bool:
+    """True when `cmd` is a recursive grant the tree already satisfies — `apply` then
+    skips it, which is what keeps a re-apply from mask-resetting live session trees."""
+    spec = _recursive_acl_spec(cmd)
+    if spec is None:
+        return False
+    path, agent, mode, is_default = spec
+    try:
+        uid = pwd.getpwnam(agent).pw_uid
+    except KeyError:
+        return False
+    # The `-d` half governs files CREATED LATER: it is compliant when every directory's
+    # default ACL already names the agent. The `-m` half governs entries that exist.
+    return _tree_compliant(path, uid, mode, check_default=is_default)
+
+
 def apply(plan: dict) -> list[str]:
     """Apply the ACL plan as the kernel's user; returns the commands that failed (e.g. an entry owned by
     another user), so the caller can say so. Re-running it is harmless.
@@ -1628,10 +1753,18 @@ def apply(plan: dict) -> list[str]:
     every named entry on them `#effective:---`. Measured 2026-11-12: 190 files denied in one
     `holon backup`, every one a body session or its projection."""
     failed = []
+    skipped = 0
     for cmd in plan["acl"]:
+        if _skip_compliant_acl(cmd):
+            skipped += 1
+            continue
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             failed.append(f"{' '.join(cmd)}: {p.stderr.strip()}")
+    if skipped:
+        # A skipped command is a fact worth one line, not silence: the apply's whole job is
+        # "make the boundary true", and "already true" is the answer it should be able to give.
+        plan["skipped_compliant"] = skipped
     addr = plan.get("runner_addr")
     for cmd in plan.get("agent_repairs") or []:
         if not addr:

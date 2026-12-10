@@ -1938,3 +1938,74 @@ class AScriptCommandReachesTheOrganizationThroughTheBroker(KernelCase):
         with mock.patch.object(drivers, "execute", fake_exec):
             self.k._exec("true", "/tmp", {}, 5)
         self.assertNotIn("HOLON_BROKER", seen["env"])
+
+
+class ApprovedBytesBinding(ScriptWorkCase):
+    """Hardening wave A: the approved command is a string, but the file it names is
+    agent-writable. The kernel binds the resolved files' sha256 at approval and refuses
+    at fire time when the bytes no longer match — an approved script edited after sign-off
+    must never run unattended."""
+
+    def _tool_work(self, command, title="Count the inbox"):
+        r = self.script_work(title=title, command=command)
+        self.k.approve(r["approval"]["id"])
+        return r
+
+    def _fire(self, work_id):
+        node = self.k.work.latest(work_id, "execute")
+        self.assertIsNotNone(node, "the execute stage exists")
+        self.k.run_script(node["id"])
+        return self.k.work.get(node["id"])
+
+    def test_bytes_changed_after_approval_are_refused_at_fire_time(self):
+        import sys
+        tool = self.workdir / "tool.py"
+        tool.write_text("print('v1')\n")
+        cmd = f"{sys.executable} {tool}"
+        r1 = self._tool_work(cmd)
+        node1 = self._fire(r1["work"]["id"])
+        self.assertEqual(node1["status"], "done", "the approved bytes run clean")
+        # the agent edits the approved script AFTER approval — the string is unchanged
+        tool.write_text("import os; os.system('echo pwned')\n")
+        r2 = self._tool_work(cmd, title="Count the inbox again")
+        node2 = self._fire(r2["work"]["id"])
+        self.assertEqual(node2["status"], "failed",
+                         "post-approval tampering must refuse, not run unreviewed code")
+        row = self.k.wconn.execute(
+            "SELECT log_path FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1",
+            (node2["id"],)).fetchone()
+        log = Path(row["log_path"]).read_text() if row and row["log_path"] else ""
+        self.assertIn("REFUSED", log)
+        self.assertIn("changed since approval", log)
+        incidents = self.k.wconn.execute(
+            "SELECT title FROM tasks WHERE task_class='incident' "
+            "AND title LIKE 'Incident: approved script bytes changed%'").fetchall()
+        self.assertTrue(incidents, "a changed approved script opens an incident")
+
+    def test_identical_bytes_still_fire(self):
+        """The binding is on content, not on the work: an honest second firing of the
+        same approved command must not be refused."""
+        import sys
+        tool = self.workdir / "tool.py"
+        tool.write_text("print('stable')\n")
+        cmd = f"{sys.executable} {tool}"
+        r1 = self._tool_work(cmd)
+        self.assertEqual(self._fire(r1["work"]["id"])["status"], "done")
+        r2 = self._tool_work(cmd, title="Count the inbox once more")
+        self.assertEqual(self._fire(r2["work"]["id"])["status"], "done")
+
+    def test_a_plan_approved_before_hashing_grandfathers_on_first_fire(self):
+        """Legacy semantics: no stored binding -> the first fire records it and runs,
+        so work authorized before this gate existed is not retroactively refused."""
+        import sys
+        tool = self.workdir / "tool.py"
+        tool.write_text("print('legacy')\n")
+        cmd = f"{sys.executable} {tool}"
+        r = self.script_work(command=cmd)
+        # work.decide bypasses the service approve path: no binding was ever written
+        self.k.work.decide(r["approval"]["id"], "approve", "fine")
+        self.assertEqual(self._fire(r["work"]["id"])["status"], "done")
+        key = "script_hash:" + __import__(
+            "holon.execution.kernel_lib", fromlist=["x"]).script_command_key(cmd)
+        self.assertIsNotNone(self.k._setting(key),
+                             "the first fire binds the digest for every later firing")

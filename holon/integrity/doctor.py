@@ -3471,6 +3471,24 @@ def run(k) -> list[dict]:
     except Exception:
         pass   # the tick record is telemetry; it must never silence the rest of doctor
 
+    # TELEMETRY WRITES THAT FAILED SILENTLY (hardening wave A). `runtime_log.emit` /
+    # `write_state` / `append` swallow their own errors by contract — a log that cannot
+    # be written must not be the reason the work fails — but "swallowed" used to mean
+    # "invisible": a full disk or a bad mount stopped every runtime record with no
+    # signal. The writers now count each failure into `log_errors.json`, which
+    # `saturation()` surfaces; a nonzero total means observability itself is degraded.
+    try:
+        from holon.execution import runtime_log as _rtlog
+        _le = _rtlog.error_counts(k.home)
+        if _le.get("total"):
+            add("warning", "runtime.log_errors",
+                f"{_le.get('total')} telemetry write(s) failed and were swallowed "
+                f"(by kind: { {k2: v for k2, v in _le.items() if k2 not in ('total', 'last_ts')} })"
+                f" — runtime.jsonl / state.json / dispatch.log may have gaps; last at "
+                f"{_le.get('last_ts')}")
+    except Exception:
+        pass   # the counter file is telemetry; it must never silence the rest of doctor
+
     # THE NOTIFICATION BLACKOUT SENSORS (observability phase 1). `notify_seq` advancing only on a
     # successful send is correct — but nothing watched it, so a command that fails every send (or
     # items that pile up while the cadence holds) went weeks unnoticed. Two readings, both off

@@ -488,6 +488,32 @@ class Schedules:
             return 0
         return max(0, Cron(s["cron"]).count_after(armed, at))
 
+    def backed_off_wakes(self) -> list[dict]:
+        """Enabled wake schedules currently skipping windows on `backoff` — the candidates
+        for early re-arm when claimable work appears before their next due window."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM schedules WHERE enabled=1 AND kind='wake' AND backoff > 0 "
+            "AND event IS NULL")]
+
+    def rearm(self, sid: str, at: datetime | None = None) -> None:
+        """Restore a backed-off wake's cadence AND make it due now.
+
+        `set_backoff(0)` alone is not enough: `take_due` skips on `next_run_at`, which the
+        backoff already pushed windows into the future — a re-armed schedule would still
+        sleep out its remaining skip. Pulling `next_run_at` to `at` makes the next tick
+        fire it, which is the whole point: the wake exists to claim work, and work is
+        claimable NOW.
+        """
+        at = at or datetime.now(timezone.utc)
+        with write_txn(self.conn):
+            cur = self.conn.execute(
+                "UPDATE schedules SET backoff=0, next_run_at=? WHERE id=? AND backoff > 0",
+                (_iso(at), sid))
+            if cur.rowcount:
+                self.work._event("schedule", sid, None, None,
+                                 "re-armed early: claimable work is waiting for this wake",
+                                 actor="kernel")
+
     def set_backoff(self, sid: str, backoff: int, *, reason: str | None = None) -> dict:
         """Set how many extra windows this schedule skips per fire (the efficiency audit's lever).
 

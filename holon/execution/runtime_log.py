@@ -56,37 +56,39 @@ def state_path(home) -> Path:
     return runtime_dir(home) / _STATE
 
 
+def _cfg(home) -> dict:
+    """The instance's merged config, or {} — telemetry must never fail on a bad toml."""
+    try:
+        from holon.core.paths import Home
+        from holon.execution.kernel_lib import load_config
+        return load_config(Home(_home_root(home))) or {}
+    except Exception:
+        return {}
+
+
 def _max_bytes(home) -> int:
     """Rotation threshold. `[runtime_log] max_mb` when configured, else 32 MiB — large
     enough that a chatty day fits, small enough that `runtime/` stays collectable."""
-    try:
-        from holon.core.paths import Home
-        cfg = Home(_home_root(home)).config.get("runtime_log") or {}
-        mb = float(cfg.get("max_mb", 32) or 32)
-        if mb > 0:
-            return int(mb * 1024 * 1024)
-    except Exception:
-        pass
-    return 32 * 1024 * 1024
+    mb = float((_cfg(home).get("runtime_log") or {}).get("max_mb", 32) or 32)
+    return int(mb * 1024 * 1024) if mb > 0 else 0
 
 
 def _keep(home) -> int:
-    try:
-        from holon.core.paths import Home
-        cfg = Home(_home_root(home)).config.get("runtime_log") or {}
-        return max(1, int(cfg.get("keep", 8) or 8))
-    except Exception:
-        return 8
+    return max(1, int((_cfg(home).get("runtime_log") or {}).get("keep", 8) or 8))
 
 
 def _rotate_if_needed(path: Path, home) -> None:
     try:
-        if not path.exists() or path.stat().st_size < _max_bytes(home):
-            return
+        cap = _max_bytes(home)
+        if cap <= 0 or not path.exists() or path.stat().st_size < cap:
+            return   # max_mb = 0 means never rotate (BYLAWS §6)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         rotated = path.with_name(f"{path.stem}.{stamp}{path.suffix}")
         os.replace(path, rotated)
-        siblings = sorted(log_dir(home).glob(f"{path.stem}.*{path.suffix}"))
+        # Siblings live beside the file itself — `dispatch.log` sits in runtime_dir,
+        # not logs/, and globbing the wrong directory silently kept it unbounded
+        # (measured live: 4.4 MB / 105k lines of heartbeat TransitionErrors).
+        siblings = sorted(path.parent.glob(f"{path.stem}.*{path.suffix}"))
         for old in siblings[: max(0, len(siblings) - _keep(home) + 1)]:
             try:
                 old.unlink()
@@ -94,6 +96,76 @@ def _rotate_if_needed(path: Path, home) -> None:
                 pass
     except OSError:
         pass
+
+
+def rotate(path, home) -> None:
+    """Rotate `path` when it exceeds the `[runtime_log]` size cap. Public so the
+    dispatch.log writers (`Kernel._dispatch_log`, `Kernel._spawn`, `KernelWriter._log`)
+    — which append outside `emit` — get the same bound runtime.jsonl has."""
+    try:
+        _rotate_if_needed(Path(path), home)
+    except Exception:
+        pass
+
+
+_ERRORS = "log_errors.json"
+
+
+def _errors_path(home) -> Path:
+    return runtime_dir(home) / _ERRORS
+
+
+def note_error(home, kind: str = "write") -> None:
+    """Count one swallowed telemetry write failure so degradation is never invisible.
+
+    `emit`/`write_state`/`append` must never raise — a log that cannot be written is
+    not the reason the work it describes fails — but "swallowed" used to mean
+    "invisible": a full disk or a bad mount silently stopped every runtime record.
+    The counter file is tiny, best-effort, and read-modify-write (a lost increment
+    under a cross-process race is acceptable for a degradation gauge, not for truth).
+    """
+    try:
+        p = _errors_path(home)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(p.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data[kind] = int(data.get(kind) or 0) + 1
+        data["total"] = int(data.get("total") or 0) + 1
+        data["last_ts"] = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) \
+            + f"{int((time.time() % 1) * 1000):03d}Z"
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, separators=(",", ":")))
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def error_counts(home) -> dict[str, Any]:
+    """The swallowed-write counters, or {} — a status read must never fail on them."""
+    try:
+        data = json.loads(_errors_path(home).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def append(home, filename: str, text: str) -> None:
+    """Append `text` to `<runtime_dir>/<filename>` under the same bounded rotation
+    `emit` uses — the dispatch.log writers' shared door (it had none: the file grew
+    without bound until a heartbeat storm made that visible)."""
+    try:
+        d = runtime_dir(home)
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / filename
+        _rotate_if_needed(path, home)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    except Exception:
+        note_error(home, "append")
 
 
 def emit(home, kind: str, **fields: Any) -> None:
@@ -110,7 +182,7 @@ def emit(home, kind: str, **fields: Any) -> None:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
-        pass
+        note_error(home, "emit")
 
 
 def write_state(home, snapshot: dict[str, Any]) -> None:
@@ -127,7 +199,7 @@ def write_state(home, snapshot: dict[str, Any]) -> None:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, default=str))
         os.replace(tmp, path)
     except Exception:
-        pass
+        note_error(home, "state")
 
 
 def read_state(home) -> dict[str, Any]:
@@ -172,6 +244,9 @@ def saturation(home, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     stored = read_state(home)
     snap: dict[str, Any] = dict(stored) if stored else {}
     snap["db_bytes"] = db_sizes(home)
+    # Swallowed telemetry-write counters: a degraded log must show up in `supervisor
+    # status` / `observe pool`, not vanish into the `except: pass` it was swallowed by.
+    snap["log_errors"] = error_counts(home)
     try:
         from holon.core import db as _db
         from holon.core.paths import Home

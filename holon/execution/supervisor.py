@@ -739,12 +739,10 @@ class KernelWriter:
             except Exception:
                 pass
         try:
-            log = self._home().runtime_dir / "dispatch.log"
-            log.parent.mkdir(parents=True, exist_ok=True)
+            from holon.execution import runtime_log
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            with open(log, "a") as fh:
-                fh.write(f"{stamp} {line}\n")
-        except OSError:
+            runtime_log.append(self._home(), "dispatch.log", f"{stamp} {line}\n")
+        except Exception:
             pass
 
 
@@ -767,7 +765,9 @@ class Supervisor:
                  dispatch_fn: Callable[[], list] | None = None,
                  code_root: str | Path | None = None, tick_every_s: float = 120.0,
                  drain_timeout_s: float = 30.0, drift_check_s: float = 10.0,
-                 watchdog_every_s: float = 0.0, state_fn: Callable[[], dict] | None = None):
+                 watchdog_every_s: float = 0.0, state_fn: Callable[[], dict] | None = None,
+                 tick_extras: Callable[[], dict] | None = None,
+                 reexec: Callable[[], None] | None = None):
         self.home = Path(home)
         self.cm = child_manager
         self.pool = pool or WorkerPool()
@@ -792,6 +792,13 @@ class Supervisor:
         # merges it with the on-disk half in `runtime_log.saturation`.
         self.state_fn = state_fn
         self._last_state = 0.0
+        # `tick_extras` contributes the tick's own telemetry (phases, per-loop timings)
+        # to the `tick` record `run()` emits — the kernel knows what it measured, the
+        # supervisor only knows how long `tick_fn` took.
+        self.tick_extras = tick_extras
+        # `reexec` performs the clean-drift self-reload (os.execv in production, a
+        # recorded hook in tests). None disables self-reload: children still cycle.
+        self.reexec = reexec
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -871,8 +878,14 @@ class Supervisor:
                         self._stamp_clock()
                         try:
                             from holon.execution import runtime_log
-                            runtime_log.emit(self.home, "tick", ok=True,
-                                             duration_ms=round((time.monotonic() - _t0) * 1000, 1))
+                            fields: dict = {"ok": True,
+                                            "duration_ms": round((time.monotonic() - _t0) * 1000, 1)}
+                            if self.tick_extras is not None:
+                                try:
+                                    fields.update(self.tick_extras() or {})
+                                except Exception:
+                                    pass
+                            runtime_log.emit(self.home, "tick", **fields)
                         except Exception:
                             pass
                     except Exception as e:  # a tick fault must not kill the daemon
@@ -956,6 +969,26 @@ class Supervisor:
         self.digest = new
         self.reloads += 1
         self._drain_active()
+        if self.reexec is not None:
+            # SELF-RELOAD, not just child reload: restarting the children left the
+            # daemon's OWN `tick_fn`/`Kernel` on the old code until an external
+            # `systemctl restart` — the drift the digest watcher existed to close.
+            # Order matters: drain the pool, stop the children cleanly, checkpoint
+            # the WAL, THEN re-exec. `os.execv` never returns in production (systemd
+            # `Restart=` brings the new image up); a test hook returns, and the stop
+            # event lets `run()` exit through its normal finally instead of looping
+            # on a drained pool.
+            self.events.append({"event": "drift_self_reload"})
+            self._shutdown_deadline = time.monotonic() + self.drain_timeout_s
+            self.cm.stop_all(grace_s=self._remaining_s())
+            self.pool.shutdown(wait=False)
+            self._checkpoint_wal()
+            notify_stopping()
+            try:
+                self.reexec()
+            finally:
+                self._stop.set()
+            return
         for name in list(self.cm.children):
             child = self.cm.children[name]
             child.broken = False

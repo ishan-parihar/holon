@@ -399,6 +399,115 @@ class RuntimeLogAndSaturation(KernelCase):
         self.assertEqual(out["runtime"]["pool"]["active"], 1)
 
 
+class WaveAHardening(KernelCase):
+    """Hardening wave A: a beat on a finished run is silent, dispatch.log rotates under
+    the same `[runtime_log]` cap, swallowed write failures are counted, and every
+    `triggers()` loop's timing survives into `tick_state.json` + `runtime.jsonl`."""
+
+    config = "[runtime_log]\nmax_mb = 0.0002\nkeep = 2\n"
+
+    def _run_row(self, status="running"):
+        ts = "2026-12-09T00:00:00.000Z"
+        w = self.add("beat target")
+        stage = self.k.work._add_stage(w, "execute", [])
+        rid = f"run_{status}"
+        self.k.wconn.execute(
+            "INSERT INTO runs (id, task_id, kind, status, started_at, ended_at, "
+            "tokens_in, tokens_out, attempt) VALUES (?,?,?,?,?,?,?,?,?)",
+            (rid, stage["id"], "execute", status, ts, ts if status != "running" else None,
+             0, 0, 1))
+        self.k.wconn.commit()
+        return rid
+
+    def test_a_heartbeat_on_a_terminal_run_is_a_silent_noop(self):
+        rid = self._run_row("succeeded")
+        before = self.k.work.get_run(rid)
+        out = self.k.work.heartbeat(rid)          # must NOT raise TransitionError
+        self.assertEqual(out["status"], "succeeded")
+        self.assertEqual(out["heartbeat_at"], before["heartbeat_at"])
+
+    def test_a_heartbeat_on_a_live_run_still_renews(self):
+        rid = self._run_row("running")
+        out = self.k.work.heartbeat(rid)
+        self.assertEqual(out["status"], "running")
+        self.assertIsNotNone(out["heartbeat_at"])
+        self.assertIsNotNone(out["lease_until"])
+
+    def test_dispatch_log_rotates_at_the_configured_cap(self):
+        from holon.execution import runtime_log
+        target = runtime_log.runtime_dir(self.k.home) / "dispatch.log"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        runtime_log.append(self.k.home, "dispatch.log", "x" * 400 + "\n")
+        runtime_log.append(self.k.home, "dispatch.log", "y" * 400 + "\n")
+        runtime_log.append(self.k.home, "dispatch.log", "z" * 400 + "\n")
+        siblings = list(target.parent.glob("dispatch.*.log"))
+        self.assertTrue(siblings, "the oversized dispatch.log must rotate to a sibling")
+        self.assertLessEqual(len(siblings), 2, "keep=2 bounds the rotated siblings")
+        self.assertTrue(target.exists())
+
+    def test_a_swallowed_write_failure_is_counted_not_invisible(self):
+        from holon.execution import runtime_log
+        # runtime.jsonl as a DIRECTORY: the open("a") fails, the counter file (a sibling
+        # in runtime_dir) still writes — exactly the "log broken, gauge alive" shape.
+        home2 = Path(tempfile.mkdtemp()) / "home2"
+        (home2 / "execution" / "runtime" / "logs" / "runtime.jsonl").mkdir(parents=True)
+        runtime_log.emit(home2, "tick", ok=True)
+        counts = runtime_log.error_counts(home2)
+        self.assertGreaterEqual(int(counts.get("emit", 0)), 1,
+                                f"a failed emit must land in log_errors.json: {counts}")
+        self.assertGreaterEqual(int(counts.get("total", 0)), 1)
+
+    def test_saturation_surfaces_the_log_error_counters(self):
+        from holon.execution import runtime_log
+        runtime_log.note_error(self.k.home, "emit")
+        runtime_log.note_error(self.k.home, "append")
+        snap = runtime_log.saturation(self.k.home)
+        self.assertEqual(snap["log_errors"]["emit"], 1)
+        self.assertEqual(snap["log_errors"]["append"], 1)
+        self.assertEqual(snap["log_errors"]["total"], 2)
+
+    def test_per_loop_timings_persist_to_tick_state_and_the_report(self):
+        from holon.execution import tick_state
+        tick_state.mark_completed(self.k.home, {"tick_ms": 5.0}, 7.5,
+                                  loops={"wake": 1.5, "doctor": 4000.0, "gc": 0.25})
+        st = tick_state.read(self.k.home)
+        self.assertEqual(st["loops"]["doctor"], 4000.0)
+        self.assertEqual(st["loops"]["wake"], 1.5)
+        self.assertEqual(st["phases"]["tick_ms"], 5.0)
+
+    def test_tick_report_returns_phases_and_the_slowest_loops(self):
+        k = self.k
+        k._trigger_ms = {"wake": 1.0, "doctor": 9000.0, "gc": 2.0, "a": 3.0, "b": 4.0}
+        rep = k.tick_report()
+        self.assertIn("phases", rep)
+        self.assertIn("loops", rep)
+        self.assertEqual(next(iter(rep["loops"])), "doctor",
+                         "the slowest loop must sort first so a 900s tick names its owner")
+        self.assertLessEqual(len(rep["loops"]), 10)
+        self.assertEqual(rep["loops_total"], 5)
+
+    def test_the_tick_emit_carries_phases_and_loops_into_runtime_jsonl(self):
+        """`tick_state.json` is the cache; `runtime.jsonl`'s `tick` record is the log.
+        The supervisor merges `tick_extras()` (the kernel's `tick_report`) into the emit,
+        so a 900 s tick is attributable from the log alone."""
+        from holon.execution import supervisor as S, runtime_log
+        home = Path(tempfile.mkdtemp())
+        sup = S.Supervisor(home, child_manager=S.ChildManager(home), tick_fn=lambda: None,
+                           tick_every_s=0.01, drift_check_s=0.0,
+                           tick_extras=lambda: {"phases": {"loops_ms": 900000.0},
+                                                "loops": {"doctor": 899000.0},
+                                                "loops_total": 25})
+        sup.run(max_seconds=0.3)
+        log = runtime_log.log_dir(home) / "runtime.jsonl"
+        ticks = [json.loads(l) for l in log.read_text().splitlines()
+                 if '"tick"' in l]
+        ticks = [r for r in ticks if r.get("kind") == "tick" and r.get("ok")]
+        self.assertTrue(ticks, "the supervisor must emit tick records")
+        self.assertEqual(ticks[-1]["loops"]["doctor"], 899000.0)
+        self.assertEqual(ticks[-1]["phases"]["loops_ms"], 900000.0)
+        self.assertEqual(ticks[-1]["loops_total"], 25)
+
+
 class EventChainUnderConcurrency(unittest.TestCase):
     """`events` is hash-chained; concurrent writers must never break it (Task 3 guard)."""
 

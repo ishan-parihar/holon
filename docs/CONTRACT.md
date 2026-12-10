@@ -120,6 +120,11 @@ read_only = "--plan-only"   # inserted at {read_only} for observe stages
 stages    = ["plan", "execute"]   # optional; default every stage
 read_only_enforced = true   # the harness denies writes in observe stages itself
 usage_line = 'in=(?P<tokens_in>[0-9]+) out=(?P<tokens_out>[0-9]+)'   # optional: one per model call
+journal_ledger    = true    # optional: the log embeds the body's own session journal as
+                             # `<n>\t- <date> [tag]` record lines — quoted prose the failure
+                             # classifier must not let decide a class
+tokens_cumulative = true    # optional: `usage`/tokens are SESSION-cumulative, not per-run —
+                             # efficiency cost comparisons exclude them (tok_n still counts)
 [env]
 SOME_VAR = "value"
 ```

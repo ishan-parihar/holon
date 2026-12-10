@@ -47,14 +47,18 @@ def _read(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _write(path: Path, state: dict[str, Any]) -> None:
+def _write(path: Path, state: dict[str, Any], home) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, separators=(",", ":")))
         os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            from holon.execution import runtime_log
+            runtime_log.note_error(home, "tick_state")
+        except Exception:
+            pass
 
 
 def read(home) -> dict[str, Any]:
@@ -69,12 +73,15 @@ def mark_started(home, *, monotonic: float | None = None) -> None:
     state = _read(path)
     state["started_at"] = time.time()
     state["started_mono"] = monotonic if monotonic is not None else time.monotonic()
-    _write(path, state)
+    _write(path, state, home)
 
 
 def mark_completed(home, phases: dict[str, float] | None = None,
-                   duration_ms: float | None = None) -> None:
-    """A tick finished its sweep. `phases` maps phase name -> milliseconds."""
+                   duration_ms: float | None = None,
+                   loops: dict[str, float] | None = None) -> None:
+    """A tick finished its sweep. `phases` maps phase name -> milliseconds; `loops`
+    is the per-`triggers()`-loop breakdown (all ~25 of them — `loops_ms` alone could
+    not say WHICH loop owned a 500-900 s tick)."""
     path = _path(home)
     state = _read(path)
     now = time.time()
@@ -85,7 +92,9 @@ def mark_completed(home, phases: dict[str, float] | None = None,
     state["error"] = None
     if phases:
         state["phases"] = {k: round(float(v), 1) for k, v in phases.items()}
-    _write(path, state)
+    if loops:
+        state["loops"] = {k: round(float(v), 1) for k, v in loops.items()}
+    _write(path, state, home)
 
 
 def mark_failed(home, error: BaseException | str) -> None:
@@ -95,4 +104,4 @@ def mark_failed(home, error: BaseException | str) -> None:
     state["started_at"] = state.get("started_at") or time.time()
     state["error"] = f"{type(error).__name__}: {error}" if not isinstance(error, str) else error[:500]
     state["failed_at"] = time.time()
-    _write(path, state)
+    _write(path, state, home)

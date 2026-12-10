@@ -393,6 +393,46 @@ class Schedules(KernelCase):
         self.k.wake_cadence(sid, False)
         self.assertEqual(self.k.schedules.get(sid)["backoff"], 0, "step 0 freezes the lever")
 
+    def test_a_backed_off_wake_re_arms_early_when_work_becomes_claimable(self):
+        """Hardening wave A: `wake_cadence` backoff skips windows blindly — a dependency
+        finishing or a stage receiving `ready` work must not sleep until `backoff_max`.
+        Each tick re-asks `_claimable_for` for every backed-off wake and the first yes
+        restores the authored cron AND makes the schedule due, so it fires that tick."""
+        s = self.k.schedules.add("wake", "*/5 * * * *", employee_id=self.hod, stage="plan")
+        sid = s["id"]
+        for _ in range(2):
+            self.k.wconn.execute(
+                "UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?",
+                (sid,))
+            self.k.tick(foreground=True)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 2)
+        # the backed-off schedule's next window is in the future — take_due would skip it
+        self.assertGreater(self.k.schedules.get(sid)["next_run_at"],
+                           self.k.schedules.get(sid)["last_run_at"])
+        # work arrives while the wake still sleeps
+        self.add(dept="eng")
+        out = self.k.tick(foreground=True)
+        fired = [f for f in out["fired"] if f.get("schedule") == sid]
+        self.assertTrue(fired and fired[0].get("dispatched"),
+                        f"the re-armed wake must fire THIS tick, not after its skipped windows: {out['fired']}")
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 0,
+                         "claimable work restores the authored cadence")
+
+    def test_a_backed_off_wake_stays_asleep_while_nothing_is_claimable(self):
+        """The re-arm must not become a polling bypass: an empty queue leaves the backoff
+        and the pushed-out window exactly as the cadence earned them."""
+        s = self.k.schedules.add("wake", "*/5 * * * *", employee_id=self.hod, stage="plan")
+        sid = s["id"]
+        self.k.wconn.execute(
+            "UPDATE schedules SET next_run_at='2000-01-01T00:00:00.000000Z' WHERE id=?", (sid,))
+        self.k.tick(foreground=True)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 1)
+        next_before = self.k.schedules.get(sid)["next_run_at"]
+        out = self.k.tick(foreground=True)      # empty queue: no re-arm, no fire
+        self.assertFalse([f for f in out["fired"] if f.get("schedule") == sid])
+        self.assertEqual(self.k.schedules.get(sid)["next_run_at"], next_before)
+        self.assertEqual(self.k.schedules.get(sid)["backoff"], 1)
+
     def test_a_second_tick_is_refused_while_one_runs(self):
         """CONTRACT.md §5 names two invokers (the systemd timer and the gateway's clock organ);
         the stamp is best-effort. Two overlapping ticks could both sweep leases and fire

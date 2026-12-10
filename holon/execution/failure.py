@@ -77,7 +77,15 @@ _PATTERNS = (
     # when the stream dies after headers, and "after the response had started" is the part that
     # makes it transient rather than a config fault.
     ("provider_error", re.compile(
-        r"PI_AI_ERROR|after the response had started", re.I)),
+        r"PI_AI_ERROR|after the response had started"
+        # THE GATEWAY'S OWN TERMINAL VERDICT. Measured live 2026-12-09: the largest single
+        # `unknown` bucket on the estate — the driver's terminal line
+        # `dsh: SERVER: 503: {"type":"server_error","code":"upstream_unavailable",
+        # "message":"all providers failed; last was kilocode"}` matched nothing, so a
+        # provider-side outage sat in the unexplained bucket indistinguishable from a
+        # harness that said nothing. `upstream_unavailable` / `all providers failed` are
+        # the mechanism's words, not the product's.
+        r"|upstream_unavailable|all providers failed", re.I)),
     # The route answered late or not at all. Measured: 35 runs carrying the gateway's own
     # "HTTP 504 ... upstream_timeout" and 5 carrying the harness's loop ceiling ("request timed out
     # after Ns (loop request_timeout ceiling)"). The gateway's deadline is the gateway's.
@@ -198,7 +206,92 @@ def _read_tail(path: Path, limit: int = TAIL_BYTES) -> str:
         return fh.read(limit).decode("utf-8", errors="replace")
 
 
-def classify_log(log_path: str | Path | None) -> tuple[str, str]:
+# A session journal's own record lines — `<n>\t- <date> [<tag>] <prose>` — are the body's
+# QUOTED LEDGER, not the driver's verdict: the prose inside them quotes whatever the body
+# read, including "EACCES" and "permission denied" it worked around. Measured live
+# 2026-12-09: runs whose only `permission` match was a `[success]` ledger entry
+# recording that an earlier probe had been refused — the run itself ended on an unrelated
+# cause, and the classifier named a permission fault that never decided anything.
+#
+# WHICH drivers embed such a journal is a DRIVER-DECLARED capability (`journal_ledger`
+# in its toml), never a kernel-side name check — law 2. The registry below is populated
+# from `drivers.available(home)`; `bind_drivers` is the explicit/test seam.
+_LEDGER_LINE = re.compile(r"^\s*\d+\t- \d{4}-\d{2}-\d{2} \[\w+\]")
+
+_EXPLICIT: dict | None = None      # `bind_drivers` map, wins over every resolved home
+_FLAG_HOME = None
+_FLAGS_CACHE: dict = {}            # home root -> {driver: {capability: bool}}
+
+
+def bind_home(home) -> None:
+    """Point the capability lookup at an instance's drivers dir (called by `Kernel`)."""
+    global _FLAG_HOME
+    _FLAG_HOME = home
+
+
+def bind_drivers(drivers_map) -> None:
+    """Register `{name: driver}` capabilities directly — the test/explicit seam.
+    `bind_drivers(None)` releases the binding and returns to per-home resolution."""
+    global _EXPLICIT
+    _EXPLICIT = (None if drivers_map is None else
+                 {name: {"journal_ledger": bool(getattr(d, "journal_ledger", False)),
+                         "tokens_cumulative": bool(getattr(d, "tokens_cumulative", False))}
+                  for name, d in drivers_map.items()})
+
+
+def _flags_for(home) -> dict:
+    """{driver: capabilities} for one home, resolved once and cached per home root —
+    two kernels on different instances in one process never read each other's drivers."""
+    key = str(getattr(home, "root", home))
+    if key not in _FLAGS_CACHE:
+        flags = {}
+        if home is not None:
+            try:
+                from holon.execution import drivers
+                for name, d in drivers.available(home).items():
+                    flags[name] = {"journal_ledger": bool(getattr(d, "journal_ledger", False)),
+                                   "tokens_cumulative": bool(getattr(d, "tokens_cumulative", False))}
+            except Exception:
+                pass    # an unreadable driver registry must not break classification
+        _FLAGS_CACHE[key] = flags
+    return _FLAGS_CACHE[key]
+
+
+def _flags() -> dict:
+    if _EXPLICIT is not None:
+        return _EXPLICIT
+    return _flags_for(_FLAG_HOME) if _FLAG_HOME is not None else {}
+
+
+def driver_flag(driver: str | None, key: str) -> bool:
+    """A driver-declared capability (`journal_ledger`, `tokens_cumulative`), or False."""
+    return bool((_flags().get(driver or "") or {}).get(key))
+
+
+def token_blind_drivers(home=None) -> set:
+    """Driver names whose `tokens_*` are session-cumulative, not per-run.
+
+    The bound home's registry answers first; an explicit `home` is scanned too, and
+    `bind_drivers` names union in — so a caller holding only a `Home` and a test holding
+    only a binding both get the same answer.
+    """
+    names = {n for n, f in _flags().items() if f.get("tokens_cumulative")}
+    h = home if home is not None else _FLAG_HOME
+    if h is not None and h is not _FLAG_HOME:
+        names |= {n for n, f in _flags_for(h).items() if f.get("tokens_cumulative")}
+    return names
+
+
+def _match_lines(lines: list[str], driver: str | None) -> list[str]:
+    """The lines a pattern may decide on. For a driver whose log embeds the body's own
+    journal, those record lines are prose — the same class of quote the ordering rules
+    above already distrust."""
+    if driver_flag(driver, "journal_ledger"):
+        return [ln for ln in lines if not _LEDGER_LINE.match(ln)]
+    return lines
+
+
+def classify_log(log_path: str | Path | None, *, driver: str | None = None) -> tuple[str, str]:
     """The class and the evidence for one run's log.
 
     Returns `("unknown", "")` when the log cannot be read or does not say. A log the kernel cannot
@@ -249,23 +342,39 @@ def classify_log(log_path: str | Path | None) -> tuple[str, str]:
     except OSError:
         pass
 
+    # THE DRIVER'S VERDICT LINES, NOT THE BODY'S JOURNAL. For a driver whose log embeds the
+    # body's own session records, those lines are filtered out of BOTH the match text and the
+    # evidence pool — a `[success]` ledger entry quoting "EACCES" is a record of something the
+    # body saw, never the reason the run ended. The match text keeps the RAW lines (blank
+    # lines included): `_STDOUT` finds its section boundary on the blank line between the
+    # stdout and stderr markers, and a stripped join would weld the sections together.
+    match_lines = _match_lines(lines, driver)
+    journal = driver_flag(driver, "journal_ledger")
+    match_text = "\n".join(
+        ln for ln in tail.splitlines()
+        if not journal or not _LEDGER_LINE.match(ln))
     for cls, pattern in _PATTERNS:
-        if pattern.search(tail):
-            return (_known(cls), _evidence(lines, pattern))
-    if _DEADLINE.search(tail):
-        if "--- stdout ---" in tail:
-            m = _STDOUT.search(tail)
+        if pattern.search(match_text):
+            return (_known(cls), _evidence(match_lines, pattern))
+    if _DEADLINE.search(match_text):
+        if "--- stdout ---" in match_text:
+            m = _STDOUT.search(match_text)
             spoke = bool(m and m.group(1).strip())
-        elif "--- stderr ---" in tail:
+        elif "--- stderr ---" in match_text:
             # The stdout section starts before the window this read covers, so it was longer than
             # the window: the harness spoke, and was stopped at its deadline anyway. Measured on
             # the 2026-11-06 corpus: a 453 KB log whose stdout section ends 8 KB from the end.
             spoke = True
         else:
-            return ("unknown", "")
+            return ("unknown", "the log mentions a deadline but carries no output sections")
         return (_known("deadline" if spoke else "no_output"),
-                _evidence(lines, _DEADLINE) or "stopped at its deadline")
-    return ("unknown", "")
+                _evidence(match_lines, _DEADLINE) or "stopped at its deadline")
+    # A READABLE LOG THAT SAYS NOTHING KNOWN IS A SETTLED ANSWER, AND THE EVIDENCE SAYS SO.
+    # Returning "" here stored NULL evidence, which the sweep reads as "never looked at" and
+    # re-classified on every heartbeat forever — measured live, hundreds of `unknown` rows
+    # re-read each tick. The distinction the sweep needs is LOOKED-AT vs NOT-LOOKED-AT, and a
+    # log that was read and matched nothing has been looked at.
+    return ("unknown", "the log was read and matches no known failure signature")
 
 
 def _known(cls: str) -> str:
