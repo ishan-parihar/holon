@@ -686,6 +686,7 @@ def _pool_view(k) -> dict:
         "db_bytes": snap.get("db_bytes") or {},
         "db_contention": snap.get("db_contention") or {},
         "tick": snap.get("tick") or {},
+        "log_errors": snap.get("log_errors") or {},
         "state_age_s": _state_age_s(k.home),
         "runtime_last_hour": {"records": sum(counts.values()), "by_kind": counts,
                               "errors": errors},
@@ -941,6 +942,13 @@ def observe_tick_text(data: dict) -> str:
     phases = st.get("phases") or {}
     if phases:
         lines.append("phases(ms): " + ", ".join(f"{k}={v}" for k, v in phases.items()))
+    loops = st.get("loops") or {}
+    if loops:
+        # slowest first — the whole point of persisting all ~25 loop timings is that
+        # a 500-900 s tick names its owner instead of hiding inside `loops_ms`.
+        ordered = sorted(loops.items(), key=lambda kv: -(kv[1] or 0))
+        lines.append("loops(ms), slowest first: "
+                     + ", ".join(f"{k}={v}" for k, v in ordered))
     if data.get("last_tick_stamp"):
         lines.append(f".clock/last_tick: {data['last_tick_stamp']} "
                      f"({data.get('last_tick_stamp_age_s')}s ago)")
@@ -948,8 +956,11 @@ def observe_tick_text(data: dict) -> str:
     if recent:
         lines.append("recent ticks (runtime.jsonl):")
         for r in recent[-15:]:
+            loops = r.get("loops") or {}
+            slow = sorted(loops.items(), key=lambda kv: -(kv[1] or 0))[:3]
             lines.append(f"  {str(r.get('ts'))[:23]}  ok={r.get('ok')}"
                          + (f" {r.get('duration_ms')}ms" if r.get("duration_ms") is not None else "")
+                         + (f"  slow={', '.join(f'{k}:{v}' for k, v in slow)}" if slow else "")
                          + (f"  err={str(r.get('error'))[:90]}" if r.get("error") else ""))
     return "\n".join(lines)
 
@@ -1017,6 +1028,9 @@ def observe_pool_text(data: dict) -> str:
         f"runtime last hour: {rh.get('records', 0)} record(s) "
         f"{rh.get('by_kind') or {}}  errors={rh.get('errors', 0)}",
     ]
+    le = data.get("log_errors") or {}
+    if le.get("total"):
+        lines.append(f"log write errors (swallowed, counted): {le}")
     tick = data.get("tick") or {}
     phases = (tick.get("phases") or {})
     if tick.get("completed_ok_at") or phases:

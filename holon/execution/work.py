@@ -722,7 +722,7 @@ class Work:
         # and this is the one writer of `runs.status`.
         cls = evidence = None
         if status in ("failed", "timeout"):
-            cls, evidence = failure.classify_log(run.get("log_path"))
+            cls, evidence = failure.classify_log(run.get("log_path"), driver=run.get("driver"))
             if cls == "result_landed":
                 status = "succeeded"
         ended = now()
@@ -751,7 +751,7 @@ class Work:
             # separately: the 2026-11-06 terrain audit read 362 of them by hand to find four
             # causes behind 341 failures. The class is written here, once, so the ledger, the
             # native tool and the incident all answer the same way.
-            cls, evidence = failure.classify_log(run.get("log_path"))
+            cls, evidence = failure.classify_log(run.get("log_path"), driver=run.get("driver"))
             # The evidence is kept beside the class (0030). It was discarded here — `cls, _evidence`
             # — which was survivable only while the log file survived. `gc` collects the run
             # directory of closed work, so the class outlives the log it was read from, and from
@@ -899,7 +899,7 @@ class Work:
         # population is small only because class coverage is high (977 of 1,001 runs named).
         # PHASE 1 -- FAST READ. Candidate run ids + log paths, one quick SELECT, no transaction held.
         rows = [dict(r) for r in self.conn.execute(
-            "SELECT id, log_path FROM runs WHERE status IN ('failed','timeout') "
+            "SELECT id, log_path, driver FROM runs WHERE status IN ('failed','timeout') "
             "AND (failure_class IS NULL OR (failure_class = 'unknown' "
             "AND (failure_evidence IS NULL OR failure_evidence = '' "
             "OR failure_evidence = ?)))",
@@ -911,7 +911,7 @@ class Work:
         # scratch instance held the lock 19.2 s across the reads). The reads happen with no txn open.
         parsed: list[tuple[str, str, str | None]] = []
         for r in rows:
-            cls, evidence = failure.classify_log(r["log_path"])
+            cls, evidence = failure.classify_log(r["log_path"], driver=r.get("driver"))
             parsed.append((r["id"], cls, (evidence or "")[:2000] or None))
         # PHASE 3 -- SHORT BATCHED WRITES. Each batch is its own BEGIN IMMEDIATE, kept small so the
         # lock is held only long enough to flush the batch (<100 ms), never across the file reads.
@@ -928,7 +928,12 @@ class Work:
     def heartbeat(self, run_id: str) -> dict:
         run = self.get_run(run_id)
         if run["status"] != "running":
-            raise TransitionError(f"run {run_id} is '{run['status']}'")
+            # A beat that lands after the run went terminal is routine, not a fault: the
+            # pool's beat thread can still be mid-interval when `finish_run` closes the
+            # run (a self-submitted body kept beating ~13 min live — every beat a
+            # TransitionError and a dispatch.log line, 170 writer errors in one window).
+            # Return the row unchanged: the lease it would have renewed no longer exists.
+            return run
         with write_txn(self.conn):
             self.conn.execute("UPDATE runs SET heartbeat_at=?, lease_until=? WHERE id=?",
                               (now(), _lease(vocab.LEASE_S[run["kind"]]), run_id))

@@ -664,6 +664,42 @@ class DispatchMixin:
             self.record_dispatch(dispatch_id, "crashed", f"{type(e).__name__}: {e}")
             raise
 
+    def _rearm_backed_off_wakes(self) -> None:
+        """A backed-off wake re-arms the moment work it could claim exists.
+
+        `wake_cadence` backs a refused wake off to save the polling, and `take_due` then
+        skips its windows — but the skip is blind to the world changing: a dependency
+        finishing, a stage receiving `ready` work, a gate lifting all make the wake useful
+        again hours before `backoff_max` would have let it look. Each tick asks the cheap
+        question — does this body have claimable work RIGHT NOW (gates and back-offs
+        subtracted, exactly what a dispatch would see) — and the first yes restores the
+        authored cron and makes the schedule due, so the wake fires on this tick instead of
+        sleeping out its skip. Bounded: only schedules already carrying `backoff`, at most
+        100 per tick, and every probe is the same `_claimable_for` the dispatch itself uses.
+        """
+        try:
+            rows = self.schedules.backed_off_wakes()
+        except Exception:
+            return
+        if not rows:
+            return
+        try:
+            backed = set(self.backed_off())
+        except Exception:
+            backed = set()
+        for s in rows[:100]:
+            try:
+                # A body that cannot claim at all (paused, retired, no stage) would fire into
+                # the same refusal the backoff was earned on — re-arming it is churn, not help.
+                try:
+                    self.claimant(s["employee_id"])
+                except TransitionError:
+                    continue
+                if self._claimable_for(s["employee_id"], s.get("stage"), backed):
+                    self.schedules.rearm(s["id"])
+            except Exception:
+                continue                      # one bad row must not stall the re-arm scan
+
     def wake_cadence(self, schedule_id: str | None, dispatched: bool) -> None:
         """A wake that found nothing polls less often; one that claimed work earns its cadence back.
 
@@ -791,7 +827,8 @@ class DispatchMixin:
                 tick_state.mark_failed(self.home, e)
                 raise
             tick_state.mark_completed(self.home, getattr(self, "_tick_phases", None),
-                                      (time.monotonic() - _t0) * 1000.0)
+                                      (time.monotonic() - _t0) * 1000.0,
+                                      loops=getattr(self, "_trigger_ms", None))
             return out
         finally:
             if lock_fd is not None:
@@ -800,6 +837,21 @@ class DispatchMixin:
                 except OSError:
                     pass
                 os.close(lock_fd)
+
+    def tick_report(self) -> dict:
+        """The last tick's phase + per-loop timings for `runtime.jsonl`'s `tick` record.
+
+        `loops_ms` used to collapse all ~25 `triggers()` loops into one number, so a
+        500-900 s tick was unattributable after the fact. The supervisor merges this
+        into its `tick` emit via `tick_extras`; `observe tick` reads the same numbers
+        back out of `tick_state.json`'s `loops`.
+        """
+        phases = getattr(self, "_tick_phases", None) or {}
+        loops = getattr(self, "_trigger_ms", None) or {}
+        slow = sorted(loops.items(), key=lambda kv: -(kv[1] or 0.0))[:10]
+        return {"phases": {k: round(float(v), 1) for k, v in phases.items()},
+                "loops": {k: round(float(v), 1) for k, v in slow},
+                "loops_total": len(loops)}
 
     def _tick_lock_busy(self, lock_path: Path) -> None:
         """A tick found `.tick.lock` held: alarm if the live holder has held it past the TTL.
@@ -1016,6 +1068,7 @@ class DispatchMixin:
         spawn_cap = self.script_spawn_cap()
         spawned = 0
         _mark("dispatch_ms")
+        self._rearm_backed_off_wakes()
         for s in self.schedules.take_due():
             # THE SPAWN CEILING IS READ ONCE, FROM THE SHARED READER. A bound the tick recomputes
             # is a bound that can disagree with what the reader reports -- and the first version of
@@ -1659,12 +1712,8 @@ class DispatchMixin:
 
     def _dispatch_log(self, line: str) -> None:
         """One line in the dispatch log -- the file that had no consumer until the row existed."""
-        try:
-            self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
-            with open(self.home.runtime_dir / "dispatch.log", "a") as fh:
-                fh.write(f"{now()} {line}\n")
-        except OSError:
-            pass
+        from holon.execution import runtime_log
+        runtime_log.append(self.home, "dispatch.log", f"{now()} {line}\n")
 
     def _spawn_dispatch(self, employee_id: str, stage: str | None, schedule_id: str) -> None:
         did = self.begin_dispatch(schedule_id, employee_id, stage)
@@ -1679,7 +1728,12 @@ class DispatchMixin:
                      "--schedule", schedule_id, "--dispatch-id", did] + (["--stage", stage] if stage else []))
 
     def _spawn(self, cmd: list[str]) -> None:
+        from holon.execution import runtime_log
         log = self.home.runtime_dir / "dispatch.log"
+        # The child's stdout/stderr land in dispatch.log too — rotate BEFORE the spawn
+        # opens it, or a long-lived append target outgrows the cap between writes.
+        runtime_log.rotate(log, self.home)
+        self.home.runtime_dir.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as fh:
             subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
                              env={**os.environ, **kernel_env(self.home)})

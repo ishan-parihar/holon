@@ -564,3 +564,67 @@ class ArmedWatchdog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SelfReloadOnCleanDrift(unittest.TestCase):
+    """Hardening wave A: children reloading onto new code while the daemon's own
+    `tick_fn`/`Kernel` stayed stale was the self-drift hole. On a clean digest change the
+    supervisor now drains, checkpoints, and re-execs itself; the `reexec` hook is the
+    seam tests use (production arms `os.execve`)."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.code = Path(tempfile.mkdtemp())
+        import subprocess
+        (self.code / "seed.txt").write_text("seed")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t"],
+                    ["git", "config", "user.name", "t"], ["git", "add", "-A"],
+                    ["git", "commit", "-qm", "init"]):
+            subprocess.run(cmd, cwd=str(self.code), capture_output=True)
+
+    def _commit_change(self):
+        import subprocess
+        (self.code / "f.txt").write_text("x")
+        for cmd in (["git", "add", "-A"], ["git", "commit", "-qm", "c2"]):
+            subprocess.run(cmd, cwd=str(self.code), capture_output=True)
+
+    def test_a_clean_drift_calls_reexec_after_the_drain(self):
+        cm = S.ChildManager(self.home)
+        pool = S.WorkerPool(max_workers=1)
+        sup = S.Supervisor(self.home, child_manager=cm, pool=pool, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999, drain_timeout_s=2.0)
+        calls = []
+        sup.reexec = lambda: calls.append("reexec")
+        self._commit_change()
+        sup._maybe_reload()
+        self.assertEqual(calls, ["reexec"],
+                         "a clean drift must re-exec the daemon itself, not only its children")
+        events = [e["event"] for e in sup.events]
+        self.assertIn("drift_reload", events)
+        self.assertIn("drift_self_reload", events)
+        self.assertTrue(sup._stop.is_set(),
+                        "after reexec the run loop must exit through its normal finally")
+
+    def test_a_dirty_tree_never_reaches_reexec(self):
+        cm = S.ChildManager(self.home)
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999)
+        calls = []
+        sup.reexec = lambda: calls.append("reexec")
+        (self.code / "seed.txt").write_text("uncommitted")
+        sup._maybe_reload()
+        self.assertEqual(calls, [])
+        self.assertFalse(sup._stop.is_set())
+
+    def test_no_reexec_hook_keeps_the_child_only_reload(self):
+        """In-process embedders (tests, one-shot ticks) have no execv: without the hook the
+        old child-restart path still runs and the loop stays alive."""
+        cm = S.ChildManager(self.home)
+        cm.add(S.ChildSpec(name="svc", argv=_py("import time; time.sleep(30)")))
+        sup = S.Supervisor(self.home, child_manager=cm, code_root=self.code,
+                           drift_check_s=0.0, tick_every_s=999)
+        self._commit_change()
+        sup._maybe_reload()
+        self.assertEqual(sup.reloads, 1)
+        self.assertFalse(sup._stop.is_set(), "no hook: the daemon keeps running")
+        self.assertIn("drift_reload", [e["event"] for e in sup.events])
+        self.assertNotIn("drift_self_reload", [e["event"] for e in sup.events])

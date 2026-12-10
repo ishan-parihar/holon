@@ -9,6 +9,7 @@ re-exports every name here, so `from holon.execution.service import X` keeps wor
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -263,6 +264,91 @@ def unresolved_command_token(cmd: str) -> str | None:
         if bad:
             return bad
     return None
+
+
+# ── approved-command content binding (hardening wave A) ────────────────────────
+# The approved command is a STRING in the ledger — immutable — but the file it names is not:
+# department trees are agent-writable, so bytes approved once could be swapped after the fact
+# and an unattended schedule would run unreviewed code forever. `script_file_digests` names the
+# files whose CONTENT an approval implicitly covers; the kernel stores their digest at approval
+# and re-verifies it every time `run_script` fires.
+#
+# System prefixes are excluded on purpose: a package upgrade (`/usr/bin/python3` rebuilt) must
+# not read as tampering, and the script ARGUMENT beside the interpreter is what carries the
+# department's own code anyway. Relative paths are skipped for the same reason
+# `command_resolves` is deliberately narrow: the fire-time cwd (a run dir) is not the
+# approval-time cwd, so `./tool.sh` cannot be bound honestly — precision over recall, in a
+# gate whose failure mode is cancelled work.
+_SCRIPT_SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev",
+                           "/proc", "/sys", "/opt", "/snap", "/run", "/boot", "/mnt", "/media")
+
+
+def _sha256_file(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _abs(path_str: str) -> Path | None:
+    """The absolute path a token names, or None when it is not honestly resolvable."""
+    p = Path(path_str).expanduser()
+    if not p.is_absolute():
+        return None                     # relative: fire-time cwd is not approval-time cwd
+    return p
+
+
+def _is_system_path(p: Path) -> bool:
+    s = str(p)
+    return any(s == pre or s.startswith(pre + "/") for pre in _SCRIPT_SYSTEM_PREFIXES)
+
+
+def script_file_digests(cmd: str) -> dict[str, str]:
+    """`{resolved_path: sha256}` for every mutable file `cmd` will execute.
+
+    Two shapes carry department code: an interpreter's script argument
+    (`python3 /dept/tool.py`), and a `/`-path program that is not a system binary
+    (`/home/.../dept/tool.sh`). Interpreter basenames in the program slot are skipped —
+    the script beside them is hashed instead, and a venv's `bin/python` must not bind.
+    """
+    out: dict[str, str] = {}
+    for toks, cwd in _command_positions(cmd or ""):
+        prog = toks[0]
+        base = Path(prog).name
+        if base in _INTERPRETERS and len(toks) > 1 and "/" in toks[1]:
+            p = _abs(toks[1])
+            if p is not None and p.is_file():
+                digest = _sha256_file(p)
+                if digest:
+                    out[str(p)] = digest
+        if "/" in prog and base not in _INTERPRETERS:
+            p = _abs(prog)
+            if p is not None and p.is_file() and not _is_system_path(p):
+                digest = _sha256_file(p)
+                if digest:
+                    out[str(p)] = digest
+    return out
+
+
+def script_command_key(cmd: str) -> str:
+    """The settings-key suffix binding a command string to its approved file digests.
+
+    Keyed by the COMMAND, not by the work or plan: a recurring firing mints fresh
+    plan/approve stage ids for an identical command string, and the binding the Chair
+    approved is a property of the command, not of the instance that runs it.
+    """
+    return hashlib.sha256((cmd or "").strip().encode("utf-8")).hexdigest()[:32]
+
+
+def script_digests_fingerprint(files: dict[str, str]) -> str:
+    """One digest over `{path: sha256}` — the value stored beside the binding."""
+    return hashlib.sha256(
+        "\n".join(f"{p}:{h}" for p, h in sorted(files.items())).encode("utf-8")
+    ).hexdigest()
 
 
 SCRIPT_WRITE_SCAN_DEPTH = 4
@@ -594,6 +680,11 @@ DEFAULT_CONFIG = {
                 # this shortfall is worth three. Setting it is what makes the promotion gate's N
                 # reachable at all -- until then it refuses, honestly, for want of successes.
                 "evolution_retry_days": 0,
+                # The stagnation sensor's second leg (hardening wave A): a department is
+                # `failure-bound` when at least `stagnation_fail_rate` of its runs in the
+                # 7-day window ended failed/timeout/abandoned — verified outputs alone let a
+                # mostly-dead loop read healthy whenever one run got lucky.
+                "stagnation_fail_rate": 0.6,
                 # The proactive-efficiency sweep (`_efficiency_audit`): token outliers, idle
                 # cadence backoff, the upgrade regression guard, and the `cap graduate` intake.
                 # Hours; 0 = off. Six is the default because every part is a bounded SQL pass —
@@ -734,9 +825,20 @@ DEFAULT_CONFIG = {
                    "max_tasks_per_cycle": 2,
                    "upgrade_measure_h": 24, "upgrade_window_h": 72, "upgrade_min_runs": 6,
                    "fail_rate_slack": 0.10, "token_cost_mult": 1.5,
-                   "quarantine_h": 72, "upgrade_content_max": 32768},
+                   "quarantine_h": 72, "upgrade_content_max": 32768,
+                   # The `runs.telemetry` refinement pass (hardening wave A): chronic
+                   # `Knowledge*` truncation, `kb_search_hits == 0`, or guard friction in
+                   # the last `telemetry_window_h` hours opens ONE bounded
+                   # `kernel:telemetry` task per signal per department — proposals, never
+                   # auto-applied. `telemetry_min_runs` is the evidence floor so one noisy
+                   # run cannot open work.
+                   "telemetry_window_h": 72, "telemetry_min_runs": 3},
     # objectives: reviewed when their pool finishes a cycle, and at least every review_every_days
     "objectives": {"review_every_days": 7},
+    # Structured runtime telemetry (observability phase 1, hardened wave A): the JSONL event
+    # log, `dispatch.log`, and every sibling append share ONE rotation bound. `max_mb` is the
+    # per-file size cap in MiB (0 = never rotate); `keep` bounds the timestamped siblings.
+    "runtime_log": {"max_mb": 32, "keep": 8},
     # smoke checks (docs/BYLAWS.md §13): [[smoke.checks]] for everyone, [[smoke.dept.<slug>.checks]] or
     # [smoke.dept.<slug>] file = "<toml with [[checks]]>" per department; a critical failure blocks the
     # department's agents until it passes; results are cached for every_min

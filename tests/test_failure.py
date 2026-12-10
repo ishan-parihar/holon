@@ -121,10 +121,14 @@ class TheClassifier(KernelCase):
                          "a driver that wrote nothing must not read as a driver that said nothing")
         self.assertIn("empty", evidence)
 
-        # and a log that DOES have content but matches nothing is still `unknown`
+        # and a log that DOES have content but matches nothing is still `unknown` — with
+        # evidence that says it was LOOKED AT (hardening wave A: "" stored NULL evidence,
+        # which the sweep reads as never-classified and re-reads every heartbeat forever)
         other = pathlib.Path(d) / "other.log"
         other.write_text("some output\nwith no signature the patterns know\n")
-        self.assertEqual(("unknown", ""), failure.classify_log(other))
+        cls, evidence = failure.classify_log(other)
+        self.assertEqual(cls, "unknown")
+        self.assertTrue(evidence, "a readable unmatched log is a settled answer, not a blank")
 
 
 class TheRunCarriesItsCause(KernelCase):
@@ -590,6 +594,77 @@ class TheClassifierTableHasOneEntryPerClass(unittest.TestCase):
                       "the evidence must quote the line that decided the class")
 
 
+class HardeningWaveA(KernelCase):
+    """The wave-A classifier fixes: a driver's own journal ledger is not a verdict, the
+    gateway's `upstream_unavailable` is a provider fault, and a readable unmatched log
+    settles."""
+
+    def setUp(self):
+        super().setUp()
+        # The capability is driver-DECLARED (journal_ledger in its toml), never a kernel-side
+        # name — bind one here so the ledger-prose tests exercise the mechanism, not the name.
+        from types import SimpleNamespace
+        failure.bind_drivers({"ledger-driver": SimpleNamespace(
+            journal_ledger=True, tokens_cumulative=False)})
+        self.addCleanup(failure.bind_drivers, None)
+
+    def _log(self, text, name="driver.log"):
+        run_dir = self.home.run_dir("run_probe")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        path = run_dir / name
+        path.write_text(text)
+        return path
+
+    def test_ledger_prose_cannot_decide_permission(self):
+        """Measured live 2026-12-09: journal-ledger runs whose only `permission` match was a
+        `<n>\t- <date> [success]` entry quoting an EACCES the body had already
+        worked around — the run died of something else and was classed `permission`."""
+        ledger = (
+            "[trace] connection_phase=waiting for response\n"
+            "  108\t- 2026-11-24 [success] Name an owner: the probe hit EACCES with a token, "
+            "permission denied on the drafts dir, and the seat recorded it\n"
+            "[trace] tool_exec_done name=mcp id=call-1\n"
+            "Error: no run: pass run_id, or call from a run (HOLON_RUN_TOKEN)\n")
+        log = self._log(ledger)
+        cls, _ev = failure.classify_log(log, driver="ledger-driver")
+        self.assertNotEqual(cls, "permission",
+                            "a [success] ledger entry quoting EACCES is prose, not the cause")
+        # and the SAME bytes under a driver with no journal still classify honestly
+        cls2, _ = failure.classify_log(log)
+        self.assertEqual(cls2, "permission",
+                         "without the journal filter the quoted fault still reads as one")
+
+    def test_ledger_lines_do_not_hide_a_real_verdict(self):
+        """The filter removes journal lines only — a real driver-side permission fault
+        outside the ledger still classifies."""
+        log = self._log(
+            "  108\t- 2026-11-24 [success] recorded an earlier EACCES probe\n"
+            "sh: /dept/tool.sh: Permission denied\n")
+        cls, ev = failure.classify_log(log, driver="ledger-driver")
+        self.assertEqual(cls, "permission")
+        self.assertIn("Permission denied", ev)
+        self.assertNotIn("[success]", ev, "evidence must quote the verdict line, not the journal")
+
+    def test_the_gateways_upstream_unavailable_is_a_provider_fault(self):
+        """The largest live `unknown` bucket: `dsh: SERVER: 503 upstream_unavailable —
+        all providers failed`. A provider outage is `provider_error`, and the
+        efficiency guard now insulates upgrade verdicts from exactly this class."""
+        log = self._log(
+            "dsh: reasoning:\nLet me start by loading the required skills.\n\n"
+            'dsh: SERVER: 503: {"type":"server_error","code":"upstream_unavailable",'
+            '"message":"all providers failed; last was kilocode"}\n')
+        cls, ev = failure.classify_log(log)
+        self.assertEqual(cls, "provider_error", cls)
+        self.assertIn("upstream_unavailable", ev)
+
+    def test_a_readable_unmatched_log_is_a_settled_unknown(self):
+        """`("unknown", "")` stored NULL evidence, which the classify sweep reads as
+        'never looked at' and re-reads on EVERY heartbeat — the fixed point the sweep's
+        own comments measured. A log that was read and matched nothing has been looked
+        at; the evidence says so."""
+        cls, ev = failure.classify_log(self._log("prose and more prose\nnothing known\n"))
+        self.assertEqual(cls, "unknown")
+        self.assertTrue(ev)
 
 
 if __name__ == "__main__":

@@ -160,13 +160,28 @@ def cmd_supervisor(args, k):
     writer = KernelWriter(k.home, actor=k.actor, on_error=k._dispatch_log)
     k._spawn_override = _make_spawn_override(k, pool, writer)
     writer.start()
+    # Self-reload on clean drift: armed ONLY for the unbounded daemon entrypoint —
+    # `--max-seconds` is the bounded form tests and manual runs drive, and an execv
+    # there would replace the caller's process. The hook re-execs `python -m holon`
+    # with the same argv tail onto the drifted tree (PYTHONPATH pinned to the
+    # package's own root so `-m` resolves the checkout, not whatever is installed).
+    reexec = None
+    if not args.max_seconds:
+        def reexec():
+            import holon as _holon_pkg
+            pkg_root = str(Path(_holon_pkg.__file__).resolve().parent.parent)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = pkg_root + (os.pathsep + env["PYTHONPATH"]
+                                            if env.get("PYTHONPATH") else "")
+            os.execve(sys.executable, [sys.executable, "-m", "holon"] + sys.argv[1:], env)
     sup = Supervisor(home, child_manager=cm, pool=pool, tick_fn=k.tick,
                      code_root=str(_code_root(k)), tick_every_s=float(cfg.get("tick_every_s", 120)),
                      drain_timeout_s=float(cfg.get("drain_timeout_s", 30)),
                      drift_check_s=float(cfg.get("drift_check_s", 10)),
                      watchdog_every_s=float(cfg.get("watchdog_every_s", 0))
                      or _armed_watchdog_s(),
-                     state_fn=lambda: {"writer": writer.stats()})
+                     state_fn=lambda: {"writer": writer.stats()},
+                     tick_extras=k.tick_report, reexec=reexec)
     install_signal_handlers(sup, hard_stop_s=float(cfg.get("shutdown_hard_s", 75)))
     try:
         out = sup.run(max_seconds=args.max_seconds or None)
@@ -320,8 +335,10 @@ def cmd_supervisor_status(args, k):
     writer = rt.get("writer") or {}
     tick = rt.get("tick") or {}
     dbb = rt.get("db_bytes") or {}
-    _out(args, rows, "\n".join(
-        [f"holon.service installed: {installed}  ({dest / 'holon.service'})",
+    _le = rt.get("log_errors") or {}
+    logerr_line = (f"log write errors (swallowed): {_le}" if _le.get("total") else "")
+    _out(args, rows, "\n".join(x for x in [
+        f"holon.service installed: {installed}  ({dest / 'holon.service'})",
          f"holon-watchdog N-1 survivor: {'present' if rows['watchdog_ok'] else 'ABSENT'}"
          f"  ({', '.join(watchdog_present) or 'none'})",
          f"supervised child subsystems: {', '.join(children) or 'none'}",
@@ -336,6 +353,8 @@ def cmd_supervisor_status(args, k):
           f"duration {tick.get('duration_ms', '?')}ms"
           + (f", error: {str(tick.get('error'))[:80]}" if tick.get("error") else "")
           if tick.get("completed_ok_at") or tick.get("error") else "tick: none recorded"),
+         logerr_line,
          (f"db: work.db {dbb.get('work.db')}B, wal {dbb.get('work.db-wal')}B"
           if dbb.get("work.db") is not None else "db: sizes unavailable"),
-         "systemctl not on PATH: file state only" if not have else "systemctl available"]))
+         "systemctl not on PATH: file state only" if not have else "systemctl available"]
+        if x))

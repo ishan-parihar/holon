@@ -80,12 +80,42 @@ def _instances(k, template_id: str, limit: int) -> list[dict]:
         "ORDER BY created_at DESC, rowid DESC LIMIT ?", (f"recurring:{template_id}", limit))]
 
 
+# Failure classes that are the PROVIDER's, not the artifact's. A run that died on a throttle or
+# a mid-stream provider fault says nothing about whether the skill/playbook change helped or
+# hurt — counting it as "bad" lets an external outage quarantine a healthy upgrade. Measured
+# live 2026-12-09: `rate_limit`+`provider_error` were 278 of the estate's recent failures.
+_TRANSIENT_CLASSES = {"rate_limit", "provider_error"}
+
+# Some drivers report SESSION-CUMULATIVE tokens on `runs.tokens_*` (measured live: ~510k avg
+# vs ~219k for per-run drivers), so their numbers are a session total attributed to one run —
+# they would dominate every cost comparison they touched. The driver DECLARES the property
+# (`tokens_cumulative` in its toml, law 2 — the kernel never names a harness); until it emits
+# per-run tokens its runs still count for failure/rework rates but contribute ZERO to token
+# sums; the count is kept (`tok_n`) so a reader can see the comparison ran token-blind.
+
+
+def _token_blind(k) -> set:
+    from holon.execution import failure
+    return failure.token_blind_drivers(getattr(k, "home", None))
+
+
 def _instance_tokens(k, work_id: str) -> int:
-    """Total tokens every run under this instance burned (0 when it never ran)."""
-    row = k.wconn.execute(
-        "SELECT COALESCE(SUM(r.tokens_in + r.tokens_out), 0) FROM runs r "
-        "JOIN tasks st ON st.id = r.task_id WHERE st.parent_id=? AND st.stage IS NOT NULL",
-        (work_id,)).fetchone()
+    """Total tokens every run under this instance burned (0 when it never ran).
+
+    Token-blind drivers contribute 0 — see `_token_blind`.
+    """
+    blind = sorted(_token_blind(k))
+    if blind:
+        sql = ("SELECT COALESCE(SUM(CASE WHEN r.driver IN (%s) THEN 0 "
+               "ELSE r.tokens_in + r.tokens_out END), 0) FROM runs r "
+               "JOIN tasks st ON st.id = r.task_id WHERE st.parent_id=? AND st.stage IS NOT NULL"
+               % ",".join("?" * len(blind)))
+        params = (*blind, work_id)
+    else:
+        sql = ("SELECT COALESCE(SUM(r.tokens_in + r.tokens_out), 0) FROM runs r "
+               "JOIN tasks st ON st.id = r.task_id WHERE st.parent_id=? AND st.stage IS NOT NULL")
+        params = (work_id,)
+    row = k.wconn.execute(sql, params).fetchone()
     return int(row[0] or 0)
 
 
@@ -256,6 +286,7 @@ def _artifact_metrics(k, slug: str, name: str, is_playbook: bool,
     runs: list[tuple] = []
     works: list[str] = []
     verified = None
+    transient = 0
     if is_playbook:
         dept_id = None
         try:
@@ -272,10 +303,10 @@ def _artifact_metrics(k, slug: str, name: str, is_playbook: bool,
         if works:
             ph = ",".join("?" * len(works))
             for r in k.wconn.execute(
-                    "SELECT r.status, r.attempt, r.tokens_in + r.tokens_out FROM runs r "
-                    "JOIN tasks st ON st.id=r.task_id WHERE st.parent_id IN (%s) "
+                    "SELECT r.status, r.attempt, r.tokens_in + r.tokens_out, r.failure_class, r.driver "
+                    "FROM runs r JOIN tasks st ON st.id=r.task_id WHERE st.parent_id IN (%s) "
                     "AND st.stage IS NOT NULL" % ph, works):
-                runs.append((r[0], r[1], r[2]))
+                runs.append((r[0], r[1], r[2], r[3], r[4]))
             vd = k.wconn.execute(
                 "SELECT count(DISTINCT o.task_id) FROM outputs o JOIN tasks st ON st.id=o.task_id "
                 "WHERE st.parent_id IN (%s) AND o.kind='execute' AND o.verified=1" % ph,
@@ -286,14 +317,25 @@ def _artifact_metrics(k, slug: str, name: str, is_playbook: bool,
             verified = (vd / done) if done else None
     else:
         for r in k.wconn.execute(
-                "SELECT r.status, r.attempt, r.tokens_in + r.tokens_out FROM runs r "
-                "JOIN run_skills rs ON rs.run_id = r.id WHERE rs.skill=? "
+                "SELECT r.status, r.attempt, r.tokens_in + r.tokens_out, r.failure_class, r.driver "
+                "FROM runs r JOIN run_skills rs ON rs.run_id = r.id WHERE rs.skill=? "
                 "AND r.started_at>=? AND r.started_at<?", (name, iso0, iso1)):
-            runs.append((r[0], r[1], r[2]))
-    n = len(runs)
-    bad = sum(1 for st, att, _ in runs if st in _BAD_RUN or (att or 1) > 1)
-    toks = sum(t or 0 for _, _, t in runs)
-    return {"runs": n, "bad": bad, "tokens": toks, "verified": verified}
+            runs.append((r[0], r[1], r[2], r[3], r[4]))
+    # TRANSIENT PROVIDER FAILURES ARE NOT EVIDENCE ABOUT THE ARTIFACT. A `rate_limit` or
+    # `provider_error` run says the route died, not that the upgrade did — leaving it in
+    # `runs` inflates the failure rate an outage caused and can revert a good change.
+    usable = [r for r in runs if (r[3] or "") not in _TRANSIENT_CLASSES]
+    transient = len(runs) - len(usable)
+    n = len(usable)
+    bad = sum(1 for st, att, _, _, _ in usable if st in _BAD_RUN or (att or 1) > 1)
+    # Token sums skip the token-blind drivers entirely (see `_token_blind`); `tok_n`
+    # counts the runs that COULD report tokens so the per-run average is not diluted by them.
+    blind = _token_blind(k)
+    toks = sum(t or 0 for _, _, t, _, d in usable if d not in blind)
+    tok_n = sum(1 for _, _, t, _, d in usable
+                if d not in blind and t is not None)
+    return {"runs": n, "bad": bad, "tokens": toks, "tok_n": tok_n,
+            "transient": transient, "verified": verified}
 
 
 def _rate(m: dict) -> float:
@@ -333,8 +375,11 @@ def _judge_upgrade(k, cfg: dict, entry: dict, now: datetime) -> str | None:
         if _rate(a) > _rate(b) + slack:
             regressed.append(f"{name}: failure/rework {_rate(b):.2f} -> {_rate(a):.2f}")
             continue
-        bt = b["tokens"] / b["runs"] if b["runs"] else 0
-        at_ = a["tokens"] / a["runs"] if a["runs"] else 0
+        # The per-run token average divides by the runs that could REPORT tokens (`tok_n`),
+        # not all runs: token-blind drivers contribute 0 to the sum, and dividing by them
+        # would make a cumulative-token-heavy window look artificially cheap.
+        bt = b["tokens"] / b["tok_n"] if b.get("tok_n") else 0
+        at_ = a["tokens"] / a["tok_n"] if a.get("tok_n") else 0
         gain = (a["verified"] is not None and b["verified"] is not None
                 and a["verified"] > b["verified"])
         no_gain = a["verified"] is None or b["verified"] is None or a["verified"] <= b["verified"]
@@ -347,7 +392,7 @@ def _judge_upgrade(k, cfg: dict, entry: dict, now: datetime) -> str | None:
 
 
 def _zeros() -> dict:
-    return {"runs": 0, "bad": 0, "tokens": 0, "verified": None}
+    return {"runs": 0, "bad": 0, "tokens": 0, "tok_n": 0, "transient": 0, "verified": None}
 
 
 def _is_playbook(k, slug: str | None, name: str) -> bool:
@@ -449,6 +494,108 @@ def _upgrade_guard(k, cfg: dict, now: datetime) -> list[dict]:
     return out
 
 
+# ── 4. runs.telemetry -> targeted refinement proposals ─────────────────────────
+# The reactive loops (`_playbook_refinements`, `_skill_refinements`) open work when an
+# artifact is FAILING. `runs.telemetry` (0046) records the healthy-side signals those
+# loops never read: context sections the budget keeps cutting, KB searches that
+# chronically return nothing, and guard refusals that keep firing. Each is a refinement
+# the organization can act on while everything is still green — this pass turns the
+# measurement into a bounded proposal through the normal work pipeline.
+
+def _telemetry_refinements(k, cfg: dict, now: datetime, budget: list[int]) -> list[dict]:
+    window_h = float(cfg.get("telemetry_window_h", 72) or 72)
+    min_runs = max(2, int(cfg.get("telemetry_min_runs", 3) or 3))
+    since = _iso(now - timedelta(hours=window_h))
+    rows = k.wconn.execute(
+        "SELECT r.telemetry, w.dept_id FROM runs r "
+        "JOIN tasks st ON st.id = r.task_id JOIN tasks w ON w.id = st.parent_id "
+        "WHERE r.telemetry IS NOT NULL AND r.telemetry != '' AND r.started_at >= ? "
+        "ORDER BY r.started_at DESC LIMIT 1000", (since,)).fetchall()
+    if not rows:
+        return []
+    dept_names = {d["id"]: (d.get("slug") or d["id"]) for d in k.org.depts()}
+    # Per department: how many telemetered runs, and the three chronic signals.
+    stats: dict[str, dict] = {}
+    for tel_raw, dept_id in rows:
+        if not dept_id:
+            continue
+        try:
+            tel = json.loads(tel_raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(tel, dict):
+            continue
+        st = stats.setdefault(dept_id, {"runs": 0, "kb_trunc": 0, "kb_zero": 0,
+                                        "guard_blocks": 0, "guard_reasons": {}})
+        st["runs"] += 1
+        trunc = tel.get("truncated_sections") or []
+        if any("knowledge" in str(t).lower() for t in trunc):
+            st["kb_trunc"] += 1
+        if (tel.get("kb_search_calls") or 0) > 0 and (tel.get("kb_search_hits") or 0) == 0:
+            st["kb_zero"] += 1
+        gb = int(tel.get("guard_blocks") or 0)
+        st["guard_blocks"] += gb
+        for item in (tel.get("guard_block_top") or []):
+            # `usage.json` writes {"reason","count"} objects; tolerate a bare pair too.
+            if isinstance(item, dict):
+                reason, count = item.get("reason"), item.get("count")
+            else:
+                reason, count = (item + [None, None])[:2] if isinstance(item, (list, tuple)) else (item, None)
+            key = str(reason or "?")[:120]
+            st["guard_reasons"][key] = st["guard_reasons"].get(key, 0) + int(count or 0)
+    out = []
+    for dept_id, st in stats.items():
+        if st["runs"] < min_runs or budget[0] <= 0:
+            continue
+        slug = dept_names.get(dept_id)
+        if not slug:
+            continue
+        signals = []
+        if st["kb_trunc"] >= min_runs:
+            signals.append(
+                ("knowledge-starved",
+                 f"{st['kb_trunc']} of {st['runs']} recent runs had Knowledge sections cut by the "
+                 "context budget — the bundle is spending its room above the knowledge layer. "
+                 "Refine the department's context priorities or compact the sections ranked above "
+                 "KB so `truncated_sections` stops naming Knowledge hits/bases."))
+        if st["kb_zero"] >= min_runs:
+            signals.append(
+                ("kb-search-empty",
+                 f"{st['kb_zero']} of {st['runs']} recent runs called kb_search and got ZERO hits — "
+                 "the knowledge bases are routed but empty for this department's queries. Refine "
+                 "KB coverage: seed or re-index the bases this department actually searches."))
+        top_reason, top_count = (max(st["guard_reasons"].items(), key=lambda kv: kv[1])
+                                 if st["guard_reasons"] else ("", 0))
+        if st["guard_blocks"] >= 10 or top_count >= 3:
+            signals.append(
+                ("guard-friction",
+                 f"{st['guard_blocks']} guard blocks across {st['runs']} recent runs"
+                 + (f"; the recurring refusal is `{top_reason[:160]}`" if top_reason else "")
+                 + ". Refine the skill/brief so the body stops attempting what the guard refuses — "
+                   "the refusal is correct; the prompt is what needs the fix."))
+        for kind, detail in signals:
+            if budget[0] <= 0:
+                break
+            title = f"Telemetry refinement ({kind}): {slug}"
+            if getattr(k, "_incident_open_title", None) and k._incident_open_title(title):
+                continue
+            try:
+                k.work.add_work(
+                    title,
+                    f"Department `{slug}` shows a chronic observability signal: {detail}\n\n"
+                    "Inspect `holon observe runs` / run telemetry for the evidence, then land the "
+                    "smallest change that removes the recurring signal (context ordering, KB "
+                    "coverage, or skill wording). This is a refinement proposal, not an incident.",
+                    dept=slug, source="kernel", task_class="efficiency-optimize",
+                    requested_by="kernel:telemetry", priority=3,
+                    acceptance="the recurring telemetry signal stops appearing in new runs")
+            except Exception:
+                continue
+            budget[0] -= 1
+            out.append({"dept": slug, "signal": kind})
+    return out
+
+
 # ── the sweep the heartbeat calls ──────────────────────────────────────────────
 
 def audit(k, *, now: datetime | None = None) -> dict:
@@ -461,6 +608,7 @@ def audit(k, *, now: datetime | None = None) -> dict:
     budget = [cap]
     return {"outliers": _token_outliers(k, cfg, now, budget),
             "idle": _idle_backoffs(k, cfg, now),
+            "telemetry": _telemetry_refinements(k, cfg, now, budget),
             "upgrades": _upgrade_guard(k, cfg, now)}
 
 
@@ -497,6 +645,21 @@ def _dept_firings(k, dept_id: str, since_iso: str) -> int:
         "AND created_at>=?", (dept_id, since_iso)).fetchone()[0])
 
 
+def _dept_run_health(k, dept_id: str, since_iso: str) -> tuple[int, int]:
+    """(runs, failed-or-timed-out runs) for a department inside the window.
+
+    The second stagnation leg: a department can be producing verified outputs AND still be
+    churning — every firing dies on the same failure class and the verified ones are the
+    exception that proves the loop is broken. `verified == 0` alone misses it whenever a
+    single lucky run verifies; the failure rate catches the department that is mostly dead.
+    """
+    row = k.wconn.execute(
+        "SELECT count(*), coalesce(sum(r.status IN ('failed','timeout','abandoned')),0) "
+        "FROM runs r JOIN tasks st ON st.id=r.task_id WHERE st.dept_id=? AND r.started_at>=?",
+        (dept_id, since_iso)).fetchone()
+    return (int(row[0] or 0), int(row[1] or 0))
+
+
 def _dept_declares_objectives(k, dept: dict) -> bool:
     """Whether the department named objectives the kernel can check ([dept.<slug>] objectives)."""
     slug = dept.get("slug") or ""
@@ -518,6 +681,8 @@ def stagnation_scan(k, *, now: datetime | None = None) -> dict:
     from holon.execution import briefing
     now = now or datetime.now(timezone.utc)
     since = _iso(now - timedelta(days=_STAGNATION_WINDOW_D))
+    fail_rate = float((k.config.get("cadence") or {}).get("stagnation_fail_rate", 0.6) or 0.6)
+    min_health_runs = 5
     out = {"scanned": 0, "stagnant": [], "escalated": []}
     for dept in k.org.depts():
         if dept.get("status") not in (None, "active"):
@@ -528,28 +693,43 @@ def stagnation_scan(k, *, now: datetime | None = None) -> dict:
         slug = dept.get("slug") or dept["id"]
         verified, total = _dept_progress(k, dept["id"], since)
         firings = _dept_firings(k, dept["id"], since)
+        health_runs, health_bad = _dept_run_health(k, dept["id"], since)
+        # TWO WAYS TO BE UNHEALTHY, ONE STREAK. `zero-progress`: recurring firings, zero
+        # verified outputs — the loop runs and nothing compounds. `failure-bound`: enough
+        # runs that most of them died — the loop runs and mostly fails. Either one is an
+        # unreflective loop; the kind is recorded so the escalation can say which.
+        zero_progress = firings >= 3 and verified == 0
+        failure_bound = (health_runs >= min_health_runs
+                         and health_bad / health_runs >= fail_rate)
+        unhealthy = zero_progress or failure_bound
+        kind = ("zero-progress" if zero_progress else "") + \
+               ("+failure-bound" if failure_bound and zero_progress else
+                ("failure-bound" if failure_bound else ""))
         key = f"stagnation:{slug}"
         state = _load_json(k, key, {})
-        if firings >= 3 and verified == 0:
+        if unhealthy:
             streak = int(state.get("streak") or 0) + 1
             _put_setting(k, key, {"streak": streak, "first_seen": state.get("first_seen") or _iso(now),
                                   "firings": firings, "outputs": total, "verified": verified,
+                                  "runs": health_runs, "failed": health_bad, "kind": kind,
                                   "last_scan": _iso(now)})
-            out["stagnant"].append({"dept": slug, "streak": streak, "firings": firings})
+            out["stagnant"].append({"dept": slug, "streak": streak, "firings": firings,
+                                    "kind": kind})
             if streak >= 2 and not state.get("escalated"):
                 _put_setting(k, key, {**_load_json(k, key, {}), "escalated": True})
-                title = (f"{dept.get('name') or slug}: recurring work firing with zero "
-                         f"verified progress ({firings} runs, {total} outputs, 0 verified "
-                         f"in {_STAGNATION_WINDOW_D}d)")
+                why = (f"{firings} recurring firings and {total} outputs in the last "
+                       f"{_STAGNATION_WINDOW_D} days produced ZERO artifact-verified results"
+                       if zero_progress else
+                       f"{health_bad} of {health_runs} runs in the last {_STAGNATION_WINDOW_D} "
+                       f"days ended failed/timeout/abandoned ({health_bad / health_runs:.0%})")
+                title = (f"{dept.get('name') or slug}: recurring work unhealthy ({why})")
                 try:
                     k.work.add_work(
                         f"Cross-department synthesis: {slug} stagnation",
-                        f"Department `{slug}` is in an unreflective loop: {firings} recurring "
-                        f"firings and {total} outputs in the last {_STAGNATION_WINDOW_D} days "
-                        "produced ZERO artifact-verified results. Distil what failed across "
-                        "departments, write the structured lesson into the org knowledge base, "
-                        "and recommend the exact strategic adjustment (retire the loop, change "
-                        "its lane, or re-scope the objective).",
+                        f"Department `{slug}` is in an unreflective loop: {why}. Distil what "
+                        "failed across departments, write the structured lesson into the org "
+                        "knowledge base, and recommend the exact strategic adjustment (retire "
+                        "the loop, change its lane, or re-scope the objective).",
                         dept=dept["id"], source="kernel", task_class="improvement",
                         requested_by="kernel:stagnation")
                 except Exception:

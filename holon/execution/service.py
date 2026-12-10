@@ -70,23 +70,31 @@ from holon.execution.kernel_lib import (
     SCRIPT_WRITE_SCAN_MAX,
     SkillExportError,
     _INTERPRETERS,
+    _SCRIPT_SYSTEM_PREFIXES,
     _SEGMENT_SPLIT,
     _SHELL_KEYWORDS,
+    _abs,
     _command_positions,
     _disk_refusals,
+    _is_system_path,
     _keep_both_ends,
     _kernel_owns,
     _metric_brief,
     _resolves_in,
+    _sha256_file,
     _since_days,
     _smoke_payload,
     _snapshot,
     _writes_between,
     command_resolves,
     config_owners,
+    hashlib,
     known_sections,
     load_config,
     operation_commands,
+    script_command_key,
+    script_digests_fingerprint,
+    script_file_digests,
     unresolved_command_token,
     _GATE_STAGES,
 )
@@ -153,6 +161,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             db.init_or_check(self.mconn, "memory")
         self.config = load_config(home)
         autonomy.policy(self.config)  # fail fast on a bad [autonomy] section
+        # Driver capabilities (journal_ledger, tokens_cumulative) are declared in each
+        # driver's own toml; the failure classifier and the efficiency audit read them
+        # through this binding rather than naming a harness (law 2).
+        failure.bind_home(home)
         self.work = Work(self.wconn, actor, KernelRules(self))
         # THE BREAKER IS LIVE ONLY WHEN THE CHAIR ARMED IT. `healing.breaker_enabled` defaults to
         # false, and the default holds: the heartbeat imports the working tree, so a gate nobody
@@ -517,7 +529,82 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                 self.wconn.execute("INSERT OR IGNORE INTO audit_samples (task_id, approver, sampled_at) VALUES (?,?,?)",
                                    (approval["id"], out["decider"], now()))
             out["audit_sampled"] = True
+        if decision == "approve":
+            # APPROVED-COMMAND CONTENT BINDING (hardening wave A): the command string is
+            # immutable in the ledger, but the file it names is agent-writable. Bind the
+            # resolved files' digests NOW — at the moment a person (or the pre-authorized
+            # policy) signed off — so `run_script` can refuse bytes that changed after.
+            self._bind_script_hashes(out.get("plan"), by=out.get("decider") or self.actor,
+                                     work_id=work["id"])
         return out
+
+    def _bind_script_hashes(self, plan: dict | None, *, by: str | None,
+                            work_id: str | None = None) -> None:
+        """Store `settings['script_hash:<cmd-key>']` for every kernel-run command a plan
+        body carries — the top-level `command` AND each `operation_steps` command (a
+        firing's step nodes inherit the operation's approval, so they bind here too).
+
+        First binding wins: an approval that lands twice (a re-decide, a copied plan)
+        never rewrites the digest the first signature covered. A command with no
+        resolvable file binds nothing — there are no bytes to protect.
+        """
+        try:
+            body = ((self.work.output(plan["id"]) or {}).get("body") or {}) if plan else {}
+        except Exception:
+            return
+        for cmd in operation_commands(body):
+            files = script_file_digests(cmd)
+            if not files:
+                continue
+            key = "script_hash:" + script_command_key(cmd)
+            if self._setting(key):
+                continue
+            payload = {"sha": script_digests_fingerprint(files), "files": files,
+                       "at": now(), "by": by}
+            try:
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                                       (key, json.dumps(payload, separators=(",", ":"))))
+                if work_id:
+                    self.work._event("task", work_id, None, None,
+                                     f"script hash bound: {cmd[:120]}", actor="kernel")
+            except Exception:
+                pass    # a binding that cannot be written must not break the approval itself
+
+    def _script_hash_verdict(self, cmd: str) -> tuple[bool, str | None]:
+        """`(ok, why)` for firing `cmd`: the stored digest must match the files NOW.
+
+        No stored binding means a plan approved before this gate existed — the first
+        fire binds it (grandfather semantics, recorded on the work) rather than refusing
+        work the organization already authorized. A binding that cannot be read is not a
+        refusal either: this is an integrity check, not the availability path — but it IS
+        recorded so the gap is visible.
+        """
+        files = script_file_digests(cmd)
+        if not files:
+            return True, None
+        key = "script_hash:" + script_command_key(cmd)
+        stored = self._setting(key)
+        if stored is None:
+            payload = {"sha": script_digests_fingerprint(files), "files": files,
+                       "at": now(), "by": "first-fire (pre-hash plan)"}
+            try:
+                with write_txn(self.wconn):
+                    self.wconn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                                       (key, json.dumps(payload, separators=(",", ":"))))
+            except Exception:
+                pass
+            return True, "bound-on-first-fire"
+        try:
+            want = json.loads(stored).get("sha")
+        except (ValueError, AttributeError):
+            want = None
+        if want and script_digests_fingerprint(files) != want:
+            changed = sorted(p for p in files
+                             if (json.loads(stored).get("files") or {}).get(p) != files[p])
+            return False, ("approved script bytes changed since approval: "
+                           + (", ".join(changed[:3]) or "content digest differs"))
+        return True, None
 
     def approve(self, ref: str, note: str | None = None, recurring: bool = False, review_run: str | None = None):
         return self.decide(ref, "approve", note, recurring, review_run)
@@ -3487,6 +3574,31 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
                                      f"disabled: {why}", actor="kernel")
             return self.submit(run["id"], {"outcome": "failure", "summary": why,
                                            "documentation": why}, 2)
+        # APPROVED-BYTES VERIFICATION (hardening wave A): `_command_resolves` proves the
+        # command's files EXIST; this proves they are the bytes that were approved. Dept
+        # trees are agent-writable, so an approved script could be edited post-approval
+        # and the schedule would run unreviewed code unattended. A mismatch refuses
+        # exactly like an unresolvable command — and opens an incident, because a file
+        # that changed under an approval is a security event, not a missing path.
+        hash_ok, hash_why = self._script_hash_verdict(cmd)
+        if not hash_ok:
+            rdir = self.home.run_dir(run["id"])
+            rdir.mkdir(parents=True, exist_ok=True)
+            why = f"its approved command changed since approval: {hash_why}"
+            (rdir / "driver.log").write_text(f"$ {cmd}\nREFUSED: {why}\n")
+            self.work.set_run_paths(run["id"], str(rdir), str(rdir / "driver.log"))
+            self._incident(f"Incident: approved script bytes changed for {node['parent_id']}",
+                           f"`{cmd[:300]}`\n\n{why}\n\nThe schedule is disabled rather than "
+                           "run unreviewed code; re-approve the command to re-bind its digest.")
+            for sid in self.wconn.execute(
+                    "SELECT id FROM schedules WHERE template_id IN (SELECT id FROM tasks WHERE id=?)",
+                    (node["parent_id"],)):
+                self.schedules.set_enabled(sid[0], False)
+                with write_txn(self.wconn):
+                    self.work._event("schedule", sid[0], None, None,
+                                     f"disabled: {why}", actor="kernel")
+            return self.submit(run["id"], {"outcome": "failure", "summary": why,
+                                           "documentation": why}, 2)
         rdir = self.home.run_dir(run["id"])
         rdir.mkdir(parents=True, exist_ok=True)
         if self.isolation:
@@ -3524,8 +3636,10 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
             instead of refused.
             """
             try:
-                self.work.heartbeat(run["id"])
-                return True
+                # `heartbeat` is an idempotent no-op on a terminal run now (the pool's
+                # beat thread used to storm TransitionErrors after finish) — so the
+                # cancel signal is the returned row's STATUS, not a raise.
+                return self.work.heartbeat(run["id"])["status"] == "running"
             except TransitionError:      # the run is over (a cancel, a sweep): stop the command
                 return False
             except sqlite3.Error:        # the database is busy: a command is not killed for that
@@ -3655,12 +3769,12 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
         route timeout. The decision model is still asked when the log says nothing a rule can
         classify: a guess labelled as a guess beats silence.
         """
-        r = self.wconn.execute("SELECT log_path, failure_class FROM runs WHERE task_id=? AND status IN "
+        r = self.wconn.execute("SELECT log_path, failure_class, driver FROM runs WHERE task_id=? AND status IN "
                                "('failed','timeout') AND log_path IS NOT NULL ORDER BY started_at DESC LIMIT 1",
                                (task_id,)).fetchone()
         recorded = (r["failure_class"] if r else None)
         if recorded and recorded != "unknown":
-            _, evidence = failure.classify_log(r["log_path"])
+            _, evidence = failure.classify_log(r["log_path"], driver=r["driver"])
             return f"\nMeasured cause: {recorded}" + (f" — {evidence}" if evidence else "") + "."
         try:
             tail = Path(r[0]).read_text(errors="replace")[-6000:] if r else ""
@@ -3687,8 +3801,9 @@ class Kernel(HousekeepingMixin, DispatchMixin, ChecksMixin):
 
         def alive() -> bool:  # the harness is still working: keep its lease (a dead dispatcher stops renewing)
             try:
-                self.work.heartbeat(claimed.run["id"])
-                return True
+                # Same contract as the script lane: `heartbeat` no-ops on a terminal
+                # run, so liveness is the returned row's status, not a raise.
+                return self.work.heartbeat(claimed.run["id"])["status"] == "running"
             except TransitionError:  # the agent already submitted, or the run was swept: stop the harness
                 return False
         out = drivers.run(self.home, drv, brief, claimed.token, alive=alive, isolation=self.isolation)

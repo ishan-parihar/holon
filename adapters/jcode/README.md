@@ -50,6 +50,16 @@ timer whose `PATH` differs still runs the same binary. Re-run the installer to c
   tokens.
 - An earlier attempt timed out: the planner read Holon's source for an hour to derive the grade
   floor. Plan contexts now state the floor and the approver.
+- **Two driver-declared capabilities, measured live 2026-12-09** (`driver.toml`):
+  - `journal_ledger = true` — the log embeds the body's own session journal as
+    `<n>\t- <date> [tag]` record lines. Their prose quotes whatever the body saw, including
+    "permission denied" it already worked around; left unfiltered it decided `permission`
+    for runs that died of something else. The kernel filters those lines out of the
+    failure classifier's evidence pool — for THIS driver only, declared here, never a
+    kernel-side name check.
+  - `tokens_cumulative = true` — `token_usage` reports SESSION-cumulative totals
+    (~510k avg vs ~219k per-run on other drivers), so efficiency cost comparisons must
+    not sum them as per-run spend; the runs still count for failure/rework rates.
 
 ## What broke after v0.93 (2026-10-20) — read this before trusting the adapter
 

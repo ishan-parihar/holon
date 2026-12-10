@@ -31,6 +31,14 @@ read_only_enforced = false
 # --trace writes one line per model call to stderr; the kernel sums them. A run stopped after
 # holon_submit never prints the --json summary, and that summary's input already includes cached tokens
 usage_line = 'token_usage input=(?P<tokens_in>[0-9]+) output=(?P<tokens_out>[0-9]+)'
+# Measured live 2026-12-09: (1) the log embeds the body's session journal as
+# `<n>\t- <date> [tag]` ledger lines whose prose quotes whatever the body saw — including
+# "permission denied" it worked around — so the failure classifier must not let those
+# lines decide a class; (2) `token_usage` reports SESSION-cumulative totals (~510k avg vs
+# ~219k per-run on other drivers), so efficiency cost comparisons must not sum them as
+# per-run spend. Both are driver-declared capabilities, never kernel-side name checks.
+journal_ledger = true
+tokens_cumulative = true
 
 [env]
 JCODE_NO_TELEMETRY = "1"
