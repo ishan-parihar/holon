@@ -1648,8 +1648,75 @@ def _host(k, add) -> None:
             subject=f.get("subject"), path=f.get("path"), key=f.get("key"))
 
 
+def _capability_reach(k, add, acl_cache: dict | None = None) -> None:
+    """Agent-uid reach over pooled capability dirs and declared unit entry points.
+
+    `admit` checks at creation; this sweeps what predates the gate or was made by
+    hand. The failure it catches is the parent-ACL trap: a `default:user:<agent>:---`
+    entry stamps `---` on new children, the child's own mode looks valid, and every
+    agent-side open fails 'Permission denied' naming the file rather than the ACL.
+    Pooled dirs are path-addressed (`--x` traverse is the blessed shape), so a pool
+    dir itself needs `x`; a declared command/health entry point needs `rx`.
+    """
+    agent = (k.isolation or {}).get("agent_user")
+    if not agent:
+        return
+    from holon.integrity import admit as _admit
+    cache = acl_cache if acl_cache is not None else {}
+
+    def _emit(path: Path, need: str) -> None:
+        try:
+            findings = _admit.agent_reach_findings(path, agent, need=need, acl_cache=cache)
+        except Exception:
+            return          # a probe that cannot run must not silence the sweep
+        for f in findings:
+            add("error", "isolation.reach", f["message"], where=f.get("where"))
+
+    caps = k.home.root / "capabilities"
+    if caps.is_dir():
+        for d in sorted(caps.iterdir()):
+            if d.is_dir() and not d.is_symlink():
+                _emit(d, "x")
+    # Declared entry points: absolute-path tokens in the command/health strings
+    # (scripts named as arguments count too), else the resolved executable.
+    try:
+        from holon.bylaws import units as units_mod
+        manifests, _problems = units_mod.load(k.home)
+    except Exception:
+        manifests = {}
+    seen: set[str] = set()
+    for m in (manifests or {}).values():
+        for s in (m.get("services") or []):
+            for key in ("command", "health"):
+                cmd = (s.get(key) or "").strip()
+                if not cmd:
+                    continue
+                targets = [Path(os.path.expanduser(t.strip('\'"')))
+                           for t in cmd.split() if t.strip('\'"').startswith(("/", "~/"))]
+                if not targets:
+                    w = shutil.which(cmd.split()[0])
+                    if w:
+                        targets = [Path(w)]
+                for target in targets:
+                    key_s = str(target)
+                    if key_s in seen:
+                        continue
+                    seen.add(key_s)
+                    _emit(target, "rx")
+
+
 def run(k) -> list[dict]:
     out: list[dict] = []
+    # Per-section wall time, carried to `tick_state` by the tick so `observe tick`
+    # can name the slow checks. Each `_mark` closes the section since the last one.
+    checks_ms: dict[str, float] = {}
+    _seg = [time.monotonic()]
+
+    def _mark(name: str) -> None:
+        t = time.monotonic()
+        checks_ms[name] = checks_ms.get(name, 0.0) + (t - _seg[0]) * 1000.0
+        _seg[0] = t
+
 
     def add(severity: str, check: str, message: str, **extra) -> None:
         out.append({"severity": severity, "check": check, "message": message, **extra})
@@ -1734,7 +1801,11 @@ def run(k) -> list[dict]:
     except Exception:
         pass
 
+    _mark("prelude")
     parts = _isolation(k, add)
+    _mark("isolation")
+    _capability_reach(k, add, {})
+    _mark("capability_reach")
     # The clock has a check; the WORK did not. See `_dispatch_liveness`: the AOS dispatched
     # nothing for an hour on 2026-11-12 with every other guard green, because the only file the
     # failures were written to had no consumer. The outcome is a row now, and this reads it.
@@ -1742,6 +1813,7 @@ def run(k) -> list[dict]:
     # ONE question, asked in one place: is the AOS WHOLE? The reboot inventory was sound and
     # the AOS did survive a reboot -- but nothing asked whether it came back whole.
     _aos_up(k, add, parts, work)
+    _mark("liveness")
     # which checkout owns this instance (H-09's silent half): two checkouts sharing one
     # launcher made a stale checkout the live installation without a word
     recorded = None
@@ -1760,14 +1832,20 @@ def run(k) -> list[dict]:
                 "one of them is stale (install.py --repoint, or merge that checkout)")
     _code_dirty(add)
     _db_lock_contention(k, add)
+    _mark("code_db")
     _host(k, add)
+    _mark("host")
     _lifecycle_coverage(k, add)
+    _mark("lifecycle")
     _smoke_findings(k, add)
+    _mark("smoke")
     _notion_mirror(k, add)
     _telegram_surface(k, add)
+    _mark("surfaces")
     _approve_age(k, add)
     _schema_behind(k, add)
     _approval_starvation(k, add)
+    _mark("approvals")
     # The cost sensor has no sample. A bound on a number nothing measures is a bound that cannot
     # fire, and the metric that scores the whole token-less discipline read 0.0 on the live
     # instance because no run carried a cost: 0 of 530. So the Chair is told which departments are
@@ -1785,6 +1863,7 @@ def run(k) -> list[dict]:
                 "cost_per_verified_result has no sample, so its bound cannot fire (the harness "
                 "reports usage, or the driver does not: see `holon metrics --dept <slug>`)")
 
+    _mark("metrics")
     # K-2: a closed incident with neither a registered guard nor a waiver
     #
     # A STRUCTURAL incident raises no guard finding, and that is not a weakening: an incident
@@ -1830,6 +1909,7 @@ def run(k) -> list[dict]:
             f"so no re-check is owed. Counted rather than listed, because listing them is the flood "
             f"this change removes")
 
+    _mark("incident_guard")
     # U4 (bound invariants, 2026-11-14): the K-2 guard mechanism is the one surface that runs a
     # Chair-authored check on every heartbeat, and it is fed by [checks.class] entries. An empty
     # registry with no classes means the mechanism is switched off: no incident fix leaves a guard,
@@ -1892,6 +1972,7 @@ def run(k) -> list[dict]:
                 f"instance runs and not a test file in this distribution: the record reads as "
                 f"enforced and is not. Fix the binding or record a `waiver`")
 
+    _mark("bindings")
     # H-14: collection is the Chair's manual act — say so when configured retention is overdue
     r = k.config.get("retention", {})
     windows = [int(r.get(k, 0)) for k in ("runs_days", "messages_days")]
@@ -1908,6 +1989,7 @@ def run(k) -> list[dict]:
                 f"no `holon gc --apply --force` in over {window} days (last: {last or 'never'}) — run directories and "
                 "messages past [retention] sit uncollected; dry-run `holon gc` first, back up, then apply")
 
+    _mark("retention")
     # U1/U3: the bylaws's synced view must not be older than its source, nor the registry than the sync
     from holon.bylaws import units as units_mod
     manifests, _ = units_mod.load(k.home)
@@ -1973,6 +2055,7 @@ def run(k) -> list[dict]:
                     f"{slug}:{s['id']}: its health probe failed (exit {r['exit_code']}) — pooled by: {who}"
                     " — briefs mark the route (down); route around it")
 
+    _mark("units")
     # databases
     for name, conn in (("work.db", k.wconn), ("memory.db", k.mconn)):
         r = conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -2107,6 +2190,7 @@ def run(k) -> list[dict]:
                     f"{r[1]} stage {r[0]}: its task class {r[4]!r} is held by no active employee in reach — "
                     "no one may claim it (give an employee that class, or change the work's class)")
 
+    _mark("graph")
     # WHEN NO EMPLOYEE CAN REACH THE GRADE, EVERY SUCH PLAN ESCALATES TO THE CHAIR -- AND THE QUEUE
     # THAT PRODUCES IS INVISIBLE AS A CAUSE. Measured live 2026-11-23: 158 approve stages ready and
     # routed to the Chair, against 235 approvals employees have actually completed. The grade reasons
@@ -2430,6 +2514,7 @@ def run(k) -> list[dict]:
     except Exception as e:                                    # pragma: no cover - defensive
         add("error", "slots.unreadable", f"slot coverage could not be read: {e}")
 
+    _mark("authority")
     # a work's workdir that no longer exists: the driver falls back to the run directory, so the
     # body runs against a directory with none of the inputs its plan names (measured 2026-10-21 on a
     # live instance: a recurring operation pointed at a scratchpad from a retired harness era, its body
@@ -2577,6 +2662,7 @@ def run(k) -> list[dict]:
                     "not ride `holon backup` -- take a new backup, or move the workdir outside the "
                     "instance")
 
+    _mark("workdirs")
     # The operationalization backstop (2026-10-25 red-team): an ENABLED recurring schedule whose
     # lane needs a body, in a department where no active employee performs the stages it needs,
     # fires into a void — every firing sits ready with nobody to claim it. Measured on a real
@@ -2831,6 +2917,7 @@ def run(k) -> list[dict]:
                 f"enabled schedule {sid} ({(r[1] or sid).removeprefix('Operation: ')}) has "
                 f"skipped {n} windows and started none: {_why}")
 
+    _mark("schedules")
     # WHY A RUN FAILED, AND WHETHER ANYONE CAN STILL TELL. Measured 2026-11-15:
     # `grep -cE "failure_class|failure_streak|backed_off" integrity/doctor.py` returned 0. The class
     # is written on every failed run and nothing ever read it, so "the job fails nightly" had no
@@ -2853,6 +2940,7 @@ def run(k) -> list[dict]:
             "directory was collected, so the class can no longer be checked (migration 0030 keeps "
             "the deciding line beside the class from now on)")
 
+    _mark("failures")
     # ── the adopted estate ───────────────────────────────────────────────────────────────────
     # The registry records foreign units so one call can see every automation on the machine. These
     # are the three things it can be wrong about, and none of them is visible from inside either
@@ -3092,6 +3180,7 @@ def run(k) -> list[dict]:
             + ". If the unit is retired for good, `holon automation unadopt <ref>`; if it should "
               "fire, fix the unit — the registry row alone fires nothing")
 
+    _mark("adopted")
     # The wake hole (2026-10-26 audit, G2): an employee nothing wakes cannot work, and
     # the check above filters `kind='recurring'` -- so the condition that backstop exists to
     # surface was invisible to it. Measured on the live instance: 7 active employees and 0 wake
@@ -3249,6 +3338,7 @@ def run(k) -> list[dict]:
                 f"employee {emp[0]} ({emp[1]}, {', '.join(roles) or 'no roles'}) cannot be "
                 f"dispatched by its clock: {why}: the schedule cannot wake it{_other_note}{_fix}")
 
+    _mark("wakes")
     # A3 (2026-10-22 audit): a result's `artifacts` are the permanent record of what it left
     # behind, and until now nothing re-read them — two of six live pointers had already stopped
     # resolving, rotted in `outputs` where only a verifier's glance ever saw them. Re-resolve
@@ -3356,6 +3446,7 @@ def run(k) -> list[dict]:
                     "memory.db). Remove it — a second database at the root is where a reader opens "
                     "the wrong file and the one-path-per-database rule stops holding")
 
+    _mark("placement")
     # separation of duties, in history
     for r in q("SELECT a.id, a.decided_by FROM tasks a JOIN task_needs n ON n.task_id=a.id JOIN outputs o "
                "ON o.task_id=n.needs_id WHERE a.stage='approve' AND a.decided_by IS NOT NULL"):
@@ -3369,6 +3460,7 @@ def run(k) -> list[dict]:
     for r in q("SELECT approver, task_class, max_grade FROM authority WHERE max_grade NOT BETWEEN -1 AND 4"):
         add("error", "authority.range", f"{r[0]} on {r[1]}: G{r[2]}")
 
+    _mark("sod")
     # budgets
     for d in k.org.depts():
         if d["id"] in k.over_budget():
@@ -3413,6 +3505,7 @@ def run(k) -> list[dict]:
                 f"and is still working — `results_cap_blocks` is false, so this is a report and not a "
                 f"refusal — with {waiting} ready stages waiting")
 
+    _mark("budgets")
     # leases
     n = w.execute("SELECT count(*) FROM runs WHERE status='running' AND lease_until < ?", (now(),)).fetchone()[0]
     if n:
@@ -3541,6 +3634,7 @@ def run(k) -> list[dict]:
         except Exception as e:
             add("warning", "notify.unreadable", f"the notification cursor could not be checked: {e}")
 
+    _mark("heartbeat")
     # the audit trail (G2, 2026-10-30: the shared walker, not a second copy of its loop)
     from holon.core.db import walk_chain
     chain = walk_chain(k.wconn)
@@ -3608,6 +3702,7 @@ def run(k) -> list[dict]:
             "as the home writes venv/, tests/, docs/ and a stray work.db at the instance root. Set "
             "HOLON_HOME to a dedicated instance directory and run the tests from the checkout.")
 
+    _mark("audit_migrations")
     # security
     if not k.auth.configured:
         add("error", "security.auth", "no Chair key: the CLI runs in open mode (anyone acts as the Chair); "
@@ -3695,6 +3790,7 @@ def run(k) -> list[dict]:
     if k.config["planner"].get("trust_harness_read_only"):
         add("warning", "config.read_only", "[planner] trust_harness_read_only = true: the kernel's read-only "
                                            "guard is skipped for harnesses that claim to enforce it")
+    _mark("security")
     # Wave B anti-entropy sensor (`holon/integrity/entropy.py`): structural drift the lint
     # rules cannot see — modules past `[anti_entropy] max_module_loc`, cross-department raw
     # imports bypassing `sub-systems/` links, near-duplicate forks across departments.
@@ -3706,6 +3802,8 @@ def run(k) -> list[dict]:
     except Exception as e:      # a sensor that cannot read must not silence the rest
         add("warning", "entropy.structural",
             f"the anti-entropy scan could not run: {type(e).__name__}: {e}")
+    _mark("entropy")
+    k._doctor_check_ms = {n: round(v, 1) for n, v in checks_ms.items()}
     return cap_repeats(out)
 
 

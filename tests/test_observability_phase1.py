@@ -475,6 +475,23 @@ class WaveAHardening(KernelCase):
         self.assertEqual(st["loops"]["wake"], 1.5)
         self.assertEqual(st["phases"]["tick_ms"], 5.0)
 
+    def test_doctor_check_timings_persist_and_sort_slowest_first(self):
+        """`doctor_ms` says how long; `doctor_checks` says which section owned it."""
+        from holon.execution import tick_state
+        tick_state.mark_completed(self.k.home, {}, 7.5,
+                                  doctor={"units": 12.0, "graph": 4200.0, "security": 3.0})
+        st = tick_state.read(self.k.home)
+        self.assertEqual(st["doctor_checks"]["graph"], 4200.0)
+        k = self.k
+        k._doctor_check_ms = {"units": 12.0, "graph": 4200.0, "security": 3.0}
+        rep = k.tick_report()
+        self.assertEqual(next(iter(rep["doctor_checks"])), "graph")
+        # and `observe tick` renders the same slowest-first line
+        from holon.execution.diagnostics import observe_tick_text
+        text = observe_tick_text({"tick_state": st})
+        self.assertIn("doctor checks(ms)", text)
+        self.assertLess(text.index("graph=4200.0"), text.index("units=12.0"))
+
     def test_tick_report_returns_phases_and_the_slowest_loops(self):
         k = self.k
         k._trigger_ms = {"wake": 1.0, "doctor": 9000.0, "gc": 2.0, "a": 3.0, "b": 4.0}

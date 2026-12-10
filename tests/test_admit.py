@@ -258,5 +258,138 @@ class AdmitCli(KernelCase):
         self.assertTrue(json.loads(r2.stdout)["ok"])
 
 
+class AdmitReach(unittest.TestCase):
+    """ACL-aware agent reach (wave C): a denied PARENT refuses what sits beneath it.
+
+    The live defect this pins: a hand-created dir inherits `---` for the agent user from
+    its parent's default ACL; every file inside fails "Permission denied" while the file's
+    own mode looks fine. Mode-bit checks cannot see it — only the ACL walk can. Tests use
+    `nobody` as the agent account and owner-traversable (`755`) trees, so the denial binds
+    the agent and not the test process itself.
+    """
+
+    AGENT = "nobody"  # a real unprivileged account on every Linux test host
+
+    def setUp(self):
+        # NOT the default TMPDIR: the sandbox temp root can itself be 0700, which would
+        # deny the agent account ABOVE the fixture and make every case unreachable.
+        # /tmp is 1777 — the one ancestor every account can traverse.
+        self.dir = Path(tempfile.mkdtemp(prefix="admit-reach-", dir="/tmp"))
+        os.chmod(self.dir, 0o755)   # mkdtemp makes 0700; the agent must reach inside
+
+    def _tree(self, dir_mode=0o755, file_mode=0o644):
+        d = self.dir / "cap"
+        d.mkdir()
+        os.chmod(d, dir_mode)
+        f = d / "tool.py"
+        f.write_text("print('ok')\n")
+        os.chmod(f, file_mode)
+        return d, f
+
+    def test_denied_parent_dir_refuses_the_file_inside(self):
+        d, f = self._tree(dir_mode=0o700)   # owner-only: `nobody` gets other::---
+        try:
+            v = admit.admit_file(f, agent_user=self.AGENT, skip_smoke=True)
+        finally:
+            os.chmod(d, 0o755)
+        self.assertFalse(v["ok"])
+        hits = [x for x in v["findings"] if x["error_code"] == "agent_unreachable"]
+        self.assertTrue(hits, json.dumps(v["findings"], indent=1))
+        # the finding names the DENIED DIRECTORY, not the readable file
+        self.assertTrue(any(str(d) in h["where"] for h in hits),
+                        [h["where"] for h in hits])
+        env = v["envelope"]
+        self.assertTrue(any("setfacl" in s or "isolation apply" in s
+                            for s in env["exact_fix_steps"]))
+
+    def test_traversable_tree_has_no_reach_finding(self):
+        d, f = self._tree(dir_mode=0o755, file_mode=0o644)
+        v = admit.admit_file(f, agent_user=self.AGENT, skip_smoke=True)
+        self.assertNotIn("agent_unreachable",
+                         {x["error_code"] for x in v["findings"]})
+
+    def test_unreadable_file_itself_is_flagged(self):
+        d, f = self._tree(dir_mode=0o755, file_mode=0o600)
+        try:
+            v = admit.admit_file(f, agent_user=self.AGENT, skip_smoke=True)
+        finally:
+            os.chmod(f, 0o644)
+        hits = [x for x in v["findings"] if x["error_code"] == "agent_unreachable"]
+        self.assertTrue(any(str(f) in h["where"] for h in hits),
+                        [h["where"] for h in hits])
+
+    def test_admit_dir_checks_traverse(self):
+        d, _f = self._tree(dir_mode=0o700)
+        try:
+            v = admit.admit_dir(d, agent_user=self.AGENT)
+        finally:
+            os.chmod(d, 0o755)
+        self.assertFalse(v["ok"])
+        self.assertIn("agent_unreachable",
+                      {x["error_code"] for x in v["findings"]})
+        v2 = admit.admit_dir(d, agent_user=self.AGENT)
+        self.assertTrue(v2["ok"], json.dumps(v2["findings"], indent=1))
+
+    def test_unknown_agent_user_is_unchecked_not_crashed(self):
+        d, f = self._tree()
+        v = admit.admit_file(f, agent_user="no-such-user-zzz", skip_smoke=True)
+        self.assertNotIn("agent_unreachable",
+                         {x["error_code"] for x in v["findings"]})
+
+    def test_no_agent_user_means_no_reach_check(self):
+        d, f = self._tree(dir_mode=0o700)
+        try:
+            v = admit.admit_file(f, agent_user=None, skip_smoke=True)
+        finally:
+            os.chmod(d, 0o755)
+        self.assertNotIn("agent_unreachable",
+                         {x["error_code"] for x in v["findings"]})
+
+
+class AdmitDoctorReach(unittest.TestCase):
+    """`doctor`'s `_capability_reach` flags a pooled dir the agent cannot traverse.
+
+    A stub kernel suffices — the check reads only `k.isolation["agent_user"]` and
+    `k.home.root` — and rooting under /tmp keeps the agent account's ancestor chain
+    traversable (the sandbox TMPDIR can be 0700, which would deny `nobody` everywhere).
+    """
+
+    AGENT = "nobody"
+
+    def setUp(self):
+        import types
+        self.home = Path(tempfile.mkdtemp(prefix="admit-doc-", dir="/tmp"))
+        os.chmod(self.home, 0o755)
+        self.k = types.SimpleNamespace(
+            isolation={"agent_user": self.AGENT},
+            home=types.SimpleNamespace(root=self.home))
+
+    def _probe(self):
+        from holon.integrity import doctor
+        seen: list = []
+        doctor._capability_reach(
+            self.k, lambda s, c, m, **kw: seen.append((s, c, m)), {})
+        return seen
+
+    def test_doctor_flags_unreachable_capability_dir(self):
+        cap = self.home / "capabilities" / "broken-pool"
+        cap.mkdir(parents=True)
+        os.chmod(cap, 0o700)
+        (cap / "tool.py").write_text("print('x')\n")
+        try:
+            seen = self._probe()
+        finally:
+            os.chmod(cap, 0o755)
+        self.assertTrue(any(c == "isolation.reach" and s == "error" for s, c, _ in seen),
+                        seen)
+
+    def test_doctor_silent_when_reachable(self):
+        cap = self.home / "capabilities" / "open-pool"
+        cap.mkdir(parents=True)
+        os.chmod(cap, 0o755)
+        seen = self._probe()
+        self.assertFalse(any(c == "isolation.reach" for _, c, _ in seen), seen)
+
+
 if __name__ == "__main__":
     unittest.main()

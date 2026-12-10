@@ -57,6 +57,7 @@ import json
 import os
 import py_compile
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -218,6 +219,214 @@ def _smoke_probe(script: Path, kind: str, explicit: str | None) -> tuple[str | N
 _PROBE_CACHE: dict = {}
 
 
+# ── agent-user reach: ACL-aware traverse/read checks ────────────────────────
+#
+# The hole this closes was measured live: a hand-created directory inherits a
+# restrictive ACL from its parent's DEFAULT entries (`capabilities/` granting the
+# agent user `---`), so every file beneath it fails "Permission denied" while the
+# file's own mode bits look valid — and the error names the FILE, never the denied
+# parent. Mode-bit checks cannot see this; only an ACL walk can. `getfacl` is the
+# reader; when it is absent the check degrades to mode bits (still correct for the
+# no-ACL case, blind only to named-entry denials).
+
+_GETFACL = shutil.which("getfacl")
+_MODE_RWX = ("---", "--x", "-w-", "-wx", "r--", "r-x", "rw-", "rwx")
+
+
+def agent_user_for(k) -> str | None:
+    """The configured isolation agent user, or None when the instance has no boundary."""
+    try:
+        iso = getattr(k, "isolation", None)
+        if isinstance(iso, dict):
+            return iso.get("agent_user") or None
+    except Exception:
+        pass
+    return None
+
+
+_IDENT_CACHE: dict = {}
+
+
+def _agent_identity(agent_user: str):
+    """(name, uid, gids, group-names) for the agent account, or None when unknown.
+
+    Cached per name: `grp.getgrall()` walks every group on the host, and the doctor
+    reach probe asks once per declared path — dozens of calls per sweep."""
+    if agent_user in _IDENT_CACHE:
+        return _IDENT_CACHE[agent_user]
+    import grp
+    import pwd
+    try:
+        pw = pwd.getpwnam(agent_user)
+    except KeyError:
+        _IDENT_CACHE[agent_user] = None
+        return None
+    gids = {pw.pw_gid}
+    gnames = set()
+    try:
+        gnames.add(grp.getgrgid(pw.pw_gid).gr_name)
+    except KeyError:
+        pass
+    try:
+        for g in grp.getgrall():
+            if agent_user in g.gr_mem:
+                gids.add(g.gr_gid)
+                gnames.add(g.gr_name)
+    except Exception:
+        pass
+    ident = (agent_user, pw.pw_uid, gids, gnames)
+    _IDENT_CACHE[agent_user] = ident
+    return ident
+
+
+def _getfacl_entries(path: Path) -> dict | None:
+    """Access ACL entries as {tag: perm}; `default:` entries govern children, not this path."""
+    if not _GETFACL:
+        return None
+    try:
+        r = subprocess.run([_GETFACL, "-p", "--omit-header", str(path)],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    entries = {}
+    for line in (r.stdout or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("default:"):
+            continue
+        parts = line.split(":", 2)
+        if len(parts) == 3:
+            entries[f"{parts[0]}:{parts[1]}"] = parts[2]
+    return entries or None
+
+
+def _mask_perm(perm: str, mask: str) -> str:
+    """A named/group ACL entry limited by the mask: a right survives only where both hold."""
+    p, m = (perm + "---")[:3], (mask + "---")[:3]
+    return "".join(c if c != "-" and m[i] != "-" else "-" for i, c in enumerate(p))
+
+
+def _effective_perm(path: Path, ident, acl_cache: dict) -> str:
+    """The rwx `ident` effectively holds on `path`: owner, named user, group class, other."""
+    name, uid, gids, gnames = ident
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "---"
+    mode = stat.S_IMODE(st.st_mode)
+    key = str(path)
+    if key not in acl_cache:
+        acl_cache[key] = _getfacl_entries(path)
+    acl = acl_cache[key]
+    # Keys are `tag:qualifier` with the qualifier empty for the base entries
+    # (`user::rwx` parses to `user:`), so the base trio is user:/group:/other:.
+    if not acl or set(acl) <= {"user:", "group:", "other:"}:
+        # No extended ACL: the mode bits ARE the permission answer.
+        if st.st_uid == uid:
+            return _MODE_RWX[(mode >> 6) & 7]
+        if st.st_gid in gids:
+            return _MODE_RWX[(mode >> 3) & 7]
+        return _MODE_RWX[mode & 7]
+    mask = acl.get("mask:") or "rwx"
+    if st.st_uid == uid:
+        return acl.get("user:") or _MODE_RWX[(mode >> 6) & 7]
+    named = acl.get(f"user:{name}")
+    if named is not None:
+        return _mask_perm(named, mask)
+    group_perms = []
+    if st.st_gid in gids:
+        group_perms.append(_mask_perm(acl.get("group:") or "---", mask))
+    for gn in gnames:
+        ge = acl.get(f"group:{gn}")
+        if ge is not None:
+            group_perms.append(_mask_perm(ge, mask))
+    if group_perms:
+        return "".join("rwx"[i] if any(p[i] != "-" for p in group_perms) else "-"
+                       for i in range(3))
+    return acl.get("other:") or "---"
+
+
+def agent_reach_findings(path: Path, agent_user: str | None, *, need: str = "r",
+                         acl_cache: dict | None = None) -> list[dict]:
+    """Findings when `agent_user` cannot reach `path`; [] when reachable or unchecked.
+
+    `need` is what the path itself must grant: `r` for a file the agent reads, `rx` for a
+    directory it must list and traverse. EVERY ancestor must grant `x` — that is the whole
+    defect: the denial lives on a parent while the error names the child.
+    """
+    if not agent_user:
+        return []
+    ident = _agent_identity(agent_user)
+    if ident is None:
+        return []      # an unknown account is isolation.half's finding, not this one's
+    path = Path(path)
+    cache = acl_cache if acl_cache is not None else {}
+    findings: list[dict] = []
+    for d in path.parents:
+        perm = _effective_perm(d, ident, cache)
+        if "x" not in perm:
+            findings.append(_finding(
+                "agent_unreachable", str(d),
+                f"the agent user {agent_user!r} cannot traverse {d} (effective {perm}): every "
+                "path beneath it fails 'Permission denied' while the child's own mode looks "
+                "fine — the error names the file, the cause is this parent directory.",
+                fix=[f"setfacl -m u:{agent_user}:x {d}",
+                     "or re-run `holon isolation apply --force` so the plan re-grants the tree",
+                     f"inspect with `getfacl -p {d}` — a `---` named entry or a tight `mask::` "
+                     "is the usual shape"],
+                command=f"setfacl -m u:{agent_user}:x {d}",
+                primitives=["holon isolation apply --force", "setfacl", "getfacl -p"]))
+    if path.exists() or path.is_symlink():
+        perm = _effective_perm(path, ident, cache)
+        missing = [c for c in need if c not in perm]
+        if missing:
+            kind_word = "directory" if path.is_dir() else "file"
+            findings.append(_finding(
+                "agent_unreachable", str(path),
+                f"the agent user {agent_user!r} cannot {' and '.join(missing)} this {kind_word} "
+                f"{path} (effective {perm}): the agent cannot read what it was admitted to run.",
+                fix=[f"setfacl -m u:{agent_user}:{need} {path}",
+                     "or `holon isolation apply --force` after declaring the root",
+                     f"inspect with `getfacl -p {path}`"],
+                command=f"setfacl -m u:{agent_user}:{need} {path}",
+                primitives=["holon isolation apply --force", "setfacl", "getfacl -p"]))
+    return findings
+
+
+def admit_dir(path: Path, *, agent_user: str | None = None,
+              home_root: Path | None = None) -> dict:
+    """Admission for a directory candidate (a pooled capability, a dept tree).
+
+    A directory is not runnable, so there is no smoke probe — the battery is reach (the
+    agent user must list and traverse it, and traverse every ancestor) plus the manifest
+    checks of the declarations it directly contains.
+    """
+    path = Path(path)
+    findings: list[dict] = []
+    verdict = {"ok": False, "kind": "directory", "path": str(path), "sha256": None,
+               "mode": None, "findings": findings, "smoke": None, "envelope": None}
+    if not path.is_dir():
+        findings.append(_finding("not_a_directory", str(path),
+                                 f"{path} is not a directory; admit_dir checks directory candidates"))
+        verdict["envelope"] = envelope(findings)
+        return verdict
+    verdict["mode"] = oct(stat.S_IMODE(path.stat().st_mode))
+    if agent_user:
+        # `x`, not `rx`: pooled capability dirs are path-addressed — the blessed
+        # isolation shape grants the agent `--x` (traverse to a named file) without
+        # list. Requiring `r` would refuse every correctly-pooled dir.
+        findings.extend(agent_reach_findings(path, agent_user, need="x"))
+    for manifest in [path / n for n in ("_org.yaml", "smoke.yaml", "SKILL.md")] + \
+            sorted(path.glob("*.toml")):
+        if manifest.is_file():
+            findings.extend(_manifest_findings(manifest, _detect_kind(manifest), home_root))
+    verdict["ok"] = not any(f["severity"] == "error" for f in findings)
+    if not verdict["ok"]:
+        verdict["envelope"] = envelope(findings)
+    return verdict
+
+
 def _run_probe(cmd: str, cwd: Path, home_root: Path | None, timeout_s: int) -> dict:
     """Run the smoke probe in an isolated env: temp HOLON_HOME, scrubbed environment."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -236,7 +445,8 @@ def _run_probe(cmd: str, cwd: Path, home_root: Path | None, timeout_s: int) -> d
 
 def admit_file(path: Path, *, kind: str | None = None, home_root: Path | None = None,
                smoke_cmd: str | None = None, timeout_s: int = 30,
-               skip_smoke: bool = False, force_new: bool = False) -> dict:
+               skip_smoke: bool = False, force_new: bool = False,
+               agent_user: str | None = None) -> dict:
     """Run the admission battery on one file. Returns a verdict dict; never raises for content.
 
     verdict = {"ok": bool, "kind", "path", "sha256", "mode", "findings": [...],
@@ -265,6 +475,10 @@ def admit_file(path: Path, *, kind: str | None = None, home_root: Path | None = 
             "A capability the agent cannot read is a capability that does not exist.",
             fix=[f"chmod 644 {path}", "or `chmod o+r {path}` if group-read is already set"],
             command=f"chmod 644 {path}"))
+
+    # ── agent-user reach: ACL-aware ancestor traverse + the file's own read ──
+    if agent_user:
+        findings.extend(agent_reach_findings(path, agent_user, need="r"))
 
     text = path.read_text(errors="replace")
     suffix = path.suffix.lower()
@@ -656,9 +870,11 @@ def admit_command(k, command: str, *, dept: str | None = None,
         return verdict
 
     home_root = getattr(getattr(k, "home", None), "root", None)
+    agent_user = agent_user_for(k)
     for t in targets:
         verdict["files"].append(str(t))
-        sub = admit_file(t, kind="script", home_root=home_root, force_new=force_new)
+        sub = admit_file(t, kind="script", home_root=home_root, force_new=force_new,
+                         agent_user=agent_user)
         findings.extend(sub["findings"])
         if sub.get("smoke"):
             verdict.setdefault("smokes", []).append(sub["smoke"])
@@ -887,7 +1103,7 @@ def gate_path(k, path: Path, *, kind: str | None = None, smoke_cmd: str | None =
             pass
     verdict = admit_file(path, kind=kind, home_root=getattr(getattr(k, "home", None), "root", None),
                          smoke_cmd=smoke_cmd, timeout_s=timeout_s, skip_smoke=skip_smoke,
-                         force_new=force_new)
+                         force_new=force_new, agent_user=agent_user_for(k))
     record_verdict(k, verdict.get("kind") or "script", path, verdict)
     return verdict
 

@@ -315,12 +315,17 @@ def cmd_admit(args, k):
         v = _admit.admit_command(k, args.path, dept=getattr(args, "dept", None),
                                  force_new=getattr(args, "force_new", False))
     else:
-        v = _admit.admit_file(Path(args.path).expanduser(), kind=kind,
-                              home_root=home_root,
-                              smoke_cmd=getattr(args, "smoke_cmd", None),
-                              timeout_s=getattr(args, "timeout", 30) or 30,
-                              skip_smoke=getattr(args, "skip_smoke", False),
-                              force_new=getattr(args, "force_new", False))
+        target = Path(args.path).expanduser()
+        agent_user = _admit.agent_user_for(k)
+        if target.is_dir():
+            v = _admit.admit_dir(target, agent_user=agent_user, home_root=home_root)
+        else:
+            v = _admit.admit_file(target, kind=kind, home_root=home_root,
+                                  smoke_cmd=getattr(args, "smoke_cmd", None),
+                                  timeout_s=getattr(args, "timeout", 30) or 30,
+                                  skip_smoke=getattr(args, "skip_smoke", False),
+                                  force_new=getattr(args, "force_new", False),
+                                  agent_user=agent_user)
         # record the verdict so activation points and re-checks are cheap
         if k is not None and v.get("path") and v.get("sha256"):
             _admit.record_verdict(k, v.get("kind") or "script", Path(v["path"]), v)

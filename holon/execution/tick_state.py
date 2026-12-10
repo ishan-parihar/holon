@@ -78,10 +78,12 @@ def mark_started(home, *, monotonic: float | None = None) -> None:
 
 def mark_completed(home, phases: dict[str, float] | None = None,
                    duration_ms: float | None = None,
-                   loops: dict[str, float] | None = None) -> None:
+                   loops: dict[str, float] | None = None,
+                   doctor: dict[str, float] | None = None) -> None:
     """A tick finished its sweep. `phases` maps phase name -> milliseconds; `loops`
     is the per-`triggers()`-loop breakdown (all ~25 of them — `loops_ms` alone could
-    not say WHICH loop owned a 500-900 s tick)."""
+    not say WHICH loop owned a 500-900 s tick); `doctor` is `doctor.run`'s
+    per-section breakdown when the doctor loop ran this tick."""
     path = _path(home)
     state = _read(path)
     now = time.time()
@@ -94,6 +96,8 @@ def mark_completed(home, phases: dict[str, float] | None = None,
         state["phases"] = {k: round(float(v), 1) for k, v in phases.items()}
     if loops:
         state["loops"] = {k: round(float(v), 1) for k, v in loops.items()}
+    if doctor:
+        state["doctor_checks"] = {k: round(float(v), 1) for k, v in doctor.items()}
     _write(path, state, home)
 
 

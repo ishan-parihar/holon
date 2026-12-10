@@ -949,6 +949,13 @@ def observe_tick_text(data: dict) -> str:
         ordered = sorted(loops.items(), key=lambda kv: -(kv[1] or 0))
         lines.append("loops(ms), slowest first: "
                      + ", ".join(f"{k}={v}" for k, v in ordered))
+    doctor_checks = st.get("doctor_checks") or {}
+    if doctor_checks:
+        # Per-section wall time of the last `doctor.run` — `doctor_ms` says how
+        # long, this says which check owned it.
+        ordered = sorted(doctor_checks.items(), key=lambda kv: -(kv[1] or 0))
+        lines.append("doctor checks(ms), slowest first: "
+                     + ", ".join(f"{k}={v}" for k, v in ordered))
     if data.get("last_tick_stamp"):
         lines.append(f".clock/last_tick: {data['last_tick_stamp']} "
                      f"({data.get('last_tick_stamp_age_s')}s ago)")
