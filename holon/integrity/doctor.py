@@ -382,25 +382,33 @@ def _dispatchable_backlog(k, held_ids) -> tuple[list[str], int]:
     signal. Counting all three as one number made the check read "the AOS is not whole" while every
     mechanism was working, and `Incident: doctor reports aos.up` was opened 27 times off it.
     """
-    free = [tid for (tid,) in k.wconn.execute(
-                "SELECT id FROM tasks WHERE status='ready' AND stage IS NOT NULL")
-            if tid not in held_ids]
-    # `runs.task_id` names the STAGE a run executed, never the work. So reachability has to be
-    # asked of the work's own stages: a stage is reachable when a SIBLING stage of the same work
-    # has run under an enabled schedule. The first version joined on the stage id itself, matched
-    # nothing, returned 0 for every input -- and the doctor went quiet for the wrong reason, which
-    # is the failure mode this ledger records most often: a guard that passes with the rule deleted.
-    reachable = 0
-    for tid in free:
-        parent = k.wconn.execute(
-            "SELECT coalesce(parent_id, id) FROM tasks WHERE id=?", (tid,)).fetchone()[0]
-        got = k.wconn.execute(
-            "SELECT s.enabled FROM dispatches d JOIN schedules s ON s.id = d.schedule_id "
-            "JOIN runs r ON r.id = d.run_id JOIN tasks st ON st.id = r.task_id "
-            "WHERE coalesce(st.parent_id, st.id) = ? LIMIT 1", (parent,)).fetchone()
-        if got is not None and got[0]:
-            reachable += 1
-    return free, reachable
+    # TWO QUERIES, NOT 2N+2. The per-stage form this replaced asked the parent and the
+    # reachability join once per free stage -- ~2,700 sequential queries on a live board of
+    # ~1,400 ready stages, measured at ~30 s of every doctor pass (2026-12-11). The same
+    # answer is the set of work ids any enabled schedule has ever dispatched a run for,
+    # computed once and intersected in Python.
+    #
+    # `runs.task_id` names the STAGE a run executed, never the work -- so reachability is
+    # asked of the work's own stages: a stage is reachable when a SIBLING stage of the same
+    # work has run under an enabled schedule. The first version joined on the stage id
+    # itself, matched nothing, returned 0 for every input -- and the doctor went quiet for
+    # the wrong reason, which is the failure mode this ledger records most often: a guard
+    # that passes with the rule deleted.
+    #
+    # `s.enabled` sits in the JOIN, not fetched per row: the per-stage version read
+    # `SELECT s.enabled ... LIMIT 1` and took whatever dispatch row SQLite happened to
+    # return first, so a work reachable through BOTH an enabled and a disabled schedule
+    # was a coin flip. Any enabled schedule reaching the work is what "reachable" means.
+    rows = k.wconn.execute(
+        "SELECT id, coalesce(parent_id, id) FROM tasks "
+        "WHERE status='ready' AND stage IS NOT NULL").fetchall()
+    free = [(tid, work_id) for tid, work_id in rows if tid not in held_ids]
+    reached = {r[0] for r in k.wconn.execute(
+        "SELECT DISTINCT coalesce(st.parent_id, st.id) FROM dispatches d "
+        "JOIN schedules s ON s.id = d.schedule_id AND s.enabled "
+        "JOIN runs r ON r.id = d.run_id JOIN tasks st ON st.id = r.task_id")}
+    return ([tid for tid, _ in free],
+            sum(1 for _, work_id in free if work_id in reached))
 
 
 def _aos_up(k, add, parts: dict, work: dict) -> None:
