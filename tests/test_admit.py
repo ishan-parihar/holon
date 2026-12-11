@@ -197,32 +197,6 @@ class AdmitEnforcement(KernelCase):
                                    dept="eng", author="emp:" + self.hod)
         self.assertIn("work", r)
 
-    def test_declared_workdir_may_be_named_absolutely(self):
-        # A `cd <workdir>` step names a path the kernel itself cds into — instance-bound
-        # configuration, not portable code. Found live: TMPDIR under $HOME made the
-        # ScratchStepCase fixture's own workdir trip host_path.
-        workdir = self.dir / "scratch"
-        workdir.mkdir()
-        v = admit.gate_command(self.k, f"cd {workdir} && pwd", dept="eng",
-                               workdir=str(workdir))
-        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
-
-    def test_a_home_path_outside_the_workdir_still_refuses(self):
-        workdir = self.dir / "scratch"
-        workdir.mkdir()
-        v = admit.gate_command(self.k, f"cd {workdir} && echo {HOST_DIR}/other/x",
-                               dept="eng", workdir=str(workdir))
-        self.assertFalse(v["ok"])
-        self.assertIn("host_path", {f["error_code"] for f in v["findings"]})
-
-    def test_the_os_temp_dir_is_exempt_scratch_not_layout(self):
-        # A TMPDIR under $HOME must not turn every `touch $TMPDIR/x` into a host_path
-        # refusal — scratch paths are ephemeral by construction. Found live: 6
-        # script-lane errors on the quiet-box suite when TMPDIR=~/.cache/agentic-tmp.
-        scratch = Path(tempfile.mkdtemp(prefix="admit-tmp-"))
-        v = admit.gate_command(self.k, f"touch {scratch}/marker", dept="eng")
-        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
-
     def test_grandfathered_legacy_file_passes(self):
         # a file whose mtime predates the admit epoch is baselined, not checked
         p = self.dir / "legacy.py"
@@ -256,6 +230,42 @@ class AdmitEnforcement(KernelCase):
         v = admit.gate_path(self.k, p, kind="script")
         self.assertTrue(v["ok"])
         self.assertEqual(v.get("enforcement"), "disabled")
+
+
+class AdmitCommandGate(unittest.TestCase):
+    """The inline (no-resolvable-file) command checks need only `k.config` — a bare
+    namespace keeps these off the KernelCase fixture's ~3 s setup."""
+
+    def setUp(self):
+        import types
+        self.k = types.SimpleNamespace(config={})
+        self.dir = Path(tempfile.mkdtemp(prefix="admit-cmd-"))
+
+    def test_declared_workdir_may_be_named_absolutely(self):
+        # A `cd <workdir>` step names a path the kernel itself cds into — instance-bound
+        # configuration, not portable code. Found live: TMPDIR under $HOME made the
+        # ScratchStepCase fixture's own workdir trip host_path.
+        workdir = self.dir / "scratch"
+        workdir.mkdir()
+        v = admit.gate_command(self.k, f"cd {workdir} && pwd", dept="eng",
+                               workdir=str(workdir))
+        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
+
+    def test_a_home_path_outside_the_workdir_still_refuses(self):
+        workdir = self.dir / "scratch"
+        workdir.mkdir()
+        v = admit.gate_command(self.k, f"cd {workdir} && echo {HOST_DIR}/other/x",
+                               dept="eng", workdir=str(workdir))
+        self.assertFalse(v["ok"])
+        self.assertIn("host_path", {f["error_code"] for f in v["findings"]})
+
+    def test_the_os_temp_dir_is_exempt_scratch_not_layout(self):
+        # A TMPDIR under $HOME must not turn every `touch $TMPDIR/x` into a host_path
+        # refusal — scratch paths are ephemeral by construction. Found live: 6
+        # script-lane errors on the quiet-box suite when TMPDIR=~/.cache/agentic-tmp.
+        scratch = Path(tempfile.mkdtemp(prefix="admit-tmp-"))
+        v = admit.gate_command(self.k, f"touch {scratch}/marker", dept="eng")
+        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
 
 
 class AdmitCli(KernelCase):
