@@ -123,6 +123,7 @@ should be injected is a design call, and the pack reports rather than decides it
 | `holon/integrity/lint.py` | the artifact rubric (26 packs; `lint.PACKS` is the count, so it cannot drift) | read live state |
 | `holon/integrity/doctor.py` | live-state checks | check artifacts |
 | `holon/integrity/conformance.py` | whether a harness speaks the contract | — |
+| `holon/ux/` | the operator projections every surface reads (pulse, inbox, scorecard, evolution, trace) and the audited command router | write the graph directly — verbs go through `Work`/`Service` |
 | `holon/mcp.py` | the organization as MCP tools (stdio) | — |
 | `holon/cli/` | the command registry and its actor classes (a package since the W1-3 split: `_core` holds the registry, `_dispatch` the parser) | — |
 | `holon/vendor/genome.py` | the **vendored** project-genome CLI (8,645 lines) that `holon/capabilities/kb.py` drives; pinned, and `scripts/genome` is a symlink to it | be edited in-tree — it is a separate distribution with its own pin |

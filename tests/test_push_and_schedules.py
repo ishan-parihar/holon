@@ -826,12 +826,24 @@ class TheChairsInboxReachesIt(LaneCase):
         self._post(f"emp:{self.dev2}", "can you look at this?", kind="dm")
         self.assertEqual(self.k.pending_for_chair(0), [], "a colleague's dm is not a digest line")
 
-    def test_a_dm_to_the_chair_is_not_work_the_kernel_chases(self):
-        """A `dm` addressed to the Chair is a human writing to a human. Chasing it would put a
-        person's aside in the same digest as a stage nobody can claim, which is how a digest
-        stops being opened. `question` and `request` ask something of the Chair; a `dm` does not."""
+    def test_a_dm_to_the_chair_reaches_the_digest_once_and_is_acked_on_delivery(self):
+        """UX Wave 1 ruling: unacked `dm`/`proposal` mail to the Chair surfaces — the old
+        question/request-only filter hid 21 live rows. "Once" is the contract: `notify` acks
+        the whole CHAIR_MESSAGE_KINDS set on a successful send, so a delivered dm is never
+        re-offered (the loop-re-send the old design feared), while an undelivered one stays
+        owed exactly like a question."""
         self._post("chair", "thanks, that was useful", kind="dm")
-        self.assertEqual(self.k.pending_for_chair(0), [], "a dm to the Chair is not owed")
+        self._post("chair", "a proposal for the roadmap", kind="proposal")
+        lines = self.k.pending_for_chair(0)
+        self.assertTrue(any("dm from" in l for l in lines), f"the dm is owed: {lines}")
+        self.assertTrue(any("proposal from" in l for l in lines), f"the proposal is owed: {lines}")
+        self.assertTrue(any("msg ack msg_" in l for l in lines),
+                        "a dm resolves through msg ack, the verb that clears it")
+        # delivered once: a successful send acks the mail, so the next cursor sees nothing
+        self.k.config["notify"] = {"command": "true", "dropped_marker": "no channels"}
+        self.assertTrue(self.k.notify()["sent"], "the digest was sent")
+        self.assertFalse(self.k.pending_for_chair(int(self.k._setting("notify_seq") or 0)),
+                         "a delivered dm is not re-offered on the next heartbeat")
         self._post("chair", "but which key?", kind="question")
         self.assertTrue(self.k.pending_for_chair(0), "a question still is")
 

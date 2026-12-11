@@ -1465,7 +1465,6 @@ class AStaleApprovalIsEscalatedByAge(unittest.TestCase):
              mock.patch.object(doc, "_approve_sla_hours", return_value=hours), \
              mock.patch.object(doc, "_telegram_surface", lambda k, a: None), \
              mock.patch.object(doc, "_smoke_findings", lambda k, a: None), \
-             mock.patch.object(doc, "_notion_mirror", lambda k, a: None), \
              mock.patch.object(doc, "_code_dirty", lambda a: None), \
              mock.patch.object(doc, "_lifecycle_coverage", lambda k, a: None):
             doc._approve_age(None, add)

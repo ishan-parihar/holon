@@ -93,16 +93,53 @@ def incident_line(wconn, e) -> str:
     return out
 
 
+# The message kinds the Chair's surfaces must not hide. `question`/`request` ask
+# something; `dm`/`proposal` are the organization's mail to its owner — filtering
+# to the first two hid every unacked dm and proposal (21 rows measured live).
+# Surfacing them cannot loop: `notify` acks this whole set on a successful send,
+# so a delivered briefing never re-offers what it already carried.
+CHAIR_MESSAGE_KINDS = ("question", "request", "dm", "proposal")
+
+# The verb each kind resolves through, so the digest line names the command that
+# actually answers it — `msg reply` for what asks, `msg ack` for what only needs
+# acknowledging (the same split `holon/ux/views.py` publishes as resolve_verb).
+_MESSAGE_RESOLVE = {"question": "msg reply", "request": "msg reply",
+                    "dm": "msg ack", "proposal": "msg ack"}
+
+
+def incident_cause(title: str) -> str:
+    """The cause family of an incident row, from its subject.
+
+    One derivation for every surface that groups incidents — the briefing's
+    Tier-1, the UX inbox, batch triage — so a "doctor reports" incident groups
+    identically wherever it is read. Kept here (the digest's own module) rather
+    than in `holon/ux/` because the kernel's briefing cannot import the façade.
+    """
+    subj = re.sub(r"^incident:\s*", "", str(title or ""), flags=re.I).strip()
+    head = subj.split(":")[0].split("—")[0].strip().lower()
+    head = re.sub(r"[^a-z0-9 ]+", " ", head).strip()
+    words = [w for w in head.split() if w]
+    if words and words[0] in ("the", "a", "an") and len(words) > 1:
+        words = words[1:]
+    return " ".join(words[:2]) or "unclassified"
+
+
 def pending_messages(wconn) -> list[str]:
-    """Unread questions and requests addressed to the Chair."""
+    """Unread mail addressed to the Chair: questions, requests, dms and proposals.
+
+    Each line ends with the resolve verb for its kind, so a surface (or a reader)
+    never has to guess whether `msg reply` or `msg ack` is the way out.
+    """
     out = []
+    marks = ",".join("?" * len(CHAIR_MESSAGE_KINDS))
     for m in wconn.execute(
-        "SELECT id, sender, kind, body FROM messages WHERE to_ref=? AND acked_at IS NULL "
-        "AND kind IN ('question','request') ORDER BY ts",
-        (vocab.CHAIR,),
+        f"SELECT id, sender, kind, body FROM messages WHERE to_ref=? AND acked_at IS NULL "
+        f"AND kind IN ({marks}) ORDER BY ts",
+        (vocab.CHAIR, *CHAIR_MESSAGE_KINDS),
     ).fetchall():
         what = (m["body"] or "").strip().replace("\n", " ")
-        out.append(f"{m['kind']} from {m['sender']}: {what[:160]} (holon msg thread {m['id']})")
+        verb = _MESSAGE_RESOLVE.get(m["kind"], "msg ack")
+        out.append(f"{m['kind']} from {m['sender']}: {what[:160]} (holon {verb} {m['id']})")
     return out
 
 
@@ -153,7 +190,8 @@ def digest_rows(k, since_seq: int, *, per_day_fn=None) -> list[dict]:
             row["action"] = " ".join(x for x in (m.group(1).strip(), m.group(2)) if x)
             if line.startswith("approve?"):
                 row["kind"] = "decision"
-            elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
+            elif line.startswith("question on") or re.match(
+                    r"^(question|request|dm|proposal) from ", line):
                 row["kind"] = "question"
             elif line.startswith("sampled"):
                 row["kind"] = "notice"
@@ -163,7 +201,8 @@ def digest_rows(k, since_seq: int, *, per_day_fn=None) -> list[dict]:
             row["kind"] = "decision"
         elif line.startswith("sampled"):
             row["kind"] = "notice"
-        elif line.startswith("question on") or re.match(r"^(question|request) from ", line):
+        elif line.startswith("question on") or re.match(
+                r"^(question|request|dm|proposal) from ", line):
             row["kind"] = "question"
         elif line.startswith(("incident:", "lane breach")):
             row["kind"] = "incident"
@@ -286,11 +325,13 @@ def notify(k, *, run_fn=subprocess.run) -> dict | None:
             k.wconn.execute("INSERT OR REPLACE INTO settings VALUES ('notify_seq', ?)", (str(top),))
             if lines or tier2_due:
                 briefing.mark_sent(k)
+            marks = ",".join("?" * len(CHAIR_MESSAGE_KINDS))
             ack = [
                 m[0]
                 for m in k.wconn.execute(
-                    "SELECT id FROM messages WHERE to_ref=? AND acked_at IS NULL AND kind IN ('question','request')",
-                    (vocab.CHAIR,),
+                    f"SELECT id FROM messages WHERE to_ref=? AND acked_at IS NULL "
+                    f"AND kind IN ({marks})",
+                    (vocab.CHAIR, *CHAIR_MESSAGE_KINDS),
                 ).fetchall()
             ]
         k.work._event(

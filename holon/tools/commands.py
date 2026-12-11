@@ -71,8 +71,10 @@ FAMILY_ORDER = [
     # been answered -- which is the whole reason this pack exists.
     ("the two drives' ledger", "manifest", "census", "variation"),
     # `window` is the other half of "what needs me": `digest` is what the Chair is told, `window` is
-    # what happened while nobody was watching. Same question, same reader.
-    ("the Chair's surface", "digest", "chair-check", "window"),
+    # what happened while nobody was watching. Same question, same reader. `ux` is the same
+    # question at the surface layer: the projections and the audited command router every operator
+    # front-end (web, telegram, briefing) reads and acts through.
+    ("the Chair's surface", "digest", "chair-check", "window", "ux"),
     ("communication", "msg"),
     # `observe`/`trace` are the phase-2 debugging surface: the live dashboard and the causal
     # debugger, reads over the same signals the checks above watch.

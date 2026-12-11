@@ -1306,15 +1306,21 @@ class Bot:
                   "delivered", file=sys.stderr)
             return 1
         failed = 0
+        # THE SYNTHESIZED BRIEFING IS THE MESSAGE. `message` is `briefing.synthesize()` —
+        # the Tier-1/Tier-2 executive text the kernel composed — and this used to throw it
+        # away whenever `rows` was non-empty, sending the renderer's raw row list instead:
+        # the operator got the item dump the synthesis exists to replace, and the briefing
+        # the kernel worked to write reached nobody. Now the prose goes out with a compact
+        # nav keyboard into the interactive views (Inbox / Approvals / Status); the
+        # paginated per-item lists stay pull-only, one tap away. The renderer's text and
+        # per-row buttons remain the fallback for a caller that sends rows without prose.
+        nav_keys = _render._nav_rows()[:1]
         for chat in channels:
             chat_id = chat.rsplit(":", 1)[-1]
-            # THE RENDERER'S TEXT, NOT THE PROSE PLUS THE RENDERER'S TEXT. `message` is the
-            # kernel's own narrative -- unfiltered, so it carries the incidents too -- and the
-            # renderer's view is the filtered one (what is owed: decisions and questions).
-            # Sending both made the operator read every item twice, in two formats, one of them
-            # the raw list the renderer exists to replace. The prose survives only where the
-            # renderer has nothing to show at all.
-            body = text if rows else message
+            if (message or "").strip():
+                body, send_keys = message, nav_keys
+            else:
+                body, send_keys = (text if rows else message), keys
             # The body is KERNEL text, and the renderer's own headings use Markdown for
             # emphasis. Telegram parses the whole message as MarkdownV2 -- the parse mode
             # `_escape_markdown` escapes for -- so a single backtick in an incident subject
@@ -1322,7 +1328,7 @@ class Bot:
             # the API rejects the ENTIRE message: 400 "can't parse entities". Measured on the
             # live digest, 202 rows, byte offset 609. `_send` owns the escaping, the mode and
             # the budget, so the digest and every typed reply share one dialect.
-            if not self._send(chat_id, body, keys):
+            if not self._send(chat_id, body, send_keys):
                 # A REFUSAL THE API CALLS PERMANENT IS NOT A RETRY. 403 is "bot was blocked by
                 # the user" or "chat not found": it will fail identically on every future tick, so
                 # counting it as a failure holds the notify cursor forever and re-sends the whole
@@ -1383,6 +1389,9 @@ class Bot:
             self._beat(str(res.get("description") or "getUpdates failed"))
             return
         self._beat()
+        # A clean poll resets the outage signature: the NEXT identical failure is a new
+        # incident and must log again, not stay silenced by the dedup in `serve`.
+        self._poll_err_last, self._poll_err_n = None, 0
         failed = False
         for u in res.get("result", []):
             # THE OFFSET ADVANCES AFTER THE UPDATE IS HANDLED, not before. It used to be the
@@ -1691,11 +1700,13 @@ class Bot:
         sides, and either party's inbox reaches it.
 
         **The kinds are the safety property, not a style choice.** `_pending_messages` re-offers
-        every unacked `question` or `request` addressed to the Chair on EVERY heartbeat until
-        something advances the cursor (`service.py:5882`). A turn filed as either would put the
-        whole conversation back into the digest forever -- the surface chasing its own history,
-        which is the failure mode the notify cursor exists to prevent. `dm` and `answer` are the
-        two kinds that selector does not chase.
+        every unacked `question`, `request`, `dm` or `proposal` addressed TO the Chair on EVERY
+        heartbeat until something advances the cursor (`service.py:5882`) — UX Wave 1 widened
+        the set so the organization's mail to its owner is never hidden. A turn filed as a
+        `question`/`request` TO the Chair would put the whole conversation back into the digest
+        forever -- the surface chasing its own history. This record's `dm` is addressed to
+        `emp:<id>`, not to the Chair, so the selector never sees it; `answer` is the reply kind
+        and is not in the chased set either.
 
         Returns the sentence's message id, or None. Never raises: the record is a consequence of
         the turn, and a kernel that refuses the write must not cost the reader their answer.
@@ -2049,9 +2060,20 @@ class Bot:
             self._send(chat, "Cancelled.", topic=topic)
             return
         if wait.get("mode") == "input":
-            # Same seam as /msg: the kernel answers in JSON, the reader reads a sentence.
-            body = _render.human(self.k.run("msg", "reply", wait["id"], text.strip()),
-                                 fallback="Sent.")
+            # THE ID DECIDES THE VERB, NOT THE BUTTON. `act:answer` arms one prompt for every
+            # owed row, and the row's id says what it is: `msg_*` is a message (answer in its
+            # thread with `msg reply`), everything else is work (answer the planner's question
+            # with `task answer`). This used to run `msg reply` unconditionally, so the Answer
+            # button on a `tsk_*` question failed with "no message tsk_…" — the defect the UX
+            # recon measured on the live surface.
+            rid = str(wait.get("id") or "")
+            if rid.startswith("msg_"):
+                out = self.k.run("msg", "reply", rid, text.strip())
+                fallback = "Sent."
+            else:
+                out = self.k.run("task", "answer", rid, text.strip())
+                fallback = "Answered."
+            body = _render.human(out, fallback=fallback)
             self._send(chat, body, _render._nav_rows(), topic=topic)
             return
         self.api.send("sendMessage", {"chat_id": chat,
@@ -2123,6 +2145,30 @@ class Bot:
             if refused:
                 return _render.absence("error", reason=out[:200])
             return self._item_screen(rid, kind=_render.DECISION)
+        if action == "retry":
+            # `task retry` gives failed work another execution attempt — the item screen's
+            # Retry button lands here after the two-tap gate like every mutation.
+            out = self.k.run("task", "retry", rid)
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return self._item_screen(rid)
+        if action == "cancelwork":
+            # `act:cancel` is already the prompt-cancel verb, so work cancellation rides its
+            # own action name — a button that shares a verb with "never mind" cancels the
+            # wrong thing.
+            out = self.k.run("task", "cancel", rid)
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return self._item_screen(rid)
+        if action == "triage":
+            # Batch-triage one incident cause: `ux act triage` dry-runs unless --apply, and
+            # the two-tap gate this handler sits behind IS the confirm, so the call carries
+            # it explicitly. A cause with nothing older than a day cancels nothing.
+            out = self.k.run("ux", "act", "triage", rid, "--older-than-hours", "24",
+                             "--apply", "--confirm")
+            if not getattr(self.k, "ok", True):
+                return _render.absence("error", reason=out[:200])
+            return _render.human(out, fallback="Triaged.")
         if action in ("reject", "show", ""):
             return self._item_screen(rid)
         return (f"I don't know how to {action} that. It is not one of approve, reject or show.",
@@ -2204,8 +2250,18 @@ class Bot:
             f"intent: {work.get('intent')}" if work.get("intent") else "",
             f"acceptance: {work.get('acceptance')}" if work.get("acceptance") else "",
         ] if l]
+        # WHICH CONTROLS THE ITEM OFFERS is the adapter's call — it holds the work row —
+        # and the renderer only draws them. A needs_input work gets Answer, a failed one
+        # Retry, a live one Cancel; a DECISION keeps its Approve/Reject pair. The flags
+        # travel as data so the renderer never restates a status word (surface.vocab).
+        status = str(work.get("status") or "")
+        can = {
+            "answer": status == "needs_input" or kind == _render.QUESTION,
+            "retry": status == "failed",
+            "cancel": status in ("open", "waiting", "blocked", "needs_input"),
+        }
         return _render.screen("item", rows, id=rid, fields=fields, body=body,
-                              subject=work.get("title") or "")
+                              subject=work.get("title") or "", can=can)
 
     def _screen(self, name: str, page: int = 0, chat_key=None,
                 **kw) -> tuple[str, list[list[dict]]]:
@@ -2527,7 +2583,17 @@ class Bot:
             except KeyboardInterrupt:
                 return
             except Exception as e:              # a poll that dies must not kill the unit
-                sys.stderr.write(f"holon-telegram: {e}\n")
+                # A network blip used to write one stderr line per cycle — a connection
+                # reset every ~30 s meant ~2,800 identical journal lines a day, which is
+                # how a real fault gets lost in the noise. The pulse file already records
+                # `errors`/`last_error` every beat, so stderr now speaks only when the
+                # signature CHANGES, and once every 20 repeats as an outage heartbeat.
+                sig = f"{type(e).__name__}: {e}"
+                n = int(getattr(self, "_poll_err_n", 0)) + 1
+                self._poll_err_n = n
+                if sig != getattr(self, "_poll_err_last", None) or n % 20 == 1:
+                    sys.stderr.write(f"holon-telegram: poll failing ({n}x): {sig}\n")
+                self._poll_err_last = sig
                 time.sleep(5)
 
 

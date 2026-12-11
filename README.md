@@ -53,8 +53,8 @@ python3 install.py        # instance at ~/holon (SQLite + Chair key, 0600), `hol
 `install.py` checks the dependencies, creates or migrates the instance, puts a `holon` launcher
 in `--bin-dir` (default `~/bin`), and ends with `holon doctor` and an onboarding runbook: which
 adapter to install, whom to hire, how to run and approve your first task. `--systemd
---heartbeat` installs the 2-minute `holon tick` timer; `--notion-*` wires the Notion dashboard
-(see below). A pip install also works: `pip install .` then `HOLON_HOME=~/holon holon init`.
+--heartbeat` installs the 2-minute `holon tick` timer (or the `holon.service` supervisor daemon
+with `--supervisor`). A pip install also works: `pip install .` then `HOLON_HOME=~/holon holon init`.
 
 ## Usage
 
@@ -133,9 +133,10 @@ server (`holon mcp`, run-token authenticated). The full contract for harness aut
 - **Security.** Agents run as their own OS user and reach the organization only through a broker;
   run tokens authenticate every call; the Chair key never reaches a harness; observe stages are
   read-only, enforced by driver posture and fingerprinted workdirs.
-- **Notion mirror (optional).** `adapters/notion` mirrors departments, employees, work and runs
-  live, and takes your decisions, notes, answers and new work back
-  ([adapters/notion/README.md](adapters/notion/README.md)).
+- **Operator surfaces.** The Chair's dashboard is the ux command family — `holon ux pulse`,
+  `holon ux inbox`, `holon ux dept-scorecard`, `holon ux evolution`, `holon ux trace` — served
+  to the web console and both Telegram surfaces from one projection layer (`holon/ux/`). The
+  Notion mirror was retired in UX Wave 1.
 
 State lives in the instance, never in this repo:
 

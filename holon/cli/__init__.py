@@ -359,6 +359,15 @@ from .observe import (
     cmd_trace,
 )
 
+from .ux import (
+    cmd_ux_act,
+    cmd_ux_dept_scorecard,
+    cmd_ux_evolution,
+    cmd_ux_inbox,
+    cmd_ux_pulse,
+    cmd_ux_trace,
+)
+
 from ._dispatch import (
     HELP_GROUPS,
     _DefaultsFormatter,
@@ -411,5 +420,6 @@ _MODULES = (
     "holon.cli.kb",
     "holon.cli.plugins",
     "holon.cli.observe",
+    "holon.cli.ux",
     "holon.cli._dispatch",
 )

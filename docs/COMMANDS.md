@@ -288,6 +288,12 @@ is not in this file fails `holon lint` — so this file can never drift from the
 | `holon digest` `--all` | chair | what needs the Chair now, as structured rows: one per item, with the kind (decision/question/incident/notice), the id and the verb that resolves it. A channel renders these; it does not have to parse prose |
 | `holon chair-check` <identity> | chair | is this channel identity the Chair? the seam an inbound channel adapter resolves a sender through (H8) |
 | `holon window` `--hours` | any | what happened while nobody was watching: silent failures and human interventions over a window, with the refusals that explain themselves |
+| `holon ux act` `--note` `--confirm` `--apply` `--force` `--stage` `--older-than-hours` `--class` <verb> <target> <text> | chair | the audited command router: one verb per canonical action, resolved by the surface and executed through the kernel's own methods. Verbs: plan-approve, plan-reject (--note), task-answer <text>, task-cancel, task-retry, task-replan, msg-reply <text>, msg-ack, schedule-enable, schedule-disable, breaker-release [--stage], triage (batch incident causes; dry-run unless --apply). Destructive/batch verbs need --confirm. |
+| `holon ux dept-scorecard` `--dept` `--days` | any | per-department outcomes over a window: works by status, failure rate, run token/cost summary (unpriced runs named, never read as free), routine/schedule health, objectives and pooled genome units |
+| `holon ux evolution` `--days` | any | autonomous ROI over a window: auto-heals by class, policy-decided approvals, efficiency upgrades/verdicts/rollbacks, schedule backoffs, stagnation findings and graduations |
+| `holon ux inbox` | any | the unified decision & attention queue: pending approvals, needs_input questions, unacked chair messages (dm/proposal/question/request), cause-grouped open incidents, stagnation findings and merge audits — every item carries its resolve_verb and id |
+| `holon ux pulse` | any | the reconciled operator pulse: the needs-you breakdown (approvals, questions, unacked chair messages, criticals), daemon/tick/notify health, and a TTL-cached doctor summary ([ux] doctor_cache_ttl_s) |
+| `holon ux trace` `--since` `--until` `--db` `--limit` <id> | any | the causal story of one unit of work — a thin delegate over `holon trace` so every surface resolves ids identically |
 
 ## communication
 

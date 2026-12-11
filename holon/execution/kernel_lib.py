@@ -799,6 +799,11 @@ DEFAULT_CONFIG = {
     # `enabled: true` is a service that starts, passes its health check, and refuses everyone;
     # one flag is what an operator flips to stop it.
     "conversational": {"enabled": False, "agents": [], "socket": "", "max_sessions": 8},
+    # The UX façade (holon/ux, `holon ux`): the shared projections every operator surface
+    # reads. `doctor_cache_ttl_s` is the real TTL on the cached doctor summary inside
+    # `ux pulse` — the full pass measured ~30 s, so a surface refresh must not pay it
+    # every time. Seconds; 0 = never cache (every pulse runs doctor fresh).
+    "ux": {"doctor_cache_ttl_s": 20},
     # what employees may reach beyond their work's workdir; [scope.dept.<slug>] adds to it per department
     "scope": {"roots": [], "commands": [], "act_commands": [], "readonly": []},
     # the operator's FIRST-PARTY capability roots (docs/BYLAWS.md §14): the trees that hold the

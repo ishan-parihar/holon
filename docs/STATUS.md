@@ -150,8 +150,11 @@ below is left as written, because it says what was true then.
   Telegram channel: `docs/design/2026-10-14-operant-integration.md` (audit) and
   `docs/design/2026-10-14-holon-operant-boundary.md` (what is Rust in Operant, what is Python in
   Holon, and the interfaces); Operant's side is its `docs/agentic-os/` (awaiting the Chair).
-- **The Chair's dashboard** is Notion: `adapters/notion` mirrors departments, employees, work and
-  runs, and takes the Chair's decisions, notes, answers and new work back.
+- **The Chair's dashboard** is the ux command family (the shared projection/command façade, UX
+  Wave 1): `holon ux pulse`, `holon ux inbox`, `holon ux dept-scorecard`, `holon ux evolution`,
+  `holon ux trace` over the web console and both Telegram surfaces. The Notion mirror
+  (`adapters/notion`) was retired in the same wave — its live state is archived at
+  `$HOLON_HOME/archive/retired-notion-*/`.
 - **Goals** live in the Compass strategy system (`trajectory.db`, read-only to Holon); work links to a
   goal through `project_ref`.
 

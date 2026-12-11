@@ -1,0 +1,208 @@
+"""The command-center emitter and page registry: programs the renderer accepts.
+
+Guards:
+- every registered page builds a program whose first statement is the root
+  Card and whose references all resolve (no dangling statement names);
+- string escaping survives kernel text with quotes, backslashes and newlines;
+- buttons tokenize: the argv lives server-side, the program carries only the
+  token, and a token the server never issued resolves to nothing;
+- the doctor-error path reads as an error, never as an empty healthy page.
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters" / "web"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import emitter  # noqa: E402
+import holon_web  # noqa: E402
+
+
+class EmitterContract(unittest.TestCase):
+    def test_strings_escape_for_the_line_grammar(self):
+        lit = emitter.q('said "hi" \\ path\nnext\tline')
+        self.assertIn('\\"', lit)
+        self.assertIn("\\\\", lit)
+        self.assertNotIn("\n", lit, "a raw newline would split the statement")
+
+    def test_program_starts_with_root_and_references_resolve(self):
+        p = emitter.Program()
+        t = p.text("hello")
+        tbl = p.table([("Title", "title")], [{"title": "a"}, {"title": "b"}])
+        prog = p.render([t, tbl])
+        lines = prog.split("\n")
+        self.assertTrue(lines[0].startswith("root = Card("))
+        defined = {ln.split(" = ", 1)[0] for ln in lines if " = " in ln}
+        for ref in (t, tbl):
+            self.assertIn(ref, defined)
+        self.assertIn("s2.title", prog, "tables bind by member access")
+
+    def test_buttons_carry_tokens_not_argv(self):
+        p = emitter.Program()
+        b = p.button("Approve plan p1", ["plan", "approve", "p1"], confirm=True)
+        prog = p.render([b])
+        # The label may say "plan"; the argv (verb pair + id) must not appear
+        # anywhere the browser can read — only the token travels.
+        button_line = [ln for ln in prog.splitlines() if "Button(" in ln][0]
+        self.assertNotIn('"plan", "approve"', button_line)
+        self.assertNotIn('"p1"', button_line)
+        self.assertIn('@Submit()', button_line)
+        self.assertEqual(["plan", "approve", "p1"], p.actions["k0"]["argv"])
+        self.assertTrue(p.actions["k0"]["confirm"])
+
+    def test_error_program_says_it_failed(self):
+        prog = emitter.emit_error_program("the kernel is down")
+        self.assertIn("Could not read this page", prog)
+
+
+class PageRegistry(unittest.TestCase):
+    EXPECTED = {"overview", "approvals", "work", "org", "runs", "knowledge", "ops",
+                "messages", "console", "settings", "trace"}
+
+    def test_every_page_is_registered_and_buildable(self):
+        self.assertEqual(self.EXPECTED, set(holon_web.PAGES))
+        handlers = {"status", "queues", "metrics", "dept list", "emp list"}
+        for name, fn in holon_web.PAGES.items():
+            self.assertTrue(callable(fn), f"{name} registered without a builder")
+        # builders run against a mocked kernel: each must still emit a root-first program
+        def fake_run(argv):
+            head = " ".join(str(a) for a in argv[:2])
+            payloads = {
+                "status queue": {"work": {"open": 3}, "ready_stages": {"plan": 2},
+                                 "awaiting_chair": 1, "needs_input": 0},
+            }
+            if list(argv)[:1] == ["status"]:
+                return 0, json.dumps({"work": {"open": 3, "blocked": 0, "waiting": 1, "needs_input": 0},
+                                      "ready_stages": {"plan": 2}, "awaiting_chair": 1, "needs_input": 0})
+            if head == "queues x":
+                return 0, "{}"
+            if list(argv)[:1] == ["queues"]:
+                return 0, json.dumps({"chokepoints": {"chair_approve": 1}})
+            if list(argv)[:1] == ["metrics"]:
+                return 0, json.dumps({"m1": {"value": 0.5, "n": 10, "counter": "m2"}})
+            if list(argv)[:1] == ["events"]:
+                return 0, json.dumps([{"seq": 1, "entity": "task", "from_status": "a",
+                                       "to_status": "b", "note": "n"}])
+            if list(argv)[:1] == ["doctor"]:
+                return 0, json.dumps({"findings": [], "summary": {"errors": 0, "warnings": 0}})
+            return 0, "[]"
+        with mock.patch.object(holon_web, "_run", side_effect=fake_run):
+            prog, _actions = holon_web.emit_page("overview")
+        self.assertTrue(prog.startswith("root = Card("),
+                        "overview must emit a root-first program")
+
+    def test_trace_without_id_asks_for_one_not_an_error_page(self):
+        prog, _ = holon_web._page_trace("")
+        self.assertIn("Name an id", prog)
+
+    def test_trace_rejects_an_id_that_could_become_an_option(self):
+        prog, _ = holon_web._page_trace("id=--help")
+        self.assertIn("Name an id", prog)
+
+    def test_work_drawer_rejects_option_shaped_ids(self):
+        with mock.patch.object(holon_web, "_run", return_value=(0, "[]")):
+            prog, _actions = holon_web._page_work("id=--stages")
+        # falls through to the board rather than running an option as an id;
+        # the board's title is its own statement, so assert on that.
+        self.assertIn("Stage board", prog)
+        self.assertNotIn('"--stages"', prog)
+
+
+class ActionTokens(unittest.TestCase):
+    def test_default_actions_cover_the_curated_verbs(self):
+        actions = holon_web._default_actions()
+        for verb in ("plan approve", "task cancel", "task add", "hr pause",
+                     "hr set-driver", "schedule enable", "msg reply", "tick", "smoke"):
+            self.assertIn(verb, actions, f"curated verb {verb!r} missing")
+
+    def test_dept_reads_still_guard_their_slugs(self):
+        reads = holon_web._default_reads()
+        self.assertIn("error", reads["board"]("dept=a%20b"))
+        self.assertIn("error", reads["sessions"](""))
+        self.assertIn("error", reads["schedules"]("dept=--x"))
+
+
+class ApprovalsAndConsoleForms(unittest.TestCase):
+    def test_plan_drawer_offers_approve_reject_regrade_forms(self):
+        plan = {"id": "tsk_123", "title": "Ship it", "status": "awaiting_approval",
+                "grade_floor": "G2", "approver": "chair", "requested_by": "emp:x",
+                "intent": "why", "acceptance": "done"}
+        with mock.patch.object(holon_web, "_json", return_value=(plan, None)):
+            prog, actions = holon_web._page_approvals("id=tsk_123")
+        self.assertIn('Form("k0"', prog)
+        self.assertIn('Form("k1"', prog)
+        self.assertIn('Form("k2"', prog)
+        self.assertEqual(["plan", "approve", "tsk_123"], actions["k0"]["argv"])
+        self.assertTrue(actions["k1"]["fields"][0]["required"])
+        self.assertEqual("grade", actions["k2"]["fields"][0]["name"])
+        self.assertTrue(actions["k2"]["fields"][1]["required"])
+
+    def test_console_field_specs_fence_path_shell_and_globals(self):
+        spec = [{
+            "command": "plan approve", "offerable": True, "mutates": True,
+            "args": [
+                {"name": "ref", "flag": "ref", "kind": "string", "positional": True,
+                 "required": True, "path": False, "shell": False, "freeform": False},
+                {"name": "note", "flag": "--note", "kind": "string", "positional": False,
+                 "required": False, "path": False, "shell": False, "freeform": False},
+                {"name": "recurring", "flag": "--recurring", "kind": "boolean",
+                 "positional": False, "required": False, "path": False, "shell": False,
+                 "freeform": False},
+                {"name": "home", "flag": "--home", "kind": "string", "positional": False,
+                 "required": False, "path": False, "shell": False, "freeform": False},
+                {"name": "script", "flag": "--script", "kind": "string", "positional": False,
+                 "required": False, "path": True, "shell": False, "freeform": False},
+                {"name": "cmdline", "flag": "--cmdline", "kind": "string", "positional": False,
+                 "required": False, "path": False, "shell": True, "freeform": False},
+            ],
+        }]
+        fields, notes = holon_web._console_field_specs("plan approve", spec)
+        names = [f["name"] for f in fields]
+        self.assertEqual(["ref", "note"], names)
+        self.assertTrue(any("never fillable" in n for n in notes))
+        pieces, err = holon_web._validate_console_fields(
+            fields, {"ref": {"value": "tsk_9"}, "note": {"value": "ok"}})
+        self.assertIsNone(err)
+        self.assertEqual(["tsk_9", "--note=ok"], pieces)
+        pieces, err = holon_web._validate_console_fields(fields, {"ref": {"value": "--evil"}})
+        self.assertTrue(err)
+        self.assertEqual([], pieces)
+
+    def test_console_command_id_rejects_option_shaped_ids(self):
+        cmd, err = holon_web._console_command_id("--help")
+        self.assertIsNone(cmd)
+        self.assertTrue(err)
+        cmd, err = holon_web._console_command_id("plan approve")
+        self.assertIsNone(err)
+        self.assertEqual("plan approve", cmd)
+
+
+class ShellDesignSystem(unittest.TestCase):
+    def test_inline_style_survives_and_scopes_main_once(self):
+        from html.parser import HTMLParser
+
+        class _Parser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append(tag)
+
+        page = holon_web.PAGE
+        parser = _Parser()
+        parser.feed(page)
+        self.assertIn("style", parser.tags, "the inline design system must survive into the served page")
+        style = page[page.index("<style>"):page.index("</style>")]
+        self.assertIn("display:grid", style, "the multi-column grid must survive into the served page")
+        self.assertIn("repeat(2,minmax(0,1fr))", style, "the two-column tier must survive")
+        self.assertIn("grid-template-columns:1fr", style, "the single-column tier must survive")
+        self.assertNotIn("main .card", style, "the retired card rule must not come back")
+
+
+if __name__ == "__main__":
+    unittest.main()

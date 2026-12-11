@@ -3043,7 +3043,7 @@ def pack_surface(k, f: Findings, root: Path | None = None) -> None:
     `adapters/`, `install.py` and every other surface outside the kernel was read by NO pack at
     all. `pack_adapters` looks like the exception until you read it: it iterates
     `(DIST/"adapters").glob("*/driver.toml")`, and only the harness adapters carry one, so a
-    *surface* adapter (telegram, notion, systemd) is invisible to the rubric entirely.
+    *surface* adapter (telegram, web, systemd) is invisible to the rubric entirely.
 
     That mattered. `adapters/telegram/holon_telegram.py` read the digest row `kind` set as four
     string literals and the stage status as a literal, while the kernel changed either one
