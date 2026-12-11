@@ -215,6 +215,14 @@ class AdmitEnforcement(KernelCase):
         self.assertFalse(v["ok"])
         self.assertIn("host_path", {f["error_code"] for f in v["findings"]})
 
+    def test_the_os_temp_dir_is_exempt_scratch_not_layout(self):
+        # A TMPDIR under $HOME must not turn every `touch $TMPDIR/x` into a host_path
+        # refusal — scratch paths are ephemeral by construction. Found live: 6
+        # script-lane errors on the quiet-box suite when TMPDIR=~/.cache/agentic-tmp.
+        scratch = Path(tempfile.mkdtemp(prefix="admit-tmp-"))
+        v = admit.gate_command(self.k, f"touch {scratch}/marker", dept="eng")
+        self.assertTrue(v["ok"], json.dumps(v.get("findings"), indent=1))
+
     def test_grandfathered_legacy_file_passes(self):
         # a file whose mtime predates the admit epoch is baselined, not checked
         p = self.dir / "legacy.py"
