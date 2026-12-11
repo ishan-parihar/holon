@@ -888,6 +888,18 @@ def admit_command(k, command: str, *, dept: str | None = None,
                 allowed.append(Path(workdir).expanduser().resolve())
             except OSError:
                 pass
+        try:
+            # The OS temp dir is exempt for the same reason the workdir is: scratch by
+            # construction, never a stable reference to instance layout. Without this a
+            # TMPDIR under $HOME makes every `touch $TMPDIR/x` command a host_path
+            # refusal — measured live on the quiet-box suite (6 script-lane errors).
+            # Guard the pathological case TMPDIR=$HOME (or /): exempting that would gut
+            # the rule entirely.
+            tmp = Path(tempfile.gettempdir()).resolve()
+            if tmp not in (Path("/").resolve(), Path.home().resolve()):
+                allowed.append(tmp)
+        except OSError:
+            pass
         for i, line in enumerate((command or "").splitlines() or [command or ""], 1):
             outside = _host_path_outside(line, allowed) if _HOST_PATH_RE.search(line) else None
             if outside:
