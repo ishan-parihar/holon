@@ -285,7 +285,7 @@ def _page_overview(qs: str = ""):
             title="Doctor"))
     awaiting = status.get('awaiting_chair', 0) if isinstance(status, dict) else '?'
     needs_in = status.get('needs_input', 0) if isinstance(status, dict) else '?'
-    tags = [p.tag(f"Needs your input · {needs_in}", "warning" if isinstance(needs_in, int) and needs_in else "neutral"),
+    tags = [p.tag(f"Work awaiting a person · {needs_in}", "warning" if isinstance(needs_in, int) and needs_in else "neutral"),
             p.tag(f"Approvals waiting · {awaiting}", "danger" if isinstance(awaiting, int) and awaiting else "neutral")]
     if isinstance(err_n, int):
         tags.append(p.tag(f"Doctor errors · {err_n}", "success" if err_n == 0 else "danger"))
@@ -306,7 +306,7 @@ def _page_overview(qs: str = ""):
         top = sorted(ready.items(), key=lambda kv: -int(kv[1] or 0))[:6]
         pulse_kids.append(p.divider())
         pulse_kids.append(p.text("Ready stages by stage", 120))
-        pulse_kids.append(p.hbar([str(k) for k, _ in top], [int(v or 0) for _, v in top], STAGE_READY))
+        pulse_kids.append(p.hbar([f"{k} · {num(v)}" for k, v in top], [int(v or 0) for _, v in top], STAGE_READY))
     kids.append(p.card(pulse_kids,
                        title="Organization pulse", subtitle="Open work and ready stages, live"))
 
@@ -325,7 +325,7 @@ def _page_overview(qs: str = ""):
     if isinstance(events, list) and events:
         erows = [{"seq": num(e.get("seq")), "entity": short(e.get("entity") or "", 30),
                   "change": short(f"{e.get('from_status') or ''} -> {e.get('to_status') or ''}", 60),
-                  "note": short(e.get("note") or "", 90)} for e in events[:12]]
+                  "note": short(e.get("note") or "", 220)} for e in events[:12]]
         kids.append(p.card([p.table([("Seq", "seq"), ("Entity", "entity"), ("Change", "change"), ("Note", "note")], erows)],
                            title="Recent activity", subtitle="Hash-chained kernel events, newest first"))
     else:
@@ -335,8 +335,9 @@ def _page_overview(qs: str = ""):
         ch = queues.get("chokepoints") or {}
         krows = [{"chokepoint": k, "waiting": num(v)} for k, v in ch.items() if v is not None]
         if krows:
-            kids.append(p.card([p.hbar(list(ch.keys()), [int(v or 0) for v in ch.values()], "waiting")],
-                               title="Queues at the chokepoints", subtitle="Where work is waiting, by chokepoint"))
+            kids.append(p.card([p.hbar([f"{k} · {num(v)}" for k, v in ch.items()],
+                                       [int(v or 0) for v in ch.values()], "waiting")],
+                               title="Queues at the chokepoints", subtitle="Where work is waiting, by chokepoint (count in label)"))
     return p.render(kids), p.actions
 
 
@@ -1287,11 +1288,25 @@ nav.tabs button:focus-visible,.deptbar select:focus-visible,.refreshbtn:focus-vi
 main{padding:20px;max-width:1560px;margin:0 auto;position:relative}
 /* Wide-safe grid: the root Card's direct children become columns. Cards keep
    natural height (no stretch), so a two-column tier never leaves a void run. */
-main > div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+main > div{display:block}
+/* Grid anatomy (verified DOM 2026-12-11): #main > div.grid > div > Card(flex
+   column) > [card, card, ...]. The root Card's children ARE the page cards,
+   so the grid targets them: headline spans full width, separator spans too,
+   the rest flow two-up. */
+main > div > div > .openui-card{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:18px;align-items:start}
+main > div > div > .openui-card > *:first-child{grid-column:1/-1}
+main > div > div > .openui-card > *:has(> .openui-separator){grid-column:1/-1}
+/* Odd trailing card spans full width instead of leaving a half-row void. */
+main > div > div > .openui-card > *:last-child:nth-child(odd){grid-column:1/-1}
 main .openui-card{border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(180deg,var(--panel2),var(--panel));box-shadow:var(--shadow)}
 main .openui-card .openui-card{border-color:var(--line);background:rgba(255,255,255,.015);box-shadow:none}
 main table th{color:var(--dim);font-weight:650;letter-spacing:.02em;text-transform:none}
 main table td{color:var(--fg)}
+/* Bundle tables size columns tight and truncate long cells. Keep short
+   identity columns (seq/entity) on one line; let the LAST column (the note /
+   detail) wrap instead of ellipsizing, and never break a token mid-word. */
+main table td,main table th{white-space:nowrap}
+main table td:last-child{white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1f2430;border:1px solid var(--line2);border-radius:10px;padding:10px 16px;opacity:0;transition:opacity .2s;z-index:9;max-width:min(90vw,640px);box-shadow:var(--shadow)}
 .deptbar{display:flex;gap:8px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);color:var(--dim);font-size:12.5px;flex-wrap:wrap;background:rgba(16,19,26,.6)}
 .deptbar select{background:var(--panel2);color:var(--fg);border:1px solid var(--line2);border-radius:8px;padding:6px 8px;min-height:32px}
@@ -1312,11 +1327,10 @@ main [class*="tag" i]{display:inline-flex!important;width:auto!important;max-wid
 main .openui-horizontal-bar-chart-bar{fill:var(--accent2)!important}
 main .openui-horizontal-bar-chart-bar-rect{fill:var(--accent2)!important}
 @media (max-width:1100px){
-  main > div{grid-template-columns:repeat(2,minmax(0,1fr))}
   main{max-width:1180px}
 }
 @media (max-width:760px){
-  main > div{grid-template-columns:1fr}
+  main > div > div > .openui-card{grid-template-columns:1fr!important}
   header{align-items:flex-start}
   nav.tabs{margin-left:0;width:100%;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px}
   nav.tabs button{white-space:nowrap}
@@ -1354,9 +1368,13 @@ async function render(opts){
   if(sel.value!==DEPT)sel.value=DEPT;
   const qs=new URLSearchParams();
   if(DEPT)qs.set('dept',DEPT);
-  const open=params.get('id')||params.get('emp')||params.get('run')||params.get('cmd')||'';
-  if(params.has('cmd'))qs.set('cmd',params.get('cmd'));
-  else if(open){const k=params.has('emp')?'emp':(params.has('run')?'run':'id');qs.set(k,open);}
+  /* Deep-link params belong to ONE page only. Sending ?id= to every page made
+     Work/Approvals open random drawers, and ?cmd= leaked into non-Console
+     pages. Gate each key to its owner page; ?dept= stays global. */
+  if(PAGE==='console'&&params.has('cmd'))qs.set('cmd',params.get('cmd'));
+  else if(PAGE==='org'&&params.has('emp'))qs.set('emp',params.get('emp'));
+  else if(PAGE==='runs'&&params.has('run'))qs.set('run',params.get('run'));
+  else if(['approvals','work','messages','trace'].includes(PAGE)&&params.has('id'))qs.set('id',params.get('id'));
   LAST_QS=qs.toString();
   const url='/api/page/'+PAGE+(LAST_QS?('?'+LAST_QS):'');
   let j;
